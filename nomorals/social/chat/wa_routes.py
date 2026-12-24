@@ -1547,13 +1547,23 @@ ARENA_WA_MOTION_COMMANDS: tuple[str, ...] = ('festival_card', 'arena_moment_card
 ARENA_WA_SAGA_COMMANDS: tuple[str, ...] = (
     'arena_saga', 'arena_saga_choose', 'arena_saga_rep',
     'arena_saga_npc', 'arena_saga_history')
+#: Wave-56 Living Seasonal primaries on WhatsApp (pinned
+#: against arena.departments SEASONAL_KINDS + control
+#: ARENA_SEASONAL_COMMANDS).  Every reply renders WA
+#: buttons/list + numbered fallback; live tap not probed.
+ARENA_WA_SEASONAL_COMMANDS: tuple[str, ...] = (
+    'arena_seasonal', 'arena_seasonal_calendar',
+    'arena_seasonal_next', 'arena_seasonal_join',
+    'arena_seasonal_random', 'arena_seasonal_stage',
+    'arena_seasonal_titles', 'arena_seasonal_board',
+    'arena_christmas_eve')
 ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS \
     + ARENA_WA_LIFE_COMMANDS + ARENA_WA_EMPIRE_COMMANDS \
     + ARENA_WA_TOURNAMENT_COMMANDS + ARENA_WA_CARD_COMMANDS \
     + ARENA_WA_DICE_COMMANDS + ARENA_WA_CARNIVAL_COMMANDS \
     + ARENA_WA_GUILD_COMMANDS + ARENA_WA_MOTION_COMMANDS \
-    + ARENA_WA_SAGA_COMMANDS
+    + ARENA_WA_SAGA_COMMANDS + ARENA_WA_SEASONAL_COMMANDS
 #: Wave-33 Design/UX primaries on WhatsApp (pinned against
 #: design_wiring.DESIGN_KINDS + control DESIGN_COMMANDS).
 DESIGN_WA_COMMANDS: tuple[str, ...] = (
@@ -1584,6 +1594,7 @@ ARENA_WA_MENU_COMMANDS: frozenset[str] = frozenset({
     # board replies open board_menu incl. refusals
     *ARENA_WA_CARNIVAL_COMMANDS, *ARENA_WA_GUILD_COMMANDS,
     *ARENA_WA_MOTION_COMMANDS, *ARENA_WA_SAGA_COMMANDS,
+    *ARENA_WA_SEASONAL_COMMANDS,
     "arena_board", "arena_board_join", "arena_board_roll",
     "arena_board_buy", "arena_rich_list", "arena_news",
     "arena_kingmakers"})

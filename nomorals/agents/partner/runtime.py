@@ -5298,6 +5298,16 @@ class PartnerRuntime(
             self._start_idle_ticker()
         except Exception as exc:  # noqa: BLE001 - idle never breaks boot
             record_failure("runtime.PartnerRuntime.idle_ticker", exc)
+        # Wave 56 (R56-1): roster sync production wiring —
+        # bot-MTProto router + daily RegistrySyncRuntime over
+        # claimed groups, fake-by-default (no configured
+        # credentials = no network, honest bot-only coverage),
+        # live only when configured.  Failure-isolated.
+        try:
+            self._start_roster_sync()
+        except Exception as exc:  # noqa: BLE001 - boot never dies here
+            record_failure(
+                "runtime.PartnerRuntime.start:roster_sync", exc)
         # Shared bot registry (dupfix3): register this runtime's
         # bot ids and push the merged set into the userbot
         # adapter(s) before any inbound arrives, so the peer-bot
@@ -8327,6 +8337,10 @@ class PartnerRuntime(
         except Exception as e:
             record_failure("runtime.PartnerRuntime.stop:wise_boot", e)
         self._stop_idle_ticker()
+        try:
+            self._stop_roster_sync()
+        except Exception as e:
+            record_failure("runtime.PartnerRuntime.stop:roster_sync", e)
         try:
             self._stop_pump_watchdog()
         except Exception as e:
@@ -18046,6 +18060,16 @@ class PartnerRuntime(
                     "arena_saga", "arena_saga_choose",
                     "arena_saga_rep", "arena_saga_npc",
                     "arena_saga_history",
+                    # wave 56: 9 Living Seasonal primaries
+                    "arena_seasonal",
+                    "arena_seasonal_calendar",
+                    "arena_seasonal_next",
+                    "arena_seasonal_join",
+                    "arena_seasonal_random",
+                    "arena_seasonal_stage",
+                    "arena_seasonal_titles",
+                    "arena_seasonal_board",
+                    "arena_christmas_eve",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",

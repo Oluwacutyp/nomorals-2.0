@@ -70,6 +70,7 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "ARENA_DICE_COMMANDS", "ARENA_CARNIVAL_COMMANDS",
            "ARENA_GUILD_COMMANDS", "ARENA_MOTION_COMMANDS",
            "ARENA_SAGA_COMMANDS",
+           "ARENA_SEASONAL_COMMANDS",
            "DESIGN_COMMANDS",
            "DESIGN_MENU_COMMANDS",
            "caller_may_run",
@@ -348,6 +349,18 @@ ARENA_MOTION_COMMANDS: tuple[str, ...] = ('festival_card', 'arena_moment_card')
 ARENA_SAGA_COMMANDS: tuple[str, ...] = (
     'arena_saga', 'arena_saga_choose', 'arena_saga_rep',
     'arena_saga_npc', 'arena_saga_history')
+#: Wave-56 Living Seasonal primaries (9) — worldwide
+#: calendars per tenant locale/timezone/traditions, generated
+#: events, hidden achievements/titles: public-first,
+#: menu-opening, dynamic join/equip taps.  Pinned against
+#: arena.departments.SEASONAL_KINDS + arena.binding
+#: SEASONAL_KINDS by tests.
+ARENA_SEASONAL_COMMANDS: tuple[str, ...] = (
+    'arena_seasonal', 'arena_seasonal_calendar',
+    'arena_seasonal_next', 'arena_seasonal_join',
+    'arena_seasonal_random', 'arena_seasonal_stage',
+    'arena_seasonal_titles', 'arena_seasonal_board',
+    'arena_christmas_eve')
 DESIGN_COMMANDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
     'design_benchmark', 'design_preview',
@@ -373,7 +386,7 @@ ARENA_ALL_COMMANDS: tuple[str, ...] = \
     + ARENA_TOURNAMENT_COMMANDS + ARENA_CARD_COMMANDS \
     + ARENA_DICE_COMMANDS + ARENA_CARNIVAL_COMMANDS \
     + ARENA_GUILD_COMMANDS + ARENA_MOTION_COMMANDS \
-    + ARENA_SAGA_COMMANDS
+    + ARENA_SAGA_COMMANDS + ARENA_SEASONAL_COMMANDS
 #: Arena primaries whose reply opens a button/list menu
 #: (numbered text always rides as the body).
 ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
@@ -392,7 +405,7 @@ ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
     # dice table: every reply opens its stake-button menu
     *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
-    *ARENA_SAGA_COMMANDS,
+    *ARENA_SAGA_COMMANDS, *ARENA_SEASONAL_COMMANDS,
     # wave 55: board replies open board_menu (incl. refusals)
     "arena_board", "arena_board_join", "arena_board_roll",
     "arena_board_buy",
@@ -502,7 +515,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     # dice table primary, public-first
     *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
-    *ARENA_SAGA_COMMANDS,
+    *ARENA_SAGA_COMMANDS, *ARENA_SEASONAL_COMMANDS,
     *DESIGN_COMMANDS,
     "awoo", "baka", "bite", "blush", "bonk", "bored",
     "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
@@ -873,7 +886,8 @@ def callback_may_run(data: str, is_owner: bool = False) -> bool:
     # adapter gate killed taps binding would have claimed.
     _native_leaf = {
         "carnival": "arena_carnival", "guild": "arena_guild",
-        "saga": "arena_saga", "cup": "arena_tournament",
+        "saga": "arena_saga", "seasonal": "arena_seasonal",
+        "cup": "arena_tournament",
         "land": "arena_land", "casino": "arena_casino",
         "mkt": "arena_markets", "world": "arena_world",
         "justice": "arena_jail", "vault": "arena_bunker",
@@ -912,6 +926,13 @@ def callback_may_run(data: str, is_owner: bool = False) -> bool:
             return caller_may_run("arena_guild", is_owner)
         if action.startswith("saga_") or action == "saga":
             return caller_may_run("arena_saga", is_owner)
+        if action.startswith("seasonal_") \
+                or action == "christmas_eve":
+            # wave 56 dynamic seasonal tap (join the named
+            # live observance, equip an owned title): leaf is
+            # the public seasonal surface; session + grounds
+            # law enforce at dispatch
+            return caller_may_run("arena_seasonal", is_owner)
         if action.startswith("cup_"):
             # wave 51 dynamic championship tap (back-a-named-
             # entrant / tactic ids are minted per season, not
@@ -1366,6 +1387,15 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_saga_rep': (0, None),  # /arena_saga_rep · /arena saga rep
     'arena_saga_npc': (0, None),  # /arena_saga_npc [name] · /arena saga npc [name]
     'arena_saga_history': (0, None),  # /arena_saga_history · /arena saga history
+    'arena_seasonal': (0, None),  # /arena_seasonal · /arena seasonal [tick: room owner/admin]
+    'arena_seasonal_calendar': (0, None),  # /arena_seasonal_calendar [year|all] · /arena holidays
+    'arena_seasonal_next': (0, None),  # /arena_seasonal_next · /arena seasonal_next
+    'arena_seasonal_join': (0, None),  # /arena_seasonal_join [observance] · /arena seasonal_join
+    'arena_seasonal_random': (0, None),  # /arena_seasonal_random · /arena seasonal_random
+    'arena_seasonal_stage': (0, None),  # /arena_seasonal_stage · /arena seasonal_stage
+    'arena_seasonal_titles': (0, None),  # /arena_seasonal_titles [equip <title>] · /arena seasonal_titles
+    'arena_seasonal_board': (0, None),  # /arena_seasonal_board · /arena seasonal_board
+    'arena_christmas_eve': (0, None),  # /arena_christmas_eve [year] · /arena christmas_eve
     'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
     'design_identity': (0, None),  # /design_identity [season]
     'design_card': (0, None),  # /design_card [kind|season] [title...]
@@ -2980,7 +3010,7 @@ NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     *ARENA_CARD_COMMANDS,
     *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
-    *ARENA_SAGA_COMMANDS,
+    *ARENA_SAGA_COMMANDS, *ARENA_SEASONAL_COMMANDS,
     *DESIGN_COMMANDS,
     "game", "npc", "charagent", "dm", "predict",
     "quit", "forget", "restart", "deploy", "update", "pull",
@@ -8414,6 +8444,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_carnival', 'arena_carnival_pass', 'arena_carnival_stalls', 'arena_carnival_games', 'arena_carnival_shows', 'arena_carnival_quest', 'arena_carnival_board', 'arena_carnival_advance', 'arena_guild', 'arena_guild_found', 'arena_guild_join', 'arena_guild_leave', 'arena_guild_treasury', 'arena_guild_quests', 'arena_guild_war', 'arena_guild_diplomacy', 'arena_guild_board', 'festival_card', 'arena_moment_card',
       'arena_saga', 'arena_saga_choose', 'arena_saga_rep',
       'arena_saga_npc', 'arena_saga_history',
+      *ARENA_SEASONAL_COMMANDS,
       ]),
     ("discovery",
      ["list", "commands", "menu", "help", "pack"]),
@@ -8783,6 +8814,15 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_saga_rep': "Saga reputation & title — /arena_saga_rep",
     'arena_saga_npc': "Who in the saga remembers you — /arena_saga_npc",
     'arena_saga_history': "Past sagas — /arena_saga_history",
+    'arena_seasonal': "Today in your living year: observance, generated event, theme \u2014 /arena_seasonal",
+    'arena_seasonal_calendar': "Your year's holidays across every calendar you celebrate \u2014 /arena_seasonal_calendar",
+    'arena_seasonal_next': "The next celebrations coming to your group \u2014 /arena_seasonal_next",
+    'arena_seasonal_join': "Join today's generated seasonal event \u2014 /arena_seasonal_join",
+    'arena_seasonal_random': "Claim today's random seasonal happening \u2014 /arena_seasonal_random",
+    'arena_seasonal_stage': "Your seasonal stage, points and next stage \u2014 /arena_seasonal_stage",
+    'arena_seasonal_titles': "Your titles and achievements (hidden stay hidden) \u2014 /arena_seasonal_titles",
+    'arena_seasonal_board': "Seasonal board: stages, titles, celebrations joined \u2014 /arena_seasonal_board",
+    'arena_christmas_eve': "The Christmas Eve Carnival in your timezone and theme \u2014 /arena_christmas_eve",
     'design': "Design/UX home: identity, cards, audit, benchmark, preview \u2014 /design",
     'design_identity': "This room's visual identity: palette, fonts, motif, season \u2014 /design_identity",
     'design_card': "Compose a rich card for this room (fake sender) \u2014 /design_card",

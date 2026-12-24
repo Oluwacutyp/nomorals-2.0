@@ -402,6 +402,11 @@ ARENA_MOTION_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_MOTION_COMMANDS", ()))
 ARENA_SAGA_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_SAGA_COMMANDS", ()))
+#: Wave-56 Living Seasonal primaries (every reply menu-
+#: opening; dynamic join/equip taps, live tap not yet
+#: probed — WA cells stay degraded, numbered works).
+ARENA_SEASONAL_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_SEASONAL_COMMANDS", ()))
 DESIGN_KINDS: frozenset[str] = frozenset(
     getattr(_control, "DESIGN_COMMANDS", ()))
 DESIGN_MENU_KINDS: frozenset[str] = frozenset(
@@ -411,7 +416,8 @@ ARENA_ALL_KINDS: frozenset[str] = \
     | ARENA_EMPIRE_KINDS | ARENA_TOURNAMENT_KINDS \
     | ARENA_CARD_KINDS | ARENA_DICE_KINDS \
     | ARENA_CARNIVAL_KINDS | ARENA_GUILD_KINDS \
-    | ARENA_MOTION_KINDS | ARENA_SAGA_KINDS
+    | ARENA_MOTION_KINDS | ARENA_SAGA_KINDS \
+    | ARENA_SEASONAL_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_MENU_COMMANDS", ()) or {
         "arena_home", "arena_night", "arena_heist",
@@ -458,6 +464,8 @@ def _tags_for(kind: str) -> frozenset[str]:
         tags.add("arena_guild")
     if kind in ARENA_SAGA_KINDS:
         tags.add("arena_saga")
+    if kind in ARENA_SEASONAL_KINDS:
+        tags.add("arena_seasonal")
     if kind in ARENA_MOTION_KINDS:
         tags.add("arena_motion"); tags.add("visual")
     if kind in DESIGN_KINDS:
@@ -1099,6 +1107,14 @@ REQUIRED_CELLS: tuple[tuple[str, str, Verdict], ...] = (
     # wave 55: saga integrated TG + WA; board menu-opening
     ("arena_saga", "telegram-public", Verdict.WORKS),
     ("arena_saga", "whatsapp-group", Verdict.DEGRADED),
+    # wave 56: living seasonal integrated TG + WA
+    # (degraded floor on WA: live tap not yet probed)
+    ("arena_seasonal", "telegram-public", Verdict.WORKS),
+    ("arena_seasonal", "whatsapp-group", Verdict.DEGRADED),
+    ("arena_christmas_eve", "telegram-public",
+     Verdict.WORKS),
+    ("arena_christmas_eve", "whatsapp-group",
+     Verdict.DEGRADED),
     ("arena_board", "telegram-public", Verdict.WORKS),
     ("arena_board", "whatsapp-group", Verdict.DEGRADED),
     ("arena_home", "telegram-public", Verdict.WORKS),

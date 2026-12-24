@@ -99,6 +99,9 @@ def _group_scope(key: str) -> str:
     platform = platform.strip().lower()
     if platform.startswith("telegram"):
         platform = "telegram"
+    elif platform in ("wa", "whatsapp") or platform.startswith(
+            ("wa-", "whatsapp-")):
+        platform = "whatsapp"
     return f"{platform}:{chat or key}"
 
 
@@ -800,6 +803,13 @@ def _tick_group(surface: Any, key: str, platform: str,
             # — delivered is delivered), the rest ride ONE DM.
             claims: list[Any] = []
             auto_keep: list[str] = []
+            # Per-event lines ride the pending queue (wave-56
+            # audit D6): if some events are delivered elsewhere
+            # before the member starts the bot, delivery renders
+            # ONLY the undelivered lines + their buttons instead
+            # of re-sending the whole aggregate card.
+            event_lines: list[dict[str, Any]] = [{
+                "event_key": "", "line": "✨ **Sparks waiting**"}]
             for line, event_id in zip(
                     out["auto_lines"],
                     out.get("auto_events") or
@@ -812,6 +822,10 @@ def _tick_group(surface: Any, key: str, platform: str,
                 if claim is not None:
                     claims.append(claim)
                 auto_keep.append(line)
+                event_lines.append({
+                    "event_key": claim.event_key if claim else "",
+                    "line": line, "section": "Auto-claimed",
+                    "buttons": []})
             nudge_keep: list[str] = []
             buttons_keep: list[tuple[str, str]] = []
             for i, line in enumerate(out["nudge_lines"]):
@@ -828,8 +842,19 @@ def _tick_group(surface: Any, key: str, platform: str,
                 if claim is not None:
                     claims.append(claim)
                 nudge_keep.append(line)
-                if i < len(out["buttons"]):
-                    buttons_keep.append(out["buttons"][i])
+                button = (out["buttons"][i]
+                          if i < len(out["buttons"]) else None)
+                if button is not None:
+                    buttons_keep.append(button)
+                event_lines.append({
+                    "event_key": claim.event_key if claim else "",
+                    "line": line, "section": "Ready to claim",
+                    "buttons": [button] if button else []})
+            event_lines.append({
+                "event_key": "",
+                "line": ("tap a button, or copy a command: "
+                         "`/daily` · `/mine` · `/quests`"),
+                "buttons": [("🏠 Home", "quests")]})
             if not auto_keep and not nudge_keep:
                 continue  # every event already delivered once
             text = _render_person_card(
@@ -854,7 +879,8 @@ def _tick_group(surface: Any, key: str, platform: str,
                     dm_id=str(person["dm_id"]),
                     group_scope=_group_scope(key),
                     event_keys=event_keys, text=text,
-                    buttons=button_rows, now=now)
+                    buttons=button_rows, event_lines=event_lines,
+                    now=now)
                 if not pid:
                     return False
                 summary["dm_pending"] += 1

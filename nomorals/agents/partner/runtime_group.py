@@ -148,6 +148,157 @@ class _GamesCoinWallet:
         return amount
 
 
+class _UnconfiguredRosterClient:
+    """Fake-by-default roster client: present nowhere,
+    enumerates nobody.  Used for the companion lane until a
+    real companion account is configured — the consent gate
+    means it is not even probed for non-consenting groups."""
+
+    def start(self):  # type: ignore[no-untyped-def]
+        return None
+
+    def disconnect(self):  # type: ignore[no-untyped-def]
+        return None
+
+    def is_connected(self):  # type: ignore[no-untyped-def]
+        return False
+
+    def companion_status(self, group_key):  # type: ignore[no-untyped-def]
+        return {"present": False, "user_id": "",
+                "is_admin": False, "is_bot": False}
+
+    def bot_status(self, group_key):  # type: ignore[no-untyped-def]
+        return {"present": False, "user_id": "",
+                "is_admin": False, "is_bot": True}
+
+    def fetch_participants(self, group_key, **kw):  # type: ignore[no-untyped-def]
+        return {"rows": [], "next_cursor": None,
+                "roster_total": 0}
+
+    def fetch_participants_page(self, group_key, **kw):  # type: ignore[no-untyped-def]
+        return {"participants": [], "count": 0,
+                "hidden_members": False, "next_offset": None}
+
+
+class _TelethonRosterClient:
+    """Live bot-token MTProto roster client (wave 56, R56-1):
+    the engines' source protocol over a real Telethon client
+    signed in as the bot itself.  ``channels.getParticipants``
+    offset paging with participant roles merged from the
+    participant objects; phone/access-hash/bio are never read
+    into rows (the engine's allow-list drops them regardless).
+    Built only when provisioning is configured; exercised
+    live only in Stephanie's any-group test — no live proof
+    is claimed from simulated legs."""
+
+    def __init__(self, client, bot_token: str) -> None:  # type: ignore[no-untyped-def]
+        self._client = client
+        self._bot_token = bot_token
+
+    async def start(self):  # type: ignore[no-untyped-def]
+        await self._client.start(bot_token=self._bot_token)
+
+    async def disconnect(self):  # type: ignore[no-untyped-def]
+        await self._client.disconnect()
+
+    def is_connected(self):  # type: ignore[no-untyped-def]
+        try:
+            return bool(self._client.is_connected())
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _entity(self, group_key):  # type: ignore[no-untyped-def]
+        chat_id = str(group_key).partition(":")[2] \
+            or str(group_key)
+        try:
+            peer: Any = int(chat_id)
+        except ValueError:
+            peer = chat_id
+        return await self._client.get_input_entity(peer)
+
+    async def bot_status(self, group_key):  # type: ignore[no-untyped-def]
+        entity = await self._entity(group_key)
+        me = await self._client.get_me()
+        is_admin = False
+        present = True
+        try:
+            perms = await self._client.get_permissions(
+                entity, "me")
+            is_admin = bool(getattr(perms, "is_admin", False)
+                            or getattr(perms, "is_creator",
+                                       False))
+            present = not bool(getattr(perms, "left", False)
+                               or getattr(perms, "kicked",
+                                          False))
+        except Exception:  # noqa: BLE001 - labelled by engine
+            present = False
+        return {"present": present,
+                "user_id": str(getattr(me, "id", "") or ""),
+                "is_admin": is_admin, "is_bot": True,
+                "username": str(getattr(me, "username", "")
+                                or ""),
+                "participants_hidden": False}
+
+    async def fetch_participants_page(self, group_key, *,
+                                      offset=0, limit=200,
+                                      filter="recent"):  # type: ignore[no-untyped-def]
+        from telethon.tl.functions.channels import (
+            GetParticipantsRequest)
+        from telethon.tl.types import ChannelParticipantsRecent
+
+        entity = await self._entity(group_key)
+        result = await self._client(GetParticipantsRequest(
+            entity, ChannelParticipantsRecent(),
+            int(offset), int(limit), hash=0))
+        users = {int(u.id): u
+                 for u in getattr(result, "users", []) or []}
+        rows = []
+        for participant in getattr(result, "participants",
+                                   []) or []:
+            uid = getattr(participant, "user_id", None)
+            user = users.get(int(uid)) if uid is not None \
+                else None
+            if user is None:
+                continue
+            kind = type(participant).__name__
+            role = ("owner" if "Creator" in kind
+                    else "admin" if "Admin" in kind
+                    else "member")
+            joined = getattr(participant, "date", None)
+            status = getattr(user, "status", None)
+            rows.append({
+                "id": int(user.id),
+                "first_name": str(getattr(
+                    user, "first_name", "") or ""),
+                "last_name": str(getattr(
+                    user, "last_name", "") or ""),
+                "username": str(getattr(user, "username", "")
+                                or ""),
+                "is_bot": bool(getattr(user, "bot", False)),
+                "deleted": bool(getattr(user, "deleted",
+                                        False)),
+                "role": role,
+                "joined_at": joined.timestamp()
+                if joined is not None else None,
+                "status": type(status).__name__
+                if status is not None else "",
+            })
+        count = getattr(result, "count", None)
+        next_offset = int(offset) + len(rows)
+        return {
+            "participants": rows,
+            "count": int(count) if count is not None else None,
+            "hidden_members": bool(
+                count is not None
+                and int(count) > next_offset
+                and not rows),
+            "next_offset": next_offset
+            if rows and (count is None
+                         or next_offset < int(count))
+            else None,
+        }
+
+
 class RuntimeGroupMixin:
     """Group-surface turn for PartnerRuntime._process_inner."""
 
@@ -1621,6 +1772,288 @@ class RuntimeGroupMixin:
         gateway = getattr(self, "gateway", None)
         adapters = getattr(gateway, "adapters", {}) or {}
         return adapters.get(platform)
+
+    # ── roster sync production wiring (wave 56, R56-1) ──────
+    # The standalone department (community.companion_sync)
+    # existed since wave 17 but nothing constructed it: in a
+    # live stranger group, promoting Devon to admin with all
+    # rights changed nothing for roster enumeration.  Boot now
+    # builds the stack — provisioning (settings refs, never
+    # rendered), bot-token MTProto session, router, daily
+    # RegistrySyncRuntime — and ticks claimed Telegram groups
+    # on a daemon upkeep thread.  Fake-by-default: without
+    # configured api_id/api_hash/bot_token (or with
+    # NM_ROSTER_MTPROTO_LIVE=0) provisioning reads not-ready,
+    # the session factory is never called, no network is
+    # touched, and coverage stays honestly bot-only.  Live
+    # only when configured.  Announcements deliver through
+    # the runtime's exactly-once outbox into their own group.
+
+    def _roster_sync_stack(self):  # type: ignore[no-untyped-def]
+        stack = getattr(self, "_roster_sync_stack_obj", None)
+        if stack is not None:
+            return stack
+        from ...community.companion_sync import (
+            BotMtprotoProvisioning, BotMtprotoSyncEngine,
+            CompanionSyncConfig, CompanionSyncEngine,
+            ConsentStore, GroupSyncPolicyStore, IdentityLedger,
+            MtprotoSessionSource, RegistrySyncRuntime,
+            RosterSyncRouter)
+        from ...community.member_registry import MemberRegistry
+
+        registry = getattr(self, "_member_registry", None)
+        if registry is None:
+            registry = self._member_registry = MemberRegistry()
+        store = ConsentStore()
+        policies = GroupSyncPolicyStore(path=store.path)
+        ledger = IdentityLedger(policies)
+        # One opt-out law across both history systems (R56-4c).
+        registry.identity_optout_checker = (
+            lambda group, uid: policies.is_opted_out(
+                group, uid, "identity_history"))
+        settings = getattr(getattr(self, "context", None),
+                           "settings", None)
+        chat = getattr(settings, "chat", None)
+        api_id_raw = str(getattr(chat, "telegram_api_id", "")
+                         or "").strip()
+        api_hash = str(getattr(chat, "telegram_api_hash", "")
+                       or "").strip()
+        bot_token = str(getattr(chat, "telegram_bot_token", "")
+                        or "").strip()
+        live_opt = os.environ.get(
+            "NM_ROSTER_MTPROTO_LIVE", "").strip().lower()
+        live = bool(api_id_raw.isdigit() and api_hash
+                    and bot_token
+                    and live_opt not in ("0", "off", "no",
+                                         "false"))
+        expected_bot_id = bot_token.split(":", 1)[0] \
+            if live and bot_token.split(":", 1)[0].isdigit() \
+            else ""
+        provisioning = BotMtprotoProvisioning(
+            api_id=int(api_id_raw) if live else None,
+            api_hash_secret_ref=(
+                "settings:chat.telegram_api_hash" if live
+                else ""),
+            bot_token_secret_ref=(
+                "settings:chat.telegram_bot_token" if live
+                else ""),
+            expected_bot_user_id=expected_bot_id)
+        session = MtprotoSessionSource(
+            lambda _prov=None: self._roster_mtproto_client(),
+            provisioning=provisioning, role="bot",
+            identity=ledger)
+        # No companion account is configured in settings: the
+        # fallback source is an honest absent fake.  Without
+        # owner consent the engine never probes it; with
+        # consent it reports companion_absent until a real
+        # companion session is configured.
+        companion_session = MtprotoSessionSource(
+            lambda _prov=None: _UnconfiguredRosterClient(),
+            role="companion", identity=ledger)
+        bot_engine = BotMtprotoSyncEngine(
+            session, provisioning, store, policy_store=policies,
+            identity=ledger, config=CompanionSyncConfig())
+        companion_engine = CompanionSyncEngine(
+            companion_session, store,
+            config=CompanionSyncConfig(), identity=ledger)
+        router = RosterSyncRouter(bot_engine, companion_engine)
+        runtime = RegistrySyncRuntime(
+            router, registry, store,
+            sessions=[session, companion_session],
+            announcement_sender=self._roster_announcement_sender)
+        stack = {"runtime": runtime, "router": router,
+                 "registry": registry, "store": store,
+                 "policies": policies, "ledger": ledger,
+                 "provisioning": provisioning, "live": live,
+                 "session": session}
+        self._roster_sync_stack_obj = stack
+        try:
+            self.context.extras["roster_sync_runtime"] = runtime
+        except Exception:  # noqa: BLE001 - publish best-effort
+            pass
+        return stack
+
+    def _roster_mtproto_client(self):  # type: ignore[no-untyped-def]
+        """The live bot-token MTProto client (Telethon), built
+        only when provisioning is ready — see
+        ``_roster_sync_stack``.  Session file beside the
+        existing bot-token session's home."""
+        from pathlib import Path
+
+        settings = getattr(getattr(self, "context", None),
+                           "settings", None)
+        chat = getattr(settings, "chat", None)
+        resolve = getattr(settings, "resolve", None)
+        home = getattr(settings, "home", None)
+        if callable(resolve):
+            session_path = str(
+                resolve("data/telegram-bot-roster.session"))
+        elif home:
+            session_path = str(
+                Path(home) / "data"
+                / "telegram-bot-roster.session")
+        else:
+            raise RuntimeError(
+                "no settings home for the roster MTProto "
+                "session file")
+        from telethon import TelegramClient
+
+        client = TelegramClient(
+            session_path,
+            int(str(getattr(chat, "telegram_api_id", "")).strip()),
+            str(getattr(chat, "telegram_api_hash", "")).strip())
+        return _TelethonRosterClient(
+            client,
+            str(getattr(chat, "telegram_bot_token", "")).strip())
+
+    def _roster_announcement_sender(self, group_key, announcement):  # type: ignore[no-untyped-def]
+        """Outbox sender: the announcement goes to its OWN
+        group through the gateway, nowhere else.  A failed
+        send raises so the outbox releases the claim."""
+        from ...social.chat.base import ChatKind, ChatRef
+
+        ref = ChatRef.parse(str(group_key), kind=ChatKind.GROUP)
+        result = self.gateway.send(
+            ref.platform, ref,
+            str(announcement.get("text") or ""))
+        if result is not None and not getattr(result, "ok", True):
+            raise RuntimeError(
+                f"roster announcement send failed: "
+                f"{getattr(result, 'error', '') or 'unknown'}")
+        return result
+
+    def _roster_sync_groups(self, stack):  # type: ignore[no-untyped-def]
+        """Claimed Telegram groups for the tick: every tenant
+        the registry knows (stranger groups included — no
+        owner presence required) plus configured group chats.
+        Only groups a route could serve are ticked: live bot
+        provisioning, or an active owner companion consent."""
+        groups: list[str] = []
+        try:
+            groups.extend(stack["registry"].groups())
+        except Exception:  # noqa: BLE001 - tick what we can
+            pass
+        partner = getattr(getattr(getattr(self, "context", None),
+                                  "settings", None),
+                          "partner", None)
+        raw = getattr(partner, "group_chats", "") or ""
+        if isinstance(raw, str):
+            groups.extend(g.strip() for g in raw.split(","))
+        else:
+            groups.extend(str(g) for g in raw or [])
+        out: list[str] = []
+        for group in dict.fromkeys(groups):
+            if not group.startswith("telegram"):
+                continue
+            if stack["live"] or stack["store"].active_consent(
+                    group) is not None:
+                out.append(group)
+        return out
+
+    def _roster_sync_tick(self):  # type: ignore[no-untyped-def]
+        stack = self._roster_sync_stack()
+        groups = self._roster_sync_groups(stack)
+        if not groups:
+            return {"ok": True, "outcome": "no_route_groups",
+                    "live": stack["live"],
+                    "provisioning":
+                        stack["provisioning"].to_dict(),
+                    "note": "no claimed Telegram group has a "
+                            "roster route yet (bot MTProto not "
+                            "configured and no companion "
+                            "consent) — coverage stays honestly "
+                            "bot-only"}
+        return stack["runtime"].tick(groups)
+
+    def _start_roster_sync(self):  # type: ignore[no-untyped-def]
+        """Boot hook (PartnerRuntime.start): build the stack
+        and tick due groups on a daemon upkeep thread.  The
+        per-group interval is daily by default; the thread
+        only checks for due groups hourly (NM_ROSTER_TICK_S).
+        Dry-run never starts it; failure never breaks boot."""
+        if getattr(self, "dry_run", False):
+            return {"ok": True, "outcome": "dry_run"}
+        stack = self._roster_sync_stack()
+        if getattr(self, "_roster_sync_thread", None) is not None:
+            return {"ok": True, "outcome": "already_started",
+                    "live": stack["live"]}
+        import threading
+
+        stop = threading.Event()
+        self._roster_sync_stop = stop
+        try:
+            tick_s = max(60.0, float(os.environ.get(
+                "NM_ROSTER_TICK_S", "") or 3600.0))
+        except ValueError:
+            tick_s = 3600.0
+
+        def _run() -> None:
+            while not stop.is_set():
+                try:
+                    self._roster_sync_tick()
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("roster sync tick failed: %s",
+                                 exc)
+                stop.wait(tick_s)
+
+        thread = threading.Thread(
+            target=_run, daemon=True, name="roster-sync-tick")
+        self._roster_sync_thread = thread
+        thread.start()
+        _log.info(
+            "roster sync wired: live=%s provisioning=%s",
+            stack["live"], stack["provisioning"].to_dict())
+        return {"ok": True, "outcome": "started",
+                "live": stack["live"],
+                "provisioning": stack["provisioning"].to_dict()}
+
+    def _stop_roster_sync(self):  # type: ignore[no-untyped-def]
+        stop = getattr(self, "_roster_sync_stop", None)
+        if stop is not None:
+            stop.set()
+        self._roster_sync_thread = None
+        stack = getattr(self, "_roster_sync_stack_obj", None)
+        if stack is not None:
+            try:
+                stack["runtime"].stop()
+            except Exception:  # noqa: BLE001 - teardown
+                pass
+
+    def _roster_sync_status(self, group_key: str = "", *,
+                            build: bool = False):  # type: ignore[no-untyped-def]
+        """Roster truth for status surfaces: provisioning,
+        session health, and — for one group — coverage +
+        the all-rights checklist with remedies.  Never builds
+        the stack from a status read unless asked."""
+        stack = getattr(self, "_roster_sync_stack_obj", None)
+        if stack is None and build:
+            stack = self._roster_sync_stack()
+        if stack is None:
+            return {"wired": True, "started": False,
+                    "note": "roster sync stack builds at boot "
+                            "(PartnerRuntime.start)"}
+        out: dict[str, Any] = {
+            "wired": True, "started": True,
+            "live": stack["live"],
+            "provisioning": stack["provisioning"].to_dict(),
+            "health": stack["runtime"].health()}
+        if group_key:
+            from ...community.companion_sync import (
+                render_coverage)
+            from ...community.tenancy import checklist_text
+
+            coverage = stack["router"].coverage_report(
+                group_key, registry=stack["registry"])
+            out["coverage"] = coverage
+            out["coverage_text"] = render_coverage(coverage)
+            try:
+                checklist = self._group_surface() \
+                    .bot_permission_checklist(group_key)
+                out["checklist"] = checklist
+                out["checklist_text"] = checklist_text(checklist)
+            except Exception:  # noqa: BLE001 - status best-effort
+                pass
+        return out
 
     def _attribute_referral_join(self, surface, key, meta,
                                  user_id) -> None:  # type: ignore[no-untyped-def]
@@ -18327,6 +18760,17 @@ class RuntimeGroupMixin:
             return render_rminactive(result)
         result = registry.rminactive(key, days, actor=actor)
         text = render_rminactive(result)
+        # Roster coverage + all-rights checklist ride the
+        # status surface (wave 56, R56-1) when boot built the
+        # sync stack; a bare-mixin rig renders as before.
+        try:
+            status = self._roster_sync_status(key)
+            if status.get("coverage_text"):
+                text += "\n\n" + status["coverage_text"]
+            if status.get("checklist_text"):
+                text += "\n\n" + status["checklist_text"]
+        except Exception:  # noqa: BLE001 - scan still honest
+            pass
         buttons = declared_actions(result)
         if buttons:
             from ...social.chat.tgbot_buttons import actionable

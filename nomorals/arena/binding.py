@@ -119,6 +119,9 @@ __all__ = [
     # wave 55: Saga primaries (wave-46 department, wave-47
     # routing bundle — finally integrated, TG + WA)
     "SAGA_KINDS", "SAGA_MENU_KINDS",
+    # wave 56: Living Seasonal primaries (wave-55 department
+    # integrated, TG + WA + numbered)
+    "SEASONAL_KINDS", "SEASONAL_MENU_KINDS",
     "ArenaCommandContext", "ArenaResult",
     "classify_arena_verb", "is_arena_kind",
     "handle_arena_command", "handle_arena_menu_text",
@@ -263,6 +266,20 @@ SAGA_KINDS: tuple[str, ...] = (
     'arena_saga_npc', 'arena_saga_history',
 )
 SAGA_MENU_KINDS: frozenset[str] = frozenset(SAGA_KINDS)
+#: Wave-56 Living Seasonal primaries (9), pinned against
+#: departments.SEASONAL_KINDS / seasonal intents by tests.
+#: Literal here so binding stays import-light.  Every
+#: primary opens the dynamic seasonal menu (join the named
+#: live observance, equip an owned title — buttons +
+#: numbered, refusals included).
+SEASONAL_KINDS: tuple[str, ...] = (
+    'arena_seasonal', 'arena_seasonal_calendar',
+    'arena_seasonal_next', 'arena_seasonal_join',
+    'arena_seasonal_random', 'arena_seasonal_stage',
+    'arena_seasonal_titles', 'arena_seasonal_board',
+    'arena_christmas_eve',
+)
+SEASONAL_MENU_KINDS: frozenset[str] = frozenset(SEASONAL_KINDS)
 #: Wave-33 Design/UX primaries (6: /design + the five declared
 #: design.* actions), pinned against
 #: social.chat.design_wiring.DESIGN_KINDS by tests.  Design
@@ -277,7 +294,8 @@ DESIGN_MENU_KINDS: frozenset[str] = frozenset(DESIGN_KINDS)
 ALL_ARENA_KINDS: tuple[str, ...] = \
     ARENA_KINDS + DEPARTMENT_KINDS + LIFE_KINDS \
     + EMPIRE_KINDS + TOURNAMENT_KINDS + CARD_KINDS + DICE_KINDS \
-    + CARNIVAL_KINDS + GUILD_KINDS + MOTION_KINDS + SAGA_KINDS
+    + CARNIVAL_KINDS + GUILD_KINDS + MOTION_KINDS + SAGA_KINDS \
+    + SEASONAL_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset({
     "arena_home", "arena_night", "arena_heist", "arena_gov",
     # wave 55: board replies (incl. refusals) open board_menu
@@ -287,7 +305,7 @@ ARENA_MENU_KINDS: frozenset[str] = frozenset({
     | EMPIRE_MENU_KINDS | TOURNAMENT_MENU_KINDS \
     | CARD_MENU_KINDS | DICE_MENU_KINDS \
     | CARNIVAL_MENU_KINDS | GUILD_MENU_KINDS | MOTION_MENU_KINDS \
-    | SAGA_MENU_KINDS
+    | SAGA_MENU_KINDS | SEASONAL_MENU_KINDS
 #: /arena <verb|alias> -> department primary.
 _DEPARTMENT_VERBS: dict[str, str] = {
     'quest': 'arena_quest',
@@ -511,6 +529,24 @@ _SAGA_VERBS: dict[str, str] = {
     'saga_npc': 'arena_saga_npc',
     'saga_history': 'arena_saga_history',
 }
+#: /arena <verb> -> Living Seasonal primary (wave 56; bare
+#: seasonal/holidays/christmas_eve aliases live only in the
+#: /arena namespace, and the nested /arena seasonal
+#: calendar|next|join|… forms route in handle_arena_command).
+_SEASONAL_VERBS: dict[str, str] = {
+    'seasonal': 'arena_seasonal',
+    'today_fest': 'arena_seasonal',
+    'seasonal_calendar': 'arena_seasonal_calendar',
+    'holidays': 'arena_seasonal_calendar',
+    'seasonal_next': 'arena_seasonal_next',
+    'seasonal_join': 'arena_seasonal_join',
+    'seasonal_random': 'arena_seasonal_random',
+    'seasonal_stage': 'arena_seasonal_stage',
+    'seasonal_titles': 'arena_seasonal_titles',
+    'seasonal_board': 'arena_seasonal_board',
+    'christmas_eve': 'arena_christmas_eve',
+    'christmas_eve_carnival': 'arena_christmas_eve',
+}
 # Pre-rename /arena verbs: hidden aliases to the same primaries,
 # never catalogued (docs/WAVE49_NAMING.md).
 _EMPIRE_VERBS.update({
@@ -616,6 +652,15 @@ assert not (set(GUILD_KINDS) & set(ALL_ARENA_KINDS)
     "guild primary collides with a prior primary"
 assert not (set(_CARNIVAL_VERBS) & set(_GUILD_VERBS)), \
     "carnival/guild verbs collide"
+assert not (set(_SEASONAL_VERBS) & PRESERVED_ARENA_VERBS), \
+    "seasonal verb collides with a preserved /arena verb"
+assert not (set(SEASONAL_KINDS) & set(ALL_ARENA_KINDS)
+            - set(SEASONAL_KINDS)), \
+    "seasonal primary collides with a prior primary"
+assert not (set(_SEASONAL_VERBS) & set(_CARNIVAL_VERBS)
+            | set(_SEASONAL_VERBS) & set(_GUILD_VERBS)
+            | set(_SEASONAL_VERBS) & set(_SAGA_VERBS)), \
+    "seasonal verbs collide with a prior department"
 
 #: Tenants served per heartbeat firing by default.  Bounded so a
 #: fleet of groups can never monopolise the background lane;
@@ -652,6 +697,7 @@ def classify_arena_verb(verb: str) -> str | None:
             or _GUILD_VERBS.get(token)
             or _MOTION_VERBS.get(token)
             or _SAGA_VERBS.get(token)
+            or _SEASONAL_VERBS.get(token)
             or _LEGACY_VERBS.get(token))
 
 
@@ -1225,7 +1271,8 @@ def handle_arena_command(
             or command in DICE_KINDS \
             or command in CARNIVAL_KINDS \
             or command in GUILD_KINDS \
-            or command in MOTION_KINDS:
+            or command in MOTION_KINDS \
+            or command in SEASONAL_KINDS:
         hub = _resolve_hub(context, engine, departments)
         out = hub.dispatch(command, ctx.tenant, ctx.member,
                            args, role=ctx.role,
@@ -1275,9 +1322,10 @@ def handle_arena_command(
 _DEPARTMENT_PAYLOAD_PREFIXES = (
     "mkt:", "casino:", "world:", "justice:", "vault:", "land:",
     "life:", "empire:", "septorch:", "cup:", "carnival:",
-    "guild:")
+    "guild:", "seasonal:")
 # septorch: pre-rename payloads; cup: championship native;
-# carnival:/guild: wave-54 native payloads
+# carnival:/guild: wave-54 native payloads;
+# seasonal: wave-56 native payloads
 
 
 def _hub_session_claims(session, raw: str) -> bool:

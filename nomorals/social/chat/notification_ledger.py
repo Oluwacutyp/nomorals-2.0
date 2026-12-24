@@ -76,6 +76,8 @@ __all__ = [
     "surface_preference",
     "rank_surfaces",
     "is_group_chat_id",
+    "platform_family",
+    "destination_scope",
     "is_own_account_surface",
     "is_bot_surface",
     "redact_phones",
@@ -179,6 +181,7 @@ CREATE TABLE IF NOT EXISTS {_PENDING_TABLE} (
     event_keys TEXT NOT NULL DEFAULT '[]',
     text TEXT NOT NULL DEFAULT '',
     buttons TEXT NOT NULL DEFAULT '[]',
+    event_lines TEXT NOT NULL DEFAULT '[]',
     state TEXT NOT NULL DEFAULT 'pending',
     created_at REAL NOT NULL DEFAULT 0,
     expires_at REAL NOT NULL DEFAULT 0,
@@ -390,17 +393,124 @@ def rank_surfaces(
         key=lambda s: (order.get(s, len(order)), s))
 
 
+#: WhatsApp JID domains that name a room/feed, never a person:
+#: groups, newsletter channels and broadcast/status lists.  A
+#: personal copy addressed to one of these lands in front of the
+#: whole room (wave-56 audit D1: only negative Telegram ids were
+#: recognised, so a WA group read as a DM).
+_GROUP_JID_SUFFIXES = ("@g.us", "@newsletter", "@broadcast")
+
+
 def is_group_chat_id(chat_id: Any, kind: str = "") -> bool:
     """True when a destination is a group/channel, not a person DM.
-    Telegram group ids are negative (``-100...`` supergroups); an
-    explicit chat kind wins when the caller knows it."""
+
+    Shape first: Telegram group ids are negative (``-100...``
+    supergroups) and WhatsApp group/channel JIDs end in
+    ``@g.us`` / ``@newsletter`` / ``@broadcast`` — neither shape
+    can be a DM whatever a caller labelled it, so shape wins over
+    an explicit ``kind="dm"``.  ``kind`` decides only ambiguous
+    ids (a positive Discord channel id vs a Discord DM id are
+    indistinguishable by shape; the caller that knows passes
+    ``kind="group"``).  Accepts a bare id or a ``platform:id``
+    chat key."""
+    cid = str(chat_id or "").strip()
+    head, sep, tail = cid.partition(":")
+    if sep and tail and head.replace("-", "").isalpha():
+        cid = tail.strip()
+    if cid.lower().endswith(_GROUP_JID_SUFFIXES):
+        return True
+    if cid.startswith("-") and cid[1:].isdigit():
+        return True
     k = str(kind or "").strip().lower()
     if k in ("group", "supergroup", "channel", "community"):
         return True
-    if k in ("dm", "private", "direct"):
-        return False
+    return False
+
+
+def platform_family(platform: Any) -> str:
+    """The destination namespace a surface belongs to.
+
+    Telegram-family surfaces (personal bot, public bot, userbot,
+    MTProto variants) are views of ONE chat namespace: the same
+    chat id on each is the same destination.  Every other
+    platform is its own namespace — ``discord:111`` and
+    ``telegram:111`` are different destinations that happen to
+    share digits (wave-56 audit D3/D4).  WhatsApp aliases
+    (``wa``) fold into ``whatsapp``."""
+    p = str(platform or "").strip().lower()
+    if p.startswith("telegram") or p in ("tg", "userbot"):
+        return "telegram"
+    if p in ("whatsapp", "wa") or p.startswith(("whatsapp-", "wa-")):
+        return "whatsapp"
+    return p
+
+
+def destination_scope(platform: Any, chat_id: Any) -> str:
+    """Canonical exactly-once scope for one destination:
+    ``<platform-family>:<chat id>``.
+
+    Telegram-family surfaces fold into one scope (one chat, many
+    views); whatsapp/discord/web/... keep their platform, so a
+    numeric id collision across platforms never suppresses a
+    distinct delivery.  WhatsApp DM JIDs canonicalise to their
+    phone digits (``234…@s.whatsapp.net`` and bare ``234…`` are
+    one destination; a ``:device`` suffix is not a destination),
+    while group/channel JIDs keep their suffix — they are a
+    different destination from any DM with the same digits."""
     cid = str(chat_id or "").strip()
-    return cid.startswith("-") and cid[1:].isdigit()
+    family = platform_family(platform)
+    head, sep, tail = cid.partition(":")
+    if sep and tail and head.replace("-", "").isalpha():
+        # A full chat key was passed: its platform names the
+        # namespace when the caller did not.
+        if not family:
+            family = platform_family(head)
+        if platform_family(head) == family:
+            cid = tail.strip()
+    if family == "whatsapp" and cid.lower().endswith(
+            "@s.whatsapp.net"):
+        cid = cid[: -len("@s.whatsapp.net")].split(":", 1)[0]
+    return f"{family}:{cid}" if family else cid
+
+
+def _normalize_event_lines(event_lines: Any) -> list[dict[str, Any]]:
+    """Canonical per-event lines for a pending aggregate card.
+
+    Accepts a mapping ``event_key -> line`` (or ``-> {line,
+    section, buttons}``) or an iterable of dicts / ``(event_key,
+    line)`` pairs.  Entries with an empty ``event_key`` are card
+    furniture (header/footer/Home button): they ride every
+    rendering.  Lines are phone-redacted at rest, like the card
+    text.  This is the record that lets delivery render ONLY the
+    undelivered lines when some events were already delivered
+    elsewhere (wave-56 audit D6) instead of re-sending the whole
+    opaque aggregate."""
+    entries: list[dict[str, Any]] = []
+    if not event_lines:
+        return entries
+    if isinstance(event_lines, dict):
+        items = [{"event_key": k, **(v if isinstance(v, dict)
+                                     else {"line": v})}
+                 for k, v in event_lines.items()]
+    else:
+        items = []
+        for item in event_lines:
+            if isinstance(item, dict):
+                items.append(item)
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                items.append({"event_key": item[0], "line": item[1]})
+    for item in items:
+        buttons = []
+        for btn in item.get("buttons") or []:
+            if isinstance(btn, (list, tuple)) and len(btn) >= 2:
+                buttons.append([str(btn[0]), str(btn[1])])
+        entries.append({
+            "event_key": str(item.get("event_key") or ""),
+            "line": redact_phones(item.get("line") or ""),
+            "section": str(item.get("section") or ""),
+            "buttons": buttons,
+        })
+    return entries
 
 
 # ── claim / delivery results ─────────────────────────────────────────────
@@ -493,7 +603,28 @@ class NotificationLedger:
             self._execute(_DDL)
             self._execute(_INDEX_DDL)
             self._execute(_PENDING_DDL)
+            self._migrate_pending_event_lines()
             self._ready = True
+
+    def _migrate_pending_event_lines(self) -> None:
+        """Add ``event_lines`` to a pre-wave-56 pending table
+        (CREATE TABLE IF NOT EXISTS never alters an existing
+        table).  Per-event lines are what let a partially
+        suppressed aggregate card render only its undelivered
+        lines (audit D6); legacy rows keep ``'[]'`` and are held
+        rather than re-sent whole on partial suppression."""
+        try:
+            if self._conn is not None:
+                with self._lock:
+                    cols = {str(r[1]) for r in self._conn.execute(
+                        f"PRAGMA table_info({_PENDING_TABLE})")}
+                if "event_lines" in cols:
+                    return
+            self._execute(
+                f"ALTER TABLE {_PENDING_TABLE} ADD COLUMN "
+                "event_lines TEXT NOT NULL DEFAULT '[]'")
+        except Exception as exc:  # noqa: BLE001 - column may exist
+            _log.debug("pending event_lines migration: %s", exc)
 
     def _execute(self, sql: str, params: tuple = ()) -> int:
         """Run one statement; return affected rowcount."""
@@ -759,13 +890,20 @@ class NotificationLedger:
         """Claim the ONE aggregate summary a group may get for an event.
         Separate scope from personal delivery: the group summary never
         blocks (or duplicates) the person's own copy, and the personal
-        copy never lands in the group.  The scope is the group chat
-        id with the surface stripped — bot and userbot views of one
-        group are one summary, not two."""
-        group_id = str(group_key or "").rpartition(":")[2] \
-            or str(group_key or "")
+        copy never lands in the group.  The scope is the destination
+        scope (:func:`destination_scope`): bot and userbot views of
+        one Telegram group are one summary, not two, while a Discord
+        channel and a Telegram group sharing digits are distinct
+        groups with distinct summaries (wave-56 audit D4)."""
+        key = str(group_key or "").strip()
+        head, sep, tail = key.partition(":")
+        if sep and tail and head.replace("-", "").isalpha():
+            platform, group_id = head, tail
+        else:
+            platform, group_id = surface, key
         return self.claim(
-            person=f"group:{group_id}", event_key=f"summary:{event_key}",
+            person=f"group:{destination_scope(platform, group_id)}",
+            event_key=f"summary:{event_key}",
             notification_class=notification_class, surface=surface,
             chat_key=str(group_key), window_seconds=window_seconds,
             now=now)
@@ -773,17 +911,39 @@ class NotificationLedger:
     # -- outbound fingerprint scope (gateway double-send guard) --
     def claim_outbound(
         self, *, scope: str, text: str, surface: str = "",
-        chat_key: str = "",
+        chat_key: str = "", event_id: str = "",
         window_seconds: float = DEFAULT_OUTBOUND_WINDOW_SECONDS,
         now: float | None = None,
     ) -> ClaimResult:
-        """Claim one outbound system send by content fingerprint.
-        Same normalized text to the same scope (person/chat id, surface
-        stripped by the caller) inside the window = a retry/quoted
-        re-send, suppressed on every surface."""
+        """Claim one outbound system send at one destination.
+
+        Identity: a producer ``event_id`` IS the event (wave-56
+        audit D2) — two distinct events with identical rendered
+        text both deliver, and a re-send of the same event is
+        suppressed however its text was re-rendered.  Without an
+        event id, identity is the content fingerprint inside the
+        window: same normalized text to the same destination =
+        a retry/quoted re-send, suppressed on every surface view
+        of that destination.  The content fingerprint is stored
+        either way, so the inbound echo is recognised as ours.
+
+        Scope: the destination scope (:func:`destination_scope`)
+        — telegram-family views of one chat fold together, other
+        platforms keep their namespace (audit D3).  A bare scope
+        is scoped by ``surface`` here; an already-scoped
+        ``family:id`` scope passes through."""
         fp = content_fingerprint("outbound", text)
+        eid = str(event_id or "").strip()
+        if eid:
+            event_key = eid if eid.startswith(("id:", "fp:")) \
+                else f"id:{eid}"
+        else:
+            event_key = f"fp:{fp}"
+        dest = str(scope or "").strip()
+        if dest and ":" not in dest and surface:
+            dest = destination_scope(surface, dest)
         return self.claim(
-            person=f"outbound:{scope}", event_key=f"fp:{fp}",
+            person=f"outbound:{dest}", event_key=event_key,
             notification_class="system", fingerprint=fp, surface=surface,
             chat_key=chat_key, window_seconds=window_seconds, now=now)
 
@@ -836,13 +996,21 @@ class NotificationLedger:
     def queue_pending(
         self, *, person_key: str, dm_id: str, group_scope: str,
         event_keys: Iterable[str], text: str,
-        buttons: Any = None, ttl_seconds: float = 7 * 86400.0,
+        buttons: Any = None, event_lines: Any = None,
+        ttl_seconds: float = 7 * 86400.0,
         now: float | None = None,
     ) -> str:
         """Queue one personal card for start-the-bot delivery.
         Idempotent per (person, event set): re-queueing the same
         events returns the existing pending id, never a second
-        copy.  Returns the pending id (deep-link token) or ''."""
+        copy.  Re-queueing after the card EXPIRED revives it
+        (fresh expiry/text/buttons/lines) — it was never
+        delivered, so losing it silently was audit D5; a
+        DELIVERED card never revives.  ``event_lines`` records
+        the per-event lines (see :func:`_normalize_event_lines`)
+        so partial suppression at delivery renders only the
+        undelivered lines (audit D6).  Returns the pending id
+        (deep-link token) or ''."""
         moment = self._clock() if now is None else float(now)
         events = sorted(str(e) for e in event_keys if str(e))
         digest = hashlib.sha256(
@@ -850,22 +1018,28 @@ class NotificationLedger:
             f"{'|'.join(events) or content_fingerprint(text)}"
             .encode()).hexdigest()[:24]
         pending_id = f"sparks_{digest}"
+        lines_json = json.dumps(_normalize_event_lines(event_lines))
         try:
             self._ensure()
             self._execute(
                 f"INSERT INTO {_PENDING_TABLE} (pending_id, "
                 "person_key, dm_id, group_scope, event_keys, text, "
-                "buttons, state, created_at, expires_at) "
-                "VALUES (?,?,?,?,?,?,?,'pending',?,?) "
+                "buttons, event_lines, state, created_at, expires_at) "
+                "VALUES (?,?,?,?,?,?,?,?, 'pending',?,?) "
                 "ON CONFLICT(pending_id) DO UPDATE SET "
                 "text=excluded.text, buttons=excluded.buttons, "
                 "dm_id=excluded.dm_id, "
+                "event_lines=CASE WHEN excluded.event_lines != '[]' "
+                "THEN excluded.event_lines ELSE event_lines END, "
+                "state='pending', delivered_at=0, "
+                "created_at=CASE WHEN state='expired' "
+                "THEN excluded.created_at ELSE created_at END, "
                 "expires_at=excluded.expires_at "
-                "WHERE state='pending'",
+                "WHERE state IN ('pending', 'expired')",
                 (pending_id, str(person_key), str(dm_id),
                  str(group_scope), json.dumps(events),
                  redact_phones(text),
-                 json.dumps(buttons or []), moment,
+                 json.dumps(buttons or []), lines_json, moment,
                  moment + float(ttl_seconds)))
             return pending_id
         except Exception as exc:  # noqa: BLE001 - queue is best-effort
@@ -1291,6 +1465,48 @@ def is_own_system_notification(
         return False
 
 
+def _render_pending_remainder(
+        entries: list[dict[str, Any]],
+        claimed_keys: set[str],
+) -> tuple[str, list[list[tuple[str, str]]]] | None:
+    """Render a pending card from ONLY its undelivered lines.
+
+    ``entries`` is the stored per-event line record; an entry
+    rides when it is card furniture (empty event key) or its
+    event was claimed by this delivery.  Returns ``(text,
+    button_rows)``, or ``None`` when the record cannot prove
+    coverage — a claimed event with no stored line would be
+    marked delivered without its content ever riding, so the
+    caller holds the card instead of sending a partial truth."""
+    covered = {e["event_key"] for e in entries
+               if e["event_key"] and (e["line"] or e["buttons"])}
+    if not claimed_keys <= covered:
+        return None
+    kept = [e for e in entries
+            if not e["event_key"] or e["event_key"] in claimed_keys]
+    if not any(e["event_key"] for e in kept):
+        return None
+    lines: list[str] = []
+    section = ""
+    for entry in kept:
+        if entry["section"] and entry["section"] != section:
+            section = entry["section"]
+            if lines:
+                lines.append("")
+            lines.append(f"**{section}**")
+        if entry["line"]:
+            lines.append(entry["line"])
+    flat: list[tuple[str, str]] = []
+    seen_actions: set[str] = set()
+    for entry in kept:
+        for label, action in entry["buttons"]:
+            if action not in seen_actions:
+                seen_actions.add(action)
+                flat.append((label, action))
+    buttons = [flat[i:i + 2] for i in range(0, len(flat), 2)]
+    return redact_phones("\n".join(lines)), buttons
+
+
 def deliver_pending_sparks(
         ledger: Any, *, dm_id: str = "", token: str = "",
         send: Any = None, platform: str = "telegram-bot",
@@ -1299,9 +1515,20 @@ def deliver_pending_sparks(
     bot (wave 29).  Matched by the sender's dm_id and/or the
     deep-link token; each card claims its events in the ledger
     before sending (exactly-once against a tick racing the
-    start), and only a delivered card leaves the queue."""
+    start), and only a delivered card leaves the queue.
+
+    Partial suppression (wave-56 audit D6): when some of a
+    card's events were already delivered elsewhere, only the
+    undelivered events' lines ride — rendered from the stored
+    per-event lines, with only their buttons.  A legacy opaque
+    card (no per-event lines) is HELD, claims released, rather
+    than re-delivering the delivered lines inside the whole
+    aggregate; a producer re-queue with lines, or the events
+    becoming claimable together, unblocks it.  All events
+    already delivered retires the card; all merely in flight
+    elsewhere holds it for the next Start."""
     now = now if now is not None else time.time()
-    out = {"delivered": 0, "pending": 0, "suppressed": 0}
+    out = {"delivered": 0, "pending": 0, "suppressed": 0, "held": 0}
     if ledger is None or send is None:
         return out
     rows = ledger.pending_for(dm_id=dm_id, token=token, now=now)
@@ -1315,7 +1542,7 @@ def deliver_pending_sparks(
         except Exception:  # noqa: BLE001
             events = []
         claims = []
-        suppressed = False
+        suppressed_reasons: list[str] = []
         for event_key in events:
             claim = ledger.claim(
                 person=(f"economy:{row.get('group_scope')}:"
@@ -1325,14 +1552,20 @@ def deliver_pending_sparks(
                 chat_key=str(dm_id or row.get("dm_id") or ""),
                 lease_seconds=900.0, now=now)
             if not claim.claimed:
-                suppressed = True
+                suppressed_reasons.append(str(claim.reason or ""))
             else:
                 claims.append(claim)
-        if suppressed and not claims:
-            # Already delivered elsewhere: retire the queue row.
-            ledger.mark_pending_delivered(
-                row["pending_id"], now=now)
-            out["suppressed"] += 1
+        if suppressed_reasons and not claims:
+            if all(r == "already_delivered"
+                   for r in suppressed_reasons):
+                # Delivered elsewhere in full: retire the row.
+                ledger.mark_pending_delivered(
+                    row["pending_id"], now=now)
+                out["suppressed"] += 1
+            else:
+                # In flight / exhausted elsewhere: that sender
+                # may still fail — hold for the next Start.
+                out["held"] += 1
             continue
         try:
             buttons = [[tuple(b) for b in row_b]
@@ -1340,6 +1573,25 @@ def deliver_pending_sparks(
                            row.get("buttons") or "[]")]
         except Exception:  # noqa: BLE001
             buttons = []
+        text = str(row.get("text") or "")
+        if suppressed_reasons:
+            # Some lines already delivered elsewhere: they must
+            # not ride again inside the aggregate (audit D6).
+            try:
+                entries = _normalize_event_lines(
+                    _json.loads(row.get("event_lines") or "[]"))
+            except Exception:  # noqa: BLE001
+                entries = []
+            rendered = _render_pending_remainder(
+                entries, {c.event_key for c in claims})
+            if rendered is None:
+                for claim in claims:
+                    ledger.release_claim(claim)
+                out["held"] += 1
+                continue
+            text, entry_buttons = rendered
+            if entry_buttons:
+                buttons = entry_buttons
         chat = ChatRef(platform=platform,
                        chat_id=str(dm_id or row.get("dm_id")),
                        kind="dm",
@@ -1347,13 +1599,12 @@ def deliver_pending_sparks(
         try:
             try:
                 result = send(
-                    platform, chat, str(row.get("text") or ""),
+                    platform, chat, text,
                     buttons=buttons, parse_mode="",
                     system_notification=True,
                     notification_class="sparks")
             except TypeError:
-                result = send(platform, chat,
-                              str(row.get("text") or ""),
+                result = send(platform, chat, text,
                               buttons=buttons, parse_mode="")
         except Exception:  # noqa: BLE001
             result = False
@@ -1366,6 +1617,8 @@ def deliver_pending_sparks(
             ledger.mark_pending_delivered(
                 row["pending_id"], now=now)
             out["delivered"] += 1
+            if suppressed_reasons:
+                out["suppressed"] += 1
         else:
             for claim in claims:
                 ledger.release_claim(claim)

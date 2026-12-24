@@ -114,8 +114,12 @@ __all__ = [
     "RegistryRuntimeConfig",
     "RosterAdapter",
     "RosterFetch",
+    "DAILY_RECONCILE_INTERVAL_S",
     "declared_actions",
     "default_registry_path",
+    "is_phone_shaped",
+    "redact_phone_shaped",
+    "scrub_phone_text",
     "normalize_name",
     "normalize_phone",
     "render_rminactive",
@@ -225,6 +229,12 @@ CREATE TABLE IF NOT EXISTS identity_history (
     observed_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_identity_history_member
     ON identity_history(group_key, canonical_id, observed_at);
+CREATE TABLE IF NOT EXISTS identity_optouts (
+    group_key TEXT NOT NULL,
+    canonical_id TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'all',
+    at REAL NOT NULL,
+    PRIMARY KEY (group_key, canonical_id, scope));
 """
 
 
@@ -274,9 +284,60 @@ def _ts(value: Any) -> float | None:
     return out if out > 0 else None
 
 
+#: The one daily-reconciliation interval (wave 56, R56-3).
+#: Registry runtime, sync runtime and both sync engines all
+#: default from this single source of truth — daily happens
+#: by default, hourly only when an integrator configures it.
+DAILY_RECONCILE_INTERVAL_S = 86400.0
+
+_PHONE_CHARS_RE = re.compile(r"^\+?[\d\s().-]+$")
+_PHONE_IN_TEXT_RE = re.compile(
+    r"\+\d[\d\s().-]{5,}\d|\b\d{9,15}\b"
+    r"|\b\d[\d\s().-]{7,}\d\b")
+
+
+def is_phone_shaped(value: Any) -> bool:
+    """True when a whole value reads as a phone number (or a
+    phone JID) rather than a name: only phone punctuation,
+    7-15 digits.  A member whose display name IS their number
+    must never render it (wave 56, R56-10)."""
+    text = str(value or "").strip()
+    if not text:
+        return False
+    if "@" in text:
+        local, _, domain = text.partition("@")
+        if domain.endswith(("whatsapp.net", "lid")):
+            text = local
+        else:
+            return False
+    if not _PHONE_CHARS_RE.match(text):
+        return False
+    digits = re.sub(r"\D", "", text)
+    return 7 <= len(digits) <= 15
+
+
+def redact_phone_shaped(value: Any, fallback: str = "") -> str:
+    """The value, or ``fallback`` when it is phone-shaped."""
+    text = str(value or "").strip()
+    return fallback if is_phone_shaped(text) else text
+
+
+def scrub_phone_text(text: Any) -> str:
+    """Belt-and-braces for rendered text: phone-shaped runs
+    become a labelled placeholder.  Dates (8 digits) and
+    ordinary amounts survive; a 9+ digit run does not."""
+    def _sub(match: "re.Match[str]") -> str:
+        digits = re.sub(r"\D", "", match.group(0))
+        return "[phone hidden]" if 7 <= len(digits) <= 15 \
+            else match.group(0)
+    return _PHONE_IN_TEXT_RE.sub(_sub, str(text or ""))
+
+
 def _label(name: str, username: str) -> str:
     """Group-facing label: display name, else @username, else a
     plain placeholder.  Never a phone, never a numeric id."""
+    name = redact_phone_shaped(name)
+    username = redact_phone_shaped(username)
     if name.strip():
         return name.strip()
     if username.strip():
@@ -585,6 +646,12 @@ class MemberRegistry:
         #: this set is live and a concurrent confirm reports
         #: in-progress instead of a false empty replay.
         self._executing_plans: set[str] = set()
+        #: Optional injected opt-out law (wave 56, R56-4c):
+        #: ``checker(group_key, surface_user_id) -> bool`` —
+        #: the runtime wires the group policy store here so a
+        #: user's identity opt-out stops registry history too,
+        #: not only the identity ledger's.
+        self.identity_optout_checker: Any = None
         self._db = sqlite3.connect(str(self._path),
                                    check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -648,6 +715,8 @@ class MemberRegistry:
         now = self._now(at)
         platform = str(platform or "unknown").strip() or "unknown"
         user_id = str(user_id or "").strip()
+        name = redact_phone_shaped(name)
+        username = redact_phone_shaped(username)
         phone_h = self._phone_hmac(phone)
         if not phone_h and user_id.endswith("@s.whatsapp.net"):
             # WhatsApp phone JIDs carry the phone in the id itself.
@@ -870,6 +939,10 @@ class MemberRegistry:
                            first_seen_at: float | None = None,
                            ) -> None:
         """Caller holds lock; no commit."""
+        fields = dict(fields)
+        fields["name"] = redact_phone_shaped(fields.get("name"))
+        fields["username"] = redact_phone_shaped(
+            fields.get("username"))
         self._ensure_group(group_key, now)
         row = self._db.execute(
             "SELECT * FROM memberships WHERE group_key=?"
@@ -879,13 +952,27 @@ class MemberRegistry:
         # timestamped.  The old code overwrote username and kept
         # only undated name aliases, so "who was @alice_old?" was
         # unanswerable.  Phone is never recorded here.
+        opted_out = self._identity_opted_out(group_key, canonical)
+        clear_username = False
         for field_name, column in (("name", "display_name"),
                                    ("username", "username")):
             new_value = str(fields.get(field_name) or "").strip()
             if field_name == "username":
                 new_value = new_value.lstrip("@")
             old_value = str(row[column] or "") if row else ""
-            if new_value and new_value != old_value:
+            # Username REMOVAL is a change too (wave 56): an
+            # enumeration/probe that now shows no username
+            # clears the stale one instead of keeping it
+            # forever.  Activity rows without a username prove
+            # nothing, so only roster-shaped vias clear it.
+            removal = (field_name == "username" and not new_value
+                       and bool(old_value)
+                       and via in ("reconcile", "probe"))
+            if removal:
+                clear_username = True
+            if opted_out:
+                continue
+            if (new_value or removal) and new_value != old_value:
                 self._db.execute(
                     "INSERT INTO identity_history(group_key,"
                     " canonical_id, field, old_value, new_value,"
@@ -957,7 +1044,8 @@ class MemberRegistry:
             " THEN 'platform' ELSE account_last_seen_source END,"
             " display_name=CASE WHEN ?<>'' THEN ?"
             " ELSE display_name END,"
-            " username=CASE WHEN ?<>'' THEN ? ELSE username END,"
+            " username=CASE WHEN ? THEN '' WHEN ?<>'' THEN ?"
+            " ELSE username END,"
             " left_at=?, updated_at=?"
             " WHERE group_key=? AND canonical_id=?",
             (new_status, fields.get("role") or "member",
@@ -969,9 +1057,94 @@ class MemberRegistry:
              status_kind, status_kind,
              "x" if (was_online or status_kind) else "",
              fields.get("name") or "", fields.get("name") or "",
+             int(clear_username),
              fields.get("username") or "",
              fields.get("username") or "",
              left_at, now, group_key, canonical))
+
+    def _identity_opted_out(self, group_key: str,
+                            canonical: str) -> bool:
+        """Caller holds lock.  Registry-local opt-out rows plus
+        the injected policy checker (per surface id)."""
+        row = self._db.execute(
+            "SELECT 1 FROM identity_optouts WHERE canonical_id=?"
+            " AND group_key IN (?, '*') LIMIT 1",
+            (canonical, group_key)).fetchone()
+        if row is not None:
+            return True
+        checker = self.identity_optout_checker
+        if checker is None:
+            return False
+        surfaces = self._db.execute(
+            "SELECT surface_user_id FROM identity_surfaces"
+            " WHERE canonical_id=?", (canonical,)).fetchall()
+        for surface in surfaces:
+            try:
+                if checker(group_key,
+                           str(surface["surface_user_id"])):
+                    return True
+            except Exception:  # noqa: BLE001 - privacy fails closed
+                return True
+        return False
+
+    def set_identity_optout(self, group_key: str, *,
+                            platform: str = "",
+                            user_id: str = "",
+                            canonical_id: str = "",
+                            opted_out: bool = True,
+                            scope: str = "all",
+                            at: float | None = None
+                            ) -> dict[str, Any]:
+        """Record (or lift) a user's identity-history opt-out
+        for one group (``group_key="*"`` = global).  Opting
+        out purges history already recorded for that scope —
+        the opt-out is not only prospective (wave 56, R56-4c).
+        Works before the member registers: the surface identity
+        is resolved so the later registration lands opted out.
+        """
+        now = self._now(at)
+        with self._lock:
+            canonical = str(canonical_id or "")
+            if not canonical and platform and user_id:
+                canonical = self._resolve_identity(
+                    platform=platform, user_id=user_id, at=now)
+            if not canonical:
+                return {"ok": False,
+                        "error": "no member identity given"}
+            if opted_out:
+                self._db.execute(
+                    "INSERT INTO identity_optouts (group_key,"
+                    " canonical_id, scope, at) VALUES (?,?,?,?)"
+                    " ON CONFLICT(group_key, canonical_id, scope)"
+                    " DO UPDATE SET at=excluded.at",
+                    (group_key, canonical, scope, now))
+                if group_key == "*":
+                    self._db.execute(
+                        "DELETE FROM identity_history"
+                        " WHERE canonical_id=?", (canonical,))
+                else:
+                    self._db.execute(
+                        "DELETE FROM identity_history"
+                        " WHERE group_key=? AND canonical_id=?",
+                        (group_key, canonical))
+            else:
+                self._db.execute(
+                    "DELETE FROM identity_optouts WHERE"
+                    " group_key=? AND canonical_id=? AND scope=?",
+                    (group_key, canonical, scope))
+            self._db.commit()
+        return {"ok": True, "group_key": group_key,
+                "canonical_id": canonical, "scope": scope,
+                "opted_out": bool(opted_out)}
+
+    def group_first_seen(self, group_key: str) -> float | None:
+        """When this tenant first entered the registry (the
+        fairness clock for never-reconciled groups)."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT created_at FROM groups WHERE group_key=?",
+                (group_key,)).fetchone()
+        return float(row["created_at"]) if row else None
 
     def register_member(self, group_key: str, *, platform: str,
                         user_id: str, name: str = "",
@@ -1265,8 +1438,19 @@ class MemberRegistry:
                     added += 1
                 else:
                     refreshed += 1
+            # Coverage honesty at the registry seam itself
+            # (wave 56, R56-6): a fetch claiming complete while
+            # its own roster_total exceeds the enumerated rows
+            # is partial — the difference is unknown and leaves
+            # are NOT inferred from it, whatever the adapter
+            # claimed.
+            total_gap = (fetch.roster_total is not None
+                         and int(fetch.roster_total) > len(seen))
+            effective_complete = bool(
+                fetch.complete and not fetch.truncated
+                and not total_gap)
             left_inferred = 0
-            if fetch.complete and not fetch.truncated:
+            if effective_complete:
                 present = self._db.execute(
                     "SELECT canonical_id FROM memberships"
                     " WHERE group_key=? AND status='present'",
@@ -1280,13 +1464,22 @@ class MemberRegistry:
                             (now, now, group_key,
                              row["canonical_id"]))
                         left_inferred += 1
-            coverage = "complete" if (fetch.complete
-                                      and not fetch.truncated) \
+            coverage = "complete" if effective_complete \
                 else "partial"
             note = fetch.limitation or (
                 "" if coverage == "complete" else
                 "roster enumeration was partial — members past "
                 "it are unknown")
+            if total_gap:
+                gap_note = (
+                    f"roster total {fetch.roster_total} exceeds "
+                    f"the {len(seen)} enumerated member(s) — "
+                    "the difference is unknown and no leave was "
+                    "inferred")
+                note = f"{gap_note}; {note}" if note else gap_note
+            roster_total = fetch.roster_total
+            if roster_total is not None:
+                roster_total = max(int(roster_total), len(seen))
             self._db.execute(
                 "UPDATE groups SET coverage=?, coverage_note=?,"
                 " roster_source=?, roster_total=?,"
@@ -1294,7 +1487,7 @@ class MemberRegistry:
                 " last_reconcile_attempt_at=?,"
                 " last_reconcile_error='', updated_at=?"
                 " WHERE group_key=?",
-                (coverage, note, fetch.source, fetch.roster_total,
+                (coverage, note, fetch.source, roster_total,
                  now, now, now, group_key))
             self._db.commit()
             return {"ok": True, "group_key": group_key,
@@ -1470,23 +1663,41 @@ class MemberRegistry:
             " FROM identity_surfaces WHERE canonical_id=?"
             " ORDER BY platform, surface_user_id",
             (row["canonical_id"],)).fetchall()
+        # Tenant-scoped aliases (wave 56, R56-5): only names
+        # observed in THIS group — its history rows plus the
+        # current per-group snapshot.  The global identity's
+        # alias list never renders into a tenant's record.
+        aliases: list[str] = []
+        for hist in self._db.execute(
+                "SELECT old_value, new_value FROM identity_history"
+                " WHERE group_key=? AND canonical_id=?"
+                " AND field='name' ORDER BY observed_at, id",
+                (row["group_key"], row["canonical_id"])):
+            for value in (hist["old_value"], hist["new_value"]):
+                value = redact_phone_shaped(value)
+                if value and value not in aliases:
+                    aliases.append(value)
+        current_name = redact_phone_shaped(
+            row["m_display_name"] or "")
+        if current_name and current_name not in aliases:
+            aliases.append(current_name)
+        group_platform = _norm_platform(
+            str(row["group_key"]).split(":", 1)[0])
+        member_username = redact_phone_shaped(
+            row["m_username"] or "")
         last_act = row["last_group_activity_at"]
         account_seen = row["account_last_seen_at"]
         account_class = row["account_last_seen_class"] or ""
         return {
             "canonical_id": row["canonical_id"],
             "group_key": row["group_key"],
-            # Per-group snapshot first: a name seen in another
-            # tenant's group never renders in this one.
-            "label": _label(row["m_display_name"]
-                            or row["display_name"] or "",
-                            row["m_username"]
-                            or row["username"] or ""),
-            "name": row["m_display_name"]
-                    or row["display_name"] or "",
-            "username": row["m_username"]
-                        or row["username"] or "",
-            "aliases": json.loads(row["aliases_json"] or "[]"),
+            # Per-group snapshot ONLY: a name/username seen in
+            # another tenant's group never renders in this one
+            # (no global-identity fallback — wave 56, R56-5).
+            "label": _label(current_name, member_username),
+            "name": current_name,
+            "username": member_username,
+            "aliases": aliases,
             "status": row["status"],
             "role": row["role"],
             "is_bot": bool(row["is_bot"] or row["ident_bot"]),
@@ -1517,9 +1728,14 @@ class MemberRegistry:
                 "surface does not expose it"),
             "registered_via": row["registered_via"] or "",
             "left_at": row["left_at"],
+            # Surface usernames are tenant-scoped too: only
+            # this group's username, on this group's platform;
+            # other surfaces carry no username into this tenant.
             "surfaces": [{"platform": s["platform"],
                           "surface_user_id": s["surface_user_id"],
-                          "username": s["username"] or ""}
+                          "username": member_username
+                          if _norm_platform(s["platform"])
+                          == group_platform else ""}
                          for s in surfaces],
         }
 
@@ -1579,6 +1795,13 @@ class MemberRegistry:
                 canonical = str(row["canonical_id"]) if row else ""
             member = self.member(group_key, canonical) \
                 if canonical else None
+            if canonical and self._identity_opted_out(
+                    group_key, canonical):
+                return {"ok": False, "group_key": group_key,
+                        "canonical_id": canonical, "history": [],
+                        "error": "the user opted out of identity "
+                                 "history in this group",
+                        "coverage": "opted-out"}
             if member is None:
                 return {"ok": False, "group_key": group_key,
                         "canonical_id": canonical, "history": [],
@@ -1594,8 +1817,8 @@ class MemberRegistry:
                 (group_key, canonical,
                  max(1, min(1000, int(limit))))).fetchall()
             history = [{"field": r["field"],
-                        "old": r["old_value"],
-                        "new": r["new_value"],
+                        "old": redact_phone_shaped(r["old_value"]),
+                        "new": redact_phone_shaped(r["new_value"]),
                         "source": r["source"],
                         "observed_at": r["observed_at"]}
                        for r in rows]
@@ -1661,6 +1884,16 @@ class MemberRegistry:
                 unknown = None
                 unknown_label = ("unknown — the platform gave no "
                                  "roster total on this surface")
+            # The label never contradicts its own unknown
+            # count (wave 56, R56-6), even for rows written
+            # before the reconcile seam learned to downgrade.
+            coverage_label = group["coverage"]
+            note = group["coverage_note"] or ""
+            if coverage_label == "complete" and unknown:
+                coverage_label = "partial"
+                note = note or (
+                    "roster total exceeds registered members — "
+                    "the difference is unknown")
             return {
                 "group_key": group_key,
                 "known": int(known),
@@ -1670,9 +1903,9 @@ class MemberRegistry:
                 "unknown_count": unknown,
                 "unknown_label": unknown_label,
                 "complete": complete and not unknown,
-                "coverage": group["coverage"],
+                "coverage": coverage_label,
                 "source": group["roster_source"] or "",
-                "note": group["coverage_note"] or "",
+                "note": note,
                 "last_reconcile_at": group["last_reconcile_at"],
                 "last_reconcile_attempt_at":
                     group["last_reconcile_attempt_at"],
@@ -2509,7 +2742,7 @@ class RegistryRuntimeConfig:
     """Pacing for the runtime seam.  Defaults keep the hot path
     exact (no coalescing) and the upkeep lane gentle."""
 
-    reconcile_interval_s: float = 3600.0
+    reconcile_interval_s: float = DAILY_RECONCILE_INTERVAL_S
     max_groups_per_tick: int = 20
     failure_backoff_base_s: float = 60.0
     failure_backoff_cap_s: float = 3600.0
@@ -2913,9 +3146,20 @@ class MemberRegistryRuntime:
                 "  excluded.consecutive_failures,"
                 " last_outcome=excluded.last_outcome,"
                 " last_attempt_at=excluded.last_attempt_at,"
-                " lease_until=NULL, lease_owner='',"
+                # Owner-checked lease clear (wave 56, R56-9): a
+                # stale tick finishing after its lease expired
+                # must not clear the NEXT owner's lease.
+                " lease_until=CASE WHEN"
+                "  runtime_group_state.lease_owner=?"
+                "  THEN NULL ELSE runtime_group_state.lease_until"
+                "  END,"
+                " lease_owner=CASE WHEN"
+                "  runtime_group_state.lease_owner=?"
+                "  THEN '' ELSE runtime_group_state.lease_owner"
+                "  END,"
                 " updated_at=excluded.updated_at",
-                (group_key, next_at, failures, outcome, now, now))
+                (group_key, next_at, failures, outcome, now, now,
+                 self._owner, self._owner))
             reg._db.commit()
 
     def _lease(self, group_key: str, now: float) -> bool:
@@ -2935,26 +3179,72 @@ class MemberRegistryRuntime:
             reg._db.commit()
             return bool(cur.rowcount)
 
+    def _renew_lease(self, group_key: str, now: float) -> bool:
+        """Extend OUR lease (owner-checked); False when the
+        lease is no longer ours to extend."""
+        reg = self.registry
+        with reg._lock:
+            cur = reg._db.execute(
+                "UPDATE runtime_group_state SET lease_until=?,"
+                " updated_at=? WHERE group_key=?"
+                " AND lease_owner=? AND lease_until IS NOT NULL",
+                (now + self.config.reconcile_lease_s, now,
+                 group_key, self._owner))
+            reg._db.commit()
+            return bool(cur.rowcount)
+
+    def _start_lease_renewer(self, group_key: str) -> None:
+        """Background lease renewal during a long reconcile
+        (wave 56, R56-9): a slow enumeration keeps its lease
+        instead of losing it mid-flight.  Self-terminates when
+        the lease is cleared or another owner holds it."""
+        lease_s = self.config.reconcile_lease_s
+        interval = max(0.05, min(60.0, lease_s / 3.0))
+        deadline = time.monotonic() + max(lease_s * 40, 3600.0)
+
+        def _run() -> None:
+            while time.monotonic() < deadline:
+                time.sleep(interval)
+                try:
+                    if not self._renew_lease(
+                            group_key, self._now()):
+                        return
+                except Exception:  # noqa: BLE001 - best-effort
+                    return
+
+        threading.Thread(target=_run, daemon=True,
+                         name="registry-lease-renew").start()
+
     def due_groups(self, groups: Iterable[str] | None = None, *,
                    at: float | None = None) -> list[str]:
         """Due groups, most-overdue first (fairness: a huge or
-        failing group can never starve the rest of the tick)."""
+        failing group can never starve the rest of the tick).
+
+        Duplicate keys are deduped order-preserving (R56-7).
+        Never-reconciled groups score by when the tenant first
+        entered the registry — never 0.0, which let a stream
+        of new groups starve overdue tenants forever (R56-8).
+        """
         now = self._now(at)
-        candidates = list(groups) if groups is not None \
+        raw = list(groups) if groups is not None \
             else self.registry.groups()
-        scored: list[tuple[float, str]] = []
-        for group in candidates:
-            state = self._group_state(str(group))
+        candidates = list(dict.fromkeys(str(g) for g in raw))
+        scored: list[tuple[float, int, str]] = []
+        for index, group in enumerate(candidates):
+            state = self._group_state(group)
             next_at = state.get("next_reconcile_at")
             if next_at is not None:
                 if float(next_at) <= now:
-                    scored.append((float(next_at), str(group)))
+                    scored.append((float(next_at), index, group))
             elif self.registry.needs_reconcile(
-                    str(group),
-                    self.config.reconcile_interval_s, at=now):
-                scored.append((0.0, str(group)))
+                    group, self.config.reconcile_interval_s,
+                    at=now):
+                first_seen = self.registry.group_first_seen(group)
+                score = min(first_seen, now) \
+                    if first_seen is not None else now
+                scored.append((score, index, group))
         scored.sort()
-        return [g for _, g in scored]
+        return [g for _, _, g in scored]
 
     def reconcile_group(self, group_key: str, *,
                         adapter: Any = None,
@@ -2995,6 +3285,7 @@ class MemberRegistryRuntime:
                     "outcome": "lease_held",
                     "note": "another tick/process is reconciling "
                             "this group — exactly once"}
+        self._start_lease_renewer(group)
         failures = int(state.get("consecutive_failures") or 0)
         try:
             route = adapter

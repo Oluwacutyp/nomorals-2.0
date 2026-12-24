@@ -201,7 +201,7 @@ def test_reconcile_tick_enumerates_silent_then_not_due(tmp_path):
     assert reg.coverage(G)["complete"]
     again = rt.reconcile_tick([G], at=NOW + 60)
     assert again["due"] == 0 and again["attempted"] == 0
-    later = rt.reconcile_tick([G], at=NOW + 3600)
+    later = rt.reconcile_tick([G], at=NOW + 86400)  # daily default (R56-3)
     assert later["reconciled"] == 1
 
 
@@ -510,7 +510,7 @@ def test_sync_tick_enumerates_silent_and_schedules(tmp_path):
     assert tick["synced"] == 1
     group = tick["groups"][G]
     assert group["route"] == "bot_mtproto"
-    assert group["next_sync_at"] == NOW + 3600
+    assert group["next_sync_at"] == NOW + 86400  # daily default (R56-3)
     assert {m["label"] for m in reg.members(G)} == {
         "Olive", "Quiet", "Loud"}
     assert group["coverage"]["complete"]

@@ -103,7 +103,8 @@ MENUS: dict[str, dict[str, Any]] = {
         _a("life", "🏙 Life", "arena_life", "24/7"),
         _a("quest", "🎯 Quests & career", "arena_quest", "24/7"),
         _a("world", "🌍 My world & travel", "arena_world", "24/7"),
-        _a("carnival", "🎪 Carnival", "arena_carnival", "24/7"),
+        _a("seasonal", "🎉 Living year: holidays & titles",
+           "arena_seasonal", "24/7"),
         _a("home", "⬅ Back", "arena_home"),
     ]},
     "wallet": {"title": "👛 Wallet & bank", "actions": [

@@ -58,6 +58,7 @@ from .chunking import (
 )
 from .failures import record_failure
 from .notification_ledger import (
+    destination_scope,
     is_bot_surface,
     is_own_system_notification,
     mark_system_notification,
@@ -2579,11 +2580,13 @@ class ChatGateway:
         still earns its keyboard instead of going out bare.
 
         ``system_notification`` (wave 17) marks a system/economy
-        notification (sparks/mining/pulse/failure/...): its outbound
-        fingerprint is claimed in the shared notification ledger
-        scoped to the destination chat id (surface-stripped, so the
-        personal bot, public bot and userbot copies of one send
-        collapse to one), and the send is recorded so the inbound
+        notification (sparks/mining/pulse/failure/...): the send is
+        claimed in the shared notification ledger scoped to the
+        destination (telegram-family views of one chat fold
+        together; other platforms keep their namespace), by
+        ``notification_event_id`` when the producer supplied one —
+        distinct events with identical text both deliver — else
+        by content fingerprint, and recorded so the inbound
         echo is recognised as our own — never conversation.  A
         suppressed duplicate returns ``ok=True`` with a
         ``deduped:`` message id: the person already has it.
@@ -2708,10 +2711,14 @@ class ChatGateway:
             if _future is not None:
                 return _future.result()
         # Outbound exactly-once guard (wave 17): a system notification
-        # claims its content fingerprint scoped to the destination
-        # chat id — surface-stripped, so personal-bot + public-bot +
-        # userbot copies (and quoted re-sends) of one send collapse
-        # to one delivery.  Claimed here, after the lane branch, so
+        # claims its producer event id when it has one (distinct
+        # events with identical text are distinct deliveries —
+        # wave-56 audit D2), else its content fingerprint, scoped
+        # to the destination: telegram-family views of one chat
+        # fold together so personal-bot + public-bot + userbot
+        # copies (and quoted re-sends) collapse to one delivery,
+        # while discord/web/whatsapp destinations keep their own
+        # namespace (audit D3).  Claimed here, after the lane branch, so
         # lane re-entry never claims against itself; concurrent
         # surfaces race on the ledger and exactly one wins.  A real
         # failure opens the one failover for another surface.
@@ -2727,15 +2734,18 @@ class ChatGateway:
             text = redact_phones(text)
             _ledger = getattr(self, "notification_ledger", None)
             if _ledger is not None:
-                # Canonical scope: WA phone JID and bare digits
-                # are one destination; telegram-family surfaces
-                # share the chat id already.
-                _scope = str(chat.chat_id or chat.key)
-                _scope = _scope.split("@", 1)[0]
+                # Canonical destination scope: telegram-family
+                # views of one chat fold together, WA phone JID
+                # and bare digits are one destination, and
+                # discord/web/whatsapp ids never collide with a
+                # telegram chat id sharing their digits.
+                _scope = destination_scope(
+                    chat.platform, chat.chat_id or chat.key)
                 _notif_claim = _ledger.claim_outbound(
                     scope=_scope,
                     text=text, surface=str(chat.platform or ""),
                     chat_key=chat.key,
+                    event_id=notification_event_id,
                     window_seconds=(
                         900.0 if notification_class in (
                             "sparks", "economy", "mining")

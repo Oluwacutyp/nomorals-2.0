@@ -187,6 +187,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # validated/clamped by guilds.resolve_guild_policy at
     # use.
     "guilds": {},
+    # Living seasonal policy (wave 56 wiring): traditions
+    # opt-in, overrides, custom observances, hemisphere/
+    # climate/theme pins — validated by
+    # seasonal.resolve_seasonal_profile at use; locale and
+    # timezone ride the top-level tenant keys.
+    "seasonal": {},
 }
 
 _EMPIRE_CAPS = {"work": 600, "hustle": 500, "heist": 3000,

@@ -475,6 +475,10 @@ LAYERS: dict[str, int] = {
     "platform_gaps": 4,
     "designux": 4,
     "device_takeover": 4,
+    # Wave-56 browser fleet: stdlib-only standalone department,
+    # imports nothing from nomorals; L4 beside device_takeover so
+    # chat/browser surfaces can consume it same-layer.
+    "browser_fleet": 4,
 }
 
 #: Modules that sit outside the layer stack and may be imported by anything.

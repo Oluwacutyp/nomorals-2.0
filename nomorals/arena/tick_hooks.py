@@ -82,6 +82,9 @@ __all__ = [
     "save_carnival_snapshot", "publish_carnival_hooks",
     "guild_snapshot_path", "load_guild_snapshot",
     "save_guild_snapshot", "publish_guild_hooks",
+    # wave 56: Living Seasonal snapshot/hooks seams
+    "seasonal_snapshot_path", "load_seasonal_snapshot",
+    "save_seasonal_snapshot", "publish_seasonal_hooks",
 ]
 
 
@@ -336,6 +339,11 @@ class ArenaDepartments:
     # into the real supply).
     carnival: Any = None
     guilds: Any = None
+    # wave 56: Living Seasonal grounds.  The grounds move
+    # no money themselves (points/stages/hidden honours are
+    # their own book); the hub posts reward legs through
+    # the canonical ledger, treasury-funded, exactly once.
+    seasonal: Any = None
 
     def binding_report(self) -> dict[str, Any]:
         """Proof every department shares the one ledger/store and
@@ -402,6 +410,15 @@ class ArenaDepartments:
                 and getattr(self.guilds, "economy", None)
                 is economy,
             "guilds_snapshot_seam": self.guilds is not None,
+            # wave 56: seasonal grounds bound + snapshot seam;
+            # no standalone purse exists to share (hub posts
+            # reward legs on the canonical ledger)
+            "seasonal_bound": self.seasonal is not None,
+            "seasonal_snapshot_seam":
+                self.seasonal is not None,
+            "seasonal_no_standalone_purse":
+                self.seasonal is not None
+                and not hasattr(self.seasonal, "economy"),
         }
 
 
@@ -515,7 +532,9 @@ def save_tournament_snapshot(hall: Any, data_dir: Any) -> Path:
                         or {}).values():
             if isinstance(receipt, dict):
                 for key in ("whatsapp", "telegram",
-                            "numbered", "actions", "menu"):
+                            "numbered", "actions", "menu",
+                            "discord", "web", "surfaces",
+                            "plain", "proof"):
                     receipt.pop(key, None)
     path = tournament_snapshot_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -651,6 +670,32 @@ def _build_guilds(arena: Any) -> Any:
     hall = GuildHall(economy=arena.economy)
     load_guild_snapshot(hall, arena.data_dir)
     return hall
+
+
+def seasonal_snapshot_path(data_dir: Any) -> Path:
+    return _department_snapshot_path(data_dir, "seasonal")
+
+
+def load_seasonal_snapshot(grounds: Any,
+                           data_dir: Any) -> bool:
+    return _load_department_snapshot(
+        grounds, data_dir, "seasonal")
+
+
+def save_seasonal_snapshot(grounds: Any,
+                           data_dir: Any) -> Path:
+    return _save_department_snapshot(
+        grounds, data_dir, "seasonal")
+
+
+def _build_seasonal(arena: Any) -> Any:
+    """SeasonalGrounds over the arena store (wave 56).
+    Pure book (points/stages/hidden honours); reward legs
+    post through the canonical ledger in the hub."""
+    from .seasonal import SeasonalGrounds
+    grounds = SeasonalGrounds()
+    load_seasonal_snapshot(grounds, arena.data_dir)
+    return grounds
 
 
 _SAGA_DEPARTMENTS = ("quests", "markets", "governance",
@@ -807,6 +852,26 @@ def publish_guild_hooks(arena: Any, tenant: str,
         default_kind="guilds")
 
 
+#: Seasonal hook kinds that also notify the room; joins and
+#: random detail stay news-only so the room is never spammed.
+_SEASONAL_NOTIFY_KINDS = frozenset({
+    "observance_live", "hidden_achievement",
+    "stage_advancement", "title_advancement"})
+
+
+def publish_seasonal_hooks(arena: Any, tenant: str,
+                           hooks: list[dict[str, Any]], *,
+                           now: float,
+                           base_op: str) -> dict[str, Any]:
+    """Seasonal hooks -> living news + major notify
+    (wave 56)."""
+    return _publish_department_hooks(
+        arena, tenant, hooks, now=now, base_op=base_op,
+        source="seasonal", prefix="seasonal:",
+        notify_kinds=_SEASONAL_NOTIFY_KINDS, icon="🎉",
+        default_kind="seasonal")
+
+
 def _new_hooks(dept: Any, tenant: str,
                before_ids: set) -> list[dict[str, Any]]:
     """Hooks a department minted since ``before_ids`` was
@@ -898,6 +963,7 @@ def build_departments(arena: Any) -> ArenaDepartments:
             tournament=_build_tournament(arena),
             carnival=_build_carnival(arena),
             guilds=_build_guilds(arena),
+            seasonal=_build_seasonal(arena),
         )
         _DEPARTMENTS[key] = departments
         return departments
@@ -1199,6 +1265,48 @@ def run_department_ticks(arena: Any, tenant: str, *,
             result["notify"] = published["notify"]
             return result
         run("guilds", guild_tick)
+    # Living Seasonal (wave 56): announce today's live
+    # observances + group random happening on the tenant-
+    # local day, one catch-up digest after a gap, persist
+    # the grounds, publish hooks into living news + group
+    # notify.  Exactly-once per tenant-local day inside the
+    # grounds; news publish receipt-idempotent under
+    # <base_op>:seasonal-news.  Only for tenants that ever
+    # entered the living year: the tick mints no seasonal
+    # state for a room that never played.
+    seasonal = getattr(departments, "seasonal", None)
+    if seasonal is None or not seasonal.has_tenant(tenant):
+        hooks["seasonal"] = {"ok": True,
+                             "skipped": "no_state",
+                             "events": 0, "notify": 0}
+    else:
+        def seasonal_tick() -> dict[str, Any]:
+            cfg = (arena.config(tenant).get("config")
+                   if hasattr(arena, "config") else None)
+            before = _hook_ids(seasonal, tenant)
+            result = dict(seasonal.tick(
+                tenant, now=now,
+                cfg=cfg if isinstance(cfg, dict) else None))
+            save_seasonal_snapshot(seasonal, arena.data_dir)
+            fresh = ([] if result.get("duplicate")
+                     else _new_hooks(seasonal, tenant, before))
+            published = publish_seasonal_hooks(
+                arena, tenant, fresh, now=now,
+                base_op=base_op)
+            result["events"] = [{
+                "kind": "seasonal_tick",
+                "today": result.get("today"),
+                "live": [r.get("id") for r in
+                         result.get("live") or []],
+                "missed": [r.get("id") for r in
+                           result.get("missed") or []],
+                "hooks": len(fresh),
+                "news_published": published["published"],
+            }] if fresh and not result.get(
+                "duplicate") else []
+            result["notify"] = published["notify"]
+            return result
+        run("seasonal", seasonal_tick)
     # saga (wave 46): generated seasonal story arc — genesis,
     # chapter unlock/close, finale, pending-payout retry, NPC
     # warmth decay, inside the arena's receipt-idempotent _run

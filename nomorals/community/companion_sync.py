@@ -126,7 +126,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from nomorals.community.member_registry import (
-    BotApiLimitedRosterAdapter, RosterFetch)
+    DAILY_RECONCILE_INTERVAL_S, BotApiLimitedRosterAdapter,
+    RosterFetch, redact_phone_shaped, scrub_phone_text)
 
 __all__ = [
     "ALLOWED_SCOPES",
@@ -407,11 +408,14 @@ def sanitize_participant(raw: Any, *, now: float,
         role = "member"
     row: dict[str, Any] = {
         "user_id": str(uid),
-        "name": name,
-        "username": str(_get(raw, "username")
-                        or (_get(user, "username")
-                            if user is not None else "")
-                        or "").lstrip("@"),
+        # A phone number used as a display name/username is
+        # dropped like the phone field itself (R56-10).
+        "name": redact_phone_shaped(name),
+        "username": redact_phone_shaped(str(
+            _get(raw, "username")
+            or (_get(user, "username")
+                if user is not None else "")
+            or "").lstrip("@")),
         "is_bot": bool(_get(raw, "is_bot", "bot")
                        or (_get(user, "is_bot", "bot")
                            if user is not None else False)),
@@ -915,7 +919,7 @@ class CompanionSyncConfig:
     page_size: int = 200
     max_rows_per_sync: int = 10_000
     max_pages_per_sync: int = 100
-    min_sync_interval_s: float = 3600.0
+    min_sync_interval_s: float = DAILY_RECONCILE_INTERVAL_S
     min_page_interval_s: float = 1.0
     max_flood_retries: int = 2
     #: A flood-wait longer than this defers the sync (labelled
@@ -1165,14 +1169,19 @@ class CompanionSyncEngine:
     # -- the sync -----------------------------------------------------
 
     def sync_group(self, group_key: str, *,
-                   force: bool = False) -> SyncResult:
+                   force: bool = False,
+                   defer_identity: bool = False) -> SyncResult:
         """One paced, consent-gated enumeration attempt.
 
         ``force`` skips only the per-group interval (an owner
         pressing "sync now"); it never skips consent, presence,
-        pacing or the flood gate."""
+        pacing or the flood gate.  ``defer_identity`` leaves
+        the identity ledger untouched — the router records
+        identity once, for the CHOSEN route only (R56-12)."""
         with self._lock:
-            return self._sync_group(str(group_key), force=force)
+            return self._sync_group(
+                str(group_key), force=force,
+                defer_identity=defer_identity)
 
     def _refuse(self, group: str, outcome: str, now: float, *,
                 limitation: str = "", error: str = "",
@@ -1185,7 +1194,8 @@ class CompanionSyncEngine:
             error=error, remedy=remedy, retry_at=retry_at)
 
     def _sync_group(self, group: str, *,
-                    force: bool) -> SyncResult:
+                    force: bool,
+                    defer_identity: bool = False) -> SyncResult:
         now = self._clock()
         consent = self.store.active_consent(group, at=now)
         if consent is None:
@@ -1235,10 +1245,12 @@ class CompanionSyncEngine:
             return self._refuse(
                 group, verdict, self._clock(),
                 remedy=self._REMEDIES.get(verdict, ""))
-        return self._enumerate(group, consent)
+        return self._enumerate(group, consent,
+                               defer_identity=defer_identity)
 
     def _enumerate(self, group: str,
-                   consent: ConsentRecord) -> SyncResult:
+                   consent: ConsentRecord, *,
+                   defer_identity: bool = False) -> SyncResult:
         cfg = self.config
         include_seen = "last_seen_class" in consent.scope
         rows: dict[str, dict[str, Any]] = {}
@@ -1337,7 +1349,8 @@ class CompanionSyncEngine:
                                complete=complete)
         ledger = self.identity.record_roster(
             group, list(rows.values()), complete=complete, at=now) \
-            if self.identity is not None else {
+            if self.identity is not None \
+            and not defer_identity else {
                 "changes": [], "announcements": []}
         return SyncResult(
             group_key=group, outcome=outcome,
@@ -1842,11 +1855,27 @@ CREATE TABLE IF NOT EXISTS identity_memberships (
     PRIMARY KEY (group_key, user_id));
 CREATE INDEX IF NOT EXISTS idx_identity_memberships_user
     ON identity_memberships(user_id, present);
+CREATE TABLE IF NOT EXISTS identity_event_groups (
+    event_id INTEGER NOT NULL,
+    group_key TEXT NOT NULL,
+    PRIMARY KEY (event_id, group_key));
+CREATE TABLE IF NOT EXISTS identity_group_current (
+    group_key TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    status_class TEXT NOT NULL DEFAULT '',
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (group_key, user_id));
 """
 
 
 def _announce_text(kind: str, old: str, new: str,
                    current_name: str = "") -> str:
+    # Phone-shaped names never announce (R56-10).
+    old = redact_phone_shaped(old)
+    new = redact_phone_shaped(new)
+    current_name = redact_phone_shaped(current_name)
     if kind == "name_change":
         return f"Name change: {old or '(none)'} → {new or '(none)'}"
     if kind == "username_change":
@@ -1861,6 +1890,26 @@ def _announce_text(kind: str, old: str, new: str,
         return (f"{current_name or 'A member'} is now "
                 f"{new} (was {old})")
     return f"Identity update: {old} → {new}"
+
+
+def _announcement(group_key: str, kind: str, text: str, *,
+                  user_id: str = "", old: str = "",
+                  new: str = "", at: float = 0.0
+                  ) -> dict[str, Any]:
+    """One ready-to-deliver announcement with a stable event
+    identity (wave 56, R56-11): the same event redelivered
+    carries the same id (outbox dedupes), a distinct later
+    event — another Sam joining next week — carries a
+    different one and delivers.  ``at`` rides along so the
+    outbox never has to guess identity from text alone."""
+    ident = hashlib.sha256("\x00".join([
+        str(group_key), str(kind), str(user_id),
+        str(old), str(new), repr(float(at)),
+    ]).encode()).hexdigest()
+    return {"id": ident, "group_key": str(group_key),
+            "kind": str(kind),
+            "text": scrub_phone_text(text),
+            "user_id": str(user_id), "at": float(at)}
 
 
 class IdentityLedger:
@@ -1967,8 +2016,8 @@ class IdentityLedger:
                             "kind": "join", "user_id": uid,
                             "group_key": group,
                             "old_value": "",
-                            "new_value": str(row.get("name")
-                                             or ""),
+                            "new_value": redact_phone_shaped(
+                                row.get("name")),
                             "at": now})
                 elif str(old["role"]) != role:
                     changes.append({
@@ -2018,15 +2067,17 @@ class IdentityLedger:
                         and not self._policies.is_opted_out(
                             group, change["user_id"],
                             "name_announce"):
-                    announcements.append({
-                        "group_key": group,
-                        "kind": change["kind"],
-                        "text": _announce_text(
+                    announcements.append(_announcement(
+                        group, change["kind"],
+                        _announce_text(
                             change["kind"],
                             change["old_value"],
                             change["new_value"],
                             self._current_name(
-                                change["user_id"]))})
+                                change["user_id"])),
+                        user_id=change["user_id"],
+                        old=change["old_value"],
+                        new=change["new_value"], at=now))
         return {"baseline": baseline, "changes": changes,
                 "announcements": announcements}
 
@@ -2055,12 +2106,34 @@ class IdentityLedger:
         if not uid:
             return {"recorded": False, "reason": "no user id",
                     "changes": [], "announcements": []}
-        if not self._eligible_groups(uid):
+        if display_name is not None:
+            display_name = redact_phone_shaped(display_name)
+        if username is not None:
+            username = redact_phone_shaped(
+                str(username).lstrip("@"))
+        source_group = str(observed_in_group or "")
+        # Opt-out is per observation SOURCE too (R56-4b): a
+        # change observed in a group where the user opted out
+        # is not recorded at all — it does not leak into
+        # another eligible group's history/announcements.
+        if source_group and self._policies.is_opted_out(
+                source_group, uid, "identity_history"):
+            return {"recorded": False,
+                    "reason": "user opted out of identity "
+                              "history in the observed group",
+                    "changes": [], "announcements": []}
+        eligible = self._eligible_groups(uid)
+        if not eligible:
             return {"recorded": False,
                     "reason": "no common group enabled identity "
                               "history for this user (or user "
                               "opted out)",
                     "changes": [], "announcements": []}
+        # Visibility is frozen at record time (R56-4a): the
+        # groups eligible NOW may see this event later; a
+        # group enabling history afterwards does not inherit
+        # events observed only in other tenants.
+        visible_groups = list(eligible)
         changes: list[dict[str, Any]] = []
         announcements: list[dict[str, Any]] = []
         with self._lock:
@@ -2075,6 +2148,11 @@ class IdentityLedger:
                     " VALUES (?,?,?,?,?,?,?)",
                     (uid, display_name or "", username or "",
                      status_class or "", now, now, now))
+                self._snapshot_groups(
+                    visible_groups, uid,
+                    {"display_name": display_name or "",
+                     "username": username or "",
+                     "status_class": status_class or ""}, now)
                 self._db.commit()
                 return {"recorded": True, "baseline": True,
                         "changes": [], "announcements": []}
@@ -2093,6 +2171,10 @@ class IdentityLedger:
                     continue
                 if field_name == "status_class" and not new:
                     continue  # hidden now != a change to log
+                if field_name == "display_name" and not new:
+                    continue  # a roster row without a name
+                # Username removal IS a change (wave 56): the
+                # stale username does not persist forever.
                 if not current[field_name]:
                     current[field_name] = new  # fill baseline
                     continue
@@ -2100,12 +2182,18 @@ class IdentityLedger:
                           "old_value": current[field_name],
                           "new_value": new, "at": now}
                 changes.append(change)
-                self._db.execute(
+                cursor = self._db.execute(
                     "INSERT INTO identity_events (user_id, kind,"
                     " old_value, new_value, observed_in_group,"
                     " at) VALUES (?,?,?,?,?,?)",
                     (uid, kind, current[field_name], new,
-                     str(observed_in_group or ""), now))
+                     source_group, now))
+                for visible in visible_groups:
+                    self._db.execute(
+                        "INSERT OR IGNORE INTO"
+                        " identity_event_groups (event_id,"
+                        " group_key) VALUES (?,?)",
+                        (cursor.lastrowid, visible))
                 current[field_name] = new
             self._db.execute(
                 "UPDATE identity_current SET display_name=?,"
@@ -2113,19 +2201,44 @@ class IdentityLedger:
                 " updated_at=? WHERE user_id=?",
                 (current["display_name"], current["username"],
                  current["status_class"], now, now, uid))
+            self._snapshot_groups(visible_groups, uid, current,
+                                  now)
             self._db.commit()
         for change in changes:
             for group in self._eligible_groups(
                     uid, announce_kind=change["kind"]):
-                announcements.append({
-                    "group_key": group, "kind": change["kind"],
-                    "text": _announce_text(
+                announcements.append(_announcement(
+                    group, change["kind"],
+                    _announce_text(
                         change["kind"], change["old_value"],
                         change["new_value"],
-                        current["display_name"])})
+                        current["display_name"]),
+                    user_id=uid, old=change["old_value"],
+                    new=change["new_value"], at=now))
         return {"recorded": True, "baseline": False,
                 "changes": changes,
                 "announcements": announcements}
+
+    def _snapshot_groups(self, groups: list[str], uid: str,
+                         current: Mapping[str, str],
+                         now: float) -> None:
+        """Per-tenant current-identity snapshot.  Caller holds
+        the lock; no commit.  ``history_for`` serves THIS
+        group's snapshot, never the global current record a
+        name seen only elsewhere could leak through."""
+        for group in groups:
+            self._db.execute(
+                "INSERT INTO identity_group_current (group_key,"
+                " user_id, display_name, username, status_class,"
+                " updated_at) VALUES (?,?,?,?,?,?)"
+                " ON CONFLICT(group_key, user_id) DO UPDATE SET"
+                " display_name=excluded.display_name,"
+                " username=excluded.username,"
+                " status_class=excluded.status_class,"
+                " updated_at=excluded.updated_at",
+                (group, uid, current.get("display_name", ""),
+                 current.get("username", ""),
+                 current.get("status_class", ""), now))
 
     def observe_peer_update(self, update: Any, *,
                             at: float | None = None
@@ -2199,25 +2312,58 @@ class IdentityLedger:
                     "reason": "the user opted out of identity "
                               "history in this group"}
         with self._lock:
-            current = self._db.execute(
-                "SELECT * FROM identity_current WHERE user_id=?",
-                (uid,)).fetchone()
+            # Tenant-scoped events (R56-4a): only events this
+            # group was eligible to see when they were
+            # recorded.  Legacy rows without visibility records
+            # keep the old common-group gate, scoped to their
+            # observed group (peer updates: any eligible).
             events = self._db.execute(
-                "SELECT kind, old_value, new_value, at FROM"
-                " identity_events WHERE user_id=? ORDER BY id",
-                (uid,)).fetchall()
+                "SELECT e.kind, e.old_value, e.new_value, e.at"
+                " FROM identity_events e WHERE e.user_id=?"
+                " AND (EXISTS (SELECT 1 FROM identity_event_groups"
+                "   v WHERE v.event_id=e.id AND v.group_key=?)"
+                "  OR (NOT EXISTS (SELECT 1 FROM"
+                "   identity_event_groups v WHERE v.event_id=e.id)"
+                "   AND (e.observed_in_group=?"
+                "    OR e.observed_in_group='')))"
+                " ORDER BY e.id", (uid, group, group)).fetchall()
+            snapshot = self._db.execute(
+                "SELECT * FROM identity_group_current"
+                " WHERE group_key=? AND user_id=?",
+                (group, uid)).fetchone()
+            current = None
+            if snapshot is not None:
+                current = {
+                    "display_name": redact_phone_shaped(
+                        snapshot["display_name"]),
+                    "username": redact_phone_shaped(
+                        snapshot["username"]),
+                    "status_class": snapshot["status_class"],
+                    "updated_at": snapshot["updated_at"]}
+            elif events:
+                # Legacy store: no per-group snapshot yet, but
+                # this group may see these events — serve the
+                # global current, redacted.
+                row = self._db.execute(
+                    "SELECT * FROM identity_current"
+                    " WHERE user_id=?", (uid,)).fetchone()
+                if row is not None:
+                    current = {
+                        "display_name": redact_phone_shaped(
+                            row["display_name"]),
+                        "username": redact_phone_shaped(
+                            row["username"]),
+                        "status_class": row["status_class"],
+                        "first_seen_at": row["first_seen_at"],
+                        "last_seen_at": row["last_seen_at"]}
         return {"ok": True, "user_id": uid,
-                "current": ({"display_name":
-                             current["display_name"],
-                             "username": current["username"],
-                             "status_class":
-                             current["status_class"],
-                             "first_seen_at":
-                             current["first_seen_at"],
-                             "last_seen_at":
-                             current["last_seen_at"]}
-                            if current else None),
-                "events": [dict(e) for e in events]}
+                "current": current,
+                "events": [{"kind": e["kind"],
+                            "old_value": redact_phone_shaped(
+                                e["old_value"]),
+                            "new_value": redact_phone_shaped(
+                                e["new_value"]),
+                            "at": e["at"]} for e in events]}
 
 
 # -- bot-token MTProto route (primary) -------------------------------
@@ -2479,12 +2625,16 @@ class BotMtprotoSyncEngine:
             error=error, remedy=remedy, retry_at=retry_at)
 
     def sync_group(self, group_key: str, *,
-                   force: bool = False) -> SyncResult:
+                   force: bool = False,
+                   defer_identity: bool = False) -> SyncResult:
         with self._lock:
-            return self._sync_group(str(group_key), force=force)
+            return self._sync_group(
+                str(group_key), force=force,
+                defer_identity=defer_identity)
 
     def _sync_group(self, group: str, *,
-                    force: bool) -> SyncResult:
+                    force: bool,
+                    defer_identity: bool = False) -> SyncResult:
         now = self._clock()
         if not self.provisioning.ready:
             return self._refuse(
@@ -2553,10 +2703,12 @@ class BotMtprotoSyncEngine:
                        "getParticipants roster sync needs the "
                        "bot admin; bot-only coverage continues "
                        "meanwhile")
-        return self._enumerate(group, presence)
+        return self._enumerate(group, presence,
+                               defer_identity=defer_identity)
 
     def _enumerate(self, group: str,
-                   presence: BotPresence) -> SyncResult:
+                   presence: BotPresence, *,
+                   defer_identity: bool = False) -> SyncResult:
         cfg = self.config
         rows: dict[str, dict[str, Any]] = {}
         admin_ids: set[str] = set()
@@ -2654,8 +2806,10 @@ class BotMtprotoSyncEngine:
                                enumerated=True,
                                row_count=len(rows),
                                complete=complete)
-        ledger = self.identity.record_roster(
-            group, list(rows.values()), complete=complete, at=now)
+        ledger = {"changes": [], "announcements": []} \
+            if defer_identity else self.identity.record_roster(
+                group, list(rows.values()), complete=complete,
+                at=now)
         return SyncResult(
             group_key=group, outcome=outcome,
             rows=list(rows.values()), complete=complete,
@@ -2790,11 +2944,16 @@ class RosterSyncRouter:
 
     def sync_group(self, group_key: str, *,
                    force: bool = False) -> dict[str, Any]:
+        # Identity is recorded ONCE, for the chosen route
+        # only (wave 56, R56-12): both engines defer their
+        # ledger recording, so a partial bot attempt cannot
+        # consume a join announcement the chosen companion
+        # result then has no changes left to announce.
         attempts: list[SyncResult] = []
         chosen: SyncResult | None = None
         if self.bot is not None:
-            bot_result = self.bot.sync_group(group_key,
-                                             force=force)
+            bot_result = self.bot.sync_group(
+                group_key, force=force, defer_identity=True)
             attempts.append(bot_result)
             if bot_result.available and bot_result.complete:
                 chosen = bot_result
@@ -2803,7 +2962,7 @@ class RosterSyncRouter:
             # refuses without active owner consent, so this
             # probe costs a non-consenting group nothing.
             comp_result = self.companion.sync_group(
-                group_key, force=force)
+                group_key, force=force, defer_identity=True)
             attempts.append(comp_result)
             if comp_result.available and (
                     not attempts[0].available
@@ -2813,6 +2972,21 @@ class RosterSyncRouter:
                 chosen = comp_result
         if chosen is None and attempts and attempts[0].available:
             chosen = attempts[0]
+        if chosen is not None and chosen.available:
+            ledger = None
+            if chosen.route == "bot_mtproto" \
+                    and self.bot is not None:
+                ledger = self.bot.identity
+            elif self.companion is not None:
+                ledger = self.companion.identity
+            if ledger is None and self.bot is not None:
+                ledger = self.bot.identity
+            if ledger is not None:
+                recorded = ledger.record_roster(
+                    str(group_key), list(chosen.rows),
+                    complete=chosen.complete, at=chosen.at)
+                chosen.changes = recorded["changes"]
+                chosen.announcements = recorded["announcements"]
         return {"group_key": str(group_key),
                 "route": chosen.route if chosen else "bot_only",
                 "result": chosen,
@@ -3386,17 +3560,32 @@ class AnnouncementOutbox:
 
     @staticmethod
     def claim_key(announcement: Mapping[str, Any]) -> str:
+        group = str(announcement.get("group_key") or "")
         explicit = str(announcement.get("id")
                        or announcement.get("announcement_id")
                        or "")
         if explicit:
+            # Tenant-scoped (R56-11): the same announcement id
+            # in two groups is two announcements.
             return hashlib.sha256(
-                f"id\x00{explicit}".encode()).hexdigest()
+                f"id\x00{group}\x00{explicit}".encode()
+            ).hexdigest()
+        at = announcement.get("at")
+        if at in (None, ""):
+            # No event identity at all: this occurrence cannot
+            # be told apart from a distinct identical event
+            # (another Sam joining next week), so it must not
+            # suppress one.  Producers mint ids (the identity
+            # ledger does); an identity-less announcement
+            # delivers as its own occurrence.
+            return hashlib.sha256(
+                f"occurrence\x00{group}\x00"
+                f"{secrets.token_hex(16)}".encode()).hexdigest()
         return hashlib.sha256("\x00".join([
-            str(announcement.get("group_key") or ""),
+            group,
             str(announcement.get("kind") or ""),
             str(announcement.get("text") or ""),
-            str(announcement.get("at") or ""),
+            str(at),
         ]).encode()).hexdigest()
 
     def deliver(self, announcements: Iterable[Mapping[str, Any]],
@@ -3540,7 +3729,7 @@ class RegistrySyncRuntime:
                  sessions: Iterable[MtprotoSessionSource] = (),
                  announcement_sender: Callable[..., Any] | None
                  = None,
-                 sync_interval_s: float = 3600.0,
+                 sync_interval_s: float = DAILY_RECONCILE_INTERVAL_S,
                  max_groups_per_tick: int = 20,
                  failure_backoff_base_s: float = 60.0,
                  failure_backoff_cap_s: float = 3600.0,
@@ -3610,10 +3799,19 @@ class RegistrySyncRuntime:
                 " last_outcome=excluded.last_outcome,"
                 " last_route=excluded.last_route,"
                 " last_attempt_at=excluded.last_attempt_at,"
-                " lease_until=NULL, lease_owner='',"
+                # Owner-checked lease clear (R56-9): a stale
+                # tick must not clear the next owner's lease.
+                " lease_until=CASE WHEN"
+                "  sync_runtime_state.lease_owner=?"
+                "  THEN NULL ELSE sync_runtime_state.lease_until"
+                "  END,"
+                " lease_owner=CASE WHEN"
+                "  sync_runtime_state.lease_owner=?"
+                "  THEN '' ELSE sync_runtime_state.lease_owner"
+                "  END,"
                 " updated_at=excluded.updated_at",
                 (group, next_at, failures, outcome, route,
-                 now, now))
+                 now, now, self._owner, self._owner))
             self.store._db.commit()
 
     def _lease(self, group: str, now: float) -> bool:
@@ -3636,19 +3834,65 @@ class RegistrySyncRuntime:
                    self._backoff_base
                    * (2 ** max(0, failures - 1)))
 
+    def _renew_lease(self, group: str, now: float) -> bool:
+        """Extend OUR lease (owner-checked)."""
+        with self.store._lock:
+            cur = self.store._db.execute(
+                "UPDATE sync_runtime_state SET lease_until=?,"
+                " updated_at=? WHERE group_key=?"
+                " AND lease_owner=? AND lease_until IS NOT NULL",
+                (now + self._lease_s, now, group, self._owner))
+            self.store._db.commit()
+            return bool(cur.rowcount)
+
+    def _start_lease_renewer(self, group: str) -> None:
+        """Renew the lease during a long enumeration (R56-9)
+        so exactly-once holds past one lease window.
+        Self-terminates when the lease clears or moves."""
+        interval = max(0.05, min(60.0, self._lease_s / 3.0))
+        deadline = time.monotonic() + max(self._lease_s * 40,
+                                          3600.0)
+
+        def _run() -> None:
+            while time.monotonic() < deadline:
+                time.sleep(interval)
+                try:
+                    if not self._renew_lease(group,
+                                             self._clock()):
+                        return
+                except Exception:  # noqa: BLE001 - best-effort
+                    return
+
+        threading.Thread(target=_run, daemon=True,
+                         name="roster-lease-renew").start()
+
     def due_groups(self, groups: Iterable[str], *,
                    at: float | None = None) -> list[str]:
+        """Due groups, most-overdue first.  Duplicates deduped
+        order-preserving (R56-7); never-synced groups score
+        by tenant first-seen (else now) — never 0.0, which
+        starved overdue tenants behind new groups (R56-8)."""
         now = self._clock() if at is None else float(at)
-        scored: list[tuple[float, str]] = []
-        for raw in groups:
-            group = str(raw)
+        candidates = list(dict.fromkeys(str(g) for g in groups))
+        scored: list[tuple[float, int, str]] = []
+        for index, group in enumerate(candidates):
             next_at = self._state(group).get("next_sync_at")
             if next_at is None:
-                scored.append((0.0, group))  # never synced: first
+                first_seen = None
+                probe = getattr(self.registry,
+                                "group_first_seen", None)
+                if callable(probe):
+                    try:
+                        first_seen = probe(group)
+                    except Exception:  # noqa: BLE001
+                        first_seen = None
+                score = min(float(first_seen), now) \
+                    if first_seen is not None else now
+                scored.append((score, index, group))
             elif float(next_at) <= now:
-                scored.append((float(next_at), group))
+                scored.append((float(next_at), index, group))
         scored.sort()
-        return [g for _, g in scored]
+        return [g for _, _, g in scored]
 
     # -- the tick ---------------------------------------------------------
 
@@ -3673,6 +3917,7 @@ class RegistrySyncRuntime:
                     "outcome": "lease_held",
                     "note": "another tick/process is syncing "
                             "this group — exactly once"}
+        self._start_lease_renewer(group)
         failures = int(state.get("consecutive_failures") or 0)
         try:
             routed = self.router.sync_into_registry(
@@ -3784,8 +4029,7 @@ class RegistrySyncRuntime:
                at: float | None = None) -> dict[str, Any]:
         now = self._clock() if at is None else float(at)
         out: dict[str, Any] = {}
-        for raw in groups:
-            group = str(raw)
+        for group in dict.fromkeys(str(g) for g in groups):
             state = self._state(group)
             out[group] = {
                 "next_sync_at": state.get("next_sync_at"),

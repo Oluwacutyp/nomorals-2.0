@@ -86,6 +86,7 @@ from .quests import EVENT_ALIASES, QUEST_COMMAND_INTENTS, \
 from .carnival import CARNIVAL_COMMAND_INTENTS
 from .guilds import GUILD_COMMAND_INTENTS
 from .motion_card_delivery import MOTION_COMMAND_INTENTS
+from .seasonal import SEASONAL_COMMAND_INTENTS
 from .wave46_saga import SAGA_COMMAND_INTENTS
 from .tournament import TOURNAMENT_COMMAND_INTENTS
 from .vaults import Vaults
@@ -131,6 +132,10 @@ __all__ = [
     # wave 55: Saga primaries (wave-46 department integrated)
     "SAGA_INTENTS", "SAGA_KINDS", "SAGA_VERBS",
     "SAGA_MENU_KINDS", "saga_catalog_entries",
+    # wave 56: Living Seasonal primaries (wave-55 department
+    # integrated)
+    "SEASONAL_INTENTS", "SEASONAL_KINDS", "SEASONAL_VERBS",
+    "SEASONAL_MENU_KINDS", "seasonal_catalog_entries",
 ]
 
 # ── catalog ─────────────────────────────────────────────────────
@@ -650,6 +655,46 @@ for _prior in (DEPARTMENT_KINDS, LIFE_KINDS, EMPIRE_KINDS,
         "saga primary collides with a prior primary"
 
 
+# ── Living Seasonal catalog (wave 56) ────────────────────────
+# The 9 wave-55 seasonal primaries, imported from the
+# department declaration (SEASONAL_COMMAND_INTENTS) so the
+# catalog cannot drift, dispatched by DepartmentHub._seasonal
+# into ONE persisted SeasonalGrounds per arena store
+# (tenant-isolated inside the grounds; reward legs posted by
+# the hub through the canonical ledger, treasury-funded,
+# exactly once by leg op_id).  Bare aliases (seasonal/
+# holidays/christmas_eve*) resolve only in the /arena
+# namespace (binding._SEASONAL_VERBS); every primary opens
+# the seasonal menu (dynamic join-the-live-observance and
+# equip-an-owned-title buttons + numbered), refusals
+# included, so every reply is tappable and never silent.
+SEASONAL_INTENTS: tuple[dict[str, Any], ...] = tuple(
+    _from_declared(
+        SEASONAL_COMMAND_INTENTS, "arena-seasonal",
+        menu_opening={c["name"]
+                      for c in SEASONAL_COMMAND_INTENTS},
+        read_only={"arena_seasonal",
+                   "arena_seasonal_calendar",
+                   "arena_seasonal_next",
+                   "arena_seasonal_stage",
+                   "arena_seasonal_board",
+                   "arena_christmas_eve"}))
+SEASONAL_KINDS: tuple[str, ...] = tuple(
+    e["name"] for e in SEASONAL_INTENTS)
+SEASONAL_VERBS: tuple[str, ...] = tuple(
+    e["verb"] for e in SEASONAL_INTENTS)
+SEASONAL_MENU_KINDS: frozenset[str] = frozenset(
+    e["name"] for e in SEASONAL_INTENTS if e["menu_opening"])
+assert len(SEASONAL_KINDS) == 9
+assert len(set(SEASONAL_KINDS)) == 9
+for _prior in (DEPARTMENT_KINDS, LIFE_KINDS, EMPIRE_KINDS,
+               TOURNAMENT_KINDS, CARD_KINDS, DICE_KINDS,
+               CARNIVAL_KINDS, GUILD_KINDS, MOTION_KINDS,
+               SAGA_KINDS):
+    assert not (set(SEASONAL_KINDS) & set(_prior)), \
+        "seasonal primary collides with a prior primary"
+
+
 def saga_catalog_entries() -> list[dict[str, Any]]:
     """Saga intents as integrator catalog data, same shape
     as ``department_catalog_entries``."""
@@ -811,11 +856,28 @@ def motion_catalog_entries() -> list[dict[str, Any]]:
     return catalog_entries()
 
 
+def seasonal_catalog_entries() -> list[dict[str, Any]]:
+    """Seasonal intents as integrator catalog data, same
+    shape as ``department_catalog_entries``."""
+    entries = []
+    for e in SEASONAL_INTENTS:
+        entries.append({
+            **e, "aliases": list(e["aliases"]),
+            "usage": f"/{e['name']} {e['args']}".strip(),
+            "verb_usage": f"/arena {e['verb']} {e['args']}".strip(),
+            "example": f"/arena {e['verb']}",
+            "handler": "nomorals.arena.departments."
+                       "DepartmentHub.dispatch",
+            "scope": "group",
+        })
+    return entries
+
+
 def all_catalog_entries() -> list[dict[str, Any]]:
     """Core + department 58 + Life Sim 13 + Empire 19 +
     Championship 8 + Card Atelier 3 + Dice table 1 +
-    Carnival 8 + Guilds 9 + Motion Cards 2 + Saga 5,
-    one catalog."""
+    Carnival 8 + Guilds 9 + Motion Cards 2 + Saga 5 +
+    Living Seasonal 9, one catalog."""
     from .commands import catalog_entries
     return (catalog_entries() + department_catalog_entries()
             + life_catalog_entries()
@@ -826,7 +888,8 @@ def all_catalog_entries() -> list[dict[str, Any]]:
             + carnival_catalog_entries()
             + guild_catalog_entries()
             + motion_catalog_entries()
-            + saga_catalog_entries())
+            + saga_catalog_entries()
+            + seasonal_catalog_entries())
 
 
 _BY_TOKEN: dict[str, str] = {}
@@ -878,6 +941,11 @@ for _e in SAGA_INTENTS:
     _BY_TOKEN.setdefault(_e["verb"], _e["name"])
     for _alias in _e["aliases"]:
         _BY_TOKEN.setdefault(_alias, _e["name"])
+for _e in SEASONAL_INTENTS:
+    _BY_TOKEN.setdefault(_e["name"], _e["name"])
+    _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+    for _alias in _e["aliases"]:
+        _BY_TOKEN.setdefault(_alias, _e["name"])
 # Wave-49 naming: pre-rename command names stay resolvable as
 # hidden aliases to the same leaf — never catalogued, never in
 # help/menus (docs/WAVE49_NAMING.md).
@@ -896,7 +964,7 @@ _BY_NAME = {e["name"]: e
             + EMPIRE_INTENTS + TOURNAMENT_INTENTS
             + CARD_INTENTS + DICE_INTENTS
             + CARNIVAL_INTENTS + GUILD_INTENTS + MOTION_INTENTS
-            + SAGA_INTENTS}
+            + SAGA_INTENTS + SEASONAL_INTENTS}
 
 
 def resolve_department_command(token: Any) -> dict[str, Any] | None:
@@ -1091,6 +1159,30 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("saga", "📖 Saga chapter", "arena_saga", ""),
         ("dept_home", "⬅ Arena home", "arena_home", ""),
     )),
+    # wave 56: Living Seasonal home — static fallback ids;
+    # live replies carry the grounds' dynamic actions (join
+    # the named live observance, equip an owned title) with
+    # the same seasonal_* ids.
+    "seasonal_home": ("🎉 Living Year", (
+        ("seasonal_join", "✨ Join event",
+         "arena_seasonal_join", ""),
+        ("seasonal_random", "🎲 Random happening",
+         "arena_seasonal_random", ""),
+        ("seasonal_calendar", "🗓 Calendar",
+         "arena_seasonal_calendar", ""),
+        ("seasonal_next", "⏭ Coming up",
+         "arena_seasonal_next", ""),
+        ("seasonal_stage", "🏅 My stage",
+         "arena_seasonal_stage", ""),
+        ("seasonal_titles", "👑 My titles",
+         "arena_seasonal_titles", ""),
+        ("seasonal_board", "🏆 Board",
+         "arena_seasonal_board", ""),
+        ("christmas_eve", "🎄 Christmas Eve",
+         "arena_christmas_eve", ""),
+        ("seasonal_home", "🎉 Today", "arena_seasonal", ""),
+        ("dept_home", "⬅ Arena home", "arena_home", ""),
+    )),
 }
 _MENU_FOR = {
     "arena_quest": "quest_menu", "arena_quickstart": "quest_menu",
@@ -1120,6 +1212,7 @@ _MENU_FOR = {
     **{kind: "carnival_home" for kind in CARNIVAL_KINDS},
     **{kind: "guild_home" for kind in GUILD_KINDS},
     **{kind: "saga_home" for kind in SAGA_KINDS},
+    **{kind: "seasonal_home" for kind in SEASONAL_KINDS},
 }
 #: every department menu action id -> (command, preset args)
 DEPARTMENT_ACTIONS: dict[str, tuple[str, str]] = {}
@@ -1358,6 +1451,12 @@ _DEPT_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
        for kind in CARNIVAL_KINDS},
     **{kind: (("explore", "guilds", False),)
        for kind in GUILD_KINDS},
+    # wave 56 Living Seasonal: same law — visiting banks
+    # explore; points/stages/hidden honours live inside the
+    # grounds, and proven carnival/quest behaviour feeds
+    # record_action in the hub feed below.
+    **{kind: (("explore", "seasonal", False),)
+       for kind in SEASONAL_KINDS},
 }
 _MINE_BUILDINGS = {"gemmine", "gem", "mine", "gem_mine"}
 
@@ -1561,6 +1660,8 @@ class DepartmentHub:
                 or self._standalone_carnival(ov)
             self.guilds = getattr(shared, "guilds", None) \
                 or self._standalone_guilds(ov)
+            self.seasonal = getattr(shared, "seasonal", None) \
+                or self._standalone_seasonal(ov)
             # land read-only hooks the tick binding leaves unset
             if getattr(self.land, "config_provider", None) is None:
                 self.land.config_provider = \
@@ -1626,6 +1727,7 @@ class DepartmentHub:
             self.tournament = self._standalone_tournament(ov)
             self.carnival = self._standalone_carnival(ov)
             self.guilds = self._standalone_guilds(ov)
+            self.seasonal = self._standalone_seasonal(ov)
         self.empire = self._standalone_empire(ov)
         # Dice table composes the one casino (house, limits,
         # RNG epoch, receipts) whichever path built it.
@@ -1780,6 +1882,28 @@ class DepartmentHub:
         and guild quest feed)."""
         from .tick_hooks import save_guild_snapshot
         save_guild_snapshot(self.guilds, self.data_dir)
+
+    def _standalone_seasonal(self, ov):
+        """The one SeasonalGrounds for this arena store
+        (wave 56): explicit override (tests) or the persisted
+        snapshot beside the department books.  The grounds
+        move no money themselves — the hub posts their reward
+        legs through the canonical ledger — so there is no
+        purse to bind and no second money supply.  Same
+        snapshot file the tick binding uses: one state
+        whichever construction path a store takes."""
+        grounds = ov.get("seasonal")
+        if grounds is None:
+            from .tick_hooks import _build_seasonal
+            return _build_seasonal(self.arena)
+        return grounds
+
+    def persist_seasonal(self) -> None:
+        """Snapshot-persist SeasonalGrounds beside arena
+        state (tick_hooks seam; called after every seasonal
+        dispatch and record_action feed)."""
+        from .tick_hooks import save_seasonal_snapshot
+        save_seasonal_snapshot(self.seasonal, self.data_dir)
 
     def persist_life(self) -> None:
         """Snapshot-persist Life Sim beside arena state
@@ -2391,10 +2515,28 @@ class DepartmentHub:
         if not isinstance(result, dict) \
                 or "quest_feed" in result:
             return out
+        # wave 56: proven carnival plays / quest claims feed
+        # hidden seasonal achievements (record_action), even
+        # when the verb itself feeds no quest event
+        seasonal_feed = None
+        feed_spec = self._seasonal_feed_spec(name, argv, result)
+        if feed_spec:
+            seasonal_feed = self.feed_seasonal_action(
+                tenant, member, feed_spec[0],
+                count=feed_spec[1], op_id=op_id, now=now)
         try:
             events, auto_start = department_quest_events(
                 name, argv, result)
             if not events and not auto_start:
+                if seasonal_feed:
+                    result = dict(result)
+                    result["seasonal_feed"] = seasonal_feed
+                    out = dict(out)
+                    out["result"] = result
+                    if seasonal_feed.get("notify"):
+                        out["notify"] = list(
+                            out.get("notify") or []) \
+                            + seasonal_feed["notify"]
                 return out
             summary = self.feed_quest_events(
                 tenant, member, events, base_op=op_id, now=now,
@@ -2417,6 +2559,12 @@ class DepartmentHub:
                 "fed": [], "completed": [], "notify": []}
         result = dict(result)
         result["quest_feed"] = summary
+        if seasonal_feed:
+            result["seasonal_feed"] = seasonal_feed
+            if seasonal_feed.get("notify"):
+                out = dict(out)
+                out["notify"] = list(out.get("notify") or []) \
+                    + seasonal_feed["notify"]
         if guild_summary and (guild_summary.get("fed")
                               or guild_summary.get("errors")):
             result["guild_quest_feed"] = guild_summary
@@ -2547,6 +2695,8 @@ class DepartmentHub:
                     self.persist_carnival()
                 if name in GUILD_KINDS:
                     self.persist_guilds()
+                if name in SEASONAL_KINDS:
+                    self.persist_seasonal()
             except Exception as exc:  # noqa: BLE001 - named
                 out = dict(out)
                 out["persist_error"] = \
@@ -2632,6 +2782,11 @@ class DepartmentHub:
             return self._guild(name, tenant, member, argv,
                                role=role, op_id=op_id, now=now,
                                display_name=display_name)
+        if dept == "arena-seasonal":
+            return self._seasonal(name, tenant, member, argv,
+                                  role=role, op_id=op_id,
+                                  now=now,
+                                  display_name=display_name)
         if dept == "arena-empire":
             return self._empire(name, tenant, member, argv,
                                   role=role, op_id=op_id,
@@ -3147,19 +3302,21 @@ class DepartmentHub:
     def _department_reply(self, name, tenant, member, now, *,
                           dept, result, before_hooks, base_op,
                           menu_id, title, handler,
-                          action_id=""):
-        """One carnival/guild reply: publish fresh hooks into
-        living news (+ major notify), redact legs to roles,
-        open the department's dynamic menu as a tenant+
-        member-bound hub session (WA buttons/list + TG
-        keyboard + numbered fallback).  Usage/refusal
+                          action_id="", cfg=None, bound=None):
+        """One carnival/guild/seasonal reply: publish fresh
+        hooks into living news (+ major notify), redact legs
+        to roles, open the department's dynamic menu as a
+        tenant+member-bound hub session (WA buttons/list +
+        TG keyboard + numbered fallback).  Usage/refusal
         results still carry the live dynamic menu."""
         from .tick_hooks import (_new_hooks,
                                  publish_carnival_hooks,
-                                 publish_guild_hooks)
-        publish = (publish_carnival_hooks
-                   if handler == "carnival_action"
-                   else publish_guild_hooks)
+                                 publish_guild_hooks,
+                                 publish_seasonal_hooks)
+        publish = {
+            "carnival_action": publish_carnival_hooks,
+            "seasonal_action": publish_seasonal_hooks,
+        }.get(handler, publish_guild_hooks)
         notify = []
         if not result.get("duplicate"):
             fresh = _new_hooks(dept, tenant, before_hooks)
@@ -3185,7 +3342,16 @@ class DepartmentHub:
             # NPC guild seeding) surface on this result too,
             # exactly once, never hidden
             try:
-                fallback = dept.view(tenant, member, now=now)
+                if handler == "seasonal_action":
+                    # seasonal view is tenant-config shaped
+                    # (locale/timezone/traditions): the
+                    # fallback menu must name THIS room's
+                    # live observance, never a UTC default
+                    fallback = dept.view(
+                        tenant, member, now=now, cfg=cfg)
+                else:
+                    fallback = dept.view(tenant, member,
+                                         now=now)
                 dynamic = fallback.get("actions") or []
                 if fallback.get("legs"):
                     result["legs"] = list(
@@ -3195,7 +3361,12 @@ class DepartmentHub:
                 dynamic = []
         if "legs" in result:
             result["legs"] = _redact_legs(result.get("legs"))
-        result["bound"] = bool(getattr(dept, "bound", False))
+        # seasonal grounds are pure (the hub posts their legs
+        # canonically), so the caller states bound/fake
+        # honestly per reply instead of a dept attribute
+        result["bound"] = bool(
+            getattr(dept, "bound", False)
+            if bound is None else bound)
         result["fake_legs"] = not result["bound"]
         if not body:
             body = _humanize(
@@ -3231,10 +3402,12 @@ class DepartmentHub:
                         command = action["command"]
                         break
                 else:
-                    prefix = ("carnival_"
-                              if handler == "carnival_action"
-                              else "guild_")
-                    if action_id.startswith(prefix):
+                    prefix = {
+                        "carnival_action": "carnival_",
+                        "seasonal_action": "seasonal_",
+                    }.get(handler, "guild_")
+                    if action_id.startswith(prefix) \
+                            or action_id == "christmas_eve":
                         command = name
         return {"ok": bool(result.get("ok", True)),
                 "command": command,
@@ -3660,6 +3833,447 @@ class DepartmentHub:
             result=result, before_hooks=before, base_op=op,
             menu_id="guild_home", title=title,
             handler="guild_action", action_id=action_id)
+
+    # ── Living Seasonal (wave 56) ────────────────────────────
+    def _seasonal_actions(self, name, result, cfg, now):
+        """Dynamic seasonal buttons for this reply: join the
+        observance live in THIS tenant today (named tap),
+        equip an owned title from the titles view, plus the
+        static doors.  Minted ids resolve only through the
+        seasonal handler (dynamic tap gate); a stale/unknown
+        id refuses in words with a fresh menu."""
+        from datetime import date as _date
+
+        from .clock import local_date
+        from .seasonal import (observance_on,
+                               resolve_seasonal_profile)
+        actions = [{"id": "seasonal_home", "label": "🎉 Today",
+                    "command": "arena_seasonal"}]
+        titles = ((result.get("me") or {}).get("titles")
+                  if isinstance(result, dict) else None)
+        if name == "arena_seasonal_titles" and titles:
+            for title in list(titles)[:4]:
+                slug = re.sub(r"[^a-z0-9]+", "_",
+                              str(title).lower()).strip("_")
+                if slug:
+                    actions.append({
+                        "id": f"seasonal_equip_{slug}",
+                        "label": f"👑 Wear: {title}",
+                        "command": "arena_seasonal_titles"})
+        else:
+            live = []
+            try:
+                profile = resolve_seasonal_profile(cfg)
+                day = _date.fromisoformat(str(local_date(
+                    profile["timezone"], now))[:10])
+                live = observance_on(day, profile)
+            except Exception:  # noqa: BLE001 - static door
+                live = []
+            if live:
+                # nearest peak wins: a spanning observance
+                # (Advent) must not shadow today's own feast
+                row = sorted(
+                    live,
+                    key=lambda r: (
+                        abs((_date.fromisoformat(r["date"])
+                             - day).days), r["name"]))[0]
+                actions.append({
+                    "id": f"seasonal_join_{row['id']}",
+                    "label": f"✨ Join {row['name']}",
+                    "command": "arena_seasonal_join"})
+            else:
+                actions.append({
+                    "id": "seasonal_join",
+                    "label": "✨ Join event",
+                    "command": "arena_seasonal_join"})
+            actions.append({
+                "id": "seasonal_random",
+                "label": "🎲 Random happening",
+                "command": "arena_seasonal_random"})
+        actions += [
+            {"id": "seasonal_calendar", "label": "🗓 Calendar",
+             "command": "arena_seasonal_calendar"},
+            {"id": "seasonal_next", "label": "⏭ Coming up",
+             "command": "arena_seasonal_next"},
+            {"id": "seasonal_stage", "label": "🏅 My stage",
+             "command": "arena_seasonal_stage"},
+            {"id": "seasonal_titles", "label": "👑 My titles",
+             "command": "arena_seasonal_titles"},
+            {"id": "seasonal_board", "label": "🏆 Board",
+             "command": "arena_seasonal_board"},
+            {"id": "christmas_eve", "label": "🎄 Christmas Eve",
+             "command": "arena_christmas_eve"},
+        ]
+        seen, out = set(), []
+        for action in actions:
+            if action["id"] not in seen:
+                seen.add(action["id"])
+                out.append(action)
+        return out[:9]
+
+    def _post_seasonal_legs(self, tenant, member, result):
+        """Post join/random reward legs through the canonical
+        ledger: treasury-funded, exactly once by the leg's
+        deterministic op_id, never minted.  A treasury that
+        cannot cover a leg leaves it pending + labelled fake
+        (points already banked in the grounds); the reply
+        says so.  Returns True when every leg is canonical
+        (or there are none)."""
+        legs = result.get("legs") or []
+        if not legs:
+            return True
+        economy = self.arena.economy
+        recipient = canonical_member_key(member)
+        pending = []
+        for leg in legs:
+            posted = False
+            if leg.get("src") == "treasury" \
+                    and leg.get("dst") == "member" \
+                    and int(leg.get("amount") or 0) > 0 \
+                    and recipient:
+                try:
+                    posted = bool(economy.treasury_grant(
+                        tenant, recipient,
+                        int(leg["amount"]),
+                        str(leg.get("reason")
+                            or "seasonal reward"),
+                        op_id=str(leg.get("op_id") or "")))
+                except Exception:  # noqa: BLE001 - pending
+                    posted = False
+            leg["fake"] = not posted
+            if not posted:
+                pending.append({
+                    "amount": int(leg.get("amount") or 0),
+                    "reason": str(leg.get("reason") or ""),
+                    "pending": "treasury"})
+        if pending:
+            result["pending_legs"] = pending
+            result["reply"] = (
+                str(result.get("reply") or "")
+                + "\n🪙 Sparks pending: the group treasury "
+                  "cannot cover this reward yet — points "
+                  "banked, nothing minted.").strip()
+        return not pending
+
+    @staticmethod
+    def _seasonal_feed_spec(name, argv, result):
+        """(record_action kind, count) a department result
+        proves, or None.  Only real behaviour counts: a
+        carnival game actually played (approach named), quest
+        steps actually claimed (paid rows) — views and
+        refusals feed nothing, so hidden honours cannot be
+        farmed by refreshing menus."""
+        if not isinstance(result, dict) \
+                or not result.get("ok") \
+                or result.get("duplicate"):
+            return None
+        args = [str(a).lower() for a in (argv or [])]
+        if name == "arena_carnival_games" and len(args) >= 2 \
+                and args[-1] in ("bold", "steady", "clever"):
+            return ("carnival_plays", 1)
+        if name == "arena_quest" and args \
+                and args[0] == "claim":
+            paid = result.get("paid") or []
+            if paid:
+                return ("quests_done", len(paid))
+        return None
+
+    def feed_seasonal_action(self, tenant, member, kind, *,
+                             count=1, op_id="", now=None,
+                             display_name=""):
+        """Proven behaviour elsewhere (carnival plays, quest
+        claims) counts toward hidden seasonal achievements:
+        record_action + hook publish + persist, exactly once
+        under the caller's dispatch/menu receipt."""
+        moment = float(now if now is not None else time.time())
+        try:
+            from .tick_hooks import (_hook_ids,
+                                     publish_seasonal_hooks)
+            before = _hook_ids(self.seasonal, tenant)
+            out = self.seasonal.record_action(
+                tenant, member, kind, count,
+                name=display_name, now=moment)
+            fresh = [h for h in out.get("hooks") or []
+                     if h.get("id") not in before]
+            published = {"published": 0, "notify": []}
+            if fresh:
+                published = publish_seasonal_hooks(
+                    self.arena, tenant, fresh, now=moment,
+                    base_op=op_id or "seasonal-feed")
+            self.persist_seasonal()
+            return {"ok": True, "kind": kind, "count": count,
+                    "hooks": len(fresh),
+                    "news_published": published["published"],
+                    "notify": published["notify"]}
+        except Exception as exc:  # noqa: BLE001 - named
+            return {"ok": False, "kind": kind,
+                    "reason": "seasonal_feed_error",
+                    "detail": f"{type(exc).__name__}: {exc}"
+                              [:200],
+                    "notify": []}
+
+    def _seasonal(self, name, tenant, member, argv, *,
+                  role, op_id, now, action_id="",
+                  display_name=""):
+        """Route a seasonal primary (or a dynamic
+        ``arena:seasonal_*`` tap) to the one persisted
+        SeasonalGrounds with tenant/member/role and the
+        message-id op_id (exactly-once at hub AND grounds
+        AND canonical ledger).  Every reply opens the
+        dynamic seasonal menu (join the named live
+        observance, equip an owned title, calendar/next/
+        stage/titles/board/Christmas Eve — WA buttons/list
+        + TG keyboard + numbered, tenant+member-bound hub
+        session), refusals answer in words with buttons,
+        hooks publish into living news, and reward legs post
+        treasury-funded through the canonical ledger.
+        Authority is tenant law: any stranger may view/join/
+        claim; only this room's owner/admin may force the
+        daily tick.  The Christmas Eve Carnival is a preview
+        walkthrough on throwaway grounds — its legs stay
+        fake, labelled, and move no sparks."""
+        from .tick_hooks import _hook_ids
+        grounds = self.seasonal
+        args = [str(a) for a in argv]
+        sub = args[0].lower() if args else ""
+        op = op_id or f"seasonal:anon:{secrets.token_hex(12)}"
+        cfg = self._tenant_cfg(tenant)
+        entry = _BY_NAME[name]
+        before = _hook_ids(grounds, tenant)
+        bound = True
+
+        def usage(extra=""):
+            body = (f"Usage: /arena {entry['verb']} "
+                    f"{entry['args']}".strip()
+                    + f"\n{entry['blurb']}")
+            if extra:
+                body = extra + "\n" + body
+            return {"ok": False, "reason": "usage",
+                    "reply": body}
+
+        if action_id:
+            # dynamic tap gate: minted ids only; anything
+            # else seasonal-shaped refuses with a fresh menu
+            static = {
+                "seasonal_home": ("arena_seasonal", []),
+                "seasonal_join": ("arena_seasonal_join", []),
+                "seasonal_random": ("arena_seasonal_random",
+                                    []),
+                "seasonal_calendar":
+                    ("arena_seasonal_calendar", []),
+                "seasonal_next": ("arena_seasonal_next", []),
+                "seasonal_stage": ("arena_seasonal_stage",
+                                   []),
+                "seasonal_titles": ("arena_seasonal_titles",
+                                    []),
+                "seasonal_board": ("arena_seasonal_board", []),
+                "christmas_eve": ("arena_christmas_eve", []),
+            }
+            if action_id in static:
+                name, args = static[action_id]
+            elif action_id.startswith("seasonal_join_"):
+                name = "arena_seasonal_join"
+                args = [action_id[len("seasonal_join_"):]]
+            elif action_id.startswith("seasonal_equip_"):
+                slug = action_id[len("seasonal_equip_"):]
+                view = grounds.titles_view(
+                    tenant, member, name=display_name,
+                    now=now)
+                owned = (view.get("me") or {}).get(
+                    "titles") or []
+                match = next(
+                    (t for t in owned
+                     if re.sub(r"[^a-z0-9]+", "_",
+                               str(t).lower()).strip("_")
+                     == slug), None)
+                name = "arena_seasonal_titles"
+                # unearned/unknown slug: equip refuses with
+                # the same words as a guessed hidden title
+                args = ["equip", match or slug.replace(
+                    "_", " ")]
+            elif action_id.startswith("seasonal_calendar_"):
+                name = "arena_seasonal_calendar"
+                args = [action_id[len("seasonal_calendar_"):]]
+            else:
+                result = {
+                    "ok": False, "reason": "unknown_action",
+                    "reply": "That seasonal button isn't a "
+                             "live action — here's today's "
+                             "living year instead."}
+                result["actions"] = self._seasonal_actions(
+                    name, result, cfg, now)
+                return self._department_reply(
+                    name, tenant, member, now, dept=grounds,
+                    result=result, before_hooks=before,
+                    base_op=op, menu_id="seasonal_home",
+                    title="🎉 Living Year",
+                    handler="seasonal_action",
+                    action_id=action_id, cfg=cfg, bound=True)
+            entry = _BY_NAME[name]
+            sub = args[0].lower() if args else ""
+
+        if name == "arena_seasonal" and sub in (
+                "calendar", "next", "join", "random", "stage",
+                "titles", "board", "christmas_eve",
+                "christmas_eve_carnival"):
+            nested = {
+                "christmas_eve": "arena_christmas_eve",
+                "christmas_eve_carnival":
+                    "arena_christmas_eve",
+            }.get(sub, f"arena_seasonal_{sub}")
+            return self._seasonal(
+                nested, tenant, member, args[1:], role=role,
+                op_id=op_id, now=now,
+                display_name=display_name)
+
+        verb = name[len("arena_seasonal"):]
+        verb = verb[1:] if verb.startswith("_") else "home"
+        if name == "arena_christmas_eve":
+            verb = "christmas_eve"
+        try:
+            if verb == "home":
+                if sub in ("tick", "force", "force_tick"):
+                    if role not in ("group_owner",
+                                    "group_admin", "owner",
+                                    "admin"):
+                        result = {
+                            "ok": False,
+                            "reason": "admin_only",
+                            "reply": "Forcing the seasonal "
+                                     "tick is this room's "
+                                     "owner/admin only — "
+                                     "viewing and joining "
+                                     "are open to everyone."}
+                    else:
+                        result = dict(grounds.tick(
+                            tenant, now=now, cfg=cfg))
+                elif args:
+                    result = usage(
+                        "Seasonal verbs: calendar · next · "
+                        "join · random · stage · titles · "
+                        "board · christmas_eve.")
+                else:
+                    result = dict(grounds.view(
+                        tenant, member, now=now, cfg=cfg))
+            elif verb == "calendar":
+                year = next(
+                    (int(a) for a in args if a.isdigit()
+                     and len(a) == 4), None)
+                result = dict(grounds.calendar_view(
+                    tenant, member, year=year, now=now,
+                    cfg=cfg,
+                    include_all=any(
+                        a.lower() in ("all", "world",
+                                      "everywhere")
+                        for a in args)))
+            elif verb == "next":
+                result = dict(grounds.next_view(
+                    tenant, member, now=now, cfg=cfg))
+            elif verb == "join":
+                result = dict(grounds.join(
+                    tenant, member,
+                    observance_id=args[0] if args else "",
+                    name=display_name, op_id=op, now=now,
+                    cfg=cfg))
+                if result.get("ok"):
+                    bound = self._post_seasonal_legs(
+                        tenant, member, result)
+            elif verb == "random":
+                result = dict(grounds.claim_random(
+                    tenant, member, name=display_name,
+                    op_id=op, now=now, cfg=cfg))
+                if result.get("ok"):
+                    bound = self._post_seasonal_legs(
+                        tenant, member, result)
+            elif verb == "stage":
+                result = dict(grounds.stage_view(
+                    tenant, member, name=display_name,
+                    now=now))
+            elif verb == "titles":
+                if sub == "equip" and len(args) >= 2:
+                    result = dict(grounds.equip_title(
+                        tenant, member, " ".join(args[1:]),
+                        name=display_name, now=now))
+                elif args and sub != "equip":
+                    result = usage(
+                        "Equip a title you own: /arena "
+                        "seasonal_titles equip <title>. "
+                        "Hidden titles stay hidden until "
+                        "earned.")
+                else:
+                    result = dict(grounds.titles_view(
+                        tenant, member, name=display_name,
+                        now=now))
+            elif verb == "board":
+                result = dict(grounds.board(
+                    tenant, member, now=now))
+            elif verb == "christmas_eve":
+                year = next(
+                    (int(a) for a in args if a.isdigit()
+                     and len(a) == 4), None)
+                if args and year is None:
+                    result = usage(
+                        "Christmas Eve Carnival: /arena "
+                        "christmas_eve [year].")
+                    bound = False
+                else:
+                    result = dict(grounds.dispatch(
+                        tenant, member, "christmas_eve",
+                        {"year": year}, now=now,
+                        name=display_name, role=role,
+                        cfg=cfg))
+                    proof = result.pop("proof", None) or {}
+                    # preview only: throwaway grounds, fake
+                    # legs, no canonical posting, and the
+                    # full proof (tenant-shaped) never
+                    # leaves the hub
+                    result["proof"] = {
+                        "ok": bool(proof.get("ok")),
+                        "year": proof.get("year"),
+                        "opens_local":
+                            proof.get("opens_local"),
+                        "event_name": (proof.get("event")
+                                       or {}).get("name"),
+                        "all_legs_fake":
+                            proof.get("all_legs_fake"),
+                        "conservation_ok": (
+                            proof.get("conservation")
+                            or {}).get("ok"),
+                        "preview": True}
+                    result["reply"] = (
+                        str(result.get("reply") or "")
+                        + "\n🎄 Preview walkthrough — no "
+                          "sparks moved. Join the live "
+                          "event to earn for real.").strip()
+                    bound = False
+            else:  # catalog/handler drift: loud, never silent
+                result = usage(
+                    f"Unknown seasonal verb {verb!r}.")
+        except Exception as exc:  # noqa: BLE001 - named reply
+            result = {"ok": False, "reason": "seasonal_error",
+                      "reply": f"⚠️ Seasonal error "
+                               f"({type(exc).__name__}: {exc}). "
+                               "Nothing was silently dropped."}
+        # grounds surfaces (discord/web/numbered/menu dict)
+        # are the department's own parity renders; the hub
+        # re-renders WA/TG/numbered from dynamic actions and
+        # keeps discord/web for surfaces that carry them
+        result.pop("menu", None)
+        result.pop("surfaces", None)
+        result["actions"] = self._seasonal_actions(
+            name, result, cfg, now)
+        theme = result.get("theme") or {}
+        title = ("🎄 Christmas Eve Carnival"
+                 if verb == "christmas_eve"
+                 else f"🎉 Living Year"
+                      + (f" · {theme['display']}"
+                         if theme.get("display") else ""))
+        return self._department_reply(
+            name, tenant, member, now, dept=grounds,
+            result=result, before_hooks=before, base_op=op,
+            menu_id="seasonal_home", title=title,
+            handler="seasonal_action", action_id=action_id,
+            cfg=cfg, bound=bound)
 
     # ── Empire (wave 49) ─────────────────────────────────────
     def _empire(self, name, tenant, member, argv, *, role,
@@ -5177,7 +5791,8 @@ class DepartmentHub:
                               "land": "land",
                               "cup": "tournament",
                               "carnival": "carnival",
-                              "guild": "guilds"}.get(prefix)
+                              "guild": "guilds",
+                              "seasonal": "seasonal"}.get(prefix)
                     action_id = ""
                     if raw.startswith("ix:"):
                         parts = raw.split(":")
@@ -5195,7 +5810,8 @@ class DepartmentHub:
                         for action_prefix, action_source in (
                                 ("cup_", "tournament"),
                                 ("carnival_", "carnival"),
-                                ("guild_", "guilds")):
+                                ("guild_", "guilds"),
+                                ("seasonal_", "seasonal")):
                             if action_id.startswith(
                                     action_prefix):
                                 source = action_source
@@ -5207,6 +5823,7 @@ class DepartmentHub:
                             "tournament_home": "tournament",
                             "carnival_home": "carnival",
                             "guild_home": "guilds",
+                            "seasonal_home": "seasonal",
                         }.get(str(result.get("menu") or ""))
                     if source:
                         events = [{"event": "explore",
@@ -5256,6 +5873,33 @@ class DepartmentHub:
                     if str(out.get("command") or "") in \
                             GUILD_KINDS:
                         self.persist_guilds()
+                    if str(out.get("command") or "") in \
+                            SEASONAL_KINDS:
+                        self.persist_seasonal()
+                    # wave 56: a carnival play tap proves a
+                    # carnival play for hidden seasonal
+                    # achievements (menu receipt = exactly
+                    # once; views/refusals feed nothing)
+                    result = out.get("result") or {}
+                    tap_id = raw.split(":", 1)[1] \
+                        if ":" in raw else raw
+                    if isinstance(result, dict) \
+                            and result.get("ok") \
+                            and not result.get("duplicate") \
+                            and tap_id.startswith(
+                                "carnival_play_"):
+                        feed = self.feed_seasonal_action(
+                            tenant, member, "carnival_plays",
+                            op_id=op_id, now=moment,
+                            display_name=display_name)
+                        result = dict(result)
+                        result["seasonal_feed"] = feed
+                        out = dict(out)
+                        out["result"] = result
+                        if feed.get("notify"):
+                            out["notify"] = list(
+                                out.get("notify") or []) \
+                                + feed["notify"]
                 except Exception:  # noqa: BLE001
                     pass
             return out
@@ -5301,6 +5945,14 @@ class DepartmentHub:
                 "arena_guild", tenant, member, [],
                 role=role, op_id=op_id, now=now,
                 action_id=raw[len("guild:"):].strip(),
+                display_name=display_name)
+        if raw.startswith("seasonal:"):
+            # native seasonal payload
+            # (seasonal:seasonal_join_<observance> …)
+            return self._seasonal(
+                "arena_seasonal", tenant, member, [],
+                role=role, op_id=op_id, now=now,
+                action_id=raw[len("seasonal:"):].strip(),
                 display_name=display_name)
         for prefix, menu_id in (("justice:", "justice_home"),
                                 ("vault:", "vault_home"),
@@ -5373,6 +6025,17 @@ class DepartmentHub:
                 # resolves it against live state
                 return self._guild(
                     "arena_guild", tenant, member, [],
+                    role=role, op_id=op_id, now=now,
+                    action_id=action_id,
+                    display_name=display_name)
+            if action_id.startswith("seasonal_") \
+                    or action_id == "christmas_eve":
+                # dynamic seasonal tap (join the named live
+                # observance, equip an owned title): the
+                # grounds resolve it against live state,
+                # refusals answer in words with buttons
+                return self._seasonal(
+                    "arena_seasonal", tenant, member, [],
                     role=role, op_id=op_id, now=now,
                     action_id=action_id,
                     display_name=display_name)
@@ -5464,6 +6127,17 @@ class DepartmentHub:
                            str(action.get("command")
                                or "arena_guild"))
             return out
+        if handler == "seasonal_action":
+            out = self._seasonal(
+                str(action.get("command")
+                    or "arena_seasonal"),
+                tenant, member, [], role=role, op_id=op_id,
+                now=now, action_id=str(action["id"]),
+                display_name=display_name)
+            out.setdefault("command",
+                           str(action.get("command")
+                               or "arena_seasonal"))
+            return out
         command = str(action.get("command") or "")
         if command.startswith("arena_septorch"):
             # pre-rename session action: same leaf, new name
@@ -5478,7 +6152,8 @@ class DepartmentHub:
                 or command in DICE_KINDS \
                 or command in CARNIVAL_KINDS \
                 or command in GUILD_KINDS \
-                or command in SAGA_KINDS:
+                or command in SAGA_KINDS \
+                or command in SEASONAL_KINDS:
             return self.dispatch(command, tenant, member, args,
                                  role=role, op_id=op_id, now=now)
         # core command (arena_home back button): signal caller

@@ -62,6 +62,7 @@ __all__ = [
     "ROLE_SYSTEM_OWNER", "ROLE_GROUP_OWNER", "ROLE_GROUP_ADMIN",
     "ROLE_MODERATOR", "ROLE_MEMBER", "ROLE_STRANGER",
     "TENANT_DEFAULTS", "FEATURE_RIGHTS", "RIGHT_REMEDIES",
+    "ALL_ADMIN_RIGHTS",
     "BOT_API_TRUTHS", "ONBOARDING_STATES",
     "TenantError", "TenantIsolationError",
     "Principal", "Tenant", "Decision", "TenantScope",
@@ -470,8 +471,7 @@ RIGHT_REMEDIES: dict[str, str] = {
         "“Pin messages”",
     "can_invite_users":
         "Group settings → Administrators → Devon → enable "
-        "“Add new admins” is NOT needed — enable “Invite "
-        "users via link”",
+        "“Invite users via link”",
     "can_promote_members":
         "Group settings → Administrators → Devon → enable "
         "“Add new admins”",
@@ -487,6 +487,24 @@ RIGHT_REMEDIES: dict[str, str] = {
     "can_manage_topics":
         "Group settings → Administrators → Devon → enable "
         "“Manage topics”",
+    "can_change_info":
+        "Group settings → Administrators → Devon → enable "
+        "“Change group info”",
+    "can_post_stories":
+        "Group settings → Administrators → Devon → enable "
+        "“Post stories”",
+    "can_edit_stories":
+        "Group settings → Administrators → Devon → enable "
+        "“Edit stories”",
+    "can_delete_stories":
+        "Group settings → Administrators → Devon → enable "
+        "“Delete stories”",
+    "can_manage_direct_messages":
+        "Channel settings → Administrators → Devon → enable "
+        "“Manage direct messages”",
+    "is_anonymous":
+        "Group settings → Administrators → Devon → enable "
+        "“Remain anonymous”",
     "can_read_all_group_messages":
         "Make Devon an admin (admins see every message), or "
         "the bot owner disables privacy mode in @BotFather → "
@@ -522,7 +540,27 @@ FEATURE_RIGHTS: dict[str, tuple[str, ...]] = {
     # delivered only to admin bots that asked for them in
     # allowed_updates — modelled as manage_chat standing.
     "roster_updates": ("can_manage_chat",),
+    # All-rights rows (wave 56, R56-2): every remaining
+    # ChatAdministratorRights field gets a feature row, so an
+    # "admin with ALL rights" checklist cannot read all_ok
+    # while any modelled right is False.  Keep this table
+    # complete against the Bot API rights list — a new right
+    # landing upstream needs a row + remedy here, or the
+    # checklist silently stops meaning "all".
+    "group_info": ("can_change_info",),
+    "channel_editing": ("can_edit_messages",),
+    "stories": ("can_post_stories", "can_edit_stories",
+                "can_delete_stories"),
+    "direct_messages": ("can_manage_direct_messages",),
+    "anonymous_admin": ("is_anonymous",),
 }
+
+#: Every admin right the checklist models — the "all rights"
+#: set.  Derived from FEATURE_RIGHTS so the two cannot drift;
+#: completeness against Telegram's ChatAdministratorRights is
+#: pinned by tests.
+ALL_ADMIN_RIGHTS: tuple[str, ...] = tuple(sorted(
+    {r for rights in FEATURE_RIGHTS.values() for r in rights}))
 
 
 def _bot_status(bot_member: Any) -> tuple[str, dict[str, Any]]:
@@ -535,7 +573,7 @@ def _bot_status(bot_member: Any) -> tuple[str, dict[str, Any]]:
     if isinstance(bot_member, dict):
         status = str(bot_member.get("status") or "unknown").lower()
         rights = {k: v for k, v in bot_member.items()
-                  if k.startswith("can_")}
+                  if k.startswith("can_") or k == "is_anonymous"}
         return status, rights
     return "unknown", {}
 

@@ -1652,6 +1652,11 @@ class SeasonalGrounds:
     def restore(cls, snapshot: dict[str, Any]) -> "SeasonalGrounds":
         return cls(copy.deepcopy(snapshot))
 
+    def has_tenant(self, tenant: str) -> bool:
+        """Peek without minting: the tick lane skips rooms
+        that never entered the living year."""
+        return str(tenant) in self.state["tenants"]
+
     def _tenant(self, tenant: str) -> dict[str, Any]:
         return self.state["tenants"].setdefault(str(tenant), {
             "members": {}, "receipts": {}, "event_history": [],
