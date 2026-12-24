@@ -381,8 +381,17 @@ def register(registry: Any) -> None:
             "a GPU (4GB+ VRAM). Use 'status' to see what is installed now."
         ),
         capability=Capability.MEDIA,
+        # Per-action narrowing: status only reports what is
+        # installed; installing keeps the media.gen maximum.
+        action_capabilities={"status": Capability.FS_READ},
     )
-    def lip_sync_provision(rest: str = "") -> dict[str, Any]:
+    def lip_sync_provision(rest: str = "",
+                           action: str = "") -> dict[str, Any]:
+        # action= is the sibling tools' verb slot; rest= is the
+        # historical free-text slot. Either names the verb, and
+        # capability_for() judges the action= value (wave-47).
+        if action and not rest:
+            rest = action
         from ..media.directed.lipsync import (
             BACKENDS,
             latentsync_status,

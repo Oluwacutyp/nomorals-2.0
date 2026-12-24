@@ -170,8 +170,10 @@ class TestWiring:
 
         registry = ToolRegistry(SimpleNamespace())
         registry.register_builtins()
-        outcome = registry.call("tonal_g2p", action="arpabet",
-                                word="blorp")
+        from nomorals.core.policy import CapabilitySet
+        outcome = registry.call(
+            "tonal_g2p", action="arpabet", word="blorp",
+            capabilities=CapabilitySet(frozenset({"fs.read"})))
         assert getattr(outcome, "ok", False), outcome
         value = outcome.value
         assert value["phonemes"] == ["B", "L", "AO1", "R", "P"]
@@ -183,7 +185,10 @@ class TestWiring:
 
         registry = ToolRegistry(SimpleNamespace())
         registry.register_builtins()
-        outcome = registry.call("tonal_g2p", action="bogus")
+        from nomorals.core.policy import CapabilitySet
+        outcome = registry.call(
+            "tonal_g2p", action="bogus",
+            capabilities=CapabilitySet(frozenset({"fs.read"})))
         assert not getattr(outcome, "ok", True)
 
     def test_cli_g2p_alias(self, capsys):

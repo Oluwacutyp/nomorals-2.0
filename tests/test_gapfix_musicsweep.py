@@ -360,8 +360,14 @@ class _FakeGateway:
         return SimpleNamespace(ok=True, platform=platform,
                                message_id=f"m{self._n}")
 
-    def send_file(self, platform, target, path, caption="", kind=None):
+    def send_file(self, platform, target, path, caption="", kind=None,
+                  buttons=None, **kw):
+        # Mirror the gateway seam: the fall-through send carries
+        # authored version buttons (wave-47 queue: a double that
+        # rejects buttons= turns a landed download into a fake
+        # "couldn't send it").
         self.files.append((platform, target, path, caption))
+        self.file_buttons = buttons
         return SimpleNamespace(ok=True, platform=platform,
                                message_id="f1")
 
@@ -467,7 +473,8 @@ def test_fallthrough_generic_error_does_not_skip_siblings():
 def test_fallthrough_wrong_file_is_remembered(monkeypatch):
     from nomorals.media import download_orchestrator as do
 
-    def _verify(self, path, kind, expected_duration=0.0):
+    def _verify(self, path, kind, expected_duration=0.0,
+                expected_title="", expected_artist=""):
         if path == "/tmp/sc-song.mp3":
             return SimpleNamespace(ok=False,
                                    facts={"verify_state": "rejected"},

@@ -486,7 +486,10 @@ def test_tool_facemesh_status(tmp_path):
     from nomorals.tools.registry import ToolRegistry
     registry = ToolRegistry(SimpleNamespace(home=str(tmp_path)))
     registry.register_builtins()
-    outcome = registry.call("facemesh", action="status")
+    from nomorals.core.policy import CapabilitySet
+    outcome = registry.call(
+        "facemesh", action="status",
+        capabilities=CapabilitySet(frozenset({"fs.read"})))
     assert getattr(outcome, "ok", False), outcome
     status = outcome.value
     assert status["ffmpeg"] is True
@@ -497,7 +500,10 @@ def test_tool_facemesh_unknown_action(tmp_path):
     from nomorals.tools.registry import ToolRegistry
     registry = ToolRegistry(SimpleNamespace(home=str(tmp_path)))
     registry.register_builtins()
-    outcome = registry.call("facemesh", action="bogus")
+    from nomorals.core.policy import CapabilitySet
+    outcome = registry.call(
+        "facemesh", action="bogus",
+        capabilities=CapabilitySet(frozenset({"fs.write"})))
     assert not getattr(outcome, "ok", True)
 
 

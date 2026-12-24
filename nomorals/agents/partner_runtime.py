@@ -40,4 +40,20 @@ from .partner import (
     _key_set,
 )
 
-__all__ = ["PartnerBrain", "PartnerRuntime", "PresenceOutcome"]
+__all__ = [
+    "PartnerBrain", "PartnerRuntime", "PresenceOutcome",
+    "PartnerPipeline", "partner_sizing", "record_partner_outcome",
+    "run_partner_department", "partner_department_status",
+    "partner_department_health",
+]
+
+
+def __getattr__(name: str):
+    """Department organ surface, lazily — the same names the
+    package exports (``nomorals.agents.partner.__all__``), so the
+    facade and the package never drift (wave-47 queue: the
+    package grew six names the facade never learned). Lazy so
+    importing the facade never pays for the studio organ."""
+    from . import partner as _partner_pkg
+
+    return getattr(_partner_pkg, name)

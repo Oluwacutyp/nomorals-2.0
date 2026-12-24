@@ -56,6 +56,10 @@ def register(registry: Any) -> None:
             "sources=<list of paths>; node=<take name>."
         ),
         capability=Capability.FS_WRITE,
+        # Per-action narrowing (wave-23 contract): status only
+        # reports availability (no install, no write); capture/
+        # landmarks/camera write takes + the model on first use.
+        action_capabilities={"status": Capability.FS_READ},
     )
     def facemesh_tool(action: str = "status",
                       sources: list[str] | None = None,

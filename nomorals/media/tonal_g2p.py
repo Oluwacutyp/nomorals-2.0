@@ -1051,7 +1051,11 @@ def register(registry: Any) -> None:
             "rules rung, source and lexicon tier named) | tiers "
             "(the lexicon tiers — per-tier counts + files). "
         ),
-        capability=Capability.FS_WRITE,
+        # Every action is pure compute over the lexicon files
+        # (g2p/tones/detect/units/check/fix/arpabet/tiers) —
+        # nothing writes, so the honest maximum is fs.read
+        # (wave-47 queue: FS_WRITE denied read-only callers).
+        capability=Capability.FS_READ,
     )
     def tonal_g2p(action: str = "g2p", word: str = "", text: str = "",
                   language: str = "yo", lyrics: str = "",

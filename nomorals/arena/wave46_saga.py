@@ -376,6 +376,9 @@ def ensure_saga_slice(state: dict[str, Any]) -> dict[str, Any]:
     saga.setdefault("reputation", {})
     saga.setdefault("npc_memory", {})
     saga.setdefault("pending_payouts", [])
+    # wave 47: per-member saga menu sessions (button/number
+    # routing, chapter-bound; see wave47_saga_routing)
+    saga.setdefault("menu_sessions", {})
     saga.setdefault("era_counter", 0)
     saga.setdefault("last_decay_day", "")
     saga.setdefault("stats", {"sagas": 0, "chapters": 0,
@@ -1061,7 +1064,8 @@ def advance_saga(state: dict[str, Any], tenant: str,
 def choose_stance(state: dict[str, Any], tenant: str,
                   cfg: dict[str, Any], member: str,
                   stance_ref: Any, now: float, *,
-                  credit: Callable | None = None) -> dict[str, Any]:
+                  credit: Callable | None = None,
+                  expected_chapter: str = "") -> dict[str, Any]:
     """One member, one stance, one chapter — exactly once.
     Replays return the recorded choice; a different stance after
     the fact is refused by name, never silently swapped (the NPC
@@ -1080,6 +1084,21 @@ def choose_stance(state: dict[str, Any], tenant: str,
                          "one begins with the tick."}
     chapter = next((c for c in saga["chapters"]
                     if c["status"] == "open"), None)
+    if expected_chapter and (chapter is None or
+                             chapter["id"] != expected_chapter):
+        # wave 47 button law: a tap minted for an older chapter
+        # must never land as a stance in the chapter that
+        # replaced it — checked here, inside the same state
+        # transition that advanced the saga, so tick/command
+        # races cannot slip a stale tap through
+        return {"ok": False, "reason": "stale_chapter",
+                "expected_chapter": expected_chapter,
+                "chapter": chapter["id"] if chapter else None,
+                "saga": saga["id"],
+                "plain": "That chapter has already resolved — "
+                         "here is where the saga stands now.",
+                "events": advanced["events"],
+                "notify": advanced["notify"]}
     if chapter is None:
         nxt = next((c for c in saga["chapters"]
                     if c["status"] == "locked"), None)
@@ -1333,7 +1352,7 @@ def _credit_for(arena: Any) -> Callable | None:
 def dispatch_saga(arena: Any, tenant: str, member: str,
                   verb: str = "", argv: list[str] | None = None,
                   *, op_id: str = "", now: float | None = None,
-                  ) -> dict[str, Any]:
+                  expected_chapter: str = "") -> dict[str, Any]:
     """Command surface over the arena store.  Mutations ride
     ``arena._run`` (receipt-idempotent); the stance itself is
     once-per-chapter in state, so even a fresh op id cannot
@@ -1368,8 +1387,9 @@ def dispatch_saga(arena: Any, tenant: str, member: str,
     if verb in ("choose", "stance", "pick"):
         ref = argv[0] if argv else ""
         def fn(state, cfg, moment, base_op):
-            result = choose_stance(state, tenant, cfg, member, ref,
-                                   moment, credit=credit)
+            result = choose_stance(
+                state, tenant, cfg, member, ref, moment,
+                credit=credit, expected_chapter=expected_chapter)
             return with_menu(
                 {**result, "reply": result.get("plain", "")},
                 state, cfg, moment)

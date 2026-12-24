@@ -5,7 +5,7 @@ PartnerRuntime must behave like the pre-split god class.
 * facade identity: every public name importable from
   ``nomorals.agents.partner_runtime`` is ``is``-identical to the object in
   ``nomorals.agents.partner``.
-* MRO: the 25 concern mixins compose in a defined order, no method is
+* MRO: the concern mixins compose in a defined order, no method is
   defined twice (no shadowing), and representative methods resolve to the
   mixin that owns them.
 * smoke: construct PartnerRuntime through the facade exactly the way the
@@ -32,6 +32,12 @@ PUBLIC_NAMES = [
     "PartnerBrain",
     "PartnerRuntime",
     "PresenceOutcome",
+    "PartnerPipeline",
+    "partner_sizing",
+    "record_partner_outcome",
+    "run_partner_department",
+    "partner_department_status",
+    "partner_department_health",
     "_key_set",
     "_direct_approve",
     "_direct_deny",
@@ -42,9 +48,17 @@ EXPECTED_MRO = [
     "RuntimeLiveMixin",
     "RuntimeMetaMixin",
     "RuntimeMissionMixin",
+    "RuntimeCognitionMixin",
     "RuntimeBuildMixin",
     "RuntimeScheduleMixin",
+    "RuntimeStorageMixin",
     "RuntimeVoiceMixin",
+    "RuntimeMocapMixin",
+    "RuntimeSmarthomeMixin",
+    "RuntimeCamwallMixin",
+    "RuntimeEnvMixin",
+    "RuntimeRobotMixin",
+    "RuntimeHardwareMeshMixin",
     "RuntimeMemoryMixin",
     "RuntimeGamesMixin",
     "RuntimeSystemMixin",
@@ -64,6 +78,8 @@ EXPECTED_MRO = [
     "RuntimeChatOpsMixin",
     "RuntimeWorkflowMixin",
     "RuntimePlanMixin",
+    "RuntimeGrillMixin",
+    "WiseBootRuntimeMixin",
     "object",
 ]
 
@@ -95,6 +111,15 @@ MIXIN_PROBES = {
     "nomorals.agents.partner.runtime_chatops": ("RuntimeChatOpsMixin", "_control_chatops"),
     "nomorals.agents.partner.runtime_workflow": ("RuntimeWorkflowMixin", "_control_workflow"),
     "nomorals.agents.partner.runtime_plan": ("RuntimePlanMixin", "_control_plan"),
+    "nomorals.agents.partner.runtime_cognition": ("RuntimeCognitionMixin", "_control_cognition"),
+    "nomorals.agents.partner.runtime_storage": ("RuntimeStorageMixin", "_control_storage"),
+    "nomorals.agents.partner.runtime_mocap": ("RuntimeMocapMixin", "_control_mocap"),
+    "nomorals.agents.partner.runtime_smarthome": ("RuntimeSmarthomeMixin", "_control_smarthome"),
+    "nomorals.agents.partner.runtime_camwall": ("RuntimeCamwallMixin", "_control_camwall"),
+    "nomorals.agents.partner.runtime_env": ("RuntimeEnvMixin", "_control_env"),
+    "nomorals.agents.partner.runtime_robot": ("RuntimeRobotMixin", "_control_robot"),
+    "nomorals.agents.partner.runtime_hardware_mesh": ("RuntimeHardwareMeshMixin", "_control_kinect"),
+    "nomorals.agents.partner.runtime_grill": ("RuntimeGrillMixin", "_control_grill_me"),
 }
 
 
@@ -113,7 +138,12 @@ class FacadeIdentityTest(unittest.TestCase):
                 )
 
     def test_all_matches_package_namespace(self) -> None:
-        self.assertEqual(facade.__all__, ["PartnerBrain", "PartnerRuntime", "PresenceOutcome"])
+        self.assertEqual(facade.__all__, [
+            "PartnerBrain", "PartnerRuntime", "PresenceOutcome",
+            "PartnerPipeline", "partner_sizing",
+            "record_partner_outcome", "run_partner_department",
+            "partner_department_status",
+            "partner_department_health"])
         self.assertEqual(partner_pkg.__all__, facade.__all__)
 
     def test_classes_come_from_new_modules(self) -> None:

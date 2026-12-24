@@ -6262,8 +6262,13 @@ class RuntimeReachMixin:
         except Exception:  # noqa: BLE001 - a sensor must not break intake
             return []
 
-    def _triage_store(self) -> Any:
-        """TriageLogStore on the durable home path."""
+    def _triage_log_store(self) -> Any:
+        """TriageLogStore on the durable home path.
+
+        NOT ``_triage_store``: RuntimeSystemMixin owns that name
+        for the issue-triage TriageStore, and MRO order silently
+        shadowed this one — inbound triage recorded into the
+        wrong store type (wave-47 queue, parity MRO gate)."""
         from ...social.triage import TriageLogStore
 
         path = (self.context.settings.home_path / "data"
@@ -6355,7 +6360,7 @@ class RuntimeReachMixin:
                     getattr(message, "reply_to", "")
                     and chat_kind == "dm"),
             )
-            store = self._triage_store()
+            store = self._triage_log_store()
             store.record(
                 str(getattr(message.chat, "key", "") or ""),
                 score.tier, score.score,

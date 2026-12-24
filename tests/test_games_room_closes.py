@@ -183,9 +183,18 @@ class _Msg:
 
 
 class _Adapter:
-    def __init__(self):
+    def __init__(self, *, bot: bool = True):
         self.calls = []
-        self._bot_id = 4242
+        if bot:
+            self._bot_id = 4242
+        else:
+            # The userbot surface: the owner's own account — no
+            # _bot_id, a _me_id instead (wave-47 queue: carrying
+            # _bot_id on the telegram platform modeled a
+            # bot-operating session, so the §33 probe verified
+            # bot-admin standing and the "unclaimed" room was
+            # in fact claimed).
+            self._me_id = 777
 
     def admin_member(self, chat, user_id):
         status = ("administrator"
@@ -224,7 +233,7 @@ class _Runtime(RuntimeGroupMixin, RuntimeGamesMixin):
 
 
 def _rig(tmp_path, platform="telegram-bot", key=BOT_KEY):
-    adapter = _Adapter()
+    adapter = _Adapter(bot=platform != "telegram")
     rt = _Runtime(tmp_path, {platform: adapter}, operators={"99"})
     chat = _Chat(platform, key)
     return rt, adapter, chat

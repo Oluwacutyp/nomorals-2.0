@@ -341,7 +341,9 @@ def test_lip_sync_provision_tool_registered_and_status(fake_home):
     reg = ToolRegistry()
     mod.register(reg)
     assert "lip_sync_provision" in reg.names()
-    out = reg.call("lip_sync_provision", rest="status")
+    from nomorals.core.policy import CapabilitySet
+    out = reg.call("lip_sync_provision", action="status",
+                   capabilities=CapabilitySet(frozenset({"fs.read"})))
     assert out.ok is True
     report = out.value["report"]
     assert "latentsync" in report
@@ -359,7 +361,9 @@ def test_lip_sync_provision_tool_installs_sadtaker(fake_home, monkeypatch):
     from nomorals.tools.registry import ToolRegistry
     reg = ToolRegistry()
     mod.register(reg)
-    out = reg.call("lip_sync_provision", rest="sadtaker")
+    from nomorals.core.policy import CapabilitySet
+    out = reg.call("lip_sync_provision", rest="sadtaker",
+                   capabilities=CapabilitySet(frozenset({"media.gen"})))
     assert out.ok is True
     report = out.value["report"]
     assert "installed" in report

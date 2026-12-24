@@ -159,8 +159,11 @@ class TruncationTests(unittest.TestCase):
             RuntimeWisdomMixin)
         rt = RuntimeWisdomMixin.__new__(RuntimeWisdomMixin)
         captured = {}
-        def fake_send(platform, chat, text):
+        def fake_send(platform, chat, text, **kw):
+            # Mirror the _send_long_checked seam (title=/frame_title=
+            # ride along for the reader intro; wave-47 queue).
             captured["text"] = text
+            captured["kw"] = kw
             return ""
         rt._send_long_checked = fake_send
         return rt, captured
