@@ -855,6 +855,17 @@ class ChatAdapter(ABC):
         """Queue a coalesced live edit. Base: route cannot edit."""
         return False
 
+    def supersede_live_edit(self, chat: ChatRef,
+                            message_id: str) -> bool:
+        """Barrier before a synchronous final edit. Base: no queue,
+        so nothing can land after the final — lane is clear."""
+        return True
+
+    def release_live_edit(self, chat: ChatRef,
+                          message_id: str) -> None:
+        """Release a supersede guard. Base: nothing held."""
+        return None
+
     def send_media(self, chat: ChatRef, media: MediaRef, *, caption: str = "",
                    parse_mode: str = "", reply_to: str = "") -> SendResult:
         # ``parse_mode`` (Formatting F7) is the caption's parse mode,

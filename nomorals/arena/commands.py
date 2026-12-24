@@ -293,6 +293,18 @@ def dispatch_menu_reply(arena: Any, tenant: str, member: str,
         return {"ok": False, "command": None, "result": opened,
                 "reply": "That menu action has no command.",
                 "notify": []}
+    if command not in _BY_NAME:
+        # Wave 55: home Play/World doors name department
+        # primaries (carnival/guild/saga/land/Rich List/…).
+        # The core catalog does not own them — delegate to the
+        # binding, which dispatches the department leaf for
+        # real instead of answering "unknown arena command".
+        return {"ok": True, "command": command,
+                "action": opened.get("action"),
+                "delegate": True,
+                "result": {**opened, "delegate": True,
+                           "core_command": command},
+                "reply": "", "notify": []}
     # leaf action: distinct op_id so the menu receipt and the
     # command receipt never collide on redelivery
     leaf_op = f"{op_id}:leaf" if op_id else ""
@@ -1345,7 +1357,16 @@ HANDLERS: dict[str, Any] = {
 # handler exists without a declared intent (61/61, both ways)
 assert set(HANDLERS) == {c["name"] for c in ALL_INTENTS}, \
     "arena command handlers must cover COMMAND_INTENTS exactly"
+#: Wave-55 Play/World doors delegate to department primaries
+#: (binding dispatches the leaf); literal here so commands
+#: stays import-light — pinned against binding kinds by tests.
+_DELEGATE_MENU_COMMANDS = frozenset({
+    "arena_carnival", "arena_guild", "arena_saga",
+    "arena_land", "arena_rich_list", "arena_casino",
+    "arena_dice", "arena_tournament", "arena_empire",
+    "arena_life", "arena_quest", "arena_world"})
 assert all(a.command in HANDLERS
+           or a.command in _DELEGATE_MENU_COMMANDS
            for menu in MENUS.values() for a in menu["actions"]), \
     "every menu action must dispatch"
 

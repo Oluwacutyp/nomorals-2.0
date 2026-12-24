@@ -1,6 +1,6 @@
 """Capability ladder: vertical mission proof, not score theatre.
 
-Twenty-one unsupervised missions Devon must complete end-to-end --
+Twenty-four unsupervised missions Devon must complete end-to-end --
 research-build-test, multi-group ops, self-improve own module,
 long-horizon recovery, wave-19's harder combinations (novel-fault
 anticipation/heal, multi-tenant stranger onboarding,
@@ -40,7 +40,17 @@ concurrent exactly-once money/tick, restart durability; home/away
 automation failure: dead backend, jammed route behind the owner
 gate, adversarial geofence fixes, away-plan partial verify, hazard
 egress, offline queue vs gate revocation, sync conflict, share
-expiry, optimizer/demand response) -- each
+expiry, optimizer/demand response), and wave-55's
+(anticipation composed tail: generated curriculum over every
+mechanism/tier, disjoint train/eval, discriminative teaching,
+catastrophic-hold pre-mortem, labelled idle; self-evolution gate:
+held-out evidence, canary abort/healthy, exact rollback, owner
+override recorded, velocity fed with static named, curriculum
+cycle proposing its own teaching; host takeover zero-config:
+five fake hosts, one-command permission with no self-grant,
+per-flavor provisioning, natural language, headed/headless same
+profile, clarify-never-guess, discovery refresh, scoped
+degradation, owner stop/resume) -- each
 with seeded held-out variants, an independent verifier, before/after
 scoring, a failure record that must cause a changed strategy before
 any learning delta is claimed, and time/cost/intervention accounting.
@@ -76,13 +86,13 @@ from .variants import (HARDER_MISSIONS, MISSIONS, WAVE20_MISSIONS,
                        WAVE21_MISSIONS, WAVE23_MISSIONS,
                        WAVE24_MISSIONS, WAVE28_MISSIONS,
                        WAVE31_MISSIONS, WAVE34_MISSIONS,
-                       WAVE35_MISSIONS)
+                       WAVE35_MISSIONS, WAVE55_MISSIONS)
 
 __all__ = [
     "SCHEMA", "MISSIONS", "HARDER_MISSIONS", "WAVE20_MISSIONS",
     "WAVE21_MISSIONS", "WAVE23_MISSIONS", "WAVE24_MISSIONS",
     "WAVE28_MISSIONS", "WAVE31_MISSIONS", "WAVE34_MISSIONS",
-    "WAVE35_MISSIONS",
+    "WAVE35_MISSIONS", "WAVE55_MISSIONS",
     "ClaimError", "Ledger",
     "deployment_smoke_gate", "provider_gate", "validate_claims",
     "make_probe_record", "validate_live_proof", "validate_probe_record",

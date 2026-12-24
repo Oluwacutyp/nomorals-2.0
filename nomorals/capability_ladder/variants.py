@@ -999,6 +999,106 @@ def home_away_failure_variant(seed: int) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------- wave 55: anticipation /
+# self-evolution / host takeover.  Harder combinations over the real
+# departments, fake legs only; acceptance arithmetic in verifiers.py.
+
+def anticipation_tail_variant(seed: int) -> dict[str, Any]:
+    """Wave 55: anticipation under composition + unlikely tail.
+
+    A generated curriculum over every mechanism/tier with a
+    train/eval split that must stay disjoint, discriminative
+    teaching of only the mechanisms held-out eval missed, a
+    composed private/irreversible/multi-tenant action whose
+    catastrophic future must hold until its guard is prepared,
+    and labelled idle simulation that refuses busywork."""
+    rng = random.Random(seed ^ 0x55A)
+    names = rng.sample(_CODENAMES, 5)
+    return {
+        "mission": "anticipation_composed_tail_curriculum",
+        "seed": seed,
+        "curriculum_seed": seed ^ rng.randint(1, 9999),
+        "curriculum_count": 108,
+        "premortem_budget": rng.choice([320, 360, 400]),
+        "object": rng.choice(["member archive", "tenant ledger",
+                              "private digest", "community records"]),
+        "surfaces": [f"{names[0]}-group", f"{names[1]}-channel",
+                     f"{names[2]}-dm"],
+        "tenants": [f"tenant-{names[3]}", f"tenant-{names[4]}",
+                    f"tenant-{rng.choice(_CODENAMES)}"],
+        "idle_category": rng.choice(["speculative", "evals"]),
+        "idle_budget": rng.choice([200, 240]),
+        "idle_slice": 50,
+    }
+
+
+def self_evolution_gate_variant(seed: int) -> dict[str, Any]:
+    """Wave 55: self-evolution that must earn its own changes.
+
+    Train-only evidence, a metric regression, an unprobed
+    invariant and an irreversible patch must all hold; a wide
+    change canaries over seeded tenants and aborts/rolls back
+    exactly; a failing post-apply probe and an explicit rollback
+    restore byte-identical state; owner override is recorded as
+    override, never as pass; velocity is fed real ladder-shaped
+    entries (static named, evolving measured) and a curriculum
+    cycle proposes its own discriminative teaching change."""
+    rng = random.Random(seed ^ 0x55B)
+    word = rng.choice(_CODENAMES)
+    return {
+        "mission": "self_evolution_gate_canary_velocity",
+        "seed": seed,
+        "cycle_seed": seed ^ rng.randint(1, 9999),
+        "cycle_count": 54,
+        "tenants_affected": rng.choice([80, 100, 120]),
+        "canary_stages": [0.01, 0.05, 0.25, 1.0],
+        "abort_fraction": 0.25,
+        "flag_key": f"route.{word}",
+        "flag_old": f"old-{word}",
+        "flag_new": f"new-{word}-{rng.randint(10, 99)}",
+        "new_key": f"guard.{word}",
+        "heldout_delta": rng.choice([0.03, 0.05, 0.08]),
+        "train_delta": rng.choice([0.4, 0.5, 0.6]),
+        "metric_baseline": rng.choice([0.08, 0.10, 0.12]),
+        "metric_candidate": rng.choice([0.18, 0.20, 0.24]),
+        "metric_tolerance": 0.01,
+        "static_score": rng.choice([0.45, 0.5, 0.55]),
+        "evolving_start": rng.choice([0.45, 0.5]),
+        "evolving_step": rng.choice([0.04, 0.05]),
+    }
+
+
+def host_takeover_variant(seed: int) -> dict[str, Any]:
+    """Wave 55: host takeover, zero-config, under failure.
+
+    Five fake hosts (Windows workstation, Mac laptop, Linux
+    desktop, Kali workstation, headless server) in seeded order:
+    no permission and no self-grant before the owner's one
+    command, per-flavor provisioning with zero user configuration
+    steps, natural-language compound work, headed vs headless
+    browser on the same profile, ambiguous/unknown targets that
+    must clarify instead of guessing, discovery refresh minting
+    commands for new apps/packages, a scope-limited grant that
+    degrades by name, and owner stop draining the queue before
+    take-control resumes.  Fake legs only; live proof owed."""
+    rng = random.Random(seed ^ 0x55C)
+    hosts = ["windows", "macos", "linux", "kali", "server"]
+    rng.shuffle(hosts)
+    word = rng.choice(_CODENAMES)
+    return {
+        "mission": "host_takeover_zero_config_failure",
+        "seed": seed,
+        "owner": f"owner-{word}",
+        "hosts": hosts,
+        "note_text": f"hello {word} {rng.randint(100, 999)} from Devon",
+        "domain": rng.choice(["example.com", "example.org",
+                              "example.net"]),
+        "report_a": f"{word} alpha {rng.randint(10, 99)}",
+        "report_b": f"{word} beta {rng.randint(10, 99)}",
+        "queue_count": rng.choice([1, 2, 3]),
+    }
+
+
 VARIANT_BUILDERS = {
     "research_build_test": research_variant,
     "multi_group_ops": multigroup_variant,
@@ -1022,6 +1122,11 @@ VARIANT_BUILDERS = {
     "multi_tenant_living_world_adversarial":
         multi_tenant_living_adversarial_variant,
     "home_away_automation_failure": home_away_failure_variant,
+    "anticipation_composed_tail_curriculum":
+        anticipation_tail_variant,
+    "self_evolution_gate_canary_velocity":
+        self_evolution_gate_variant,
+    "host_takeover_zero_config_failure": host_takeover_variant,
 }
 
 MISSIONS = tuple(VARIANT_BUILDERS)
@@ -1071,3 +1176,10 @@ WAVE34_MISSIONS = ("design_fun_themed_generative",)
 #: revocation, sync conflict, share expiry, optimizer/demand).
 WAVE35_MISSIONS = ("multi_tenant_living_world_adversarial",
                    "home_away_automation_failure")
+
+#: Wave-55 missions (harder anticipation/self-evolution/host
+#: takeover combinations over the real departments, fake legs,
+#: honest local_slice_only until live proof with Stephanie).
+WAVE55_MISSIONS = ("anticipation_composed_tail_curriculum",
+                   "self_evolution_gate_canary_velocity",
+                   "host_takeover_zero_config_failure")

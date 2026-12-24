@@ -890,10 +890,18 @@ class CardHost:
                 rendered = render_card(fresh, fresh.platform)
                 text, parse_mode = present_outbound(
                     fresh.platform, rendered.text)
+                _qkw = _mode_kwargs(self._queue_edit, parse_mode)
+                try:
+                    import inspect as _inspect
+                    if "final" in _inspect.signature(
+                            self._queue_edit).parameters:
+                        _qkw["final"] = bool(fresh.terminal)
+                except (TypeError, ValueError):
+                    pass
                 accepted = bool(self._queue_edit(
                     chat, fresh.message_id, text,
                     rendered.rich_keyboard or rendered.keyboard or None,
-                    **_mode_kwargs(self._queue_edit, parse_mode)))
+                    **_qkw))
             except Exception as exc:  # noqa: BLE001 - fall back below
                 _log.debug("queued card edit failed for %s: %s",
                            fresh.card_id, exc)

@@ -535,14 +535,14 @@ def test_provision_pins_pyav_below_14(monkeypatch):
     monkeypatch.setattr(provision.subprocess, "run", _fake_run)
     assert provision.ensure_faster_whisper() is False
     argv = seen["argv"]
-    assert "faster-whisper>=1.1" in argv
+    assert any(a.startswith("faster-whisper>=1.1") for a in argv), argv
     assert "av>=11,<14" in argv
     pyproject = tomllib.loads(
         (Path(__file__).resolve().parents[1] / "pyproject.toml")
         .read_text(encoding="utf-8"))
     media = pyproject["project"]["optional-dependencies"]["media"]
     assert "av>=11,<14" in media
-    assert "faster-whisper>=1.1" in media
+    assert any(a.startswith("faster-whisper>=1.1") for a in media), media
 
 
 # ── render / validate / export (pure parts) ────────────────────────────
@@ -866,7 +866,11 @@ def test_exhibitor_missing_root_exhibits_nothing(tmp_path):
 # ── tools ──────────────────────────────────────────────────────────────
 
 def _ctx(home):
-    return SimpleNamespace(settings=SimpleNamespace(home=str(home)))
+    # Owner context grant (wave-51 law): trendclip tools declare
+    # fs.write/net capabilities and a bare context is deny-closed.
+    from nomorals.core.policy import CapabilitySet
+    return SimpleNamespace(settings=SimpleNamespace(home=str(home)),
+                           capabilities=CapabilitySet.all())
 
 
 def test_registry_count_is_800_and_trendclip_tools_register(tmp_path):
@@ -888,8 +892,10 @@ def test_trendclip_status_tool_lists_jobs(tmp_path):
     assert out.ok, out
     assert out.value["jobs"] == []
     missing = reg.call("trendclip_status", job_id="tc_nope123")
-    assert missing.ok
-    assert missing.value["ok"] is False
+    # CR-10 dict_ok protocol: an in-band {"ok": False} domain refusal
+    # surfaces as Err naming the job, never a successful call.
+    assert not missing.ok
+    assert "tc_nope123" in str(missing.error)
 
 
 # ── commands ───────────────────────────────────────────────────────────

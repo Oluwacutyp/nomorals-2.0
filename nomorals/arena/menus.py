@@ -61,16 +61,50 @@ def _a(id: str, label: str, command: str, phase: str = "any",
 #: Declared menu tree.  Labels are defaults; theme names (club,
 #: enforcement, president...) are substituted at build time.
 MENUS: dict[str, dict[str, Any]] = {
+    # Wave 55: home is the department directory, not just the
+    # wave-26 core.  WA lists cap at 10 rows, so home carries
+    # 10 doors and Play/World submenus carry the departments
+    # (carnival, guilds, saga, land, Rich List, board, casino,
+    # championship, empire, life) — every department is at
+    # most two taps from home on TG and WA alike, one model.
     "home": {"title": "{world_name}", "actions": [
         _a("checkin", "✅ Daily check-in", "arena_checkin"),
         _a("wallet", "👛 Wallet & bank", "arena_wallet", "24/7"),
         _a("work_menu", "💼 Work (day)", "arena_work", "day"),
         _a("night_menu", "🌙 Nightlife", "arena_night", "night"),
+        _a("play_menu", "🎪 Play: carnival · board · casino",
+           "arena_carnival", "24/7"),
+        _a("world_menu", "🌍 World: land · guilds · saga",
+           "arena_land", "24/7"),
         _a("markets_menu", "📈 Markets 24/7", "arena_markets", "24/7"),
         _a("season", "🏆 Season & leaderboard", "arena_season"),
         _a("gov_menu", "🏛 Government", "arena_gov"),
-        _a("board_menu", "🎲 Board", "arena_board", "24/7"),
         _a("passport_menu", "🛂 {passport_name}", "arena_passport", "day"),
+    ]},
+    "play_menu": {"title": "🎪 Play", "actions": [
+        _a("carnival", "🎪 Carnival", "arena_carnival", "24/7"),
+        _a("board_menu", "🎲 Board game", "arena_board", "24/7"),
+        _a("casino", "🎰 Casino", "arena_casino", "24/7"),
+        _a("dice", "🎲 Dice table", "arena_dice", "24/7"),
+        _a("tournament", "🏆 Championship", "arena_tournament",
+           "24/7"),
+        _a("guild", "⚜ Guild hall", "arena_guild", "24/7"),
+        _a("saga", "📖 Saga", "arena_saga", "24/7"),
+        _a("heist_menu", "🦹 Heist crew", "arena_heist", "night"),
+        _a("fun", "✨ Fun & minigames", "arena_fun", "24/7"),
+        _a("home", "⬅ Back", "arena_home"),
+    ]},
+    "world_menu": {"title": "🌍 World & wealth", "actions": [
+        _a("land", "🏗️ Land office", "arena_land", "24/7"),
+        _a("rich_list", "💰 Rich List", "arena_rich_list", "24/7"),
+        _a("guild", "⚜ Guild hall", "arena_guild", "24/7"),
+        _a("saga", "📖 Saga", "arena_saga", "24/7"),
+        _a("empire", "🌍 Empire", "arena_empire", "24/7"),
+        _a("life", "🏙 Life", "arena_life", "24/7"),
+        _a("quest", "🎯 Quests & career", "arena_quest", "24/7"),
+        _a("world", "🌍 My world & travel", "arena_world", "24/7"),
+        _a("carnival", "🎪 Carnival", "arena_carnival", "24/7"),
+        _a("home", "⬅ Back", "arena_home"),
     ]},
     "wallet": {"title": "👛 Wallet & bank", "actions": [
         _a("balance", "Balance", "arena_wallet", "24/7"),

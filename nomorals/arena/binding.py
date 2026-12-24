@@ -116,6 +116,9 @@ __all__ = [
     "CARNIVAL_KINDS", "CARNIVAL_MENU_KINDS",
     "GUILD_KINDS", "GUILD_MENU_KINDS",
     "MOTION_KINDS", "MOTION_MENU_KINDS",
+    # wave 55: Saga primaries (wave-46 department, wave-47
+    # routing bundle — finally integrated, TG + WA)
+    "SAGA_KINDS", "SAGA_MENU_KINDS",
     "ArenaCommandContext", "ArenaResult",
     "classify_arena_verb", "is_arena_kind",
     "handle_arena_command", "handle_arena_menu_text",
@@ -164,7 +167,8 @@ DEPARTMENT_MENU_KINDS: frozenset[str] = frozenset({
     'arena_contracts', 'arena_council', 'arena_defense', 'arena_districts',
     'arena_jail', 'arena_land', 'arena_odds', 'arena_pass', 'arena_quest',
     'arena_quickstart', 'arena_ring', 'arena_safe', 'arena_ticket',
-    'arena_world'})
+    'arena_world', 'arena_rich_list',
+    'arena_news', 'arena_kingmakers'})
 
 #: Wave-33 Life Sim primaries (13), pinned against
 #: departments.LIFE_KINDS / life_sim.LIFE_SIM_INTENTS by
@@ -248,6 +252,17 @@ GUILD_MENU_KINDS: frozenset[str] = frozenset(GUILD_KINDS)
 #: Wave-54 Motion Card primaries (2).
 MOTION_KINDS: tuple[str, ...] = ('festival_card', 'arena_moment_card')
 MOTION_MENU_KINDS: frozenset[str] = frozenset(MOTION_KINDS)
+#: Wave-55 Saga primaries (5), pinned against
+#: departments.SAGA_KINDS / wave46 SAGA_COMMAND_INTENTS by
+#: tests.  Literal here so binding stays import-light; the
+#: wave-47 routing module is imported lazily at dispatch.
+#: Every primary opens the saga menu (stance buttons while a
+#: chapter is unchosen, rep/npc/history/home always).
+SAGA_KINDS: tuple[str, ...] = (
+    'arena_saga', 'arena_saga_choose', 'arena_saga_rep',
+    'arena_saga_npc', 'arena_saga_history',
+)
+SAGA_MENU_KINDS: frozenset[str] = frozenset(SAGA_KINDS)
 #: Wave-33 Design/UX primaries (6: /design + the five declared
 #: design.* actions), pinned against
 #: social.chat.design_wiring.DESIGN_KINDS by tests.  Design
@@ -262,13 +277,17 @@ DESIGN_MENU_KINDS: frozenset[str] = frozenset(DESIGN_KINDS)
 ALL_ARENA_KINDS: tuple[str, ...] = \
     ARENA_KINDS + DEPARTMENT_KINDS + LIFE_KINDS \
     + EMPIRE_KINDS + TOURNAMENT_KINDS + CARD_KINDS + DICE_KINDS \
-    + CARNIVAL_KINDS + GUILD_KINDS + MOTION_KINDS
+    + CARNIVAL_KINDS + GUILD_KINDS + MOTION_KINDS + SAGA_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset({
     "arena_home", "arena_night", "arena_heist", "arena_gov",
+    # wave 55: board replies (incl. refusals) open board_menu
+    "arena_board", "arena_board_join", "arena_board_roll",
+    "arena_board_buy",
 }) | DEPARTMENT_MENU_KINDS | LIFE_MENU_KINDS \
     | EMPIRE_MENU_KINDS | TOURNAMENT_MENU_KINDS \
     | CARD_MENU_KINDS | DICE_MENU_KINDS \
-    | CARNIVAL_MENU_KINDS | GUILD_MENU_KINDS | MOTION_MENU_KINDS
+    | CARNIVAL_MENU_KINDS | GUILD_MENU_KINDS | MOTION_MENU_KINDS \
+    | SAGA_MENU_KINDS
 #: /arena <verb|alias> -> department primary.
 _DEPARTMENT_VERBS: dict[str, str] = {
     'quest': 'arena_quest',
@@ -480,6 +499,18 @@ _MOTION_VERBS: dict[str, str] = {
     'moment_card': 'arena_moment_card',
     'arena_moment': 'arena_moment_card',
 }
+#: /arena <verb> -> Saga primary (wave 55; bare saga/renown
+#: aliases live only in the /arena namespace, and the nested
+#: /arena saga choose|rep|npc|history forms route in
+#: handle_arena_command).
+_SAGA_VERBS: dict[str, str] = {
+    'saga': 'arena_saga',
+    'saga_choose': 'arena_saga_choose',
+    'saga_rep': 'arena_saga_rep',
+    'renown': 'arena_saga_rep',
+    'saga_npc': 'arena_saga_npc',
+    'saga_history': 'arena_saga_history',
+}
 # Pre-rename /arena verbs: hidden aliases to the same primaries,
 # never catalogued (docs/WAVE49_NAMING.md).
 _EMPIRE_VERBS.update({
@@ -620,6 +651,7 @@ def classify_arena_verb(verb: str) -> str | None:
             or _CARNIVAL_VERBS.get(token)
             or _GUILD_VERBS.get(token)
             or _MOTION_VERBS.get(token)
+            or _SAGA_VERBS.get(token)
             or _LEGACY_VERBS.get(token))
 
 
@@ -1048,6 +1080,43 @@ def feed_core_quest_events(out, ctx, *, context, engine,
     return out
 
 
+def _normalize_saga_out(out: dict[str, Any]) -> dict[str, Any]:
+    """Saga result -> the hub result shape runtime binds.
+
+    Wave-47 results carry ``result["menu"]`` as a payload dict
+    and ``result["actions"]``; every other department carries
+    ``result["menu"]`` as the menu id plus
+    ``result["menu_actions"]``.  Without this the runtime
+    bound the home menu's actions under saga labels."""
+    out = dict(out)
+    result = dict(out.get("result") or {})
+    menu = result.get("menu")
+    actions = []
+    if isinstance(menu, dict):
+        actions = list(menu.get("actions") or [])
+    actions = actions or list(result.get("actions") or [])
+    if actions:
+        result["menu_actions"] = [
+            {"id": str(a.get("id") or ""),
+             "label": str(a.get("label") or a.get("id") or ""),
+             "command": str(a.get("command") or ""),
+             "args": "", "handler": "saga_action"}
+            for a in actions if isinstance(a, dict)
+            and a.get("id")][:10]
+    result["menu"] = "saga"
+    out["result"] = result
+    return out
+
+
+def _dispatch_saga(ctx, command, args, *, engine, now):
+    from .wave47_saga_routing import dispatch_saga_command
+    out = dispatch_saga_command(
+        engine, ctx.tenant, ctx.member, command, args,
+        role=ctx.role, now=now, message_id=ctx.message_id,
+        platform=ctx.platform)
+    return _normalize_saga_out(out)
+
+
 def handle_arena_command(
         kind: str, tail: str, ctx: ArenaCommandContext, *,
         context: Any = None, arena: Arena | None = None,
@@ -1088,6 +1157,26 @@ def handle_arena_command(
         args = str(tail or "").strip().split()
     else:
         return None
+    if command == "arena_saga" and args:
+        # /arena saga choose 1 == /arena saga_choose 1: the
+        # saga home verb routes a leading sub-verb to its
+        # primary (wave-47 nested grammar)
+        _saga_sub = {"choose": "arena_saga_choose",
+                     "stance": "arena_saga_choose",
+                     "pick": "arena_saga_choose",
+                     "rep": "arena_saga_rep",
+                     "reputation": "arena_saga_rep",
+                     "renown": "arena_saga_rep",
+                     "npc": "arena_saga_npc",
+                     "memory": "arena_saga_npc",
+                     "people": "arena_saga_npc",
+                     "history": "arena_saga_history",
+                     "past": "arena_saga_history",
+                     "status": "arena_saga",
+                     "chapter": "arena_saga"}
+        sub = _saga_sub.get(args[0].lower())
+        if sub:
+            command, args = sub, args[1:]
     if command == "arena_life" and args:
         # /arena life needs eat == /arena needs eat: the life
         # home verb routes a leading sub-verb to its primary
@@ -1112,6 +1201,12 @@ def handle_arena_command(
                    f"{'/'.join(clock.get('phases') or []) or 'closed'}"),
             tenant=ctx.tenant, member=ctx.member, role=ctx.role,
             result=clock)
+    if command in SAGA_KINDS:
+        out = _dispatch_saga(ctx, command, args,
+                             engine=engine, now=now)
+        return _finish(out, ctx, context=context,
+                       ledger=ledger, gateway=gateway,
+                       transport=transport, now=now)
     if command in DESIGN_KINDS:
         from ..social.chat.design_wiring import \
             handle_design_command
@@ -1141,6 +1236,33 @@ def handle_arena_command(
         out = dispatch(engine, ctx.tenant, ctx.member, command,
                        args, role=ctx.role, now=now,
                        op_id=op_id, rng=rng)
+        if command in ("arena_board", "arena_board_join",
+                       "arena_board_roll", "arena_board_buy") \
+                and not (out.get("result") or {}).get(
+                    "duplicate"):
+            # Wave 55: board replies open board_menu like
+            # every department reply — a refusal (no clean
+            # money, no game) must not dead-end buttonless
+            # on TG or WA while carnival/guild carry menus.
+            try:
+                opened = engine.open_menu(
+                    ctx.tenant, ctx.member, "board_menu",
+                    now=now,
+                    op_id=f"{op_id}:board-menu" if op_id else "")
+                result = dict(out.get("result") or {})
+                result.update({
+                    "menu": opened.get("menu"),
+                    "numbered": opened.get("numbered"),
+                    "whatsapp": opened.get("whatsapp"),
+                    "telegram": opened.get("telegram"),
+                    "actions": opened.get("actions")})
+                out = {**out, "result": result,
+                       "reply": (str(out.get("reply") or "")
+                                 + "\n\n"
+                                 + str(opened.get("numbered")
+                                       or "")).strip()}
+            except Exception:  # noqa: BLE001 - reply stands
+                pass
         out = feed_core_quest_events(
             out, ctx, context=context, engine=engine,
             departments=departments, op_id=op_id, now=now,
@@ -1248,6 +1370,65 @@ def handle_arena_menu_text(
         return _finish(design_out, ctx, context=context,
                        ledger=ledger, gateway=gateway,
                        transport=transport, now=now)
+    # wave 55 saga payloads: native saga:<action>, bound
+    # arena:saga[_choose_N|_rep|_npc|_history] and ix: tails
+    # are distinctive — they claim without a live session (a
+    # stale stance tap answers with the current chapter,
+    # chooses nothing), never the hub/core arbitration.
+    def _saga_menu_result():
+        from .wave47_saga_routing import handle_saga_menu_text
+        saga_out = handle_saga_menu_text(
+            engine, ctx.tenant, ctx.member, raw,
+            role=ctx.role, now=now,
+            message_id=ctx.message_id, platform=ctx.platform)
+        if saga_out is None:
+            return None
+        if saga_out.get("delegate"):
+            return handle_arena_command(
+                "arena_home", "", ctx, context=context,
+                arena=engine, departments=departments,
+                ledger=ledger, gateway=gateway,
+                transport=transport, now=now, rng=rng)
+        return _finish(_normalize_saga_out(saga_out), ctx,
+                       context=context, ledger=ledger,
+                       gateway=gateway, transport=transport,
+                       now=now)
+
+    _saga_tail = ""
+    if bare.startswith("saga:"):
+        _saga_tail = bare.split(":", 1)[1].strip()
+        _saga_tail = {"choose_1": "saga_choose_1",
+                      "choose_2": "saga_choose_2",
+                      "choose_3": "saga_choose_3",
+                      "rep": "saga_rep", "npc": "saga_npc",
+                      "history": "saga_history",
+                      "home": "saga"}.get(_saga_tail,
+                                           _saga_tail)
+        raw = f"arena:{_saga_tail}"
+        bare = raw
+    _distinctive_saga = (
+        (bare.startswith("arena:")
+         and bare.split(":", 1)[1].strip() in (
+             "saga", "saga_choose_1", "saga_choose_2",
+             "saga_choose_3", "saga_rep", "saga_npc",
+             "saga_history"))
+        or (bare.startswith("ix:")
+            and len(bare.split(":")) == 3
+            and bare.split(":")[2] in (
+                "saga_choose_1", "saga_choose_2",
+                "saga_choose_3", "saga_rep", "saga_npc",
+                "saga_history"))
+        or bare in ("saga_choose_1", "saga_choose_2",
+                    "saga_choose_3", "saga_rep", "saga_npc",
+                    "saga_history"))
+    if _distinctive_saga:
+        # a live core Play/World session also claims
+        # arena:saga (the door) — either route lands on the
+        # saga primary; the saga route also records its
+        # session, so it owns the tap outright
+        saga_result = _saga_menu_result()
+        if saga_result is not None:
+            return saga_result
     hub_out = None
     if bare.startswith(_DEPARTMENT_PAYLOAD_PREFIXES):
         hub = _resolve_hub(context, engine, departments)
@@ -1304,6 +1485,32 @@ def handle_arena_menu_text(
                         design_out, ctx, context=context,
                         ledger=ledger, gateway=gateway,
                         transport=transport, now=now)
+        # wave 55: saga menu session is a fourth claimant;
+        # most recently opened menu wins the bare number
+        saga_session = None
+        try:
+            from .wave47_saga_routing import saga_menu_session
+            saga_session = saga_menu_session(
+                engine, ctx.tenant, ctx.member, now=now)
+            if not saga_session.get("live"):
+                saga_session = None
+        except Exception:  # noqa: BLE001 - other paths own
+            saga_session = None
+        if saga_session and _hub_session_claims(
+                saga_session, raw):
+            saga_opened = _session_opened_at(saga_session)
+            rivals = []
+            if core_claims:
+                rivals.append(_session_opened_at(session))
+            if hub_claims:
+                rivals.append(_session_opened_at(hub_session))
+            if design_claims:
+                rivals.append(
+                    _session_opened_at(design_session))
+            if not rivals or saga_opened >= max(rivals):
+                saga_result = _saga_menu_result()
+                if saga_result is not None:
+                    return saga_result
         if core_claims and hub_claims:
             core_opened = _session_opened_at(session)
             hub_opened = _session_opened_at(hub_session)
@@ -1313,6 +1520,18 @@ def handle_arena_menu_text(
             out = dispatch_menu_reply(
                 engine, ctx.tenant, ctx.member, raw,
                 role=ctx.role, now=now, op_id=menu_op, rng=rng)
+            if out.get("delegate") and out.get("command"):
+                # wave 55 Play/World door: department leaf
+                # (carnival/guild/saga/land/Rich List/…)
+                # dispatches for real through its primary
+                if hub is not None:
+                    hub.record_menu_reply(menu_op, ctx.tenant)
+                return handle_arena_command(
+                    str(out["command"]), "", ctx,
+                    context=context, arena=engine,
+                    departments=departments, ledger=ledger,
+                    gateway=gateway, transport=transport,
+                    now=now, rng=rng)
             if out.get("opened_menu"):
                 source = _MENU_EXPLORE_SOURCES.get(
                     str(out["opened_menu"]), "home")

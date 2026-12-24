@@ -59,6 +59,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -85,6 +86,7 @@ from .quests import EVENT_ALIASES, QUEST_COMMAND_INTENTS, \
 from .carnival import CARNIVAL_COMMAND_INTENTS
 from .guilds import GUILD_COMMAND_INTENTS
 from .motion_card_delivery import MOTION_COMMAND_INTENTS
+from .wave46_saga import SAGA_COMMAND_INTENTS
 from .tournament import TOURNAMENT_COMMAND_INTENTS
 from .vaults import Vaults
 from .world import WORLD_COMMANDS, World, economy_hooks
@@ -126,6 +128,9 @@ __all__ = [
     # wave 54: Motion Card primaries
     "MOTION_INTENTS", "MOTION_KINDS", "MOTION_VERBS",
     "MOTION_MENU_KINDS", "motion_catalog_entries",
+    # wave 55: Saga primaries (wave-46 department integrated)
+    "SAGA_INTENTS", "SAGA_KINDS", "SAGA_VERBS",
+    "SAGA_MENU_KINDS", "saga_catalog_entries",
 ]
 
 # ── catalog ─────────────────────────────────────────────────────
@@ -239,15 +244,15 @@ _MARKET_INTENTS = (
     _intent("arena_rich_list", ["rich_list", "richlist"], "",
             "Rich List wealth ranking (published edition)",
             "arena-markets", menu="markets_home",
-            mutating=False),
+            mutating=False, menu_opening=True),
     _intent("arena_news", ["marketnews"], "[limit]",
             "Market news feed (regimes, shocks, briefings)",
             "arena-markets", menu="markets_home",
-            mutating=False),
+            mutating=False, menu_opening=True),
     _intent("arena_kingmakers", ["kingmakers"], "",
             "Kingmakers + Rich List: graduates and influence",
             "arena-markets", menu="markets_home",
-            mutating=False),
+            mutating=False, menu_opening=True),
 )
 
 _WORLD_EXTRA = {  # world intents not already claimed above
@@ -614,6 +619,54 @@ for _prior in (DEPARTMENT_KINDS, LIFE_KINDS, EMPIRE_KINDS,
     assert not (set(MOTION_KINDS) & set(_prior))
 
 
+# ── Saga catalog (wave 55) ───────────────────────────────────
+# The 5 wave-46 saga primaries, imported from the department
+# declaration so the catalog cannot drift.  Binding routes
+# them through wave-47 saga routing (chapter-bound stance
+# taps, exactly-once); the hub delegates to the same route so
+# department actions/sessions agree.  Every reply opens the
+# saga menu.  Before wave 55 these primaries existed only as
+# a routing bundle nobody plugged in: /arena saga fell
+# through to the content arena and /arena_saga did not parse.
+SAGA_INTENTS: tuple[dict[str, Any], ...] = tuple(
+    _from_declared(
+        SAGA_COMMAND_INTENTS, "arena-saga",
+        menu_opening={c["name"]
+                      for c in SAGA_COMMAND_INTENTS},
+        read_only={"arena_saga", "arena_saga_rep",
+                   "arena_saga_npc", "arena_saga_history"}))
+SAGA_KINDS: tuple[str, ...] = tuple(
+    e["name"] for e in SAGA_INTENTS)
+SAGA_VERBS: tuple[str, ...] = tuple(
+    e["verb"] for e in SAGA_INTENTS)
+SAGA_MENU_KINDS: frozenset[str] = frozenset(
+    e["name"] for e in SAGA_INTENTS if e["menu_opening"])
+assert len(SAGA_KINDS) == 5
+assert len(set(SAGA_KINDS)) == 5
+for _prior in (DEPARTMENT_KINDS, LIFE_KINDS, EMPIRE_KINDS,
+               TOURNAMENT_KINDS, CARD_KINDS, DICE_KINDS,
+               CARNIVAL_KINDS, GUILD_KINDS, MOTION_KINDS):
+    assert not (set(SAGA_KINDS) & set(_prior)), \
+        "saga primary collides with a prior primary"
+
+
+def saga_catalog_entries() -> list[dict[str, Any]]:
+    """Saga intents as integrator catalog data, same shape
+    as ``department_catalog_entries``."""
+    entries = []
+    for e in SAGA_INTENTS:
+        entries.append({
+            **e, "aliases": list(e["aliases"]),
+            "usage": f"/{e['name']} {e['args']}".strip(),
+            "verb_usage": f"/arena {e['verb']} {e['args']}".strip(),
+            "example": f"/arena {e['verb']}",
+            "handler": "nomorals.arena.departments."
+                       "DepartmentHub.dispatch",
+            "scope": "group",
+        })
+    return entries
+
+
 def department_catalog_entries() -> list[dict[str, Any]]:
     """Wave-29 department intents as integrator catalog data,
     same shape as ``commands.catalog_entries``."""
@@ -761,7 +814,8 @@ def motion_catalog_entries() -> list[dict[str, Any]]:
 def all_catalog_entries() -> list[dict[str, Any]]:
     """Core + department 58 + Life Sim 13 + Empire 19 +
     Championship 8 + Card Atelier 3 + Dice table 1 +
-    Carnival 8 + Guilds 9 + Motion Cards 2, one catalog."""
+    Carnival 8 + Guilds 9 + Motion Cards 2 + Saga 5,
+    one catalog."""
     from .commands import catalog_entries
     return (catalog_entries() + department_catalog_entries()
             + life_catalog_entries()
@@ -771,7 +825,8 @@ def all_catalog_entries() -> list[dict[str, Any]]:
             + dice_catalog_entries()
             + carnival_catalog_entries()
             + guild_catalog_entries()
-            + motion_catalog_entries())
+            + motion_catalog_entries()
+            + saga_catalog_entries())
 
 
 _BY_TOKEN: dict[str, str] = {}
@@ -818,6 +873,11 @@ for _e in MOTION_INTENTS:
     _BY_TOKEN.setdefault(_e["verb"], _e["name"])
     for _alias in _e["aliases"]:
         _BY_TOKEN.setdefault(_alias, _e["name"])
+for _e in SAGA_INTENTS:
+    _BY_TOKEN.setdefault(_e["name"], _e["name"])
+    _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+    for _alias in _e["aliases"]:
+        _BY_TOKEN.setdefault(_alias, _e["name"])
 # Wave-49 naming: pre-rename command names stay resolvable as
 # hidden aliases to the same leaf — never catalogued, never in
 # help/menus (docs/WAVE49_NAMING.md).
@@ -835,7 +895,8 @@ _BY_NAME = {e["name"]: e
             for e in DEPARTMENT_INTENTS + LIFE_INTENTS
             + EMPIRE_INTENTS + TOURNAMENT_INTENTS
             + CARD_INTENTS + DICE_INTENTS
-            + CARNIVAL_INTENTS + GUILD_INTENTS + MOTION_INTENTS}
+            + CARNIVAL_INTENTS + GUILD_INTENTS + MOTION_INTENTS
+            + SAGA_INTENTS}
 
 
 def resolve_department_command(token: Any) -> dict[str, Any] | None:
@@ -1017,6 +1078,19 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("guild_home", "⚜ Guild hall", "arena_guild", ""),
         ("dept_home", "⬅ Arena home", "arena_home", ""),
     )),
+    # wave 55: Saga home — static fallback ids; live replies
+    # carry the chapter's dynamic stance actions with the
+    # same saga_* ids.
+    "saga_home": ("📖 Saga", (
+        ("saga_choose_1", "1️⃣ Stance one", "arena_saga_choose", "1"),
+        ("saga_choose_2", "2️⃣ Stance two", "arena_saga_choose", "2"),
+        ("saga_choose_3", "3️⃣ Stance three", "arena_saga_choose", "3"),
+        ("saga_rep", "🏅 Reputation & title", "arena_saga_rep", ""),
+        ("saga_npc", "🧠 Who remembers me", "arena_saga_npc", ""),
+        ("saga_history", "📜 Past sagas", "arena_saga_history", ""),
+        ("saga", "📖 Saga chapter", "arena_saga", ""),
+        ("dept_home", "⬅ Arena home", "arena_home", ""),
+    )),
 }
 _MENU_FOR = {
     "arena_quest": "quest_menu", "arena_quickstart": "quest_menu",
@@ -1045,6 +1119,7 @@ _MENU_FOR = {
     **{kind: "dice_home" for kind in DICE_KINDS},
     **{kind: "carnival_home" for kind in CARNIVAL_KINDS},
     **{kind: "guild_home" for kind in GUILD_KINDS},
+    **{kind: "saga_home" for kind in SAGA_KINDS},
 }
 #: every department menu action id -> (command, preset args)
 DEPARTMENT_ACTIONS: dict[str, tuple[str, str]] = {}
@@ -1417,6 +1492,27 @@ def _redact_legs(legs: Any) -> list[dict[str, Any]]:
             "reason": str(leg.get("reason") or ""),
             "fake": bool(leg.get("fake"))})
     return out
+
+
+def _land_menu_body(reply: str, title: str) -> str:
+    """Land reply -> menu body without its own numbered block.
+
+    Wave 55: dispatch_land's reply already IS the numbered
+    menu; feeding it as the hub menu body rendered title +
+    numbered actions twice on TG and WA.  Strip the numbered
+    lines, the reply hint and a duplicated title line; the
+    substantive remainder (a purchase, a refusal) stays."""
+    lines = []
+    for line in str(reply or "").splitlines():
+        stripped = line.strip()
+        if re.match(r"^\d+\.\s", stripped):
+            continue
+        if stripped.startswith("Reply with a number"):
+            continue
+        if stripped and stripped == str(title or "").strip():
+            continue
+        lines.append(line)
+    return "\n".join(lines).strip()
 
 
 class DepartmentHub:
@@ -2513,6 +2609,9 @@ class DepartmentHub:
     def _dispatch_inner(self, name, tenant, member, argv, *,
                         role, op_id, now, display_name=""):
         dept = _BY_NAME[name]["department"]
+        if dept == "arena-saga":
+            return self._saga(name, tenant, member, argv,
+                              role=role, op_id=op_id, now=now)
         if dept == "designux-motion-cards":
             return self._motion(name, tenant, member, argv,
                                 role=role, op_id=op_id, now=now)
@@ -2552,6 +2651,19 @@ class DepartmentHub:
             raise RuntimeError(f"no handler for {name}")
         return handler(tenant, member, argv, role=role,
                        op_id=op_id, now=now)
+
+    def _saga(self, name, tenant, member, argv, *, role,
+              op_id, now):
+        """Route a saga primary through wave-47 routing (the
+        same leaf binding uses): chapter-bound stance taps,
+        exactly-once receipts, saga menu on every reply.
+        Result normalized to the hub menu shape."""
+        from .binding import _normalize_saga_out
+        from .wave47_saga_routing import dispatch_saga_command
+        out = dispatch_saga_command(
+            self.arena, tenant, member, name, argv,
+            role=role, now=now, op_id=op_id)
+        return _normalize_saga_out(out)
 
     # ── Life Sim (wave 33) ───────────────────────────────────
     def _life(self, name, tenant, member, argv, *, role,
@@ -3094,7 +3206,16 @@ class DepartmentHub:
             "command": str(a.get("command") or name),
             "args": str(a.get("id") or ""),
             "handler": handler}
-            for a in dynamic if a.get("id")][:10]
+            for a in dynamic if a.get("id")][:9]
+        # wave 55: dynamic carnival/guild menus carried no
+        # way back home (static fallback had dept_home, live
+        # actions dropped it) — append the door, WA cap 10
+        if actions and not any(
+                a["id"] == "dept_home" for a in actions):
+            actions.append({
+                "id": "dept_home", "label": "⬅ Arena home",
+                "command": "arena_home", "args": "",
+                "handler": "command"})
         opened = self._open_menu(
             tenant, member, menu_id, "", now,
             actions=actions or None, title=title)
@@ -4022,16 +4143,23 @@ class DepartmentHub:
             actions = [{"id": a["id"], "label": a["label"],
                         "command": a.get("command") or name,
                         "args": "", "handler": "land_action"}
-                       for a in menu["actions"]]
+                       for a in menu["actions"]][:9]
+            # wave 55: land menu had no way back home
+            if not any(a["id"] == "dept_home"
+                       for a in actions):
+                actions.append({
+                    "id": "dept_home",
+                    "label": "⬅ Arena home",
+                    "command": "arena_home", "args": "",
+                    "handler": "command"})
+            title = str(menu.get("title") or "🏗️ Land")
             opened = self._open_menu(
                 tenant, member,
                 str(menu.get("menu_id") or "land_home"),
-                reply, now, actions=actions,
-                title=str(menu.get("title") or "🏗️ Land"))
+                _land_menu_body(reply, title), now,
+                actions=actions, title=title)
             result.update(opened)
-            reply = opened["numbered"] \
-                if name in DEPARTMENT_MENU_KINDS else \
-                reply + "\n\n" + opened["numbered"]
+            reply = opened["numbered"]
         effects = out.get("effects")
         if effects:
             result["effects"] = effects
@@ -5349,7 +5477,8 @@ class DepartmentHub:
                 or command in CARD_KINDS \
                 or command in DICE_KINDS \
                 or command in CARNIVAL_KINDS \
-                or command in GUILD_KINDS:
+                or command in GUILD_KINDS \
+                or command in SAGA_KINDS:
             return self.dispatch(command, tenant, member, args,
                                  role=role, op_id=op_id, now=now)
         # core command (arena_home back button): signal caller
@@ -5371,15 +5500,22 @@ class DepartmentHub:
             actions = [{"id": a["id"], "label": a["label"],
                         "command": a.get("command") or "",
                         "args": "", "handler": "land_action"}
-                       for a in menu["actions"]]
+                       for a in menu["actions"]][:9]
+            if not any(a["id"] == "dept_home"
+                       for a in actions):
+                actions.append({
+                    "id": "dept_home",
+                    "label": "⬅ Arena home",
+                    "command": "arena_home", "args": "",
+                    "handler": "command"})
+            title = str(menu.get("title") or "🏗️ Land")
             opened = self._open_menu(
                 tenant, member,
                 str(menu.get("menu_id") or "land_home"),
-                reply, now, actions=actions,
-                title=str(menu.get("title") or "🏗️ Land"))
+                _land_menu_body(reply, title), now,
+                actions=actions, title=title)
             result.update(opened)
-            reply = (reply + "\n\n" + opened["numbered"]) \
-                if reply else opened["numbered"]
+            reply = opened["numbered"]
         if not reply.strip():
             reply = _humanize("🏗️ Land", result)
         return {"ok": bool(out.get("ok")),

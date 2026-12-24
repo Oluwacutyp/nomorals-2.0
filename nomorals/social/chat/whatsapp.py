@@ -4222,10 +4222,27 @@ class WhatsAppAdapter(ChatAdapter):
             verdict = self.edit_message(
                 chat, message_id, item.text, buttons=item.buttons,
                 origin_command=getattr(item, "origin_command", "") or "")
-            return bool(isinstance(verdict, dict)
-                        and verdict.get("ok"))
-        return self._edit_progress_sync(
-            chat, message_id, item.text) is not None
+            if isinstance(verdict, dict) and verdict.get("ok"):
+                return True
+            # Flood/rate-limit verdicts back the queue off; they
+            # must not count as failures toward dropping the
+            # message (wave 55: this leg never parsed them).
+            from .live_edit import (LiveEditRateLimited,
+                                    _rate_limit_from_error)
+            wait = _rate_limit_from_error(
+                str((verdict or {}).get("error") or ""))
+            if wait is not None:
+                raise LiveEditRateLimited(wait)
+            return False
+        result = self._edit_progress_sync(chat, message_id, item.text)
+        if result is not None:
+            return True
+        from .live_edit import LiveEditRateLimited, _rate_limit_from_error
+        wait = _rate_limit_from_error(
+            str(getattr(self, "_last_live_edit_error", "") or ""))
+        if wait is not None:
+            raise LiveEditRateLimited(wait)
+        return False
 
     def _edit_progress_sync(self, chat: ChatRef, message_id: str,
                             new_text: str) -> dict[str, Any] | None:
@@ -4249,10 +4266,13 @@ class WhatsAppAdapter(ChatAdapter):
             record_failure("whatsapp.WhatsAppAdapter.edit_progress", exc)
             return None
         if not response.get("ok"):
+            self._last_live_edit_error = str(
+                response.get("error") or "bridge error")
             _log.debug("whatsapp: edit refused for %s in %s: %s",
                        message_id, chat.key,
                        response.get("error") or "bridge error")
             return None
+        self._last_live_edit_error = ""
         return response
 
     def queue_live_edit(self, chat: ChatRef, message_id: str,
@@ -4275,9 +4295,32 @@ class WhatsAppAdapter(ChatAdapter):
                 buttons=kwargs.get("buttons"),
                 parse_mode=kwargs.get("parse_mode") or "",
                 origin_command=kwargs.get("origin_command") or "",
-                context=chat))
+                context=chat,
+                # Wave 55: final was silently dropped on this leg
+                # alone — WA finals waited the tick interval and a
+                # later tick could overwrite the settled render.
+                final=bool(kwargs.get("final")),
+                sequence=kwargs.get("sequence"),
+                stream=kwargs.get("stream") or ""))
         except Exception:  # noqa: BLE001
             return False
+
+    def supersede_live_edit(self, chat: ChatRef,
+                            message_id: str) -> bool:
+        """Barrier before a synchronous final (see LiveEditQueue)."""
+        try:
+            return bool(self._live_edit.supersede(
+                str(chat.chat_id), str(message_id)))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def release_live_edit(self, chat: ChatRef,
+                          message_id: str) -> None:
+        try:
+            self._live_edit.release_final(
+                str(chat.chat_id), str(message_id))
+        except Exception:  # noqa: BLE001
+            pass
 
     def send_media(self, chat: ChatRef, media: MediaRef, *,
                    caption: str = "", parse_mode: str = "",

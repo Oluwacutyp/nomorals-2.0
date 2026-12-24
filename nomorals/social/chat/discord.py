@@ -188,6 +188,10 @@ class DiscordAdapter(ChatAdapter):
         # this route the same coalescing/throttle/final contract
         # as Telegram/WhatsApp instead of unthrottled edits.
         self._live_edit = LiveEditQueue(self._send_live_edit)
+        # Fetched message objects by (chat_id, message_id): a live
+        # edit used to pay fetch_channel + fetch_message + edit
+        # (3 RTT) EVERY tick; the object edits directly (1 RTT).
+        self._live_msg_cache: dict[tuple[str, str], Any] = {}
         #: Message ids THIS adapter sent (wave 18): on a user
         #: account Devon's own sends echo back through on_message
         #: with author == us, exactly like the owner typing on
@@ -912,24 +916,44 @@ class DiscordAdapter(ChatAdapter):
                               error="discord.py is not installed",
                               seconds=time.perf_counter() - started)
         try:
+            cache = getattr(self, "_live_msg_cache", None)
+            if cache is None:
+                cache = self._live_msg_cache = {}
+            cache_key = (str(chat.chat_id), str(message_id))
+
             async def _do() -> Any:
-                channel = await self._channel(chat)
-                message = await channel.fetch_message(int(message_id))
+                message = cache.get(cache_key)
+                if message is None:
+                    channel = await self._channel(chat)
+                    message = await channel.fetch_message(
+                        int(message_id))
+                    if len(cache) > 256:
+                        cache.clear()
+                    cache[cache_key] = message
                 kwargs: dict[str, Any] = {"content": text}
                 view = self._view_for(buttons)
                 if view is not None:
                     kwargs["view"] = view
                 return await message.edit(**kwargs)
 
-            message = self._run_on_loop(_do())
+            try:
+                message = self._run_on_loop(_do())
+            except Exception:
+                cache.pop(cache_key, None)  # stale object: refetch
+                raise
             self.stats["sent"] += 1
             return SendResult(ok=True, platform=self.name,
                               message_id=str(getattr(message, "id", "")),
                               seconds=time.perf_counter() - started)
         except Exception as exc:  # noqa: BLE001
             self.stats["send_errors"] += 1
+            error = str(exc)
+            retry_after = getattr(exc, "retry_after", 0) or 0
+            if getattr(exc, "status", 0) == 429 or retry_after:
+                error = (f"429 rate limit retry_after "
+                         f"{float(retry_after or 1):g} {error}")
             return SendResult(ok=False, platform=self.name,
-                              error=str(exc),
+                              error=error,
                               seconds=time.perf_counter() - started)
 
     def _send_live_edit(self, chat_id: str, message_id: str,
@@ -970,9 +994,27 @@ class DiscordAdapter(ChatAdapter):
                 buttons=kwargs.get("buttons"),
                 parse_mode=kwargs.get("parse_mode") or "",
                 origin_command=kwargs.get("origin_command") or "",
-                context=chat, final=bool(kwargs.get("final"))))
+                context=chat, final=bool(kwargs.get("final")),
+                sequence=kwargs.get("sequence"),
+                stream=kwargs.get("stream") or ""))
         except Exception:  # noqa: BLE001
             return False
+
+    def supersede_live_edit(self, chat: ChatRef,
+                            message_id: str) -> bool:
+        try:
+            return bool(self._live_edit.supersede(
+                str(chat.chat_id), str(message_id)))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def release_live_edit(self, chat: ChatRef,
+                          message_id: str) -> None:
+        try:
+            self._live_edit.release_final(
+                str(chat.chat_id), str(message_id))
+        except Exception:  # noqa: BLE001
+            pass
 
     def edit_progress(self, chat: ChatRef, message_id: str,
                       new_text: str) -> dict[str, Any] | None:

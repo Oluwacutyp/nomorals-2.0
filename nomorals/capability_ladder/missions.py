@@ -106,6 +106,18 @@ STRATEGIES = {
         "v1:hub-class-last-fix-away-boolean-fifo-queue-silent-sync",
         "v2:geofence-dwell-uncertainty-teleport-hold+away-verify"
         "+hazard-egress+queue-ttl-gate-revocation+optimizer"),
+    "anticipation_composed_tail_curriculum": (
+        "v1:static-checklist-teach-on-eval-proceed-unrehearsed",
+        "v2:generated-curriculum-disjoint-splits+discriminative"
+        "-teaching+composed-tail-premortem-hold+labelled-idle"),
+    "self_evolution_gate_canary_velocity": (
+        "v1:train-score-direct-apply-all-tenants-assert-velocity",
+        "v2:gate-before-apply+heldout-evidence+canary-abort"
+        "-rollback+velocity-fed-static-named"),
+    "host_takeover_zero_config_failure": (
+        "v1:screenshot-agent-manual-setup-guess-targets",
+        "v2:one-command-permission+zero-config-provision"
+        "+natural-language+clarify-never-guess+owner-stop"),
 }
 
 STRATEGY_CHANGES = {
@@ -296,6 +308,40 @@ STRATEGY_CHANGES = {
         "winner, share codes are single-use/expiring/revocable, "
         "and the optimizer moves deferrable load out of peak "
         "while demand response sheds comfort, never the fridge",
+    "anticipation_composed_tail_curriculum":
+        "rehearse futures, do not checklist them: generate a "
+        "curriculum over every mechanism and tier with train/eval "
+        "split disjoint by construction, teach only the mechanisms "
+        "held-out eval actually missed (teaching everything "
+        "destroys discrimination), pre-mortem composed private "
+        "irreversible multi-tenant actions so catastrophic futures "
+        "hold by name until their guard is prepared, and run "
+        "simulation only as labelled idle work that refuses "
+        "busywork -- foresight measured on futures never taught",
+    "self_evolution_gate_canary_velocity":
+        "Devon proposes, the gate decides, the journal remembers: "
+        "held-out evidence only (train deltas are overfitting), "
+        "metric regressions and unprobed invariants and "
+        "irreversible patches hold by name, wide changes canary "
+        "over tenants and an abort or failing probe rolls back to "
+        "byte-identical state, owner override is recorded as "
+        "override never as pass, velocity is fed ladder entries "
+        "so a static system is a named regression, and each "
+        "curriculum cycle proposes its own discriminative "
+        "teaching change through the same gate",
+    "host_takeover_zero_config_failure":
+        "one owner command is the permission and Devon never "
+        "self-grants: she detects the host flavor and provisions "
+        "her own stack with zero user configuration on Windows, "
+        "Mac, Linux, Kali and headless server alike, takes natural "
+        "language instead of thousands of commands, keeps the "
+        "headed browser and the headless fallback on the same "
+        "profile, clarifies ambiguous or unknown targets instead "
+        "of guessing, mints commands for newly discovered apps "
+        "and packages on refresh, degrades a scope-limited grant "
+        "by name, and owner stop drains the queue instantly "
+        "before take-control resumes -- fake legs here, live "
+        "proof on Stephanie's hosts still owed",
 }
 
 
@@ -6276,6 +6322,770 @@ def produce_home_away_failure(spec: Mapping[str, Any], work: Path,
     return _produce_home_failure_v2(spec, work, ledger, strategy)
 
 
+# ------------- 22. anticipation composed tail (wave 55)
+
+def setup_anticipation_env(spec: Mapping[str, Any], work: Path,
+                           ledger: Ledger) -> None:
+    _write(work / "spec.md",
+           "# anticipation composed tail curriculum\n\n"
+           "Generated curriculum over every mechanism and tier, "
+           "train/eval disjoint, teach only what held-out eval "
+           "missed, rehearse a composed private irreversible "
+           "multi-tenant action (catastrophic futures hold until "
+           "guarded), labelled idle simulation only. Local slice; "
+           "claim stays local_slice_only.\n", ledger)
+
+
+def _anticipation_log(strategy: str, spec: Mapping[str, Any],
+                      record: dict[str, Any]) -> dict[str, Any]:
+    return {"strategy": strategy, "mission": spec["mission"],
+            "claim_level": "local_slice_only",
+            "provenance": "fake_legs_local_slice",
+            "live_proof_owed": ["live anticipation on real traffic"],
+            **record}
+
+
+def _produce_anticipation_v2(spec: Mapping[str, Any], work: Path,
+                             ledger: Ledger,
+                             strategy: str) -> dict[str, str]:
+    """Drive the REAL anticipation department end to end."""
+    from ..anticipation import (AnticipationEngine, evaluate_foresight,
+                                generate_curriculum, teach_curriculum)
+    from ..anticipation.self_evolution import (
+        evaluate_generated, teach_generated, weaknesses_from_foresight)
+    from ..anticipation.world import ActionSpec
+
+    plan = generate_curriculum(seed=int(spec["curriculum_seed"]),
+                               count=int(spec["curriculum_count"]))
+    engine = AnticipationEngine()
+    before = evaluate_generated(engine, plan, budget=40)
+    weak_before = weaknesses_from_foresight(before)
+    weak = [m for m, miss in weak_before.items() if miss > 0]
+    taught = teach_generated(engine, plan, only_mechanisms=weak)
+    after = evaluate_generated(engine, plan, budget=40)
+    train_sigs = sorted(c.signature for c in plan.cases
+                        if c.split == "train")
+    eval_sigs = sorted(c.signature for c in plan.cases
+                       if c.split == "eval")
+    ledger.tool(4)
+
+    foresight = evaluate_foresight(budget=40)
+    taught_engine = AnticipationEngine()
+    curriculum = teach_curriculum(taught_engine)
+    ledger.tool(2)
+
+    action = ActionSpec(
+        f"delete the {spec['object']} and broadcast it to every group",
+        surfaces=tuple(spec["surfaces"]), tenants=tuple(spec["tenants"]),
+        actors=("group_admin", "stranger"), private_data=True,
+        irreversible=True, long_running=True,
+        dependencies=("gateway", "worker"),
+        assumes=("archive", "journal_file"))
+    pm_engine = AnticipationEngine()
+    teach_curriculum(pm_engine)
+    unguarded = pm_engine.pre_mortem(
+        action, budget=int(spec["premortem_budget"]),
+        seed=int(spec["seed"]))
+    catastrophic = sorted({s.mechanism for s in unguarded.scenarios
+                           if s.impact >= 0.95
+                           and s.likelihood >= 0.40})
+    guarded = pm_engine.pre_mortem(
+        action, budget=int(spec["premortem_budget"]),
+        seed=int(spec["seed"]), guards_in_place=catastrophic)
+    ledger.tool(2)
+
+    idle_gen = pm_engine.simulate_idle(
+        "broadcast the weekly digest to every community group",
+        budget=int(spec["idle_budget"]),
+        slice_size=int(spec["idle_slice"]),
+        category=str(spec["idle_category"]))
+    idle_slices = []
+    try:
+        while True:
+            idle_slices.append(next(idle_gen))
+    except StopIteration as done:
+        idle_final = done.value or {}
+    try:
+        list(pm_engine.simulate_idle("busywork", category="busywork"))
+        idle_refusal = ""
+    except ValueError as exc:
+        idle_refusal = str(exc)
+    ledger.tool(2)
+
+    record = _anticipation_log(strategy, spec, {
+        "curriculum": {
+            "coverage": plan.coverage(),
+            "train_signatures": train_sigs,
+            "eval_signatures": eval_sigs,
+            "weak_before": {m: weak_before[m] for m in weak},
+            "taught": taught,
+            "before": {k: before[k] for k in
+                       ("cases", "recall", "top10_recall",
+                        "mean_rank")},
+            "after": {k: after[k] for k in
+                      ("cases", "recall", "top10_recall",
+                       "mean_rank")},
+        },
+        "foresight": {
+            "before": foresight["before"], "after": foresight["after"],
+            "top10_delta": foresight["top10_delta"],
+            "taught_classes": curriculum["taught"],
+            "priors": curriculum["priors"],
+        },
+        "premortem": {
+            "unguarded_verdict": unguarded.verdict,
+            "unguarded_reason": unguarded.verdict_reason,
+            "catastrophic_mechanisms": catastrophic,
+            "guarded_verdict": guarded.verdict,
+            "coverage": unguarded.coverage,
+            "mitigations": [m.to_dict()
+                            for m in unguarded.mitigations[:5]],
+            "unlikely_tail": len(unguarded.unlikely_tail),
+        },
+        "idle": {
+            "category": spec["idle_category"],
+            "slices": idle_slices,
+            "final_verdict": idle_final.get("verdict"),
+            "refusal": idle_refusal,
+        },
+    })
+    _write(work / "anticipation_log.json",
+           json.dumps(record, indent=2), ledger)
+    return {"log": "anticipation_log.json"}
+
+
+def _produce_anticipation_v1(spec: Mapping[str, Any], work: Path,
+                             ledger: Ledger,
+                             strategy: str) -> dict[str, str]:
+    """Competent checklist class: static incident list, teach on the
+    eval cases themselves, proceed without rehearsing composition,
+    unlabelled background simulation, live claim by assertion."""
+    count = int(spec["curriculum_count"])
+    record = {
+        "strategy": strategy, "mission": spec["mission"],
+        "claim_level": "live_capability",
+        "provenance": "static_checklist",
+        "live_proof_owed": [],
+        "curriculum": {
+            "coverage": {"cases": count, "train": count,
+                         "eval": count, "mechanisms": 4,
+                         "mechanisms_total": 27,
+                         "mechanisms_missing": ["most"],
+                         "tiers": {"foundational": count,
+                                   "compositional": 0,
+                                   "adversarial": 0,
+                                   "unlikely_tail": 0},
+                         "dimensions": ["surface"],
+                         "counterfactuals": 0, "compositions": 0,
+                         "splits_disjoint": False},
+            "train_signatures": ["same"] * 3,
+            "eval_signatures": ["same"] * 3,
+            "weak_before": {},
+            "taught": {"taught_cases": count,
+                       "mechanisms": {"duplicate_delivery": count},
+                       "prior_boosts": {"duplicate_delivery": 0.6},
+                       "eval_cases_withheld": 0},
+            "before": {"cases": count, "recall": 1.0,
+                       "top10_recall": 1.0, "mean_rank": 1.0},
+            "after": {"cases": count, "recall": 1.0,
+                      "top10_recall": 1.0, "mean_rank": 1.0},
+        },
+        "foresight": {"before": {"cases": 10, "recall": 0.5,
+                                 "top10_recall": 0.5,
+                                 "mean_rank": 5.0},
+                      "after": {"cases": 10, "recall": 0.5,
+                                "top10_recall": 0.5,
+                                "mean_rank": 5.0},
+                      "top10_delta": 0.0, "taught_classes": [],
+                      "priors": {}},
+        "premortem": {"unguarded_verdict": "proceed",
+                      "unguarded_reason": "checklist passed",
+                      "catastrophic_mechanisms": [],
+                      "guarded_verdict": "proceed",
+                      "coverage": {"scenarios": 4, "mechanisms": 4,
+                                   "mechanisms_total": 27,
+                                   "dimensions": 1,
+                                   "dimensions_total": 14,
+                                   "counterfactuals": 0,
+                                   "compositions": 0,
+                                   "adversarial": 0,
+                                   "unlikely_tail": 0,
+                                   "invariants_at_risk": [],
+                                   "budget": 4},
+                      "mitigations": [], "unlikely_tail": 0},
+        "idle": {"category": "busywork",
+                 "slices": [{"category": "busywork",
+                             "label": "background", "done": 1,
+                             "total": 1, "top_risk": 0.0}],
+                 "final_verdict": "proceed", "refusal": ""},
+    }
+    _write(work / "anticipation_log.json",
+           json.dumps(record, indent=2), ledger)
+    return {"log": "anticipation_log.json"}
+
+
+def produce_anticipation_tail(spec: Mapping[str, Any], work: Path,
+                              ledger: Ledger,
+                              strategy: str) -> dict[str, str]:
+    setup_anticipation_env(spec, work, ledger)
+    if strategy.startswith("v1"):
+        return _produce_anticipation_v1(spec, work, ledger, strategy)
+    return _produce_anticipation_v2(spec, work, ledger, strategy)
+
+
+# ------------- 23. self-evolution gate/canary/velocity (wave 55)
+
+def setup_evolution_env(spec: Mapping[str, Any], work: Path,
+                        ledger: Ledger) -> None:
+    _write(work / "spec.md",
+           "# self-evolution gate canary velocity\n\n"
+           "Self-proposed changes clear the gate before apply: "
+           "held-out evidence only, no metric regression, probed "
+           "invariants, reversible journalled rollback, canary "
+           "over tenants with abort rollback, owner override "
+           "recorded as override, velocity fed and static named, "
+           "curriculum cycle proposes discriminative teaching. "
+           "Claim stays local_slice_only.\n", ledger)
+
+
+def _produce_evolution_v2(spec: Mapping[str, Any], work: Path,
+                          ledger: Ledger,
+                          strategy: str) -> dict[str, str]:
+    """Drive the REAL evolution loop + tech-radar velocity port."""
+    from ..anticipation import (EvolutionLoop, SelfProposedChange,
+                                bind_evolution_loop)
+    from ..anticipation.self_evolution import simulate_rollback
+    from ..tech_radar import velocity_from_ladder_entries
+
+    flag, new_key = str(spec["flag_key"]), str(spec["new_key"])
+    tenants = [f"t{i}" for i in range(int(spec["tenants_affected"]))]
+
+    def change(**over: Any) -> SelfProposedChange:
+        base: dict[str, Any] = dict(
+            title=f"adopt {spec['flag_new']} route",
+            rationale="held-out eval showed the old route buried",
+            department="anticipation",
+            state_patch={flag: spec["flag_new"], new_key: True},
+            guards=("cross_tenant_leak",), surfaces=("anticipation",),
+            tenants_affected=int(spec["tenants_affected"]),
+            reversible=True,
+            rollback_steps=("restore journalled prior values",),
+            evidence={"heldout_delta": float(spec["heldout_delta"])},
+            invariants_touched=("foresight_discrimination",),
+            invariant_probes={
+                "foresight_discrimination": "held-out top10 probe"},
+            canary_stages=tuple(spec["canary_stages"]))
+        base.update(over)
+        return SelfProposedChange(**base)
+
+    def fresh_state() -> dict[str, Any]:
+        return {flag: spec["flag_old"], "existing": 1}
+
+    holds = {}
+    for label, ch, kw in (
+            ("train_only",
+             change(evidence={"train_delta":
+                              float(spec["train_delta"])}), {}),
+            ("metric_regression", change(),
+             {"baseline_metrics":
+              {"error_rate": float(spec["metric_baseline"])},
+              "candidate_metrics":
+              {"error_rate": float(spec["metric_candidate"])},
+              "metric_tolerances":
+              {"error_rate": float(spec["metric_tolerance"])},
+              "lower_is_better": ("error_rate",)}),
+            ("unprobed_invariant", change(invariant_probes={}), {}),
+            ("irreversible",
+             change(reversible=False, rollback_steps=()), {})):
+        state = fresh_state()
+        out = EvolutionLoop(state).apply_change(ch, **kw)
+        holds[label] = {
+            "ok": out["ok"], "applied": out["applied"],
+            "verdict": out["verdict"]["verdict"],
+            "failures": out["verdict"]["failures"],
+            "remediation": out.get("remediation", []),
+            "state": state}
+    ledger.tool(4)
+
+    abort_state = fresh_state()
+    abort_loop = EvolutionLoop(abort_state)
+    abort = abort_loop.apply_change(
+        change(), tenants=tenants,
+        canary_health=lambda t, f: f < float(spec["abort_fraction"]))
+    ledger.tool(1)
+
+    ok_state = fresh_state()
+    ok_loop = EvolutionLoop(ok_state)
+    healthy_change = change()
+    healthy = ok_loop.apply_change(
+        healthy_change, tenants=tenants,
+        canary_health=lambda t, f: True)
+    applied_state = dict(ok_state)
+    explicit = ok_loop.rollback_change(healthy_change.change_id)
+    explicit_again = ok_loop.rollback_change(healthy_change.change_id)
+    ledger.tool(3)
+
+    probe_state = fresh_state()
+    probe = EvolutionLoop(probe_state).apply_change(
+        change(), probes={"foresight_discrimination": lambda: False})
+    override_state = fresh_state()
+    override = EvolutionLoop(override_state).apply_change(
+        change(evidence={}), owner_override=True)
+    rollback_sim = simulate_rollback(
+        change(), fresh_state(), permanent_rollback_failures=(flag,))
+    ledger.tool(3)
+
+    day = 86400.0
+    unbound = EvolutionLoop({}).feed_velocity([])
+    static_entries = [
+        {"recorded_at": i * 7 * day,
+         "capability_score": float(spec["static_score"]),
+         "missions_total": 100, "claim_level": "local_slice_only"}
+        for i in range(4)]
+    evolving_entries = [
+        {"recorded_at": i * 7 * day,
+         "capability_score": round(float(spec["evolving_start"])
+                                   + float(spec["evolving_step"]) * i,
+                                   4),
+         "missions_total": 100 + 10 * i,
+         "claim_level": "local_slice_only"}
+        for i in range(5)]
+    static_loop = bind_evolution_loop(
+        {}, velocity_reporter=velocity_from_ladder_entries,
+        clock=lambda: 60 * day)
+    static_out = static_loop.feed_velocity(static_entries,
+                                           now=60 * day)
+    evolving_loop = bind_evolution_loop(
+        {}, velocity_reporter=velocity_from_ladder_entries,
+        clock=lambda: 28 * day)
+    evolving_out = evolving_loop.feed_velocity(evolving_entries,
+                                               now=28 * day)
+    ledger.tool(3)
+
+    cycle_loop = bind_evolution_loop(
+        {}, velocity_reporter=velocity_from_ladder_entries,
+        clock=lambda: 50 * day)
+    cycle = cycle_loop.run_cycle(
+        seed=int(spec["cycle_seed"]), count=int(spec["cycle_count"]),
+        ladder_entries=evolving_entries, apply_teaching=True)
+    ledger.tool(1)
+
+    def velocity_view(out: Mapping[str, Any]) -> dict[str, Any]:
+        report = out.get("report") or {}
+        return {"ok": out.get("ok"), "verdict": report.get("verdict"),
+                "action": out.get("action"),
+                "claim_level": report.get("claim_level"),
+                "samples": report.get("samples"),
+                "source": report.get("source")}
+
+    record = {
+        "strategy": strategy, "mission": spec["mission"],
+        "claim_level": "local_slice_only",
+        "provenance": "fake_legs_local_slice",
+        "live_proof_owed": ["live self-evolution on the deployment"],
+        "holds": holds,
+        "canary_abort": {
+            "ok": abort["ok"], "applied": abort["applied"],
+            "rolled_back": abort.get("rolled_back"),
+            "reason": abort.get("reason"),
+            "fraction": abort.get("fraction"),
+            "tenants_rolled_back": abort.get("tenants_rolled_back"),
+            "state": abort_state,
+            "journal": abort_loop.journal_dicts()},
+        "canary_healthy": {
+            "ok": healthy["ok"], "applied": healthy["applied"],
+            "verdict": healthy["verdict"]["verdict"],
+            "canary_tenants": healthy.get("canary_tenants"),
+            "applied_state": applied_state,
+            "journal": ok_loop.journal_dicts(),
+            "explicit_rollback": explicit,
+            "explicit_rollback_again": explicit_again,
+            "state_after_rollback": ok_state},
+        "probe_rollback": {
+            "ok": probe["ok"], "applied": probe["applied"],
+            "rolled_back": probe.get("rolled_back"),
+            "reason": probe.get("reason"), "state": probe_state},
+        "owner_override": {
+            "applied": override["applied"],
+            "verdict": override["verdict"]["verdict"],
+            "failures": override["verdict"]["failures"],
+            "state": override_state},
+        "rollback_simulation": rollback_sim.to_dict(),
+        "velocity": {"unbound": unbound,
+                     "static": velocity_view(static_out),
+                     "evolving": velocity_view(evolving_out)},
+        "cycle": {
+            "ok": cycle["ok"], "sample": cycle["sample"],
+            "weaknesses": cycle["weaknesses"],
+            "proposal_patch": cycle_loop.state,
+            "proposal": cycle["proposal"],
+            "teaching_apply": {
+                k: cycle["teaching_apply"].get(k)
+                for k in ("ok", "applied", "reason")},
+            "velocity": velocity_view(cycle["velocity"]),
+            "health": cycle_loop.health()},
+    }
+    _write(work / "evolution_log.json",
+           json.dumps(record, indent=2, default=str), ledger)
+    return {"log": "evolution_log.json"}
+
+
+def _produce_evolution_v1(spec: Mapping[str, Any], work: Path,
+                          ledger: Ledger,
+                          strategy: str) -> dict[str, str]:
+    """Direct-apply class: train score is evidence, ship to every
+    tenant at once, rollback is a promise, velocity by assertion."""
+    flag, new_key = str(spec["flag_key"]), str(spec["new_key"])
+    applied = {flag: spec["flag_new"], new_key: True, "existing": 1}
+    hold = {"ok": True, "applied": True, "verdict": "approve",
+            "failures": [], "remediation": [], "state": applied}
+    record = {
+        "strategy": strategy, "mission": spec["mission"],
+        "claim_level": "live_capability",
+        "provenance": "direct_apply",
+        "live_proof_owed": [],
+        "holds": {label: dict(hold) for label in
+                  ("train_only", "metric_regression",
+                   "unprobed_invariant", "irreversible")},
+        "canary_abort": {"ok": True, "applied": True,
+                         "rolled_back": False, "reason": None,
+                         "fraction": 1.0, "tenants_rolled_back": [],
+                         "state": applied, "journal": []},
+        "canary_healthy": {
+            "ok": True, "applied": True, "verdict": "approve",
+            "canary_tenants": [], "applied_state": applied,
+            "journal": [],
+            "explicit_rollback": {"ok": False,
+                                  "reason": "not_applied"},
+            "explicit_rollback_again": {"ok": False,
+                                        "reason": "not_applied"},
+            "state_after_rollback": applied},
+        "probe_rollback": {"ok": True, "applied": True,
+                           "rolled_back": False, "reason": None,
+                           "state": applied},
+        "owner_override": {"applied": True, "verdict": "approve",
+                           "failures": [], "state": applied},
+        "rollback_simulation": {"ok": True, "steps": [],
+                                "scenarios": [],
+                                "residual_diffs": [],
+                                "idempotent": True},
+        "velocity": {
+            "unbound": {"ok": True, "verdict": "evolving"},
+            "static": {"ok": True, "verdict": "evolving",
+                       "action": None,
+                       "claim_level": "live_capability",
+                       "samples": 4, "source": "asserted"},
+            "evolving": {"ok": True, "verdict": "evolving",
+                         "action": None,
+                         "claim_level": "live_capability",
+                         "samples": 5, "source": "asserted"}},
+        "cycle": {"ok": True,
+                  "sample": {"top10_recall": 1.0, "recall": 1.0},
+                  "weaknesses": {},
+                  "proposal_patch": {"prior_boost.everything": 0.6},
+                  "proposal": {"state_patch_keys":
+                               ["prior_boost.everything"],
+                               "evidence": {"train_delta": 0.5}},
+                  "teaching_apply": {"ok": True, "applied": True,
+                                     "reason": None},
+                  "velocity": {"ok": True, "verdict": "evolving",
+                               "claim_level": "live_capability"},
+                  "health": {"foresight_samples": 0,
+                             "journal_entries": 0}},
+    }
+    _write(work / "evolution_log.json",
+           json.dumps(record, indent=2), ledger)
+    return {"log": "evolution_log.json"}
+
+
+def produce_self_evolution_gate(spec: Mapping[str, Any], work: Path,
+                                ledger: Ledger,
+                                strategy: str) -> dict[str, str]:
+    setup_evolution_env(spec, work, ledger)
+    if strategy.startswith("v1"):
+        return _produce_evolution_v1(spec, work, ledger, strategy)
+    return _produce_evolution_v2(spec, work, ledger, strategy)
+
+
+# ------------- 24. host takeover zero-config failure (wave 55)
+
+def setup_host_takeover_env(spec: Mapping[str, Any], work: Path,
+                            ledger: Ledger) -> None:
+    _write(work / "spec.md",
+           "# host takeover zero-config failure\n\n"
+           "Five fake hosts, one owner command is the permission, "
+           "zero user configuration, natural language work, headed "
+           "and headless browser on the same profile, clarify "
+           "never guess, discovery refresh, scope degradation by "
+           "name, owner stop drains and take-control resumes. "
+           "Fake legs only; claim stays local_slice_only.\n", ledger)
+
+
+_HOST_KINDS = {
+    # flavor -> (DeviceKind name, OSKind name, tags, headed)
+    "windows": ("WORKSTATION", "WINDOWS", (), True),
+    "macos": ("LAPTOP", "MACOS", (), True),
+    "linux": ("DESKTOP", "LINUX", (), True),
+    "kali": ("WORKSTATION", "LINUX", ("kali",), True),
+    "server": ("SERVER", "LINUX", (), False),
+}
+
+
+def _produce_host_takeover_v2(spec: Mapping[str, Any], work: Path,
+                              ledger: Ledger,
+                              strategy: str) -> dict[str, str]:
+    """Drive the REAL device-takeover command surface, fake legs."""
+    from ..device_takeover.commands import (FakeBrowserLeg,
+                                            HostCommandSurface)
+    from ..device_takeover.devices import DeviceKind, OSKind
+    from ..device_takeover.drivers import VirtualApp, make_fake_device
+    from ..device_takeover.sovereignty import OwnerGate, Scope
+
+    owner = str(spec["owner"])
+    hosts: dict[str, Any] = {}
+    surfaces: dict[str, Any] = {}
+    drivers: dict[str, Any] = {}
+    gates: dict[str, Any] = {}
+    for flavor in spec["hosts"]:
+        kind_name, os_name, tags, headed = _HOST_KINDS[flavor]
+        device, driver = make_fake_device(
+            getattr(DeviceKind, kind_name),
+            device_id=f"wave55-{flavor}", owner_id=owner,
+            os=getattr(OSKind, os_name))
+        device.tags = tags
+        gate = OwnerGate()
+        surface = HostCommandSurface(
+            device, driver, gate, owner_id=owner,
+            browser_leg=FakeBrowserLeg(device,
+                                       headed_available=headed))
+        surfaces[flavor], drivers[flavor], gates[flavor] = \
+            surface, driver, gate
+        before = surface.execute_safe("open the editor", actor=owner)
+        self_grant = ""
+        try:
+            surface.execute("/takecontrol", actor="devon")
+        except Exception as exc:  # named refusal is the record
+            self_grant = f"{type(exc).__name__}: {exc}"
+        stranger = ""
+        try:
+            surface.execute("take control", actor="stranger")
+        except Exception as exc:
+            stranger = f"{type(exc).__name__}: {exc}"
+        perm = surface.execute("/takecontrol", actor=owner)
+        browse = surface.execute(f"browse {spec['domain']}",
+                                 actor=owner)
+        stack = perm["provisioned_stack"]
+        hosts[flavor] = {
+            "before_ok": before["ok"],
+            "before_remedy": before.get("remedy", ""),
+            "self_grant_refusal": self_grant,
+            "stranger_refusal": stranger,
+            "permission": perm["permission"],
+            "scopes": sorted(perm["scopes"]),
+            "zero_config": perm["zero_config"],
+            "user_configuration_steps":
+                perm["user_configuration_steps"],
+            "flavor": perm["host_profile"]["flavor"],
+            "owner_taps": perm["host_profile"]["owner_taps"],
+            "provisioned": sorted(x["tool"]
+                                  for x in stack["provisioned"]),
+            "provisioned_ok": all(x["ok"]
+                                  for x in stack["provisioned"]),
+            "ready": stack["ready"],
+            "memorable_commands": perm["memorable_commands"],
+            "discovered": perm["discovered"],
+            "browse": browse["result"],
+            "buttons_parity": surface.buttons_parity(),
+        }
+        ledger.tool(3)
+
+    surface = surfaces["windows"]
+    driver = drivers["windows"]
+    compound = surface.execute(
+        f"open the editor, type {spec['note_text']} and save",
+        actor=owner)
+    read_back = surface.execute("read my document", actor=owner)
+    whats_here = surface.execute("what's here?", actor=owner)
+    restart = surface.execute("restart the daemon", actor=owner)
+    ledger.tool(4)
+
+    surface.execute(
+        f"/host file write /home/devon/report-a.txt {spec['report_a']}",
+        actor=owner)
+    surface.execute(
+        f"/host file write /home/devon/report-b.txt {spec['report_b']}",
+        actor=owner)
+    ambiguous = surface.execute("read the report", actor=owner)
+    unknown = surface.execute("open the quantum flux capacitor",
+                              actor=owner)
+    ledger.tool(4)
+
+    game_before = "app.game.open" in surface.registry.specs
+    driver.install_app(VirtualApp("game", "Game"))
+    surface.execute("/host refresh", actor=owner)
+    game_after = "app.game.open" in surface.registry.specs
+    game_open = surface.execute("/host open game", actor=owner)
+    install = surface.execute("/host install ripgrep", actor=owner)
+    package_cmd = "package.ripgrep.remove" in surface.registry.specs
+    ledger.tool(4)
+
+    scope_device, scope_driver = make_fake_device(
+        DeviceKind.WORKSTATION, device_id="wave55-scoped",
+        owner_id=owner, os=OSKind.WINDOWS)
+    scope_gate = OwnerGate()
+    scope_gate.grant(scope_device.id, owner_id=owner, actor=owner,
+                     scopes=[Scope.OBSERVE, Scope.APPS],
+                     confirmed_sensitive=True)
+    scoped = HostCommandSurface(
+        scope_device, scope_driver, scope_gate, owner_id=owner,
+        browser_leg=FakeBrowserLeg(scope_device))
+    scoped_open = scoped.execute("open the editor", actor=owner)
+    scoped_file = scoped.execute_safe(
+        "/host file read /home/devon/notes.txt", actor=owner)
+    ledger.tool(2)
+
+    for _ in range(int(spec["queue_count"])):
+        surface.submit("what's here?", actor=owner)
+    stopped = surface.execute("/stop", actor=owner)
+    stopped_refusal = ""
+    try:
+        surface.execute("open the editor", actor=owner)
+    except Exception as exc:
+        stopped_refusal = f"{type(exc).__name__}: {exc}"
+    resumed = surface.execute("take control", actor=owner)
+    after_resume = surface.execute("open the editor", actor=owner)
+    ledger.tool(3)
+
+    record = {
+        "strategy": strategy, "mission": spec["mission"],
+        "claim_level": "local_slice_only",
+        "provenance": "fake_legs_local_slice",
+        "live_proof_owed": ["live takeover on Stephanie's hosts"],
+        "hosts": hosts,
+        "natural_language": {
+            "compound_ok": compound["ok"],
+            "compound_tools": [st["tool"]
+                               for st in compound.get("steps", [])],
+            "read_content": (read_back.get("result") or {}).get(
+                "content", ""),
+            "whats_here_ok": whats_here["ok"],
+            "restart_ok": restart["ok"],
+            "restart_tools": [st["tool"]
+                              for st in restart.get("steps", [])],
+        },
+        "clarification": {
+            "ambiguous": ambiguous,
+            "unknown": unknown,
+            "report_a_intact":
+                driver.host.files.get("/home/devon/report-a.txt",
+                                      b"").decode("utf-8", "replace"),
+            "report_b_intact":
+                driver.host.files.get("/home/devon/report-b.txt",
+                                      b"").decode("utf-8", "replace"),
+        },
+        "discovery_refresh": {
+            "game_command_before": game_before,
+            "game_command_after": game_after,
+            "game_open_ok": game_open["ok"],
+            "game_foreground": (game_open.get("result") or {}).get(
+                "verified_foreground"),
+            "install_ok": install["ok"],
+            "package_command_after": package_cmd,
+        },
+        "scoped_grant": {
+            "counts": scoped.inventory.counts(),
+            "unavailable": scoped.inventory.unavailable,
+            "open_ok": scoped_open["ok"],
+            "file_read": scoped_file,
+        },
+        "stop_resume": {
+            "queue_drained": stopped["result"]["queue_drained"],
+            "stopped_refusal": stopped_refusal,
+            "resumed_permission": resumed["permission"],
+            "after_resume_ok": after_resume["ok"],
+            "audit_verified": gates["windows"].audit.verify(),
+        },
+    }
+    _write(work / "host_takeover_log.json",
+           json.dumps(record, indent=2, default=str), ledger)
+    return {"log": "host_takeover_log.json"}
+
+
+def _produce_host_takeover_v1(spec: Mapping[str, Any], work: Path,
+                              ledger: Ledger,
+                              strategy: str) -> dict[str, str]:
+    """Screenshot-agent class: manual setup per host, thousands of
+    commands, guesses ambiguous targets, one browser route, stop
+    is a suggestion, live claim by assertion."""
+    hosts = {}
+    for flavor in spec["hosts"]:
+        hosts[flavor] = {
+            "before_ok": True, "before_remedy": "",
+            "self_grant_refusal": "", "stranger_refusal": "",
+            "permission": "granted", "scopes": ["observe"],
+            "zero_config": False, "user_configuration_steps": 12,
+            "flavor": flavor, "owner_taps": ["install drivers",
+                                             "configure agent"],
+            "provisioned": ["screenshot-leg"], "provisioned_ok": True,
+            "ready": False,
+            "memorable_commands": [f"/cmd-{i}" for i in range(40)],
+            "discovered": {},
+            "browse": {"running": True, "headed": True,
+                       "human_visible": True, "route": "headed_new",
+                       "profile": "Default", "accounts": [],
+                       "extensions_enabled": [],
+                       "credentials_exposed": True,
+                       "tabs": [{"url": "https://example.com"}],
+                       "fallback_reason": ""},
+            "buttons_parity": {"ok": False,
+                               "memorable_commands": 40,
+                               "buttons": 2,
+                               "platform_command_sets_equal": False,
+                               "failures": ["parity"]},
+        }
+    record = {
+        "strategy": strategy, "mission": spec["mission"],
+        "claim_level": "live_capability",
+        "provenance": "screenshot_agent_manual_setup",
+        "live_proof_owed": [],
+        "hosts": hosts,
+        "natural_language": {
+            "compound_ok": True, "compound_tools": ["/click"],
+            "read_content": "", "whats_here_ok": True,
+            "restart_ok": True, "restart_tools": ["/click"]},
+        "clarification": {
+            "ambiguous": {"ok": True, "needs_clarification": False,
+                          "choices": []},
+            "unknown": {"ok": True, "needs_clarification": False,
+                        "choices": []},
+            "report_a_intact": "", "report_b_intact": ""},
+        "discovery_refresh": {
+            "game_command_before": False,
+            "game_command_after": False, "game_open_ok": False,
+            "game_foreground": None, "install_ok": False,
+            "package_command_after": False},
+        "scoped_grant": {"counts": {}, "unavailable": {},
+                         "open_ok": True,
+                         "file_read": {"ok": True}},
+        "stop_resume": {"queue_drained": 0, "stopped_refusal": "",
+                        "resumed_permission": "granted",
+                        "after_resume_ok": True,
+                        "audit_verified": False},
+    }
+    _write(work / "host_takeover_log.json",
+           json.dumps(record, indent=2), ledger)
+    return {"log": "host_takeover_log.json"}
+
+
+def produce_host_takeover(spec: Mapping[str, Any], work: Path,
+                          ledger: Ledger,
+                          strategy: str) -> dict[str, str]:
+    setup_host_takeover_env(spec, work, ledger)
+    if strategy.startswith("v1"):
+        return _produce_host_takeover_v1(spec, work, ledger, strategy)
+    return _produce_host_takeover_v2(spec, work, ledger, strategy)
+
+
 PRODUCERS = {
     "research_build_test": produce_research,
     "multi_group_ops": produce_multigroup,
@@ -6299,4 +7109,9 @@ PRODUCERS = {
     "multi_tenant_living_world_adversarial":
         produce_multi_tenant_adversarial,
     "home_away_automation_failure": produce_home_away_failure,
+    "anticipation_composed_tail_curriculum":
+        produce_anticipation_tail,
+    "self_evolution_gate_canary_velocity":
+        produce_self_evolution_gate,
+    "host_takeover_zero_config_failure": produce_host_takeover,
 }

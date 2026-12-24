@@ -162,7 +162,8 @@ class ProgressReporter:
                  title: str = "",
                  clock: Callable[[], float] | None = None,
                  tick_s: float = 0.0,
-                 live_url: str = "") -> None:
+                 live_url: str = "",
+                 coalescing_emit: bool = False) -> None:
         self._emit = emit
         self._clock = clock or time.monotonic
         if throttler is None and clock is not None:
@@ -171,6 +172,12 @@ class ProgressReporter:
         self._title = str(title or "")
         self._live_url = str(live_url or "")
         self._tick_s = max(0.0, float(tick_s or 0.0))
+        # Emit rides a coalescing live-edit queue (latest-only,
+        # per-message interval, flood backoff): the reporter's own
+        # throttler would be a second gate in series — phase lag
+        # plus suppressed milestones that never reach the queue.
+        # One gate owns spacing: the queue.
+        self._coalescing_emit = bool(coalescing_emit)
         self._lock = threading.Lock()
         self._started = False
         self._finished = False
@@ -191,7 +198,8 @@ class ProgressReporter:
                 return
             self._started = True
             if not self._title:
-                if self._throttler.should_edit(text):
+                if self._coalescing_emit \
+                        or self._throttler.should_edit(text):
                     self._emit(text)
                 return
             now = self._clock()
@@ -350,7 +358,7 @@ class ProgressReporter:
             # anyone who opens it later).
             lines.append(f"live view: {self._live_url}")
         text = "\n".join(lines)
-        if self._throttler.should_edit(text):
+        if self._coalescing_emit or self._throttler.should_edit(text):
             self._emit(text)
 
     def _summary(self, text: str) -> str:

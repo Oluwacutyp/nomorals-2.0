@@ -4888,9 +4888,27 @@ class TelegramAdapter(ChatAdapter):
                 buttons=kwargs.get("buttons"),
                 parse_mode=kwargs.get("parse_mode") or "",
                 origin_command=kwargs.get("origin_command") or "",
-                context=chat, final=bool(kwargs.get("final"))))
+                context=chat, final=bool(kwargs.get("final")),
+                sequence=kwargs.get("sequence"),
+                stream=kwargs.get("stream") or ""))
         except Exception:  # noqa: BLE001
             return False
+
+    def supersede_live_edit(self, chat: ChatRef,
+                            message_id: str) -> bool:
+        try:
+            return bool(self._live_edit.supersede(
+                str(chat.chat_id), str(message_id)))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def release_live_edit(self, chat: ChatRef,
+                          message_id: str) -> None:
+        try:
+            self._live_edit.release_final(
+                str(chat.chat_id), str(message_id))
+        except Exception:  # noqa: BLE001
+            pass
 
     def edit_progress(self, chat: ChatRef, message_id: str,
                       new_text: str) -> dict[str, Any] | None:
@@ -7343,7 +7361,8 @@ class TelegramBotAdapter(ChatAdapter):
     #: how many times _api replays a request after a 429 before giving up
     _API_429_MAX_RETRIES = 2
 
-    def _api(self, method: str, **params: Any) -> Any:
+    def _api(self, method: str, *, flood_guard: bool = False,
+             **params: Any) -> Any:
         url = _BOT_API.format(token=self.token, method=method)
         for attempt_429 in range(self._API_429_MAX_RETRIES + 1):
             data = self._api_post_json(url, params, method=method)
@@ -7355,6 +7374,18 @@ class TelegramBotAdapter(ChatAdapter):
             # ahead would only earn more 429s.  Every other error (400/403
             # like "bot was blocked", chat-not-found, …) fails fast — a
             # retry can never fix those.
+            if data.get("error_code") == 429 and flood_guard:
+                # Live-edit lane: the queue/session owns backoff.
+                # Sleeping here parked a sender lane (and the
+                # final's caller) for up to ~2min — old-slow.
+                from .live_edit import LiveEditRateLimited
+                retry_after = (data.get("parameters") or {}).get(
+                    "retry_after", 1)
+                try:
+                    retry_after = int(retry_after)
+                except (TypeError, ValueError):
+                    retry_after = 1
+                raise LiveEditRateLimited(max(1, retry_after))
             if data.get("error_code") == 429 and attempt_429 < self._API_429_MAX_RETRIES:
                 retry_after = (data.get("parameters") or {}).get("retry_after", 1)
                 try:
@@ -8895,27 +8926,42 @@ class TelegramBotAdapter(ChatAdapter):
         every other display starves. A 429 here is a slow-down
         signal, not a failure, so it is never counted toward the
         drop-after-N rule."""
-        if item.buttons is not None or item.parse_mode:
+        if getattr(item, "final", False) or item.parse_mode \
+                or getattr(item, "origin_command", ""):
             chat = item.context
             if chat is not None:
+                from .live_edit import LiveEditRateLimited
                 try:
                     return self.edit_message(
                         chat, message_id, item.text,
                         buttons=item.buttons,
                         parse_mode=item.parse_mode,
-                        origin_command=item.origin_command) is not None
+                        origin_command=item.origin_command,
+                        flood_guard=True) is not None
+                except LiveEditRateLimited:
+                    raise  # queue backs off; never sleep in-lane
                 except Exception as exc:  # noqa: BLE001 - the queue must not die
                     _log.debug("telegram-bot: live-edit send failed: %s",
                                exc)
                     return False
+        # Tick: raw edit. Authored buttons ride as reply_markup on
+        # the SAME raw call (wave 55) — a countdown tick used to
+        # either strip the keyboard (buttons dropped by caller) or
+        # pay full derivation/weave per second via edit_message.
+        tick_params: dict[str, Any] = {
+            "chat_id": int(chat_id), "message_id": int(message_id),
+            "text": item.text}
+        if item.buttons:
+            tick_params["reply_markup"] = {"inline_keyboard": [
+                [self._button_from_item(b) for b in row]
+                for row in item.buttons if row]}
         try:
             from .live_edit import LiveEditRateLimited
 
             data = self._api_post_json(
                 _BOT_API.format(token=self.token,
                                 method="editMessageText"),
-                {"chat_id": int(chat_id),
-                 "message_id": int(message_id), "text": item.text},
+                tick_params,
                 method="editMessageText")
         except ValidationError as exc:
             _log.debug("telegram-bot: live-edit send failed: %s", exc)
@@ -9013,9 +9059,27 @@ class TelegramBotAdapter(ChatAdapter):
                 buttons=kwargs.get("buttons"),
                 parse_mode=kwargs.get("parse_mode") or "",
                 origin_command=kwargs.get("origin_command") or "",
-                context=chat, final=bool(kwargs.get("final"))))
+                context=chat, final=bool(kwargs.get("final")),
+                sequence=kwargs.get("sequence"),
+                stream=kwargs.get("stream") or ""))
         except Exception:  # noqa: BLE001
             return False
+
+    def supersede_live_edit(self, chat: ChatRef,
+                            message_id: str) -> bool:
+        try:
+            return bool(self._live_edit.supersede(
+                str(chat.chat_id), str(message_id)))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def release_live_edit(self, chat: ChatRef,
+                          message_id: str) -> None:
+        try:
+            self._live_edit.release_final(
+                str(chat.chat_id), str(message_id))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _fresh_origin(self, chat: ChatRef) -> str:
         """The origin command for a reply in this chat — the last
@@ -9036,6 +9100,7 @@ class TelegramBotAdapter(ChatAdapter):
                      *, origin_command: str = "",
                      buttons: list[list[tuple[str, str]]] | None = None,
                      parse_mode: str = "",
+                     flood_guard: bool = False,
                      ) -> dict[str, Any] | None:
         """Replace a message's text + inline keyboard in place.
 
@@ -9136,7 +9201,8 @@ class TelegramBotAdapter(ChatAdapter):
             if amarkup:
                 aparams["reply_markup"] = amarkup
             try:
-                result = self._api("editMessageText", **aparams)
+                result = self._api("editMessageText",
+                                   flood_guard=flood_guard, **aparams)
                 if woven_exc is not None and ai == 1:
                     # The original-form edit landed, so the
                     # entities were the refusal — record it once
@@ -9149,6 +9215,10 @@ class TelegramBotAdapter(ChatAdapter):
                 self._last_edit_error = ""
                 return result
             except Exception as exc:  # noqa: BLE001 - next variant
+                from .live_edit import LiveEditRateLimited
+                if isinstance(exc, LiveEditRateLimited):
+                    self._last_edit_error = str(exc)
+                    raise
                 if aentities is not None \
                         and _is_custom_emoji_refusal(exc):
                     woven_exc = exc

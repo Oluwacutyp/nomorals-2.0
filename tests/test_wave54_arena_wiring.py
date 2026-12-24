@@ -143,14 +143,14 @@ class CatalogPinningTests(_ArenaCase):
         self.assertIsNone(
             binding.classify_arena_verb("guild_nope"))
         self.assertIsNone(binding.classify_arena_verb("status"))
-        # arena totals: 163 dice -> 182 (+8 carnival +9 guilds +2 motion);
+        # arena totals: 163 dice -> 182 (+8 carnival +9 guilds +2 motion) -> 187 (+5 saga w55);
         # control/parity/WA/census reconciliation is the
         # integrator's slice
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 182)
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 187)  # +5 saga w55
         self.assertEqual(
-            len(set(binding.ALL_ARENA_KINDS)), 182)
+            len(set(binding.ALL_ARENA_KINDS)), 187)  # +5 saga w55
         self.assertEqual(
-            len(departments.all_catalog_entries()), 182)
+            len(departments.all_catalog_entries()), 187)  # +5 saga w55
 
     def test_config_policy_keys(self):
         from nomorals.arena.config import (resolve_config,
@@ -185,9 +185,12 @@ class DispatchTests(_ArenaCase):
                 for btn in row:
                     self.assertLessEqual(
                         len(btn["callback_data"].encode()), 64)
+                    # wave 55: dept_home back door rides too
                     self.assertTrue(
                         btn["callback_data"].startswith(
-                            prefix), btn)
+                            prefix)
+                        or btn["callback_data"]
+                        == "arena:dept_home", btn)
             self.assertTrue(result.result["bound"], kind)
             self.assertFalse(result.result["fake_legs"], kind)
 

@@ -9492,7 +9492,8 @@ class RuntimeGroupMixin:
                     _a.edit_progress(_c, _m, text)
 
                 state["reporter"] = ProgressReporter(
-                    _emit, title=label, tick_s=LIVE_TICK_S)
+                    _emit, title=label, tick_s=LIVE_TICK_S,
+                    coalescing_emit=True)
             except Exception:  # noqa: BLE001 - progress never
                 _log.debug("nav progress unavailable",
                            exc_info=True)

@@ -10,6 +10,7 @@ Covers nomorals/games/skills.py and its integration points:
 """
 from __future__ import annotations
 
+import unicodedata
 import unittest
 
 from nomorals.games import engine as engine_mod
@@ -39,6 +40,13 @@ def make_engine():
 
 
 ADA = Player.from_sender("telegram", "456", "Ada")
+
+
+def _plain(text: str) -> str:
+    """NFKC-fold decorative arena typography (wave-49 class): the
+    cast lines render in mathematical/script glyphs, so content
+    pins fold before matching instead of pinning the font."""
+    return unicodedata.normalize("NFKC", text)
 
 
 # ── catalog ──────────────────────────────────────────────────────────────────
@@ -217,12 +225,12 @@ class ArenaSkillTests(unittest.TestCase):
         state["skill_used"] = []
         room_obj = _Room(state, [ADA])
         msg = game._cast_skill(room_obj, ADA, "war cry", mind)
-        self.assertIn("ROAR", msg)
+        self.assertIn("ROAR", _plain(msg))
         self.assertEqual(state["you"]["atk"], 13)
         self.assertEqual(state["skill_cd"]["war_cry"], 4)
         # cooldown blocks recast
         msg2 = game._cast_skill(room_obj, ADA, "war_cry", mind)
-        self.assertIn("recovering", msg2)
+        self.assertIn("recovering", _plain(msg2))
         # fading removes the buff
         state["you"]["warcry_turns"] = 1
         # tick happens in on_move; emulate the fade line directly
@@ -239,7 +247,7 @@ class ArenaSkillTests(unittest.TestCase):
         state["skill_used"] = []
         room_obj = _Room(state, [ADA])
         msg = game._cast_skill(room_obj, ADA, "dragon punch", mind)
-        self.assertIn("Dragon Punch", msg)
+        self.assertIn("Dragon Punch", _plain(msg))
         self.assertLess(state["house"]["hp"], 50)
 
     def test_shadow_step_dodges(self):
@@ -254,7 +262,7 @@ class ArenaSkillTests(unittest.TestCase):
         self.assertTrue(state["you"]["dodge_next"])
         before = state["you"]["hp"]
         out = game._hit(room_obj, "house", "you", mind)
-        self.assertIn("shadow step", out)
+        self.assertIn("shadow step", _plain(out))
         self.assertEqual(state["you"]["hp"], before)
         self.assertFalse(state["you"].get("dodge_next"))
 
@@ -273,7 +281,7 @@ class ArenaSkillTests(unittest.TestCase):
         # heal resets cooldown manually to isolate the once-per-battle rule
         state["skill_cd"]["second_wind"] = 0
         msg2 = game._cast_skill(room_obj, ADA, "second_wind", mind)
-        self.assertIn("spent", msg2)
+        self.assertIn("spent", _plain(msg2))
 
     def test_unknown_skill_to_player(self):
         engine, db, sent = make_engine()

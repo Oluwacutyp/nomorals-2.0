@@ -240,7 +240,11 @@ def test_telegram_api_reuses_one_keepalive_connection() -> None:
                 json=lambda: {"ok": True, "result": {}})
 
     session = _FakeSession()
-    adapter = TelegramBotAdapter(token="x", session=session)
+    adapter = TelegramBotAdapter(token="123:abc")
+    # An injected session is authoritative and bypasses
+    # keep-alive by design; keep-alive is the default
+    # session path, with the HttpClient leg guarded.
+    adapter._api_post_httpclient = lambda *a, **k: (_ for _ in ()).throw(AssertionError("fallback must not run"))
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(http.client, "HTTPSConnection", _Conn)
     try:
@@ -430,10 +434,8 @@ def test_telegram_live_edit_raises_rate_limited_on_429() -> None:
         def close(self):
             pass
 
-    adapter = TelegramBotAdapter(
-        token="<redacted>", session=SimpleNamespace(
-            post_json=lambda *a, **k: (_ for _ in ()).throw(
-                AssertionError("HttpClient must not run here"))))
+    adapter = TelegramBotAdapter(token="123:abc")
+    adapter._api_post_httpclient = lambda *a, **k: (_ for _ in ()).throw(AssertionError("HttpClient must not run here"))
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(http.client, "HTTPSConnection", _Conn429)
     try:

@@ -2070,7 +2070,8 @@ class RuntimeSystemMixin:
                 # end; steps below are bare step labels, the
                 # reporter owns the title + glyph + elapsed.
                 progress = ProgressReporter(
-                    _emit, title="🌐 Proxy lab", tick_s=LIVE_TICK_S)
+                    _emit, title="🌐 Proxy lab", tick_s=LIVE_TICK_S,
+                    coalescing_emit=True)
         except Exception as exc:  # noqa: BLE001 - progress best-effort
             record_failure("runtime_system._hub_proxy_flow", exc)
             progress = None

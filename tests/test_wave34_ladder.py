@@ -46,7 +46,7 @@ CRITERIA = (
 def test_wave34_mission_registered_and_daily():
     assert WAVE34_MISSIONS == (MISSION,)
     assert set(WAVE34_MISSIONS) <= set(MISSIONS)
-    assert len(MISSIONS) == 21
+    assert len(MISSIONS) == 24
     default = inspect.signature(run_ladder).parameters[
         "missions"].default
     assert tuple(default) == tuple(MISSIONS)

@@ -153,7 +153,7 @@ NEEDS_BRAIN_CENSUS = 83
 #: arena_fun..arena_fonts; measured live 2026-12-23).
 #: 939 after wave-38 (+4 arena festival primaries);
 #: 943 after wave-39 (+4 arena living-day primaries).
-CONTROL_COMMAND_CENSUS = 993
+CONTROL_COMMAND_CENSUS = 998
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -167,7 +167,7 @@ CONTROL_COMMAND_CENSUS = 993
 #: primaries are public, multi-tenant); 492 after wave-38;
 #: 496 after wave-39; 495 after wave-48 (bare /arena is
 #: verb-scoped personal, living verbs public via scope).
-PUBLIC_COMMAND_CENSUS = 545
+PUBLIC_COMMAND_CENSUS = 550
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

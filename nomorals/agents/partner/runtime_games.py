@@ -3567,9 +3567,14 @@ class RuntimeGamesMixin:
                     queue_edit = getattr(adapter, "queue_live_edit",
                                          None) if adapter else None
                     if callable(queue_edit):
+                        # final=True must reach the queue (wave 55:
+                        # it only chose buttons, so the settled
+                        # spin waited the tick interval and a stale
+                        # frame could overwrite it).
                         return bool(queue_edit(
                             chat, message_id, text,
-                            **({"buttons": buttons} if final else {})))
+                            **({"buttons": buttons, "final": True}
+                               if final else {})))
                     from ...social.chat.live_session import (
                         edit_session_message)
                     return bool(edit_session_message(

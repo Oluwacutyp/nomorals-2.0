@@ -46,6 +46,20 @@ own render, content and ticker; only the emit goes through here):
   so a flood-control pause can never kill a working message or
   break the command it belongs to.
 
+Wave 55 (the old-slow regression, re-measured): ONE sender thread
+meant one slow/flood-sleeping edit (WhatsApp bridge timeout 15s,
+Bot API final sleeping inside its 429 retry) froze EVERY display
+behind it — per-message throttle, global stall. The queue is now
+bounded-parallel lanes: per-message single-flight + interval +
+latest-only coalescing, other messages proceed concurrently, and
+a final render outranks queued ticks. A failed/rate-limited
+in-flight tick can no longer clobber a newer pending/final item
+on requeue (that silently ate finals), tick submits no longer
+reset the failure count (a dead message ticked at 1/s never
+dropped), caller sequence numbers drop stale out-of-order ticks,
+and :meth:`LiveEditQueue.supersede` is the barrier a synchronous
+final crosses so no queued tick can land after it.
+
 The queue never raises: submit() and the sender degrade to
 best-effort, exactly like progress edits already are.
 """
@@ -139,6 +153,12 @@ class LiveEditItem:
     # skipped as "identical text" (its buttons may differ), and due
     # immediately (flood backoff still applies).
     final: bool = False
+    # Queue-assigned arrival order (monotonic per queue): a requeue
+    # after failure/flood only happens when nothing newer is
+    # pending, so an old in-flight tick can never overwrite the
+    # coalesced latest or a final submitted while it was flying.
+    seq: int = 0
+    stream: str = ""
 
 
 #: (chat_id, message_id, item) -> True when the edit landed.
@@ -150,64 +170,155 @@ class LiveEditQueue:
 
     ``send_fn`` is bound by the adapter to its real edit call
     (Telegram: editMessageText via _api; WhatsApp: the bridge edit
-    command). The sender thread is the ONLY caller of send_fn, so a
-    slow send blocks the sender, never a ticker.
+    command). Bounded-parallel sender lanes (``max_workers``) are
+    the only callers of send_fn: per message at most one send is
+    in flight and sends are spaced ``min_interval_s`` apart, but a
+    slow send for one message never stalls another display — the
+    wave-55 fix for the single-sender global stall. Finals are
+    picked before ticks. ``submit`` never blocks on the network.
     """
 
     def __init__(self, send_fn: SendFn, *,
-                 min_interval_s: float = MIN_EDIT_INTERVAL_S) -> None:
+                 min_interval_s: float = MIN_EDIT_INTERVAL_S,
+                 max_workers: int = 8) -> None:
         self._send_fn = send_fn
         self._min_interval_s = max(0.0, float(min_interval_s))
+        self._max_workers = max(1, int(max_workers))
         self._cond = threading.Condition(threading.Lock())
         self._pending: dict[tuple[str, str], LiveEditItem] = {}
-        # (chat_id, message_id) -> (last LANDED send at, its text).
-        # Only a landed send counts as "showing": a failed send must
-        # not make the retry look like a duplicate.
-        self._last_sent: dict[tuple[str, str], tuple[float, str]] = {}
+        # (chat_id, message_id) -> (last LANDED send at, its text,
+        # its buttons repr). Only a landed send counts as
+        # "showing": a failed send must not make the retry look
+        # like a duplicate.
+        self._last_sent: dict[tuple[str, str],
+                              tuple[float, str, str]] = {}
         # (chat_id, message_id) -> last send ATTEMPT at (landed or
         # not): the per-message interval is measured attempt to
         # attempt, so a failing message is not hammered either.
         self._last_attempt: dict[tuple[str, str], float] = {}
         # (chat_id, message_id) -> monotonic deadline before which
-        # no attempt is made (flood-control backoff: a
-        # LiveEditRateLimited sets this to now + the surface's
-        # retry_after; the item stays pending and its failure
-        # count is untouched — a 429 is not a failure).
+        # no attempt is made (flood-control backoff).
         self._backoff_until: dict[tuple[str, str], float] = {}
         self._failures: dict[tuple[str, str], int] = {}
-        # Keys whose send_fn call is in flight right now (flush()
-        # waits on these too — an empty pending dict does not mean
-        # the last send has landed).
+        # Keys whose send_fn call is in flight right now: excluded
+        # from due selection (per-message single-flight), waited on
+        # by flush()/supersede().
         self._in_flight: set[tuple[str, str]] = set()
-        # Keys with a final render pending/in flight: ticks for
-        # them are ignored so a stale tick can never land after
-        # (and overwrite) the complete final text + buttons.
+        # Keys with a final render pending/in flight (or superseded
+        # for a synchronous final): ticks for them are ignored so a
+        # stale tick can never land after the final text + buttons.
         self._final_keys: set[tuple[str, str]] = set()
-        self._sender: threading.Thread | None = None
+        # Caller-sequence guard: key -> (stream, highest sequence
+        # accepted). A tick arriving out of order (concurrent
+        # ticker vs milestone threads) with a sequence at/below the
+        # highest seen for its stream is stale and dropped; a new
+        # stream token on the same message resets the guard (a new
+        # session reusing the message is not stale).
+        self._seq_state: dict[tuple[str, str], tuple[str, int]] = {}
+        # Landed-final tombstones: key -> (until, stream). A stale
+        # tick arriving just after the final landed must not
+        # repaint over it; a tick carrying a NEW stream token is a
+        # genuine reuse and passes.
+        self._final_tombstone: dict[tuple[str, str],
+                                    tuple[float, str]] = {}
+        self._next_seq = 0
+        self._senders: list[threading.Thread] = []
         self._stopped = False
+        # Honest counters (diagnostics + speed proof): submits,
+        # coalesced-away pendings, stale drops, sends, floods.
+        self.stats = {"submitted": 0, "coalesced": 0,
+                      "dropped_stale": 0, "sent": 0,
+                      "rate_limited": 0, "failed": 0}
 
     def submit(self, chat_id: str, message_id: str, text: str, *,
                buttons: Any = None, parse_mode: str = "",
                context: Any = None, origin_command: str = "",
-               final: bool = False) -> bool:
+               final: bool = False, sequence: int | None = None,
+               stream: str = "") -> bool:
         """Record the latest text for a message. Never blocks on the
-        network; returns False only when the queue is stopped."""
+        network; returns False only when the queue is stopped.
+        A stale tick (after a final, or sequence not advancing its
+        stream) is accepted-and-dropped (True): the caller must not
+        fall back to a synchronous edit that would go backwards."""
         key = (str(chat_id), str(message_id))
         with self._cond:
             if self._stopped:
                 return False
             if key in self._final_keys and not final:
+                self.stats["dropped_stale"] += 1
                 return True  # final already queued: tick is stale
+            if not final:
+                tomb = self._final_tombstone.get(key)
+                if tomb is not None and time.monotonic() < tomb[0] \
+                        and not (stream and stream != tomb[1]):
+                    self.stats["dropped_stale"] += 1
+                    return True
+            if sequence is not None:
+                stream_key = str(stream or "")
+                seen_stream, seen_seq = self._seq_state.get(
+                    key, (stream_key, -1))
+                if seen_stream == stream_key \
+                        and int(sequence) <= seen_seq and not final:
+                    self.stats["dropped_stale"] += 1
+                    return True
+                self._seq_state[key] = (
+                    stream_key, max(int(sequence),
+                                    seen_seq if seen_stream == stream_key
+                                    else -1))
             if final:
                 self._final_keys.add(key)
+                # A terminal render earns fresh failure chances:
+                # ticks failing must not eat the final's budget.
+                self._failures.pop(key, None)
+            if key in self._pending:
+                self.stats["coalesced"] += 1
+            self._next_seq += 1
             self._pending[key] = LiveEditItem(
                 text=text, buttons=buttons, parse_mode=parse_mode,
                 context=context, origin_command=origin_command,
-                final=bool(final))
-            self._failures.pop(key, None)
-            self._ensure_sender_locked()
+                final=bool(final), seq=self._next_seq,
+                stream=str(stream or ""))
+            self.stats["submitted"] += 1
+            # NOTE: tick submits deliberately do NOT reset the
+            # failure count — a 1/s ticker resetting it meant a
+            # dead message was retried forever and never dropped.
+            self._ensure_senders_locked()
             self._cond.notify_all()
             return True
+
+    def supersede(self, chat_id: str, message_id: str, *,
+                  timeout: float = 20.0) -> bool:
+        """Barrier before a SYNCHRONOUS final edit of this message:
+        drop any pending tick, block later ticks, and wait for an
+        in-flight tick to land, so nothing queued can overwrite
+        the final after it. True when the lane is clear; False on
+        timeout/stopped (caller should queue its final instead of
+        racing the in-flight tick)."""
+        key = (str(chat_id), str(message_id))
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._cond:
+            if self._stopped:
+                return False
+            self._final_keys.add(key)
+            self._pending.pop(key, None)
+            self._cond.notify_all()
+            while key in self._in_flight \
+                    and time.monotonic() < deadline:
+                self._cond.wait(
+                    timeout=max(0.0, deadline - time.monotonic()))
+            return key not in self._in_flight
+
+    def release_final(self, chat_id: str, message_id: str) -> None:
+        """Clear a supersede/final guard after a synchronous final
+        landed (or failed into its fallback send): the message may
+        be reused by a later stream/card revision."""
+        key = (str(chat_id), str(message_id))
+        with self._cond:
+            self._final_keys.discard(key)
+            self._seq_state.pop(key, None)
+            self._final_tombstone[key] = (
+                time.monotonic() + 30.0, "")
+            self._cond.notify_all()
 
     def pending_count(self) -> int:
         """Messages with an unsent edit (tests + diagnostics)."""
@@ -225,49 +336,59 @@ class LiveEditQueue:
             return not self._pending and not self._in_flight
 
     def stop(self) -> None:
-        """Stop the sender thread (tests + shutdown). Pending edits
+        """Stop the sender lanes (tests + shutdown). Pending edits
         are dropped, never sent after stop."""
         with self._cond:
             self._stopped = True
             self._pending.clear()
             self._final_keys.clear()
             self._cond.notify_all()
-        sender = self._sender
-        if sender is not None and sender is not threading.current_thread():
-            sender.join(timeout=2.0)
+        for sender in list(self._senders):
+            if sender is not threading.current_thread():
+                sender.join(timeout=2.0)
 
-    # ── sender ────────────────────────────────────────────────
+    # ── sender lanes ──────────────────────────────────────────
 
-    def _ensure_sender_locked(self) -> None:
-        if self._sender is None or not self._sender.is_alive():
-            self._sender = threading.Thread(
-                target=self._sender_loop, name="live-edit-sender",
+    def _ensure_senders_locked(self) -> None:
+        # Grow lanes with demand (distinct messages wanting a
+        # send), capped: one display keeps one lane, many displays
+        # never queue behind one slow edit.
+        want = min(self._max_workers,
+                   max(1, len(self._pending) + len(self._in_flight)))
+        alive = [t for t in self._senders if t.is_alive()]
+        self._senders = alive
+        while len(self._senders) < want:
+            sender = threading.Thread(
+                target=self._sender_loop,
+                name=f"live-edit-sender-{len(self._senders)}",
                 daemon=True)
-            self._sender.start()
+            self._senders.append(sender)
+            sender.start()
 
     def _sender_loop(self) -> None:
         while True:
             key, item = self._next_due()
             if key is None:
                 return  # stopped
-            with self._cond:
-                self._in_flight.add(key)
-                self._cond.notify_all()
             try:
                 landed = bool(self._send_fn(key[0], key[1], item))
             except LiveEditRateLimited as exc:
                 # Flood control: back this message off until the
                 # surface says it may be tried again. NOT a
-                # failure — the count is untouched and the item
-                # stays pending, so a rate-limited working message
-                # is never dropped and never breaks its command.
+                # failure — and never clobber a newer pending item
+                # (coalesced tick or final) submitted while this
+                # send was in flight: the newer item is the truth,
+                # this one is already history.
                 with self._cond:
                     self._in_flight.discard(key)
+                    self.stats["rate_limited"] += 1
                     self._backoff_until[key] = (
                         time.monotonic()
                         + max(exc.retry_after_s,
                               self._min_interval_s))
-                    self._pending[key] = item
+                    newer = self._pending.get(key)
+                    if newer is None:
+                        self._pending[key] = item
                     self._cond.notify_all()
                 continue
             except Exception:  # noqa: BLE001 - sender never dies
@@ -277,35 +398,52 @@ class LiveEditQueue:
             with self._cond:
                 self._in_flight.discard(key)
                 if landed:
+                    self.stats["sent"] += 1
                     if item.final:
                         self._final_keys.discard(key)
-                    self._last_sent[key] = (time.monotonic(), item.text)
+                        self._seq_state.pop(key, None)
+                        self._final_tombstone[key] = (
+                            time.monotonic() + 30.0, item.stream)
+                    self._last_sent[key] = (
+                        time.monotonic(), item.text,
+                        repr(item.buttons))
                     self._failures.pop(key, None)
                     self._backoff_until.pop(key, None)
                 else:
-                    fails = self._failures.get(key, 0) + 1
-                    if MAX_CONSECUTIVE_FAILURES and fails >= MAX_CONSECUTIVE_FAILURES:
-                        _log.debug(
-                            "live-edit dropping %s after %d failed sends",
-                            key, fails)
-                        self._pending.pop(key, None)
-                        self._failures.pop(key, None)
-                        self._last_sent.pop(key, None)
-                        self._final_keys.discard(key)
-                    else:
-                        self._failures[key] = fails
-                        # Keep the item pending: the next pass retries
-                        # it once its per-message interval elapses.
-                        self._pending[key] = item
+                    self.stats["failed"] += 1
+                    newer = self._pending.get(key)
+                    if True:
+                        # Count every failed send: a ticker
+                        # supplying a newer tick each pass must not
+                        # keep a dead message alive forever. A
+                        # pending FINAL is never dropped by tick
+                        # failures — it gets its own attempts.
+                        fails = self._failures.get(key, 0) + 1
+                        if MAX_CONSECUTIVE_FAILURES and fails >= MAX_CONSECUTIVE_FAILURES \
+                                and not (newer is not None and newer.final):
+                            _log.debug(
+                                "live-edit dropping %s after %d failed sends",
+                                key, fails)
+                            self._pending.pop(key, None)
+                            self._failures.pop(key, None)
+                            self._last_sent.pop(key, None)
+                            self._final_keys.discard(key)
+                            self._seq_state.pop(key, None)
+                        else:
+                            self._failures[key] = fails
+                            # Retry the SAME item once its interval
+                            # elapses — only if nothing newer came.
+                            if newer is None:
+                                self._pending[key] = item
                 self._cond.notify_all()
 
     def _next_due(self) -> tuple[tuple[str, str] | None,
                                  LiveEditItem | None]:
         """Wait for a message whose per-message interval has elapsed
-        and take its latest text. Identical text to the last LANDED
-        send is skipped without a network call (Telegram 400s on an
-        unchanged edit) — a failed send never counts as landed, so
-        its retry is not mistaken for a duplicate. Returns
+        (and which is not already in flight) and take its latest
+        text. Finals outrank ticks; among equals the earliest last
+        attempt wins (fairness). Identical text+buttons to the last
+        LANDED send is skipped without a network call. Returns
         (None, None) on stop."""
         with self._cond:
             while True:
@@ -313,16 +451,18 @@ class LiveEditQueue:
                     return None, None
                 now = time.monotonic()
                 best_key: tuple[str, str] | None = None
-                best_last = 0.0
+                best_rank: tuple[int, float, int] | None = None
                 wait_s: float | None = None
                 for key, item in list(self._pending.items()):
+                    if key in self._in_flight:
+                        continue  # per-message single-flight
                     last_sent = self._last_sent.get(key)
                     if last_sent is not None \
                             and item.text == last_sent[1] \
+                            and repr(item.buttons) == last_sent[2] \
                             and not item.final \
-                            and item.buttons is None \
                             and not item.origin_command:
-                        # Already showing this text: nothing to send.
+                        # Already showing exactly this: no send.
                         self._pending.pop(key, None)
                         continue
                     last_attempt = self._last_attempt.get(key, 0.0)
@@ -330,28 +470,27 @@ class LiveEditQueue:
                               self._min_interval_s - (now - last_attempt))
                     backoff_until = self._backoff_until.get(key, 0.0)
                     if backoff_until > now:
-                        # Flood-control backoff: not due until the
-                        # surface's retry_after elapses, however
-                        # fresh the interval looks.
-                        backoff_in = backoff_until - now
-                        due_in = max(due_in, backoff_in)
+                        due_in = max(due_in, backoff_until - now)
                     if due_in <= 0:
-                        # Earliest last attempt first: fairness across
-                        # displays sharing this sender.
-                        if best_key is None or last_attempt < best_last:
-                            best_key, best_last = key, last_attempt
+                        # Final first, then earliest attempt, then
+                        # arrival order.
+                        rank = (0 if item.final else 1,
+                                last_attempt, item.seq)
+                        if best_rank is None or rank < best_rank:
+                            best_key, best_rank = key, rank
                     elif wait_s is None or due_in < wait_s:
                         wait_s = due_in
                 if best_key is not None:
                     item = self._pending.pop(best_key)
                     # Record the attempt NOW (before the network
-                    # call): the interval is measured send to send,
-                    # and a slow send must not earn a second
-                    # immediate send for the same message.
+                    # call) and claim the lane for this message.
                     self._last_attempt[best_key] = now
+                    self._in_flight.add(best_key)
+                    self._cond.notify_all()
                     return best_key, item
-                # Nothing due yet: wait for a submit, or until the
-                # earliest message becomes due.
+                # Nothing due: wait for a submit/completion, or
+                # until the earliest message becomes due. When the
+                # only pendings are in flight, completions notify.
                 self._cond.wait(timeout=wait_s)
 
 # ── per-route capability + streaming session (wave 18) ──────────
@@ -609,6 +748,21 @@ class LiveEditTransport:
     send: Callable[[str, Any], str | None]
     edit: Callable[[str, str, Any], Any] | None = None
     draft: Callable[[str], bool] | None = None
+    # True when interim edits ride a coalescing queue that owns
+    # the per-message interval/latest-only/backoff: the session
+    # then submits EVERY update at once instead of pre-throttling
+    # (double-throttle phase lag was part of the old-slow shape —
+    # the queue, not the session, is the one gate).
+    coalesces: bool = False
+    # Barrier before the synchronous final: drop pending ticks,
+    # wait out an in-flight tick. False = lane not clear (the
+    # final must queue behind the tick, never race it).
+    supersede: Callable[[str], bool] | None = None
+    # Release the supersede guard after the terminal settled.
+    release: Callable[[str], None] | None = None
+    # Queue the final behind an in-flight tick (supersede timed
+    # out): accepted = it will land in order; no fallback send.
+    queue_final: Callable[[str, str, Any], bool] | None = None
 
 
 @dataclass
@@ -636,7 +790,8 @@ def _rate_limit_from_error(text: str) -> float | None:
     low = (text or "").lower()
     if not any(k in low for k in ("429", "flood", "retry_after",
                                   "retry after", "too many requests",
-                                  "rate limit", "rate_limit")):
+                                  "rate limit", "rate_limit",
+                                  "wait of")):
         return None
     match = _RATE_RE.search(text or "")
     return float(match.group(1)) if match else 1.0
@@ -693,20 +848,38 @@ def adapter_transport(adapter: Any, chat: Any, *,
             kwargs["origin_command"] = origin_command or None
         return _norm_send_result(adapter.send(chat, text, **kwargs))
 
+    # One stream identity + advancing sequence per transport, so
+    # the queue can drop an out-of-order stale tick from a racing
+    # producer thread instead of painting backwards.
+    _stream = f"session-{id(adapter):x}-{time.monotonic_ns():x}"
+    _seq = [0]
+
+    def _next_seq() -> int:
+        _seq[0] += 1
+        return _seq[0]
+
+    def _queue_verb() -> Any:
+        queue = getattr(adapter, "queue_live_edit", None)
+        # The ChatAdapter base verb is an honest no-op for
+        # no-edit routes; only a subclass override is a queue.
+        for klass in type(adapter).__mro__:
+            if "queue_live_edit" in klass.__dict__:
+                if klass.__name__ == "ChatAdapter":
+                    queue = None
+                break
+        return queue if callable(queue) else None
+
     def _edit(message_id: str, text: str, buttons: Any) -> Any:
         interim = buttons is None and not _edit.final  # type: ignore[attr-defined]
         if interim:
-            queue = getattr(adapter, "queue_live_edit", None)
-            # The ChatAdapter base verb is an honest no-op for
-            # no-edit routes; only a subclass override is a queue.
-            for klass in type(adapter).__mro__:
-                if "queue_live_edit" in klass.__dict__:
-                    if klass.__name__ == "ChatAdapter":
-                        queue = None
-                    break
-            if callable(queue):
-                return bool(queue(chat, message_id, text, buttons=None,
-                                  parse_mode="", origin_command=""))
+            queue = _queue_verb()
+            if queue is not None:
+                qkw = {"buttons": None, "parse_mode": "",
+                       "origin_command": "",
+                       "sequence": _next_seq(), "stream": _stream}
+                qkw = {k: v for k, v in qkw.items()
+                       if _accepts(queue, k)}
+                return bool(queue(chat, message_id, text, **qkw))
             buttons = []
         edit_message = getattr(adapter, "edit_message", None)
         if not callable(edit_message):
@@ -716,6 +889,11 @@ def adapter_transport(adapter: Any, chat: Any, *,
             kwargs["parse_mode"] = parse_mode
         if _accepts(edit_message, "origin_command"):
             kwargs["origin_command"] = origin_command
+        if _accepts(edit_message, "flood_guard"):
+            # The session owns flood backoff (bounded, labelled);
+            # the adapter must not sleep inside the edit on a 429
+            # (Bot API _api slept up to ~2min — the old-slow final).
+            kwargs["flood_guard"] = True
         result = edit_message(chat, message_id, text, **kwargs)
         # Normalise the adapters' three verdict shapes.
         if isinstance(result, dict):
@@ -751,9 +929,42 @@ def adapter_transport(adapter: Any, chat: Any, *,
     def _draft(text: str) -> bool:
         return bool(draft_fn(chat, text)) if callable(draft_fn) else False
 
+    def _supersede(message_id: str) -> bool:
+        verb = getattr(adapter, "supersede_live_edit", None)
+        if not callable(verb):
+            return True  # no queue: nothing can land after us
+        try:
+            return bool(verb(chat, message_id))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _release(message_id: str) -> None:
+        verb = getattr(adapter, "release_live_edit", None)
+        if callable(verb):
+            try:
+                verb(chat, message_id)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _queue_final(message_id: str, text: str, buttons: Any) -> bool:
+        queue = _queue_verb()
+        if queue is None:
+            return False
+        try:
+            qkw = {"buttons": buttons, "parse_mode": parse_mode,
+                   "origin_command": origin_command, "final": True,
+                   "sequence": _next_seq(), "stream": _stream}
+            qkw = {k: v for k, v in qkw.items() if _accepts(queue, k)}
+            return bool(queue(chat, message_id, text, **qkw))
+        except Exception:  # noqa: BLE001
+            return False
+
     transport = LiveEditTransport(
         send=_send, edit=_edit_final_aware,
-        draft=_draft if callable(draft_fn) else None)
+        draft=_draft if callable(draft_fn) else None,
+        coalesces=_queue_verb() is not None,
+        supersede=_supersede, release=_release,
+        queue_final=_queue_final)
     transport._mark_final = lambda: setattr(_edit, "final", True)  # type: ignore[attr-defined]
     return transport
 
@@ -810,6 +1021,7 @@ class LiveEditSession:
         # Terminals are exactly-once even when a ticker thread
         # and the caller race finish/cancel (wave 22).
         self._lock = threading.RLock()
+        self._flush_timer: threading.Timer | None = None
         self._edits_attempted = 0
         self._coalesced = 0
         self._dropped = 0
@@ -892,16 +1104,42 @@ class LiveEditSession:
 
     def flush(self) -> bool:
         """Show the pending text if the route's interval/backoff
-        allows. Callers with a ticker call this per tick; the
-        terminal path waits instead of skipping."""
+        allows. A coalescing (queue-backed) transport is submitted
+        to immediately — the queue owns spacing/latest-only, and
+        pre-throttling here only added phase lag. Otherwise a
+        trailing timer flushes at the due moment, so a stream that
+        PAUSES still shows its latest partial instead of leaving
+        stale text up until the next token/finish."""
         if self._result is not None or self._pending is None:
             return False
         if self._pending == self._displayed:
             self._pending = None
             return False
-        if not self._due():
+        if not self._transport.coalesces and not self._due():
+            self._arm_trailing_flush()
             return False
         return self._attempt_interim()
+
+    def _arm_trailing_flush(self) -> None:
+        if self._flush_timer is not None:
+            return
+        now = self._clock()
+        wait = max(self._backoff_until - now,
+                   self.capability.min_interval_s
+                   - (now - self._last_attempt), 0.01)
+        # Only arm on the real clock: fake-clock tests drive
+        # flush() themselves and must not spawn wall timers.
+        if self._clock is not time.monotonic:
+            return
+        timer = threading.Timer(wait, self._trailing_flush)
+        timer.daemon = True
+        self._flush_timer = timer
+        timer.start()
+
+    def _trailing_flush(self) -> None:
+        self._flush_timer = None
+        with self._lock:
+            self.flush()
 
     # ── terminals ─────────────────────────────────────────────
 
@@ -1022,6 +1260,9 @@ class LiveEditSession:
         if not self._started:
             self.start()
         self._pending = None
+        if self._flush_timer is not None:
+            self._flush_timer.cancel()
+            self._flush_timer = None
         fallback = False
         ok = False
         error = ""
@@ -1030,7 +1271,45 @@ class LiveEditSession:
                     and self._transport.edit is not None
                     and not self._window_expired())
         if can_edit:
-            self._wait_due()
+            # Barrier: no queued tick may land after the final.
+            # Coalescing transports cross supersede (drops pending,
+            # waits out in-flight); if the lane will not clear, the
+            # final queues BEHIND the tick in order — accepted, no
+            # racing sync edit, no duplicate fallback send.
+            if self._transport.supersede is not None:
+                try:
+                    clear = bool(self._transport.supersede(
+                        self.message_id))
+                except Exception:  # noqa: BLE001
+                    clear = False
+                if not clear and self._transport.queue_final is not None:
+                    mark = getattr(self._transport, "_mark_final", None)
+                    if callable(mark):
+                        mark()
+                    self._edits_attempted += 1
+                    try:
+                        queued = bool(self._transport.queue_final(
+                            self.message_id, final, buttons))
+                    except Exception:  # noqa: BLE001
+                        queued = False
+                    if queued:
+                        self._displayed = final
+                        self._result = LiveStreamResult(
+                            ok=True, state=state,
+                            mode_used=self.mode.value,
+                            message_id=self.message_id,
+                            fallback_used=False,
+                            edits_attempted=self._edits_attempted,
+                            updates_coalesced=self._coalesced,
+                            updates_dropped_nonmonotonic=self._dropped,
+                            error="")
+                        return self._result
+            if not self._transport.coalesces:
+                self._wait_due()
+            # Coalescing: try the final NOW; a flood answer comes
+            # back as LiveEditRateLimited and the bounded retry
+            # below waits the surface's own retry_after — never a
+            # blind pre-wait, never an adapter-side sleep.
             mark = getattr(self._transport, "_mark_final", None)
             if callable(mark):
                 mark()
@@ -1080,6 +1359,11 @@ class LiveEditSession:
             elif not error:
                 error = "final send refused"
         self._displayed = final if ok else self._displayed
+        if self._transport.release is not None and self.message_id:
+            try:
+                self._transport.release(self.message_id)
+            except Exception:  # noqa: BLE001
+                pass
         self._result = LiveStreamResult(
             ok=ok, state=state, mode_used=self.mode.value,
             message_id=self.message_id, fallback_used=fallback,

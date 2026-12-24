@@ -164,6 +164,11 @@ class GatewayPassthroughTests(unittest.TestCase):
                                  "deduped": 0, "retries": 0,
                                  "fallbacks": 0, "failed": 0}
         gw._adapters = {}
+        # Observer state send() consults after a verdict (wave-15+),
+        # at its __init__ defaults.
+        gw._inbound_observers = []
+        gw._outbound_observers = []
+        gw._observers_lock = _threading.Lock()
         captured = {}
 
         class _FakeAdapter:

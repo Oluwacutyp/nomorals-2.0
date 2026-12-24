@@ -49,7 +49,7 @@ CRITERIA = (
 def test_wave31_mission_registered_and_daily():
     assert WAVE31_MISSIONS == (MISSION,)
     assert set(WAVE31_MISSIONS) <= set(MISSIONS)
-    assert len(MISSIONS) == 21
+    assert len(MISSIONS) == 24
     # Daily ladder runs MISSIONS when no subset is named, so the
     # new mission is in the daily run by construction.
     default = inspect.signature(run_ladder).parameters[

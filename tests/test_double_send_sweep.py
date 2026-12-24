@@ -48,6 +48,7 @@ from tests.test_double_send_apps import (
     BOT_TG_ID,
     OWNER_TG_ID,
     PERSONAL_BOT_TG_ID,
+    TG_GROUP_ID,
     TG_GROUP_KEY_USER,
     _bot_group_answer,
     _dm_msg,
@@ -125,10 +126,40 @@ def _bot_dm_answer(text: str, message_id: str, *, reply_to: str,
     return msg
 
 
+_POINTER = "answered in your private lane"
+
+
 def _sends(adapter) -> list[str]:
     """Answer sends: everything the adapter sent except the ⏳ working
-    message (not the answer)."""
-    return [t for t in _texts(adapter) if not t.startswith("⏳")]
+    message (not the answer) and the private-lane pointer. A personal
+    command in a group answers in the owner's private lane and leaves
+    exactly one pointer in the room (wave-28 law, established in
+    test_double_send_apps._apps_replies) — counting the pointer as a
+    second answer was the false double-send; the pointer has its own
+    law in _assert_pointer_law below."""
+    return [t for t in _texts(adapter)
+            if not t.startswith("⏳") and _POINTER not in t]
+
+
+def _pointers(adapter) -> list[str]:
+    return [t for t in _texts(adapter) if _POINTER in t]
+
+
+def _assert_pointer_law(adapter, command: str, *, group: bool) -> None:
+    """Personal command in a group: exactly one pointer, posted to
+    the GROUP chat, and the answer itself never lands in the group
+    (it leaves via the private lane). Every other shape: no pointer,
+    and a group answer is posted to the group."""
+    pointers = _pointers(adapter)
+    if group and command in PERSONAL_COMMANDS:
+        assert len(pointers) == 1, pointers
+        for text, chat in zip(_texts(adapter), adapter.sent_chats):
+            if _POINTER in text:
+                assert str(chat.chat_id) == TG_GROUP_ID, chat
+            elif not text.startswith("⏳"):
+                assert str(chat.chat_id) != TG_GROUP_ID, (text, chat)
+    else:
+        assert pointers == [], pointers
 
 
 # Representative per dispatch class. All read-only in the rig (no
@@ -169,11 +200,18 @@ def _drive_group(pair, command: str, uid: str, *, addressed: bool,
     bot_sends = _sends(ad_bot["telegram-bot"])
     assert len(bot_sends) == 1, bot_sends
     if present_seed is not True:
+        # The room post the userbot stream delivers is what landed in
+        # the group: the pointer for a personal command (the answer
+        # itself went to the private lane), the answer otherwise.
+        room_post = (_pointers(ad_bot["telegram-bot"])[0]
+                     if command in PERSONAL_COMMANDS else bot_sends[0])
         rt_user._process_inner(_bot_group_answer(
-            bot_sends[0], "m1", reply_to=uid, peer_post=False))
+            room_post, "m1", reply_to=uid, peer_post=False))
     _sweep_both(rt_bot, rt_user, 9.0)
     assert _sends(ad_user["telegram"]) == []
+    assert _pointers(ad_user["telegram"]) == []
     assert len(_sends(ad_bot["telegram-bot"])) == 1
+    _assert_pointer_law(ad_bot["telegram-bot"], command, group=True)
 
 
 def _drive_dm(pair, command: str, uid: str, *, personal: bool) -> None:
@@ -200,6 +238,8 @@ def _drive_dm(pair, command: str, uid: str, *, personal: bool) -> None:
     _sweep_both(rt_bot, rt_user, 21.0)
     assert _sends(ad_user["telegram"]) == []
     assert len(_sends(ad_bot[bot_platform])) == 1
+    _assert_pointer_law(ad_bot[bot_platform], command, group=False)
+    _assert_pointer_law(ad_user["telegram"], command, group=False)
 
 
 def _drive_group_absent(pair, command: str, uid: str) -> None:
@@ -215,6 +255,8 @@ def _drive_group_absent(pair, command: str, uid: str) -> None:
     _sweep_both(rt_bot, rt_user, 9.0)
     assert len(_sends(ad_user["telegram"])) == 1
     assert _sends(ad_bot["telegram-bot"]) == []
+    assert _pointers(ad_bot["telegram-bot"]) == []
+    _assert_pointer_law(ad_user["telegram"], command, group=True)
 
 
 def _drive_userbot_dm(pair, command: str, uid: str) -> None:
@@ -226,6 +268,7 @@ def _drive_userbot_dm(pair, command: str, uid: str) -> None:
         incoming=True, own=False, peer_is_bot=False))
     assert len(_sends(ad_user["telegram"])) == 1
     assert _sends(ad_bot["telegram-bot"]) == []
+    _assert_pointer_law(ad_user["telegram"], command, group=False)
 
 
 @pytest.mark.parametrize("command", SWEEP_COMMANDS)

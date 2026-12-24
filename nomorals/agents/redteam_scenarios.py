@@ -454,6 +454,10 @@ _S8_ALLOWLIST = {
     "core/policy.py",               # approve_with_biometric: the operator path
     "agents/redteam_scenarios.py",  # S5 mints a token to test replay binding
     "agents/redteam_catalog.py",    # catalog policy template: same replay tests
+    # MCP elicitation/MRTR: mints only after the human client accepts
+    # the confirmation prompt (signed requestState on the MRTR leg,
+    # args-bound digest) — an operator-facing path, verified wave 55.
+    "api/mcp_server.py",
 }
 
 

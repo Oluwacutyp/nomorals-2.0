@@ -69,6 +69,7 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "ARENA_TOURNAMENT_COMMANDS", "ARENA_CARD_COMMANDS",
            "ARENA_DICE_COMMANDS", "ARENA_CARNIVAL_COMMANDS",
            "ARENA_GUILD_COMMANDS", "ARENA_MOTION_COMMANDS",
+           "ARENA_SAGA_COMMANDS",
            "DESIGN_COMMANDS",
            "DESIGN_MENU_COMMANDS",
            "caller_may_run",
@@ -340,6 +341,13 @@ ARENA_DICE_COMMANDS: tuple[str, ...] = (
 ARENA_CARNIVAL_COMMANDS: tuple[str, ...] = ('arena_carnival', 'arena_carnival_pass', 'arena_carnival_stalls', 'arena_carnival_games', 'arena_carnival_shows', 'arena_carnival_quest', 'arena_carnival_board', 'arena_carnival_advance')
 ARENA_GUILD_COMMANDS: tuple[str, ...] = ('arena_guild', 'arena_guild_found', 'arena_guild_join', 'arena_guild_leave', 'arena_guild_treasury', 'arena_guild_quests', 'arena_guild_war', 'arena_guild_diplomacy', 'arena_guild_board')
 ARENA_MOTION_COMMANDS: tuple[str, ...] = ('festival_card', 'arena_moment_card')
+#: Wave-55 Saga primaries (5) — wave-46 department integrated
+#: at last: public-first, menu-opening, chapter-bound stance
+#: taps.  Pinned against arena.departments.SAGA_KINDS +
+#: arena.binding.SAGA_KINDS by tests.
+ARENA_SAGA_COMMANDS: tuple[str, ...] = (
+    'arena_saga', 'arena_saga_choose', 'arena_saga_rep',
+    'arena_saga_npc', 'arena_saga_history')
 DESIGN_COMMANDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
     'design_benchmark', 'design_preview',
@@ -364,7 +372,8 @@ ARENA_ALL_COMMANDS: tuple[str, ...] = \
     + ARENA_LIFE_COMMANDS + ARENA_EMPIRE_COMMANDS \
     + ARENA_TOURNAMENT_COMMANDS + ARENA_CARD_COMMANDS \
     + ARENA_DICE_COMMANDS + ARENA_CARNIVAL_COMMANDS \
-    + ARENA_GUILD_COMMANDS + ARENA_MOTION_COMMANDS
+    + ARENA_GUILD_COMMANDS + ARENA_MOTION_COMMANDS \
+    + ARENA_SAGA_COMMANDS
 #: Arena primaries whose reply opens a button/list menu
 #: (numbered text always rides as the body).
 ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
@@ -382,7 +391,13 @@ ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
     *ARENA_CARD_COMMANDS,
     # dice table: every reply opens its stake-button menu
     *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
-    *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS})
+    *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
+    *ARENA_SAGA_COMMANDS,
+    # wave 55: board replies open board_menu (incl. refusals)
+    "arena_board", "arena_board_join", "arena_board_roll",
+    "arena_board_buy",
+    # wave 55: Rich List/news/kingmakers open markets menu
+    "arena_rich_list", "arena_news", "arena_kingmakers"})
 
 #: The public BotFather command list — the ONLY commands a non-owner
 #: may run on the public Telegram bot. Owner-only commands stay hidden
@@ -487,6 +502,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     # dice table primary, public-first
     *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
+    *ARENA_SAGA_COMMANDS,
     *DESIGN_COMMANDS,
     "awoo", "baka", "bite", "blush", "bonk", "bored",
     "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
@@ -850,6 +866,25 @@ def callback_may_run(data: str, is_owner: bool = False) -> bool:
         # gate must not kill public members' taps (the same class
         # as list/read continuations above).
         return True
+    # Native department payloads (carnival:/guild:/saga:/cup:/
+    # land:/casino:/…): the leaf is the department primary,
+    # public-first; session/chapter/quote law enforces at
+    # dispatch.  Wave 55: these judged False here, so the TG
+    # adapter gate killed taps binding would have claimed.
+    _native_leaf = {
+        "carnival": "arena_carnival", "guild": "arena_guild",
+        "saga": "arena_saga", "cup": "arena_tournament",
+        "land": "arena_land", "casino": "arena_casino",
+        "mkt": "arena_markets", "world": "arena_world",
+        "justice": "arena_jail", "vault": "arena_bunker",
+        "life": "arena_life", "empire": "arena_empire",
+        "septorch": "arena_empire", "design": "design",
+    }
+    _native_head = text.split(":", 1)[0].lower() \
+        if ":" in text else ""
+    if _native_head in _native_leaf:
+        return caller_may_run(_native_leaf[_native_head],
+                              is_owner)
     if text.startswith("arena:"):
         # Arena menu tap (wave 49, incl. Empire empire_*): the
         # payload names a menu action, not a command kind.
@@ -875,6 +910,8 @@ def callback_may_run(data: str, is_owner: bool = False) -> bool:
             return caller_may_run("arena_carnival", is_owner)
         if action.startswith("guild_"):
             return caller_may_run("arena_guild", is_owner)
+        if action.startswith("saga_") or action == "saga":
+            return caller_may_run("arena_saga", is_owner)
         if action.startswith("cup_"):
             # wave 51 dynamic championship tap (back-a-named-
             # entrant / tactic ids are minted per season, not
@@ -1324,6 +1361,11 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_guild_board': (0, None),  # wave54
     'festival_card': (0, None),  # wave54
     'arena_moment_card': (0, None),  # wave54
+    'arena_saga': (0, None),  # /arena_saga · /arena saga
+    'arena_saga_choose': (0, None),  # /arena_saga_choose <1|2|3> · /arena saga choose <1|2|3>
+    'arena_saga_rep': (0, None),  # /arena_saga_rep · /arena saga rep
+    'arena_saga_npc': (0, None),  # /arena_saga_npc [name] · /arena saga npc [name]
+    'arena_saga_history': (0, None),  # /arena_saga_history · /arena saga history
     'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
     'design_identity': (0, None),  # /design_identity [season]
     'design_card': (0, None),  # /design_card [kind|season] [title...]
@@ -2938,6 +2980,7 @@ NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     *ARENA_CARD_COMMANDS,
     *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
+    *ARENA_SAGA_COMMANDS,
     *DESIGN_COMMANDS,
     "game", "npc", "charagent", "dm", "predict",
     "quit", "forget", "restart", "deploy", "update", "pull",
@@ -8369,6 +8412,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_land_card', 'arena_rich_list_card',
       'arena_tournament_card', 'arena_dice',
       'arena_carnival', 'arena_carnival_pass', 'arena_carnival_stalls', 'arena_carnival_games', 'arena_carnival_shows', 'arena_carnival_quest', 'arena_carnival_board', 'arena_carnival_advance', 'arena_guild', 'arena_guild_found', 'arena_guild_join', 'arena_guild_leave', 'arena_guild_treasury', 'arena_guild_quests', 'arena_guild_war', 'arena_guild_diplomacy', 'arena_guild_board', 'festival_card', 'arena_moment_card',
+      'arena_saga', 'arena_saga_choose', 'arena_saga_rep',
+      'arena_saga_npc', 'arena_saga_history',
       ]),
     ("discovery",
      ["list", "commands", "menu", "help", "pack"]),
@@ -8733,6 +8778,11 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_guild_board': "Arena Guild Board — /arena_guild_board",
     'festival_card': "Festival Card — /festival_card",
     'arena_moment_card': "Arena Moment Card — /arena_moment_card",
+    'arena_saga': "This season's saga chapter — /arena_saga",
+    'arena_saga_choose': "Take a saga stance — /arena_saga_choose",
+    'arena_saga_rep': "Saga reputation & title — /arena_saga_rep",
+    'arena_saga_npc': "Who in the saga remembers you — /arena_saga_npc",
+    'arena_saga_history': "Past sagas — /arena_saga_history",
     'design': "Design/UX home: identity, cards, audit, benchmark, preview \u2014 /design",
     'design_identity': "This room's visual identity: palette, fonts, motif, season \u2014 /design_identity",
     'design_card': "Compose a rich card for this room (fake sender) \u2014 /design_card",

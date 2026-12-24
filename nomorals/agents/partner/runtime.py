@@ -7460,7 +7460,8 @@ class PartnerRuntime(
                     parse_mode=parse_mode)
 
             def _queue_edit(chat: Any, message_id: str, text: str,
-                            buttons: Any = None, parse_mode: str = ""
+                            buttons: Any = None, parse_mode: str = "",
+                            final: bool = False
                             ) -> bool:
                 # The 1s clock tick's verb: the adapter's async
                 # live-edit queue (1/s per message, latest-only),
@@ -7476,7 +7477,7 @@ class PartnerRuntime(
                     return False
                 return bool(queue_live_edit(
                     chat, message_id, text, buttons=buttons,
-                    parse_mode=parse_mode))
+                    parse_mode=parse_mode, final=bool(final)))
 
             def _register_picks(chat_key: str, commands: list,
                                 owner_key: str,
@@ -12683,8 +12684,14 @@ class PartnerRuntime(
                 return False
             queue_live_edit = getattr(adapter, "queue_live_edit", None)
             if callable(queue_live_edit):
+                # Buttons ride every tick (wave 55: dropping them
+                # stripped the Confirm/Cancel keyboard on the
+                # first countdown edit); a settled render
+                # (buttons=[]) is the FINAL — due now, and no
+                # stale tick may land after it.
                 return bool(queue_live_edit(
-                    chat, entry["message_id"], text))
+                    chat, entry["message_id"], text, buttons=buttons,
+                    final=buttons == []))
             from ...social.chat.live_session import edit_session_message
 
             return bool(edit_session_message(
@@ -14124,7 +14131,7 @@ class PartnerRuntime(
                         # have headroom and never queue up.
                         reporter = ProgressReporter(
                             _emit, title=title, tick_s=LIVE_TICK_S,
-                            live_url=live_url)
+                            live_url=live_url, coalescing_emit=True)
                         state["reporter"] = reporter
                         if state.get("latest"):
                             reporter.milestone(str(state["latest"]))
@@ -14280,7 +14287,8 @@ class PartnerRuntime(
                 try:
                     if queued(message.chat, mid, text,
                               buttons=buttons, parse_mode=parse_mode,
-                              origin_command=origin_command):
+                              origin_command=origin_command,
+                              final=True):
                         # The answer landed (or is queued to): the
                         # live-tick page stops its clock on it.
                         self._live_tick_update(
@@ -18034,6 +18042,10 @@ class PartnerRuntime(
                     "arena_guild_board",
                     "festival_card",
                     "arena_moment_card",
+                    # wave 55: 5 Saga primaries
+                    "arena_saga", "arena_saga_choose",
+                    "arena_saga_rep", "arena_saga_npc",
+                    "arena_saga_history",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",
@@ -19302,7 +19314,11 @@ class PartnerRuntime(
         dept_prefixes = ("mkt:", "casino:", "world:",
                          "justice:", "vault:", "land:", "life:",
                          "empire:", "septorch:", "design:",
-                         "cup:")
+                         "cup:",
+                         # wave 55: native carnival/guild/saga
+                         # payloads were gated out here, so
+                         # binding never saw the tap
+                         "carnival:", "guild:", "saga:")
         if not is_tap and not bare.startswith("arena:") \
                 and not bare.startswith(dept_prefixes) \
                 and not bare.isdigit():

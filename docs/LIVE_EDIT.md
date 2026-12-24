@@ -93,11 +93,7 @@ included (`tgbot`/`tg`/`wa`/`twilio`/`webapp`/`console`/`cli`).
 
 Not adopted yet (named, not hidden): the runtime's streaming
 producer does not yet open `LiveEditSession` (it uses the queue
-verbs directly, which now exist on every edit route); WhatsApp's
-`queue_live_edit` does not forward `final=True` (that file was
-owned by the WhatsApp builder this wave — the session's final
-edit is synchronous and bypasses the queue, so the contract
-holds regardless).
+verbs directly, which now exist on every edit route).
 
 ## Live proof owed
 
@@ -114,3 +110,33 @@ holds regardless).
 - MTProto bot route: wire a send/edit seam on the bot-token
   session and prove `messages.editMessage` as the bot before
   claiming EDIT in the matrix.
+
+## Wave 55 — old-slow regression root fix
+
+Re-audit found the queue had regained the old shape in pieces:
+one sender thread (a slow/flood-sleeping edit froze every
+display), a failed/429 in-flight tick requeueing OVER a newer
+pending/final item (finals eaten), tick submits resetting the
+failure count (dead messages retried forever), WhatsApp's
+`queue_live_edit` dropping `final=True` (the gap named above —
+now forwarded), Bot API queued finals sleeping inside `_api`'s
+429 retry, WhatsApp/Discord flood verdicts counted as failures,
+confirm-countdown ticks dropping their buttons, slots and
+command-progress finals never passing `final=True`, session +
+queue throttles in series, a synchronous session final that a
+queued tick could overwrite afterwards, and Discord paying
+fetch+fetch+edit per tick.
+
+Now: bounded-parallel per-message lanes (single-flight +
+interval + latest-only per message, finals first), caller
+sequence guard against out-of-order stale ticks, `supersede`
+barrier before synchronous finals (queue the final behind an
+in-flight tick if the lane will not clear), `flood_guard` so no
+leg sleeps in-lane on a flood wait (queue/session own bounded
+backoff), buttons carried on ticks, one spacing gate (the
+queue; reporters/sessions submit immediately to a coalescing
+transport), Discord message-object cache. Fake-leg proof in
+`tests/test_wave55_live_edit_streaming.py`; measured: 208
+submits in 0.004s, 7 displays landed at ~0.003s while a 0.8s
+slow leg was still in flight, 200-tick burst coalesced to 2
+sends. Live proof still owed per route above.

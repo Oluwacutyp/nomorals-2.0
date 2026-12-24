@@ -10,18 +10,18 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-54 working tree
-- **Test files:** 2,916 (`tests/test_*.py`)
-- **Test functions:** 59,325 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-55 working tree
+- **Test files:** 2,921 (`tests/test_*.py`)
+- **Test functions:** 59,403 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,759,484 non-blank, non-comment lines across 6,975 files (1,852,824 lines in `nomorals/` across 4,016 files)
+- **Python in repo :** 2,766,550 non-blank, non-comment lines across 6,982 files (1,858,306 lines in `nomorals/` across 4,018 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
-  commands / 131 aliases; 993 chat commands (545 public) — pinned in
+  commands / 131 aliases; 998 chat commands (550 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on
@@ -1068,3 +1068,40 @@ learn_tutor 1, mcp_server 1) root-fixed; wave32 catalog already
 (+8 carnival +9 guilds +2 motion cards), parity missing 0,
 WA/TG cells degraded until live tap/photo proof with Stephanie.
 Full-suite green still owed, not claimed.
+
+## Wave-55 — campaign resume + queue 50 root-fixed (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Base `93b62378`
+(wave 54). Snapshot isolated from concurrent builders
+(`git archive HEAD` to `~/workspace/suite-runs-w55/snapshot`),
+frozen-plan campaign resumed in place
+(`~/workspace/suite-runs-w38/campaign`), `--shards 6
+--parallel 2 --chunk-files 15 --chunk-timeout 600
+--deadline-seconds 540 --resume`, sandbox venv, env -i:
+**81/156 chunks, 1,180/2,279 files, executed 24,936, passed
+24,290, failed 436, errors 28, skipped 182, wall 1,093 s**,
+exit 2 INCOMPLETE (was 76/156, 1,106 files, 23,297 executed,
+386 failed, 28 errors). New chunks: shard2-chunk024 (2 failed),
+shard2-chunk025 (passed), shard3-chunk001 (6), shard3-chunk002
+(12), shard4-chunk000 (30, 596 s); shard0-chunk021 bisected
+leaves re-ran 295/295 clean. Recorded totals still carry pre-fix
+failures inside frozen chunk summaries until those chunks re-run.
+
+Queue 50/50 root-fixed: double_send_sweep counted the
+private-lane pointer as a second answer (wave-28 false-double
+class, never carried into the sweep) — pointer excluded from
+answer counting and a pointer/chat law now proves exactly one
+pointer in the group and the personal answer never in the group;
+edit_loop/trendclip fixtures mirror the owner context grant
+(bare contexts deny-closed, wave-51 law) and the trendclip
+unknown-job pin follows the CR-10 dict_ok Err protocol;
+faster-whisper pin asserts the >=1.1 floor, not the old exact
+string; redteam S8 allowlists api/mcp_server.py (mints only
+after human elicitation/MRTR accept, verified) and the register
+test declares capability="none", read_only=True; skills arena
+pins NFKC-fold decorative glyphs; reply_keyboard fixture
+carries gateway observer state. Proof isolated: 264 collected
+across the 5 queue files + 2 trendclip tests, exit 0.
+Details: `docs/WAVE55_SUITE.md`. Until a campaign lands
+complete executed == collected with zero failures/errors:
+**not green, not claimed green.**

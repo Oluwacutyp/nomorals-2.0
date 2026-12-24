@@ -52,8 +52,13 @@ def write(tmp: Path, name: str, content: str) -> Path:
 
 
 def make_registry(tmp: Path) -> ToolRegistry:
+    # Owner context grant: apply_patch/edit_file are fs.write tools and
+    # a bare context is deny-closed by design (wave-51 law) — the
+    # fixture mirrors the owner context Devon runs under.
+    from nomorals.core.policy import CapabilitySet
     ctx = types.SimpleNamespace(
-        settings=types.SimpleNamespace(workspace_dir=str(tmp))
+        settings=types.SimpleNamespace(workspace_dir=str(tmp)),
+        capabilities=CapabilitySet.all(),
     )
     reg = ToolRegistry(context=ctx)
     edit_loop.register(reg)

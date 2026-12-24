@@ -70,7 +70,7 @@ HOME_CRITERIA = (
 def test_wave35_missions_registered_and_daily():
     assert WAVE35_MISSIONS == (MULTI, HOME)
     assert set(WAVE35_MISSIONS) <= set(MISSIONS)
-    assert len(MISSIONS) == 21
+    assert len(MISSIONS) == 24
     default = inspect.signature(run_ladder).parameters[
         "missions"].default
     assert tuple(default) == tuple(MISSIONS)

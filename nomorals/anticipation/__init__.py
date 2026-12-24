@@ -19,6 +19,10 @@ from typing import Any
 from .curriculum import (CURRICULUM, HELD_OUT, IncidentClass,
                          evaluate_foresight, foresight_score,
                          teach_curriculum)
+from .deep_foresight import (AlternativePlanner, CausalHypothesis,
+                             DeepForesight, DeepRehearsal, EtaModel,
+                             HypothesisBoard, IncidentSeed, RouteLeg,
+                             SystemMap, sibling_hunt)
 from .engine import AnticipationEngine, PreMortem, PreparedMitigation
 from .idle import (IdleScheduleSpec, anticipation_idle_schedule,
                    register_idle_schedule, run_idle_cycle,
@@ -58,6 +62,10 @@ __all__ = [
     "teach_generated", "weaknesses_from_foresight",
     # wave 37 evolution-loop wiring
     "EvolutionLoop", "JournalEntry", "bind_evolution_loop",
+    # wave 55 deep foresight
+    "AlternativePlanner", "CausalHypothesis", "DeepForesight",
+    "DeepRehearsal", "EtaModel", "HypothesisBoard", "IncidentSeed",
+    "RouteLeg", "SystemMap", "sibling_hunt",
     "propose_teaching_change",
 ]
 
