@@ -83,6 +83,7 @@ __all__ = [
     "declared_packages", "load_watchlist", "config_from_env",
     "PyPIFetcher", "GitHubReleasesFetcher", "FeedFetcher",
     "ProviderModelsFetcher", "parse_feed", "build_live_producers",
+    "WhatsAppBetaFeature", "parse_whatsapp_beta_feature",
     "run_live_fetchers", "ENABLE_ENV", "WATCHLIST_ENV",
 ]
 
@@ -467,11 +468,18 @@ class FeedWatch:
     trust: float = 0.85
     enabled: bool = True
     note: str = ""
+    # "" = generic feed signal; "whatsapp_beta" = enrich each item
+    # with the beta-feature parser (feature/status/platform/version,
+    # wave 32).  Unknown parsers are refused, never silently generic.
+    parser: str = ""
 
     def __post_init__(self) -> None:
         if self.url:
             _validate_url(self.url, f"feed {self.name!r}")
         SignalKind(str(self.kind).lower())  # validate kind early
+        if self.parser not in ("", "whatsapp_beta"):
+            raise ValueError(
+                f"feed {self.name!r}: unknown parser {self.parser!r}")
 
 
 @dataclass(frozen=True)
@@ -573,7 +581,8 @@ class WatchlistConfig:
                        "departments": list(f.departments),
                        "capabilities": list(f.capabilities),
                        "trust": f.trust, "enabled": f.enabled,
-                       "note": f.note} for f in self.feeds],
+                       "note": f.note, "parser": f.parser}
+                      for f in self.feeds],
             "providers": [{"name": p.name, "base_url": p.base_url,
                            "api_key_env": p.api_key_env,
                            "models_path": p.models_path,
@@ -631,7 +640,8 @@ class WatchlistConfig:
                     capabilities=tuple(f.get("capabilities", ())),
                     trust=float(f.get("trust", 0.85)),
                     enabled=bool(f.get("enabled", True)),
-                    note=str(f.get("note", "")))
+                    note=str(f.get("note", "")),
+                    parser=str(f.get("parser", "")))
                 for f in data.get("feeds", ())),
             providers=tuple(
                 p if isinstance(p, ProviderWatch) else ProviderWatch(
@@ -873,41 +883,41 @@ def default_watchlist() -> WatchlistConfig:
                      "topics (e.g. build 6410, 2026-12-11); the "
                      "mql5 blogs RSS is community trading blogs, "
                      "not platform updates -- do not use it"),
-            # ---- wave-25 birthdays sources: descriptors from
-            # nomorals/birthdays/radar_sources.py, wired DISABLED
-            # and unverified -- nobody has fetched these for the
-            # birthday feature yet (evidence is a WABetaInfo beta
-            # teardown screenshot reportedly showing WhatsApp
-            # birthday reminders, group banner <=32 members, Dec
-            # 2026). Verify fetch/parse shape on the deployment
-            # host before enabling any of them.
+            # ---- wave-25 birthdays sources, wave-32 verified ----
+            # WABetaInfo: feed + article opened live 2026-12-23
+            # (docs/WAVE32_RADAR.md) -> enabled with the beta
+            # parser.  Help Center: official, but root 403s
+            # automated fetch and no feed shape verified -> stays
+            # disabled.  Beta changelogs: still no canonical URL.
             FeedWatch(
                 name="wabetainfo-whatsapp-beta",
-                url="https://wabetainfo.com/",
+                url="https://wabetainfo.com/feed",
                 kind="platform", departments=("community", "social"),
                 capabilities=("whatsapp beta", "whatsapp birthdays"),
-                trust=0.7, enabled=False,
-                note="UNOFFICIAL WhatsApp beta tracker (well-known "
-                     "canonical domain); wave-25 birthday evidence "
-                     "is its beta-teardown screenshot report, not "
-                     "a fetched/verified feature -- fetch shape "
-                     "unverified, trust below official sources; "
-                     "descriptor: nomorals/birthdays/"
-                     "radar_sources.py"),
+                trust=0.7, parser="whatsapp_beta",
+                note="UNOFFICIAL WhatsApp beta tracker; RSS feed "
+                     "verified live 2026-12-23 (current items "
+                     "2026-12-15..23, title/link/pubDate/guid; "
+                     "article Key Points table gives feature/"
+                     "status/compatibility/availability, parsed "
+                     "by parser='whatsapp_beta'). Trust below "
+                     "official sources: beta teardown, not Meta "
+                     "confirmation. Evidence: docs/WAVE32_RADAR.md"),
             FeedWatch(
                 name="whatsapp-help-center",
                 url="https://faq.whatsapp.com/",
                 kind="platform", departments=("community", "social"),
                 capabilities=("whatsapp help", "whatsapp birthdays"),
                 trust=0.95, enabled=False,
-                note="official WhatsApp Help Center (well-known "
-                     "canonical domain); a birthday-reminders "
-                     "article, if/when published, is the official "
-                     "confirmation of rollout + the <=32-member "
-                     "banner rule -- fetch/parse shape unverified "
-                     "(prose pages, expect heading-diff parsing, "
-                     "not RSS); descriptor: nomorals/birthdays/"
-                     "radar_sources.py"),
+                note="official WhatsApp Help Center; article/"
+                     "category pages verified to exist 2026-12-23 "
+                     "via search + opened category page, BUT the "
+                     "root returned HTTP 403 to automated fetch "
+                     "and no RSS/sitemap feed shape was verified "
+                     "-- enabling would error or guess. A "
+                     "birthday-reminders article, if/when "
+                     "published, remains the official rollout "
+                     "confirmation. Evidence: docs/WAVE32_RADAR.md"),
             FeedWatch(
                 name="whatsapp-beta-changelogs",
                 url="", kind="platform",
@@ -915,12 +925,10 @@ def default_watchlist() -> WatchlistConfig:
                 capabilities=("whatsapp beta", "whatsapp birthdays"),
                 trust=0.85, enabled=False,
                 note="WhatsApp Android/iOS beta changelogs (store "
-                     "beta notes / in-app what's-new) are where a "
-                     "birthday-reminders rollout would first be "
-                     "documented officially; no canonical public "
-                     "URL is asserted -- find and verify the real "
-                     "route before wiring; descriptor: "
-                     "nomorals/birthdays/radar_sources.py"),
+                     "beta notes / in-app what's-new); no canonical "
+                     "public URL verified 2026-12-23 -- beta signal "
+                     "meanwhile via the verified WABetaInfo feed "
+                     "above; do not guess a store URL"),
             FeedWatch(
                 name="telethon-upstream",
                 url="", kind="library", departments=("community",),
@@ -1016,11 +1024,13 @@ def declared_packages(repo_root: str | Path, *,
 # ------------------------------------------------------------- signals
 
 def _live_signal(*, fetcher: str, fetch_url: str, now: float,
+                 extra_raw: Iterable[tuple[str, str]] = (),
                  **kw: Any) -> Signal:
     raw = (("producer", f"live:{fetcher}"),
            ("provenance", PROVENANCE_LIVE),
            ("fetcher", fetcher),
-           ("url", _sanitize_url(fetch_url)))
+           ("url", _sanitize_url(fetch_url)),
+           *tuple(extra_raw))
     kw.setdefault("source", f"live:{fetcher}")
     kw.setdefault("discovered_at", now)
     kw.setdefault("evidence", (fetch_url,) if fetch_url else ())
@@ -1296,8 +1306,8 @@ def _parse_xml_feed(body: str, url: str) -> list[dict[str, Any]]:
             if name == "link":
                 link = (child.get("href") or child.text or "").strip()
             elif name in ("title", "guid", "id", "description",
-                          "summary", "content", "pubdate", "published",
-                          "updated", "date"):
+                          "summary", "content", "encoded", "pubdate",
+                          "published", "updated", "date"):
                 fields.setdefault(name, (child.text or "").strip())
         title = _strip_markup(fields.get("title", ""), 300)
         if not title:
@@ -1308,7 +1318,14 @@ def _parse_xml_feed(body: str, url: str) -> list[dict[str, Any]]:
             "guid": fields.get("guid") or fields.get("id") or link,
             "summary": _strip_markup(fields.get("description")
                                      or fields.get("summary")
-                                     or fields.get("content") or ""),
+                                     or fields.get("content")
+                                     or fields.get("encoded") or ""),
+            # Full body (WordPress content:encoded) for structured
+            # parsers; summary above stays the short excerpt.
+            "content": _strip_markup(
+                fields.get("encoded") or fields.get("content")
+                or fields.get("description")
+                or fields.get("summary") or "", 8000),
             "published_at": parse_datetime(
                 fields.get("pubdate") or fields.get("published")
                 or fields.get("updated") or fields.get("date")),
@@ -1382,6 +1399,143 @@ def _parse_markdown_changelog(body: str,
     return _dated_or_top_level(levelled)
 
 
+# ------------------------------------------------- WhatsApp beta items
+#
+# Wave 32, verified 2026-12-23 by opening the live WABetaInfo RSS
+# feed (https://wabetainfo.com/feed -- current items, title/link/
+# pubDate/guid) and a current article, whose body carries a
+# structured "Key Points" table: Feature / Status / Compatibility
+# ("WhatsApp beta for Android 2.27.1.6 is a compatible update") /
+# Availability info.  WordPress puts that body in content:encoded,
+# captured as item["content"] above.  The parser below reads that
+# table when present and falls back to the title's own shape
+# ("WhatsApp is rolling out X on Android and iOS", "WhatsApp is
+# working on X", "WhatsApp introduces X") -- it never invents a
+# status, platform or version the item does not state.
+
+_BETA_PLATFORMS = ("Android", "iOS", "Web", "Desktop", "Windows",
+                   "macOS")
+_BETA_STATUS_PATTERNS = (
+    ("under_development",
+     r"under development|working on|in development"),
+    ("rolling_out", r"rolling out|rolled out|rollout"),
+    ("testing", r"\btesting\b|\btests?\b|beta testers can (?:now )?try"),
+    ("announced", r"announc|introduc|unveil"),
+)
+
+
+@dataclass(frozen=True)
+class WhatsAppBetaFeature:
+    """Structured beta-feature facts extracted from one feed item.
+    Empty fields mean the item did not state them -- not a guess."""
+
+    feature: str = ""
+    status: str = ""        # rolling_out|testing|under_development|announced|""
+    platforms: tuple[str, ...] = ()
+    versions: tuple[str, ...] = ()
+    availability: str = ""
+
+    @property
+    def maturity(self) -> Maturity:
+        return {
+            "under_development": Maturity.EXPERIMENTAL,
+            "testing": Maturity.BETA,
+            "rolling_out": Maturity.BETA,   # to beta testers first
+            "announced": Maturity.BETA,
+        }.get(self.status, Maturity.BETA)
+
+    def capabilities(self) -> tuple[str, ...]:
+        caps = ["whatsapp beta"]
+        if self.feature:
+            caps.append(f"whatsapp {self.feature.lower()}")
+        caps.extend(f"whatsapp {p.lower()}" for p in self.platforms)
+        if self.status:
+            caps.append(f"beta {self.status.replace('_', ' ')}")
+        return tuple(dict.fromkeys(caps))
+
+    def describe(self) -> str:
+        bits = [f"feature={self.feature or '?'}",
+                f"status={self.status or 'unstated'}"]
+        if self.platforms:
+            bits.append("platforms=" + ",".join(self.platforms))
+        if self.versions:
+            bits.append("versions=" + ",".join(self.versions))
+        if self.availability:
+            bits.append(f"availability={self.availability}")
+        return "WhatsApp beta [" + "; ".join(bits) + "]"
+
+
+def _beta_field(body: str, label: str) -> str:
+    """One Key-Points field from stripped article text, e.g.
+    'Feature: Scheduled messages shortcut Status: Rolling out'."""
+    match = re.search(
+        rf"\b{label}\s*:\s*(.+?)(?=\s+(?:Feature|Status|"
+        r"Compatibility|Availability info|Thanks|Previous news|"
+        r"Feature availability)\s*:|$)", body, re.IGNORECASE)
+    return match.group(1).strip(" .") if match else ""
+
+
+def _beta_status(text: str) -> str:
+    low = text.lower()
+    for status, pattern in _BETA_STATUS_PATTERNS:
+        if re.search(pattern, low):
+            return status
+    return ""
+
+
+def parse_whatsapp_beta_feature(
+        title: str, summary: str = "",
+        content: str = "") -> WhatsAppBetaFeature:
+    """Extract feature/status/platforms/versions/availability from
+    one WABetaInfo-shaped item (title + excerpt + full body)."""
+    title = _strip_markup(title, 300)
+    body = _strip_markup(content or summary or "", 8000)
+
+    feature = _beta_field(body, "Feature")
+    status_text = _beta_field(body, "Status")
+    compatibility = _beta_field(body, "Compatibility")
+    availability = _beta_field(body, "Availability info")
+
+    # Status: the table wins; else the title's verb phrase.  Body
+    # prose mentions every stage ("was testing, now rolling out"),
+    # so it is deliberately NOT status evidence.
+    status = _beta_status(status_text) or _beta_status(title)
+
+    if not feature:
+        match = re.match(
+            r"whatsapp\s+(?:is\s+)?(?:rolling out|testing|working on|"
+            r"introduces|announces|is introducing|is developing)\s+"
+            r"(?:a\s+|an\s+|the\s+)?(.+?)(?:\s+on\s+|\s+for\s+|$)",
+            title, re.IGNORECASE)
+        feature = (match.group(1).strip(" .") if match else title)
+        feature = re.sub(r"^(?:feature|tool)\s+to\s+", "",
+                         feature, flags=re.IGNORECASE)
+
+    # Platforms/versions only from title + compatibility line --
+    # the two places the item scopes itself; body prose name-drops
+    # other platforms' history.
+    scope = f"{title} {compatibility}"
+    platforms = tuple(p for p in _BETA_PLATFORMS
+                      if re.search(rf"\b{re.escape(p)}\b", scope,
+                                   re.IGNORECASE if p != "iOS"
+                                   else 0))
+    versions: list[str] = []
+    for match in re.finditer(
+            r"beta for (?:Android|iOS|Web|Desktop|Windows|macOS)\s+"
+            r"(\d+(?:\.\d+){2,3})", scope, re.IGNORECASE):
+        if match.group(1) not in versions:
+            versions.append(match.group(1))
+    if not availability:
+        match = re.search(
+            r"(available to (?:some|a limited number of|all) "
+            r"(?:beta testers|users)[^.]*|not available to beta "
+            r"testers[^.]*)", body, re.IGNORECASE)
+        availability = match.group(1).strip() if match else ""
+    return WhatsAppBetaFeature(
+        feature=feature, status=status, platforms=platforms,
+        versions=tuple(versions), availability=availability[:300])
+
+
 class FeedFetcher(_BaseFetcher):
     def __init__(self, client: HttpClient, watch: FeedWatch,
                  **kw: Any) -> None:
@@ -1411,20 +1565,47 @@ class FeedFetcher(_BaseFetcher):
             # (OpenAI) and edited entries must re-emit when their
             # content changes, not dedupe away under a stable
             # guid/title.  An identical cycle still dedupes.
+            beta = (parse_whatsapp_beta_feature(
+                        item["title"], item["summary"],
+                        item.get("content", ""))
+                    if self.watch.parser == "whatsapp_beta" else None)
+            # Status in the digest: a beta feature moving
+            # testing -> rolling out re-emits even under a stable
+            # guid; an identical cycle still dedupes.
             digest = hashlib.sha256(
                 f"{item['guid']}|{item['title']}|"
-                f"{item['summary']}".encode()
+                f"{item['summary']}|"
+                f"{beta.status if beta else ''}".encode()
             ).hexdigest()[:16]
+            summary = item["summary"] or item["title"]
+            capabilities = self.watch.capabilities
+            maturity = Maturity.STABLE
+            version = ""
+            extra_raw: tuple[tuple[str, str], ...] = ()
+            if beta is not None:
+                summary = f"{beta.describe()}. {summary}"
+                capabilities = tuple(dict.fromkeys(
+                    (*capabilities, *beta.capabilities())))
+                maturity = beta.maturity
+                version = beta.versions[0] if beta.versions else ""
+                extra_raw = (
+                    ("beta_feature", beta.feature),
+                    ("beta_status", beta.status),
+                    ("beta_platforms", ",".join(beta.platforms)),
+                    ("beta_versions", ",".join(beta.versions)),
+                    ("beta_availability", beta.availability))
             signals.append(_live_signal(
                 fetcher=self.name, fetch_url=self.watch.url, now=now,
+                extra_raw=extra_raw,
                 name=f"{self.watch.name}: {item['title']}",
                 kind=SignalKind(str(self.watch.kind).lower()),
                 external_id=f"feed:{self.watch.name}:{digest}",
+                version=version,
                 url=item["link"] or self.watch.url,
-                summary=item["summary"] or item["title"],
-                capabilities=self.watch.capabilities,
+                summary=summary,
+                capabilities=capabilities,
                 departments=self.watch.departments,
-                maturity=Maturity.STABLE, trust=self.watch.trust,
+                maturity=maturity, trust=self.watch.trust,
                 cost=0.3, published_at=item["published_at"]))
             if len(signals) >= self.max_items:
                 break

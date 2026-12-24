@@ -77,6 +77,8 @@ from .vaults import Vaults
 from .markets import MarketEngine
 from .casino import CasinoEngine
 from .world import World
+from .lagos_life import (LAGOS_LIFE_INTENTS, LagosLife,
+                         generate_life_world)
 from .departments import (DEPARTMENT_INTENTS, DepartmentHub,
                           all_catalog_entries,
                           department_catalog_entries,
@@ -92,6 +94,7 @@ __all__ = [
     "departments_for", "run_department_ticks", "career_slice",
     "quest_slice",
     "QuestBook", "CareerBook", "LandOffice", "CombatDepartment",
+    "LagosLife", "LAGOS_LIFE_INTENTS", "generate_life_world",
     "Justice", "Vaults", "MarketEngine", "CasinoEngine", "World",
     "Arena", "ArenaError", "PRESETS", "resolve_config",
     "format_money", "phase_at", "local_date",

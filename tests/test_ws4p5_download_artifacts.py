@@ -33,7 +33,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from nomorals.media import downloader_failures
+import pytest
+
+from nomorals.media import download_failures, downloader_failures
 from nomorals.media.download_kit import ResumeDownloader
 from nomorals.media.downloader import MediaDownloader
 from nomorals.media.explore import ExploreStore
@@ -45,6 +47,25 @@ from nomorals.storage.db import Database
 _BODY = bytes(range(256)) * 10  # 2560 deterministic bytes
 _URL = "https://cdn.test/song.mp3"
 _DAY = 86400.0
+
+
+@pytest.fixture(autouse=True)
+def _isolated_download_failure_home(tmp_path_factory, monkeypatch):
+    # MediaDownloader.download() reads AND writes the durable
+    # per-URL failure memory (nomorals/media/download_failures.py,
+    # NM_HOME-resolved): the intentional-failure test records
+    # site_error for the shared fixture _URL, and the guard then
+    # refuses every later test's download of that URL at the door
+    # ("this link failed recently") — wave 31's ws4p5 x3. Same
+    # isolation pattern as tests/test_downloader.py /
+    # test_downloads_pass53.py: each test gets its own home
+    # (outside tmp_path, so download freshness scans never see
+    # the home's database files) and a cleared memory.
+    home = tmp_path_factory.mktemp("nm_home")
+    monkeypatch.setenv("NM_HOME", str(home))
+    download_failures.clear_failures()
+    yield
+    download_failures.clear_failures()
 
 
 class _Server:
@@ -303,3 +324,41 @@ def test_same_bytes_under_another_origin_do_not_block(tmp_path):
     assert again.ok, again.summary()
     assert len(_download_rows(store)) == 1
     assert store.stats()["total"] == 2
+
+
+# ── failure-memory exoneration (wave 32) ────────────────────────
+
+
+def test_landed_download_exonerates_url_in_failure_memory(tmp_path):
+    """A success is newer evidence than a recorded failure: the
+    landed download drops the URL's download-scope records, so an
+    expired transient cannot count toward repeat-escalation after
+    it. ``local_error`` is the guard-exempt kind that lets the
+    retry run while a record stands."""
+    download_failures.record_url_failure(_URL, "local_error")
+    assert download_failures.dead_kind_for_url(_URL) == "local_error"
+    dl = _downloader(_ctx(tmp_path), _Server())
+    report = _land(dl, _URL, tmp_path / "landed")
+    assert report.ok, report.summary()
+    assert download_failures.dead_kind_for_url(_URL) is None
+    assert not download_failures.is_url_dead(_URL)
+
+
+def test_forget_url_failure_scopes_to_one_url_download_scope():
+    """Exoneration touches only that URL's download records:
+    other URLs stay condemned and search-scope evidence (a
+    source's failed search fetch) survives."""
+    download_failures.record_url_failure(_URL, "site_error")
+    download_failures.record_url_failure(
+        "https://cdn.test/other.mp3", "http_404")
+    download_failures.record_search_failure(
+        "cdn.test", "timeout", _URL)
+    download_failures.forget_url_failure(_URL)
+    assert download_failures.dead_kind_for_url(_URL) is None
+    assert download_failures.dead_kind_for_url(
+        "https://cdn.test/other.mp3") == "http_404"
+    assert download_failures.last_search_failure("cdn.test") \
+        == "timeout"
+    # Forgetting an unknown / empty URL is a silent no-op.
+    download_failures.forget_url_failure("https://cdn.test/none.mp3")
+    download_failures.forget_url_failure("")

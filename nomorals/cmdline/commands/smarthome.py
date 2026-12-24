@@ -8,7 +8,10 @@ seam, so a refused control never reaches a device.
 
 Wave 28 adds the HomeHub command groups — ``devices | rooms |
 scenes | routines | presence | energy | safety | away | control |
-sun | hub | tick`` — sharing the chat grammar
+sun | hub | tick`` — sharing the chat grammar.  Wave 32 deepens the
+same groups: ``devices health``, ``presence zone|location|where``,
+``energy optimize|battery|demand|forecast``, ``away plan|arm|return|
+simulate|auto``, ``routines learn|accept|reject``.
 (``integrations.home.surface.parse_tokens``): e.g.
 ``nm smarthome scenes run movie night``,
 ``nm smarthome control unlock "Front Door"`` (owner: immediate;
@@ -218,6 +221,31 @@ def _hub_text(action: str, result: dict[str, Any]) -> str:
                 f"{result.get('uid')} — rerun with "
                 f"`confirm {result.get('confirm_token')}` "
                 f"(expires in {result.get('confirm_expires_in_s')}s)")
+    if action == "devices" and "counts" in result:  # Wave 32 health
+        lines = [f"device health: {result['devices']} device(s), "
+                 f"mean score {result.get('mean_score')}, "
+                 f"{result['counts']}"]
+        lines += [f"  {t['priority']}: {t['task']} {t['uid']} — "
+                  f"{t['detail']}" for t in result.get("maintenance", [])]
+        return "\n".join(lines)
+    if action == "devices" and "score" in result:
+        return (f"health {result.get('name')}: {result['score']}/100 "
+                f"({result['grade']}, {result['status']}) "
+                f"{[d['kind'] for d in result['deductions']]}")
+    if action == "routines" and "suggestions" in result:
+        if not result["suggestions"]:
+            return "learned routines: no suggestions yet"
+        return "learned routines:\n" + "\n".join(
+            f"  [{s['id']}] {s['evidence']} "
+            f"(confidence {s['confidence']})"
+            for s in result["suggestions"])
+    if action == "away" and "steps" in result:
+        steps = ", ".join(f"{s['verb']} {s['name']}"
+                          for s in result["steps"]) or "none"
+        return (f"away plan ({result.get('mode')}): {steps}; "
+                f"checklist={result.get('checklist', [])}")
+    if action == "away" and "all_verified" in result:
+        return f"away armed: all_verified={result['all_verified']}"
     if action == "devices":
         return _devices_text([
             {**d, "device_id": d.get("uid")} for d in

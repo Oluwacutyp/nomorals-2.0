@@ -125,6 +125,9 @@ from .download_failures import (
     dead_kind_for_url as _dead_kind_for_url,
 )
 from .download_failures import (
+    forget_url_failure as _forget_url_failure,
+)
+from .download_failures import (
     record_url_failure as _record_url_failure,
 )
 from .downloader_failures import record_failure
@@ -1655,6 +1658,19 @@ class MediaDownloader:
         if tracker is not None:
             from ..core.progress_events import VERIFYING
             tracker.set_stage(VERIFYING, note="checking the landed file")
+        # A landed download exonerates its URL in the failure
+        # memory (wave 32): the success is newer evidence than
+        # any recorded failure — an expired transient must not
+        # count toward repeat-escalation after it, and a record
+        # written against the resolved URL (the guard checks the
+        # URL as asked) or by another caller mid-flight must not
+        # condemn the link that just served. The AV-infected
+        # return above deliberately does not exonerate.
+        if report.ok:
+            _forget_url_failure(report.url)
+            if report.resolved_url \
+                    and report.resolved_url != report.url:
+                _forget_url_failure(report.resolved_url)
         self._record_download_outcome(
             report, ok=True, latency_s=time.perf_counter() - started)
         self._learn_from_success(report, format_facts)

@@ -552,7 +552,10 @@ class ToolWiringTests(unittest.TestCase):
         ctx = _ctx(tempfile.mkdtemp())
         registry = SimpleNamespace(context=ctx, _tools={})
 
-        def register(name, description="", capability=None):
+        # The double carries the real register() contract's kwargs
+        # (action_capabilities et al., wave-23 per-action narrowing)
+        # — a narrower double TypeErrors before any tool registers.
+        def register(name, description="", capability=None, **kw):
             def deco(fn):
                 registry._tools[name] = fn
                 return fn

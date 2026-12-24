@@ -6,17 +6,26 @@ still spoke only discover/list/on/off to the raw backends.  This is
 the shared command layer all three surfaces format:
 
     devices    list | discover | room <room> | type <type>
+               | health [device]
     rooms      list | devices <room> | assign <device> <room>
     scenes     list | run <name> [--dry-run] | plan <name>
                | capture <name> [room] | add <name> <actions>
     routines   list | run <name> | add <spec> | enable|disable <name>
-               | tick
+               | tick | learn | accept|reject <suggestion-id>
     presence   status | signal <person> home|away [source]
                | override vacation|guest|clear | motion <room>
+               | zone <name> <lat> <lon> [radius] [home]
+               | location <person> <lat> <lon> [accuracy]
+               | zones | where <person>
     energy     summary | poll | anomalies | shed <watts>
                | start | stop | status
+               | optimize <name> <watts> <minutes> [deadline-hours]
+               | battery <capacity-kwh> <soc-kwh> | demand <watts>
+               | forecast
     safety     status | audit | hazard <kind> [execute]
     away       status | online | offline | drain | queue
+               | plan [vacation] | arm [vacation] | return [dark]
+               | simulate [seed] | auto on|off
     control    <verb> <device> [confirm_token=…]   (lock/unlock/open…)
     sun        status | refresh
     status     the whole hub as data
@@ -147,6 +156,9 @@ class HomeSurface:
             report = hub.discover_all()
             return {"ok": True, "discovery": report,
                     "devices": [r.to_dict() for r in hub.registry.all()]}
+        elif op == "health":
+            query = str(kw.get("device") or kw.get("name") or "")
+            return {"ok": True, **hub.device_health(query)}
         elif op == "room":
             records = hub.registry.by_room(str(kw.get("room", "")))
         elif op == "type":
@@ -223,6 +235,27 @@ class HomeSurface:
                     "sun_times": dict(hub.routines.sun_times)}
         if op == "tick":
             return {"ok": True, **hub.tick()}
+        if op == "learn":
+            return {"ok": True,
+                    "suggestions": hub.learned_suggestions(),
+                    "observed_actions":
+                        hub.learner.status()["observed_actions"]}
+        if op in ("accept", "reject"):
+            self._require(principal, ("member",),
+                          "learned routine feedback")
+            suggestion_id = str(kw.get("suggestion_id")
+                                or kw.get("name") or "")
+            if not suggestion_id:
+                raise ValueError(f"routines {op} needs a suggestion id")
+            if op == "reject":
+                return {"ok": True, **hub.learner.feedback(
+                    suggestion_id, "rejected")}
+            enabled = bool(kw.get("enabled"))
+            if enabled:
+                self._owner_only(
+                    principal, "enabling a learned routine")
+            return {"ok": True, **hub.learner.install(
+                hub.routines, suggestion_id, enabled=enabled)}
         if op == "add":
             spec = dict(kw.get("routine") or kw)
             if spec.get("preauthorized"):
@@ -282,6 +315,37 @@ class HomeSurface:
             hub.presence.motion(str(kw.get("room", "")))
             return {"ok": True,
                     "occupied_rooms": hub.presence.occupied_rooms()}
+        if op == "zone":
+            self._owner_only(principal, "geofence zone configuration")
+            zone_kw: dict[str, Any] = {}
+            for key in ("radius_m", "exit_margin_m", "dwell_s",
+                        "approach_radius_m"):
+                if kw.get(key) is not None:
+                    zone_kw[key] = float(kw[key])
+            if kw.get("kind"):
+                zone_kw["kind"] = str(kw["kind"])
+            return {"ok": True, "zone": hub.add_zone(
+                str(kw["name"]), float(kw["lat"]), float(kw["lon"]),
+                **zone_kw)}
+        if op == "location":
+            # A location claim can flip presence/away: members and
+            # automation (the phone) may report, guests may not spoof.
+            self._require(principal, ("member", "automation"),
+                          "location reporting")
+            person = str(kw.get("person") or kw.get("name") or "")
+            if not person:
+                raise ValueError("presence location needs a person")
+            return {"ok": True, **hub.ingest_location(
+                person, float(kw["lat"]), float(kw["lon"]),
+                accuracy_m=float(kw.get("accuracy_m", 25.0)),
+                at=float(kw.get("at", 0.0)))}
+        if op == "zones":
+            return {"ok": True, **hub.geofence.status()}
+        if op == "where":
+            person = str(kw.get("person") or kw.get("name") or "")
+            return {"ok": True, "person": person,
+                    "zones": hub.geofence.person_zones(person),
+                    "at_home": hub.geofence.at_home(person)}
         raise ValueError(f"unknown presence op {op!r}")
 
     def _energy(self, principal: Principal, op: str,
@@ -299,6 +363,37 @@ class HomeSurface:
         if op == "shed":
             return {"ok": True, **hub.energy.load_shed_plan(
                 target_watts=float(kw.get("target_watts", 0)))}
+        if op == "optimize":
+            load = dict(kw.get("load") or {})
+            if not load:
+                load = {"name": str(kw.get("name", "load")),
+                        "power_w": float(kw["power_w"]),
+                        "duration_min": float(kw["duration_min"]),
+                        "interruptible": bool(kw.get("interruptible"))}
+                if kw.get("deadline_hours"):
+                    load["deadline"] = hub._clock() + float(
+                        kw["deadline_hours"]) * 3600.0
+            return {"ok": True, **hub.optimize_load(
+                load, slots=kw.get("slots"),
+                peak_cap_w=kw.get("peak_cap_w"))}
+        if op == "battery":
+            return {"ok": True, **hub.battery_plan(
+                slots=kw.get("slots"),
+                capacity_kwh=float(kw["capacity_kwh"]),
+                soc_kwh=float(kw["soc_kwh"]),
+                reserve_kwh=float(kw.get("reserve_kwh", 0.0)))}
+        if op == "demand":
+            return {"ok": True, **hub.demand_response(
+                target_watts=float(kw.get("target_watts", 0)),
+                comfort=kw.get("comfort"))}
+        if op == "forecast":
+            samples = [(ts, w) for series in
+                       hub.energy._samples.values()
+                       for ts, w in series]
+            hub.optimizer.utc_offset_hours = \
+                hub.learner.utc_offset_hours
+            return {"ok": True, **hub.optimizer.forecast(
+                samples, start=hub._clock())}
         if op in ("start", "stop", "status"):
             if op != "status":
                 self._require(principal, ("member",),
@@ -347,6 +442,27 @@ class HomeSurface:
         if op == "drain":
             self._require(principal, ("member",), "away queue drain")
             return {"ok": True, **hub.drain_queue()}
+        if op == "plan":
+            return {"ok": True, **hub.away_plan(
+                mode=str(kw.get("mode", "away")))}
+        if op == "arm":
+            self._owner_only(principal, "away mode arming")
+            return {"ok": True, **hub.apply_away_plan(
+                mode=str(kw.get("mode", "away")),
+                principal=principal)}
+        if op == "return":
+            return {"ok": True, **hub.return_plan(
+                dark=bool(kw.get("dark")),
+                owner_confirmed=principal.role == "owner"
+                and bool(kw.get("owner_confirmed")))}
+        if op == "simulate":
+            return {"ok": True, "schedule": hub.simulated_presence(
+                seed=str(kw.get("seed", "vacation")),
+                days=int(kw.get("days", 7)))}
+        if op == "auto":
+            self._owner_only(principal, "auto-away configuration")
+            hub.auto_away = bool(kw.get("enabled"))
+            return {"ok": True, "auto_away": hub.auto_away}
         raise ValueError(f"unknown away op {op!r}")
 
     def _sun(self, principal: Principal, op: str,
@@ -407,6 +523,9 @@ def parse_tokens(action: str, tokens: list[str]
     if action == "devices":
         if head == "discover":
             return "discover", kw
+        if head == "health":
+            kw["device"] = " ".join(rest)
+            return "health", kw
         if head in ("room", "type"):
             kw[head] = " ".join(rest)
             return head, kw
@@ -427,6 +546,13 @@ def parse_tokens(action: str, tokens: list[str]
             return head, kw
         if head == "tick" and action == "routines":
             return "tick", kw
+        if head == "learn" and action == "routines":
+            return "learn", kw
+        if head in ("accept", "reject") and action == "routines" \
+                and rest:
+            kw["suggestion_id"] = rest[0]
+            kw["enabled"] = "enabled" in rest[1:]
+            return head, kw
         return "", kw
     if action == "presence":
         if head == "signal" and len(rest) >= 2:
@@ -441,13 +567,51 @@ def parse_tokens(action: str, tokens: list[str]
         if head == "motion":
             kw["room"] = " ".join(rest)
             return "motion", kw
+        if head == "zone" and len(rest) >= 3:
+            kw["name"] = rest[0]
+            kw["lat"], kw["lon"] = float(rest[1]), float(rest[2])
+            tail = rest[3:]
+            if "home" in tail:
+                kw["kind"] = "home"
+                tail.remove("home")
+            if tail:
+                kw["radius_m"] = float(tail[0])
+            return "zone", kw
+        if head == "location" and len(rest) >= 3:
+            kw["person"] = rest[0]
+            kw["lat"], kw["lon"] = float(rest[1]), float(rest[2])
+            if len(rest) > 3:
+                kw["accuracy_m"] = float(rest[3])
+            return "location", kw
+        if head == "zones":
+            return "zones", kw
+        if head == "where" and rest:
+            kw["person"] = rest[0]
+            return "where", kw
         return "", kw
     if action == "energy":
-        if head == "shed" and rest:
+        if head in ("shed", "demand") and rest:
             kw["target_watts"] = float(rest[0])
-            return "shed", kw
+            return head, kw
+        if head == "optimize" and len(rest) >= 3:
+            kw["name"] = rest[0]
+            kw["power_w"] = float(rest[1])
+            kw["duration_min"] = float(rest[2])
+            tail = rest[3:]
+            if "interruptible" in tail:
+                kw["interruptible"] = True
+                tail.remove("interruptible")
+            if tail:
+                kw["deadline_hours"] = float(tail[0])
+            return "optimize", kw
+        if head == "battery" and len(rest) >= 2:
+            kw["capacity_kwh"] = float(rest[0])
+            kw["soc_kwh"] = float(rest[1])
+            if len(rest) > 2:
+                kw["reserve_kwh"] = float(rest[2])
+            return "battery", kw
         if head in ("poll", "anomalies", "start", "stop", "status",
-                    "summary"):
+                    "summary", "forecast"):
             return head, kw
         return "", kw
     if action == "safety":
@@ -461,6 +625,20 @@ def parse_tokens(action: str, tokens: list[str]
     if action == "away":
         if head in ("online", "offline", "drain", "queue", "status"):
             return head, kw
+        if head in ("plan", "arm"):
+            kw["mode"] = "vacation" if "vacation" in rest else "away"
+            return head, kw
+        if head == "return":
+            kw["dark"] = "dark" in rest
+            kw["owner_confirmed"] = "confirm" in rest
+            return "return", kw
+        if head == "simulate":
+            if rest:
+                kw["seed"] = rest[0]
+            return "simulate", kw
+        if head == "auto" and rest:
+            kw["enabled"] = rest[0].lower() in ("on", "true", "yes")
+            return "auto", kw
         return "", kw
     if action == "control":
         kw["device"] = " ".join(

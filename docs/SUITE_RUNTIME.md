@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-29 working tree (counts re-derived by the wave-29 integrator; tool census 1178 -> 1180, arena/home ticks)
-- **Test files:** 2,820 (`tests/test_*.py`)
-- **Test functions:** 57,909 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-32 working tree (counts re-derived by wave-32 integrator)
+- **Test files:** 2,826 (`tests/test_*.py`)
+- **Test functions:** 58,051 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,650,141 non-blank, non-comment lines across 6,787 files (1,772,911 lines in `nomorals/` across 3,925 files)
+- **Python in repo:** 2,660,894 non-blank, non-comment lines across 6,815 files (1,781,238 lines in `nomorals/` across 3,947 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -788,6 +788,35 @@ shared fixture URL — downloader sibling's surface, classified in
 `docs/WAVE31_SUITE.md`, not skipped).
 Resume: `scripts/suite_shards.py --root <snapshot> --out
 ~/workspace/suite-runs-w31/campaign --shards 4 --parallel 2
+--chunk-files 25 --chunk-timeout 800 --resume`.
+Until a campaign lands complete executed == collected with zero
+failures/errors: **not green, not claimed green.**
+
+## Wave-32 — ws4p5 guard poison root-fixed + campaign slice (2026-12-23)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Base `0c864881`
+(wave 31). Campaign on a snapshot (`git archive 0c864881` +
+builder A's suite files; parallel builders on the main tree) at
+`~/workspace/suite-runs-w32/`: 5/116 chunks, 111/2,820 files,
+executed 2,881, passed 2,299, failed 52, errors 0, skipped 530,
+wall 699 s, exit 2 INCOMPLETE.
+
+Wave-31 queue closed: ws4p5_download_artifacts ×3 root-fixed —
+per-test NM_HOME isolation fixture (the test_downloader pattern)
+plus product exoneration (`download_failures.forget_url_failure`,
+called by `MediaDownloader._succeed` for the asked + resolved
+URL; a landed download no longer leaves a stale failure record
+condemning it). Adjacent pre-existing test_downloader
+ToolWiring ×3 (registry double missing `action_capabilities`
+kwarg) fixed the same way. Addressed + adjacent files after
+fixes: 71 passed. New queue 52 by root: parity private-lane
+routing 21 (parity17_commerce 16, parity11_search 5),
+capability grants 10, novel_sources_expand pool 6,
+presentation_phase3 frames 4, announcement-once cards 5,
+shopping FX 2, whatsapp_cost 2, singles 2. Details:
+`docs/WAVE32_SUITE.md`. Resume:
+`scripts/suite_shards.py --root <snapshot> --out
+~/workspace/suite-runs-w32/campaign --shards 4 --parallel 2
 --chunk-files 25 --chunk-timeout 800 --resume`.
 Until a campaign lands complete executed == collected with zero
 failures/errors: **not green, not claimed green.**

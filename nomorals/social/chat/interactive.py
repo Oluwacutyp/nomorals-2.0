@@ -611,6 +611,17 @@ class InteractiveRegistry:
             self._claims[key] = {"status": "claimed"}
             return None
 
+    def receipt(self, tenant: str, room: str,
+                message_id: str) -> dict[str, Any] | None:
+        """The settled/claimed receipt for one tap message id,
+        or None when that id never claimed (wave 32: the buttons
+        probe reads dispatch evidence through this public door,
+        never the private claim table)."""
+        with self._lock:
+            prior = self._claims.get(
+                (str(tenant), str(room), str(message_id)))
+            return dict(prior) if prior is not None else None
+
     def settle(self, tenant: str, room: str, message_id: str,
                receipt: dict[str, Any]) -> None:
         key = (str(tenant), str(room), str(message_id))

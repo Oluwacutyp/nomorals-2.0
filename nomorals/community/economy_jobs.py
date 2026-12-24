@@ -292,7 +292,8 @@ def run_economy_claim_tick_once(
         *, context: Any = None, surface: Any = None,
         workspace_dir: Any = None, now: float | None = None,
         send: Any = None, adapters: Any = None,
-        notification_ledger: Any = None) -> dict[str, Any]:
+        notification_ledger: Any = None,
+        only_groups: Any = None) -> dict[str, Any]:
     """One economy-claim pass over claimed, economy-on groups.
 
     ``send`` is ``(platform, chat, text, *, buttons,
@@ -302,6 +303,13 @@ def run_economy_claim_tick_once(
     no transport) but nudges hold — a nudge stamp is only
     written when its DM actually went out, so an undelivered
     reminder is retried next pass, never consumed silently.
+
+    ``only_groups`` (wave 32) scopes the pass to exactly those
+    group keys — the deployment sparks probe triggers ONE
+    designated test group and must never fan a probe pass out
+    to every claimed group. Groups outside the scope are not
+    touched, claimed, or counted as skipped. ``None`` is the
+    routine tick: every claimed, economy-on group.
 
     NOTE on parallelism: this pass stays serial per group BY
     DESIGN until the group surface is thread-safe — it mutates
@@ -343,7 +351,11 @@ def run_economy_claim_tick_once(
                              context)
     summary["ledger"] = ledger is not None
 
+    scoped = ({str(k) for k in only_groups}
+              if only_groups is not None else None)
     for key in sorted(surface.store.data.keys()):
+        if scoped is not None and key not in scoped:
+            continue
         try:
             if surface.is_channel(key):
                 continue

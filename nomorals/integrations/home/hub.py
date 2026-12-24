@@ -26,9 +26,13 @@ from .away import Command, CommandQueue, StateSync
 from .bridges import MultiAdmin, parity_report
 from .contract import HomeBackend
 from .energy import EnergyLedger
+from .energy_opt import DeferrableLoad, EnergyOptimizer, Slot
 from .energy_poll import EnergyPoller
 from .errors import ControlNotEnabledError
 from .gate import ControlGate
+from .geofence import AwayPlanner, GeofenceEngine, LocationFix, Zone
+from .health import DeviceHealthMonitor
+from .learning import ObservedAction, RoutineLearner
 from .presence import PresenceTracker
 from .registry import DeviceRegistry
 from .safety import InterlockEngine, Principal
@@ -57,6 +61,16 @@ class HomeHub:
         self.sync = StateSync(origin="hub")
         self.multi_admin = MultiAdmin(clock=self._clock)
         self.online = True
+        #: Wave 32 departments: geofence/away, energy optimization,
+        #: device health, routine learning.  ``auto_away`` is owner
+        #: opt-in: a confirmed last-person departure only *arms* the
+        #: away plan when the owner turned that on.
+        self.geofence = GeofenceEngine(clock=self._clock)
+        self.away_planner = AwayPlanner()
+        self.auto_away = False
+        self.optimizer = EnergyOptimizer()
+        self.health = DeviceHealthMonitor(clock=self._clock)
+        self.learner = RoutineLearner(clock=self._clock)
         #: Sun-times feed (Wave 28): explicit provider wins, else the
         #: owner's NM_HOME_LATITUDE/LONGITUDE env, else None — a named
         #: absence, never a guessed location.
@@ -68,6 +82,9 @@ class HomeHub:
             self, interval_s=energy_interval_s, clock=self._clock)
         if self.sun_provider is not None:
             self.refresh_sun_times()
+            offset = self.sun_provider.utc_offset_hours
+            self.learner.utc_offset_hours = offset
+            self.optimizer.utc_offset_hours = offset
 
     def add_backend(self, backend: HomeBackend) -> None:
         self.backends[backend.name] = backend
@@ -145,10 +162,22 @@ class HomeHub:
                 details={"uid": uid, "backend": route.backend})
         # Backend.control re-checks the gate on its seam; if the best
         # route is not owner-enabled it refuses before transport.
-        result = backend.control(route.device_id, action, **params)
+        try:
+            result = backend.control(route.device_id, action, **params)
+        except Exception as exc:
+            self.health.observe(uid, now=self._clock(), available=False,
+                                error=f"{type(exc).__name__}: {exc}")
+            raise
         record.state.update(result.get("state", {}))
         record.last_seen = self._clock()
         self.sync.set(uid, record.state)
+        self.health.observe(uid, now=record.last_seen, available=True)
+        # Wave 32 learning: manual actions only — the learner itself
+        # refuses automation sources, so routines cannot teach it.
+        self.learner.observe(ObservedAction(
+            at=record.last_seen, target=uid, verb=action,
+            params=dict(params), source=principal.role,
+            mode=self.presence.mode()))
         return {"status": "ok", "uid": uid, "name": record.name,
                 "action": action, "origin": origin,
                 "principal": principal.name,
@@ -301,11 +330,173 @@ class HomeHub:
         fired.extend(self.fire(
             {"kind": "time", "at": local.strftime("%H:%M"),
              "weekday": local.weekday()}, now=now))
+        health = self.device_health(now=now)
         return {"at": now, "local_time": local.strftime("%H:%M"),
                 "mode": self.presence.mode(now=now),
                 "sun_refreshed": sun is not None,
                 "presence_transitions": transitions,
-                "routines_fired": fired}
+                "routines_fired": fired,
+                "device_health": {"counts": health["counts"],
+                                  "maintenance": health["maintenance"]},
+                "learned_suggestions": len(self.learned_suggestions())}
+
+    # ── Wave 32: geofence / away / optimize / health / learning ─────
+    def _records(self, now: float | None = None) -> list[dict[str, Any]]:
+        now = self._clock() if now is None else now
+        return [r.to_dict(now=now) for r in self.registry.all()]
+
+    def add_zone(self, name: str, lat: float, lon: float, **kw: Any
+                 ) -> dict[str, Any]:
+        zone = self.geofence.add_zone(Zone(name=name, lat=lat, lon=lon,
+                                           **kw))
+        return zone.to_dict()
+
+    def ingest_location(self, person: str, lat: float, lon: float, *,
+                        accuracy_m: float = 25.0,
+                        at: float = 0.0, source: str = "phone",
+                        now: float | None = None) -> dict[str, Any]:
+        """One location fix → geofence transitions → presence fusion.
+
+        Confirmed home-zone enter/exit feeds the Wave 27 presence
+        tracker as a strong ``geofence`` signal and fires presence
+        routines; ``approaching`` is reported (return preparation)
+        but never unlocks anything.  When the last person departs
+        and the owner opted into ``auto_away``, the away plan arms
+        through the gated control path."""
+        now = self._clock() if now is None else now
+        result = self.geofence.ingest(
+            LocationFix(person, lat, lon, accuracy_m, at, source),
+            now=now)
+        fired: list[dict[str, Any]] = []
+        armed = None
+        for event in result.get("transitions", []):
+            if event.get("zone_kind") != "home" \
+                    or event.get("kind") != "geofence":
+                continue
+            arriving = event["to"] == "enter"
+            self.presence.signal(person, home=arriving,
+                                 source="geofence", now=now)
+            fired.extend(self.fire(
+                {"kind": "presence",
+                 "event": "arrive" if arriving else "depart",
+                 "person": person}, now=now))
+            if not arriving and self.auto_away \
+                    and self.presence.mode(now=now) == "away":
+                armed = self.apply_away_plan()
+        return {**result, "mode": self.presence.mode(now=now),
+                "routines_fired": fired, "auto_away": armed}
+
+    def away_plan(self, *, mode: str = "away",
+                  now: float | None = None) -> dict[str, Any]:
+        return self.away_planner.away_plan(self._records(now), mode=mode)
+
+    def apply_away_plan(self, *, mode: str = "away",
+                        principal: Principal | None = None
+                        ) -> dict[str, Any]:
+        """Execute the away plan through gated control, then verify
+        post-state from the registry — partial failure is reported
+        per step, never hidden behind one boolean."""
+        plan = self.away_plan(mode=mode)
+        executed = []
+        for step in plan["steps"]:
+            try:
+                res = self.control(
+                    step["uid"], step["verb"],
+                    principal=principal or Principal("away", "automation"),
+                    preauthorized=True, **step["params"])
+                executed.append({**step, "status": res.get("status"),
+                                 "result": res})
+            except Exception as exc:
+                executed.append({**step, "status": "error",
+                                 "error": f"{type(exc).__name__}: {exc}"})
+        verify = []
+        for step in plan["steps"]:
+            record = self.registry.resolve(step["uid"])
+            state = record.state
+            ok = {"lock": state.get("locked") is True,
+                  "close": state.get("open") is False,
+                  "turn_off": state.get("on") is False,
+                  "set_temperature": state.get("temperature")
+                  == step["params"].get("temperature"),
+                  "snapshot": True}.get(step["verb"], True)
+            verify.append({"uid": step["uid"], "verb": step["verb"],
+                           "verified": bool(ok)})
+        return {"mode": mode, "plan": plan, "executed": executed,
+                "verify": verify,
+                "all_verified": all(v["verified"] for v in verify)}
+
+    def return_plan(self, *, dark: bool = False,
+                    owner_confirmed: bool = False) -> dict[str, Any]:
+        return self.away_planner.return_plan(
+            self._records(), dark=dark,
+            owner_confirmed=owner_confirmed)
+
+    def simulated_presence(self, **kw: Any) -> list[dict[str, Any]]:
+        return self.away_planner.simulated_presence(self._records(), **kw)
+
+    def _optimizer_slots(self, slots: list[dict[str, Any]] | None,
+                         hours: float) -> list[Slot]:
+        if slots:
+            return [Slot(**s) if isinstance(s, dict) else s
+                    for s in slots]
+        self.optimizer.tariffs = self.energy.tariffs
+        self.optimizer.currency = self.energy.currency
+        return self.optimizer.slots_from_tariffs(
+            self._clock(), hours=hours)
+
+    def optimize_load(self, load: dict[str, Any] | DeferrableLoad, *,
+                      slots: list[dict[str, Any]] | None = None,
+                      hours: float = 24.0,
+                      peak_cap_w: float | None = None) -> dict[str, Any]:
+        spec = load if isinstance(load, DeferrableLoad) \
+            else DeferrableLoad(**load)
+        return self.optimizer.schedule_load(
+            spec, self._optimizer_slots(slots, hours),
+            peak_cap_w=peak_cap_w)
+
+    def optimize_loads(self, loads: list[Any], *,
+                       slots: list[dict[str, Any]] | None = None,
+                       hours: float = 24.0,
+                       peak_cap_w: float | None = None) -> dict[str, Any]:
+        specs = [item if isinstance(item, DeferrableLoad)
+                 else DeferrableLoad(**item) for item in loads]
+        return self.optimizer.schedule_many(
+            specs, self._optimizer_slots(slots, hours),
+            peak_cap_w=peak_cap_w)
+
+    def battery_plan(self, *, slots: list[dict[str, Any]] | None = None,
+                     hours: float = 24.0, **kw: Any) -> dict[str, Any]:
+        return self.optimizer.battery_plan(
+            self._optimizer_slots(slots, hours), **kw)
+
+    def demand_response(self, *, target_watts: float,
+                        comfort: dict[str, float] | None = None
+                        ) -> dict[str, Any]:
+        """Shed plan from live metered loads + registry criticality."""
+        devices = []
+        for record in self.registry.all():
+            watts = self.energy.latest_watts(record.uid)
+            if watts is None:
+                continue
+            devices.append({
+                "uid": record.uid, "watts": watts, "room": record.room,
+                "critical": AwayPlanner._critical(record.to_dict()),
+                "comfort_cost": (comfort or {}).get(record.uid, 1.0)})
+        return self.optimizer.demand_response(
+            devices, target_watts=target_watts)
+
+    def device_health(self, query: str = "", *,
+                      now: float | None = None) -> dict[str, Any]:
+        now = self._clock() if now is None else now
+        records = self._records(now)
+        self.health.observe_records(records, now=now)
+        if query:
+            record = self.registry.resolve(query)
+            return self.health.assess(record.to_dict(now=now), now=now)
+        return self.health.fleet(records, now=now)
+
+    def learned_suggestions(self) -> list[dict[str, Any]]:
+        return self.learner.suggestions(now=self._clock())
 
     # ── status as data ───────────────────────────────────────────────
     def status(self, *, now: float | None = None) -> dict[str, Any]:
@@ -325,4 +516,9 @@ class HomeHub:
             "energy_poll": self.energy_poller.status(),
             "ecosystem_parity": parity_report(records),
             "audit_tail": self.safety.audit[-10:],
+            "geofence": self.geofence.status(),
+            "auto_away": self.auto_away,
+            "away_plan": self.away_plan(now=now),
+            "device_health": self.device_health(now=now),
+            "learning": self.learner.status(now=now),
         }

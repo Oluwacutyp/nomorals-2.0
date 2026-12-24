@@ -455,6 +455,21 @@ class ChatGateway:
         #: the local terminal can show a rich card. Best-effort — never
         #: raises, never blocks the feed. Set by scripts/run_chat_bot.py.
         self.console_mirror: Callable[[Any], None] | None = None
+        #: Wave 32 inbound/outbound observers: fail-open taps on
+        #: the one funnel (deployment probe runners wait for a
+        #: button tap / bot /start / menu send through these;
+        #: nothing else may fork the feed). Inbound observers run
+        #: synchronously just before pending-sparks delivery and
+        #: the brain handler — after the system-notification /
+        #: machine-chatter / rate-limit filters, so they see
+        #: exactly the messages that dispatch — and must be fast
+        #: and never raise into intake (a raising observer is
+        #: journaled and skipped). Outbound observers run after a
+        #: direct/durable send verdict, never for dry-run or
+        #: contained/private sends.
+        self._inbound_observers: list[Callable[[Any], Any]] = []
+        self._outbound_observers: list[Callable[..., Any]] = []
+        self._observers_lock = threading.Lock()
         self._chat_locks: dict[str, threading.Lock] = {}
         #: Outbox lanes state (see _submit_outbox_lane).  The
         #: executor builds lazily on first send so constructing a
@@ -616,6 +631,64 @@ class ChatGateway:
                 started.append(name)
         _log.info("chat gateway up: %s (dry_run=%s)", ",".join(started) or "none", self.dry_run)
         return started
+
+    def add_inbound_observer(
+            self, fn: Callable[[Any], Any]) -> Callable[[], None]:
+        """Register a fail-open inbound observer; returns the
+        unsubscribe callable. See the ``__init__`` note for the
+        exact placement in the funnel."""
+        with self._observers_lock:
+            self._inbound_observers.append(fn)
+
+        def _unsubscribe() -> None:
+            with self._observers_lock:
+                if fn in self._inbound_observers:
+                    self._inbound_observers.remove(fn)
+
+        return _unsubscribe
+
+    def add_outbound_observer(
+            self, fn: Callable[..., Any]) -> Callable[[], None]:
+        """Register a fail-open outbound observer called as
+        ``fn(platform, chat, text, buttons=..., result=...,
+        system_notification=..., notification_class=...)``
+        after a send verdict; returns the unsubscribe callable."""
+        with self._observers_lock:
+            self._outbound_observers.append(fn)
+
+        def _unsubscribe() -> None:
+            with self._observers_lock:
+                if fn in self._outbound_observers:
+                    self._outbound_observers.remove(fn)
+
+        return _unsubscribe
+
+    def _notify_inbound_observers(self, message: ChatMessage) -> None:
+        with self._observers_lock:
+            observers = list(self._inbound_observers)
+        for fn in observers:
+            try:
+                fn(message)
+            except Exception as exc:  # noqa: BLE001 - fail-open
+                record_failure(
+                    "gateway.ChatGateway.inbound_observer", exc)
+
+    def _notify_outbound_observers(
+            self, platform: str, chat: ChatRef, text: str, *,
+            buttons: Any, result: SendResult,
+            system_notification: bool,
+            notification_class: str) -> None:
+        with self._observers_lock:
+            observers = list(self._outbound_observers)
+        for fn in observers:
+            try:
+                fn(platform, chat, text, buttons=buttons,
+                   result=result,
+                   system_notification=system_notification,
+                   notification_class=notification_class)
+            except Exception as exc:  # noqa: BLE001 - fail-open
+                record_failure(
+                    "gateway.ChatGateway.outbound_observer", exc)
 
     def stop(self) -> None:
         executor = getattr(self, "_outbox_executor", None)
@@ -1273,6 +1346,12 @@ class ChatGateway:
         # the identity/session seams above: the method records its
         # own failures and never raises into the feed.
         self._register_inbound_artifacts(message)
+        # Wave 32 observers: the message has survived every
+        # intake filter and is about to dispatch (pending-sparks
+        # delivery, then the brain handler). Synchronous, so a
+        # probe waiter can snapshot pre-delivery state and claim
+        # its own bound tap before the runtime sees it.
+        self._notify_inbound_observers(message)
         # Start-the-bot pending delivery (wave 29): a member who
         # never started the public bot had their personal sparks
         # card queued instead of bulk-DM'd from the userbot.
@@ -1501,6 +1580,7 @@ class ChatGateway:
         output_meta: dict[str, Any] | None = None,
         origin_command: str | None = None,
         mentions: list[str] | None = None,
+        buttons_form: str = "",
     ) -> tuple[SendResult, int]:
         """Send one already-sized chunk. Returns ``(result, attempts)``.
 
@@ -1587,6 +1667,16 @@ class ChatGateway:
                     "origin_command" in _params)
             except (TypeError, ValueError):
                 adapter_accepts_origin = False
+        adapter_accepts_buttons_form = False
+        if buttons_form:
+            try:
+                import inspect
+
+                adapter_accepts_buttons_form = (
+                    "buttons_form" in inspect.signature(
+                        adapter.send).parameters)
+            except (TypeError, ValueError):
+                adapter_accepts_buttons_form = False
         adapter_accepts_mentions = False
         if mentions:
             try:
@@ -1616,6 +1706,9 @@ class ChatGateway:
             if adapter_accepts_mentions:
                 call_kwargs = {**call_kwargs,
                                "mentions": mentions}
+            if adapter_accepts_buttons_form:
+                call_kwargs = {**call_kwargs,
+                               "buttons_form": buttons_form}
             result = adapter.send(chat, chunk, **call_kwargs)
             if result.ok:
                 self.touch(chat)
@@ -1862,6 +1955,7 @@ class ChatGateway:
         output_meta: dict[str, Any] | None = None,
         origin_command: str | None = None,
         mentions: list[str] | None = None,
+        buttons_form: str = "",
     ) -> SendResult:
         """Synchronous path: chunk, then send chunk-by-chunk in order.
         Stops at the first failed chunk — later chunks must never overtake
@@ -1900,6 +1994,7 @@ class ChatGateway:
                     # The ping list rides the FIRST chunk only: the
                     # @-text it pings lives there, like reply_to.
                     mentions=mentions if i == 0 else None,
+                    buttons_form=buttons_form if is_last else "",
                 )
                 if not result.ok:
                     return SendResult(
@@ -2452,6 +2547,7 @@ class ChatGateway:
         system_notification: bool = False,
         notification_event_id: str = "",
         notification_class: str = "",
+        buttons_form: str = "",
         _lane_bypass: bool = False,
     ) -> SendResult:
         """Send one message on one platform. Ordered per chat by default.
@@ -2519,6 +2615,15 @@ class ChatGateway:
         Unsolicited ``output_kind`` pushes (no ``origin_command``,
         not ``fresh``) get the same guard; conversational replies
         and command answers never do.
+
+        ``buttons_form`` (wave 32) is an authored keyboard-form
+        override (``quick`` | ``list`` | ``text``) for adapters
+        that declare it (WhatsApp): the producer that authored a
+        quick-reply vs list spec names its form instead of the
+        account policy guessing from width/preference. It rides
+        the direct path only — a durable row has no form field,
+        so a form-critical send passes ``durable=False`` and
+        reads the verdict on ``SendResult.buttons_form``.
         """
         chat = chat if isinstance(chat, ChatRef) else ChatRef.parse(str(chat))
         text = text if text is not None else ""
@@ -2603,6 +2708,7 @@ class ChatGateway:
                         system_notification=system_notification,
                         notification_event_id=notification_event_id,
                         notification_class=notification_class,
+                        buttons_form=buttons_form,
                         _lane_bypass=True)
                 with handler_audience(_lane_frame):
                     return self.send(
@@ -2618,6 +2724,7 @@ class ChatGateway:
                         system_notification=system_notification,
                         notification_event_id=notification_event_id,
                         notification_class=notification_class,
+                        buttons_form=buttons_form,
                         _lane_bypass=True)
 
             _future = self._submit_outbox_lane(
@@ -2690,7 +2797,8 @@ class ChatGateway:
                 buttons=buttons, reply_keyboard=reply_keyboard,
                 parse_mode=parse_mode, fresh=fresh,
                 output_kind=output_kind, output_meta=output_meta,
-                origin_command=origin_command, mentions=mentions)
+                origin_command=origin_command, mentions=mentions,
+                buttons_form=buttons_form)
             result.delivery_degraded = True
         else:
             result = self._send_direct(
@@ -2698,7 +2806,17 @@ class ChatGateway:
                 buttons=buttons, reply_keyboard=reply_keyboard,
                 parse_mode=parse_mode, fresh=fresh,
                 output_kind=output_kind, output_meta=output_meta,
-                origin_command=origin_command, mentions=mentions)
+                origin_command=origin_command, mentions=mentions,
+                buttons_form=buttons_form)
+        if buttons_form and use_durable and self.outbox is not None:
+            # The durable row cannot carry the form override; the
+            # send above rode the account policy. Named on the
+            # result, never silently claimed as the authored form.
+            result.delivery_degraded = True
+            _log.warning(
+                "gateway.send: buttons_form=%r cannot ride the "
+                "durable outbox for %s; form-critical sends pass "
+                "durable=False", buttons_form, chat.key)
         if _notif_claim is not None:
             _ledger = self.notification_ledger
             if result.ok:
@@ -2712,6 +2830,10 @@ class ChatGateway:
                     error=str(result.error or "send failed"))
         self._log_non_brain_send(chat, text, result, reply_to=reply_to,
                                  fresh=fresh, system=_system_send)
+        self._notify_outbound_observers(
+            platform, chat, text, buttons=buttons, result=result,
+            system_notification=_is_notification_send,
+            notification_class=notification_class)
         return result
 
     def _log_non_brain_send(self, chat, text, result, *, reply_to="",

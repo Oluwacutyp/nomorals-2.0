@@ -20,6 +20,11 @@ already wires, now reachable from the brain, the ``nm`` CLI and chat:
   with owner sovereignty and confirm tokens for risky non-owner
   control.  Legacy discover also syncs the hub registry from the
   backends' known devices (no second scan).
+* Wave 32: same groups, deeper ops — ``devices health``,
+  ``presence zone|location|where`` (geofence), ``away plan|arm|
+  return|simulate|auto``, ``energy optimize|battery|demand|
+  forecast``, ``routines learn|accept|reject`` (see
+  ``docs/WAVE32_HOME.md``).
 
 Usage from agent:
     smarthome(action="discover")

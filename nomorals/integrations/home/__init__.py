@@ -24,7 +24,11 @@ and away parity (offline queue, state sync), composed by
 hub into chat/CLI/brain surfaces (:mod:`.surface`), feeds sun
 routines from a local NOAA provider (:mod:`.sun`) and samples metered
 devices into the energy ledger (:mod:`.energy_poll`).  See
-``docs/WAVE28_HOME.md``.
+``docs/WAVE28_HOME.md``.  Wave 32 deepens home/away: geofence
+presence + away/return planning (:mod:`.geofence`), energy
+optimization (:mod:`.energy_opt`), device health (:mod:`.health`)
+and routine learning (:mod:`.learning`), all on the shared surface.
+See ``docs/WAVE32_HOME.md``.
 
 The emulator doubles in :mod:`.emulators` are the test oracles: strict
 protocol servers with assertion logs, implemented independently of
@@ -44,11 +48,21 @@ from .bridges import (
 )
 from .contract import BackendCapabilities, HomeBackend, HomeDevice, clamp_int
 from .energy import EnergyLedger, Tariff
+from .energy_opt import DeferrableLoad, EnergyOptimizer, Slot
 from .energy_poll import EnergyPoller, extract_watts
 from .errors import ControlNotEnabledError, HomeDeviceNotFoundError
 from .fakes import FakeHomeBackend
 from .gate import ControlGate
+from .geofence import (
+    AwayPlanner,
+    GeofenceEngine,
+    LocationFix,
+    Zone,
+    haversine_m,
+)
+from .health import DeviceHealthMonitor
 from .hub import HomeHub
+from .learning import ObservedAction, RoutineLearner
 from .presence import Person, PresenceTracker
 from .registry import DeviceRecord, DeviceRegistry, Route
 from .safety import InterlockEngine, Principal
@@ -65,6 +79,17 @@ from .wemo import UrllibWemoTransport, WemoBackend
 from .zwave import RazberryBackend, UrllibZwaveTransport
 
 __all__ = [
+    "AwayPlanner",
+    "DeferrableLoad",
+    "DeviceHealthMonitor",
+    "EnergyOptimizer",
+    "GeofenceEngine",
+    "LocationFix",
+    "ObservedAction",
+    "RoutineLearner",
+    "Slot",
+    "Zone",
+    "haversine_m",
     "sun_times",
     "provider_from_env",
     "extract_watts",

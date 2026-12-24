@@ -66,6 +66,7 @@ __all__ = [
     "is_url_dead",
     "dead_kind_for_url",
     "last_search_failure",
+    "forget_url_failure",
     "clear_failures",
 ]
 
@@ -439,6 +440,36 @@ def last_search_failure(source: str,
         return None
     except Exception:  # noqa: BLE001
         return None
+
+
+def forget_url_failure(url: object) -> None:
+    """Exonerate *url*: drop its download-scope failure records.
+
+    A landed download is newer evidence than any recorded failure
+    of the same URL, so the memory must not keep condemning it
+    (wave 32: without this, a transient failure whose short TTL
+    had expired still counted toward the repeat-transient
+    escalation after an intervening success, and a record written
+    against a resolved URL / by another caller while a download
+    was in flight outlived the success that disproved it).
+    Search-scope records and other URLs are untouched. Never
+    raises — the memory never breaks a play.
+    """
+    try:
+        key = normalize_url(url)
+        if not key:
+            return
+        with _lock:
+            _ensure_loaded()
+            kept = [e for e in _ledger
+                    if not (e["scope"] == "download"
+                            and e["url"] == key)]
+            if len(kept) == len(_ledger):
+                return
+            _ledger[:] = kept
+            _save_locked()
+    except Exception:  # noqa: BLE001 — exoneration never breaks us
+        pass
 
 
 def clear_failures() -> None:

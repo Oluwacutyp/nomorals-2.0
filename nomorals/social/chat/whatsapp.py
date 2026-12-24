@@ -1676,7 +1676,8 @@ class WhatsAppAdapter(ChatAdapter):
         return "quick" if form == "native" else "list"
 
     def _buttons_requested_form(self, buttons: Any, *,
-                                nav: bool = True) -> str:
+                                nav: bool = True,
+                                override: str = "") -> str:
         """The form a keyboard goes out in — the adapter's ONE
         policy, named: "text" when the evidence ladder (or the
         owner's pin) put the account there, the nav form
@@ -1692,6 +1693,14 @@ class WhatsAppAdapter(ChatAdapter):
         """
         if not buttons:
             return "quick"
+        if override in ("quick", "list", "text"):
+            # Wave 32: an authored form (the producer declared a
+            # quick-reply vs list spec — e.g. the deployment
+            # buttons probe) outranks the account preference and
+            # the width guess for THIS send only. The evidence
+            # ladder still learns from the reported form; the
+            # preference itself is not rewritten by an override.
+            return override
         if self._buttons_form_pref == "text":
             return "text"
         nav_form = self._nav_paging_form(buttons) if nav else None
@@ -1704,7 +1713,8 @@ class WhatsAppAdapter(ChatAdapter):
                 else "quick")
 
     def _buttons_wire_fields(self, buttons: Any, *,
-                             nav: bool = True) -> dict[str, Any]:
+                             nav: bool = True,
+                             override: str = "") -> dict[str, Any]:
         """The bridge-request fields that carry the form policy
         for one keyboard: ``buttons_style`` when the form is
         not native, plus the pagination contract —
@@ -1718,7 +1728,8 @@ class WhatsAppAdapter(ChatAdapter):
         the bridges already apply. ``nav=False`` is the edit
         path's override (see :meth:`_buttons_requested_form`).
         """
-        requested = self._buttons_requested_form(buttons, nav=nav)
+        requested = self._buttons_requested_form(
+            buttons, nav=nav, override=override)
         fields: dict[str, Any] = {}
         if requested in ("list", "text"):
             fields["buttons_style"] = requested
@@ -3603,7 +3614,9 @@ class WhatsAppAdapter(ChatAdapter):
                            *, reply_to: str = "",
                            buttons: Any = None,
                            mentions: Any = None,
-                           fresh: bool = False) -> tuple[SendResult, bool]:
+                           fresh: bool = False,
+                           buttons_form: str = "",
+                           ) -> tuple[SendResult, bool]:
         """One text send; returns ``(result, outcome_known)``.
 
         ``outcome_known`` is False ONLY when a dispatch's ack was
@@ -3671,7 +3684,7 @@ class WhatsAppAdapter(ChatAdapter):
         # the session could not be opened the keyboard goes out
         # the old way instead of breaking the send.
         send_buttons = buttons
-        if buttons:
+        if buttons and not buttons_form:
             nav_form = self._nav_paging_form(buttons)
             if nav_form is not None:
                 nav_key = self._open_button_page_session(
@@ -3706,7 +3719,8 @@ class WhatsAppAdapter(ChatAdapter):
             # page a wide keyboard into ≤10-row ListMessages
             # (or ≤3-button interactive pages) instead of one
             # over-cap message.
-            request.update(self._buttons_wire_fields(buttons))
+            request.update(self._buttons_wire_fields(
+                buttons, override=buttons_form))
         for attempt in (1, 2):
             try:
                 response = self._send_cmd(request)
@@ -3743,7 +3757,7 @@ class WhatsAppAdapter(ChatAdapter):
                     self._note_buttons_form(
                         str(response.get("buttons_form") or ""), jid,
                         requested_form=self._buttons_requested_form(
-                            buttons))
+                            buttons, override=buttons_form))
                     self._last_send_buttons_form = str(
                         response.get("buttons_form") or "unknown")
                     # The dispatched datas are what a tap comes
@@ -3758,9 +3772,18 @@ class WhatsAppAdapter(ChatAdapter):
                 # the key space delivery receipts use; the request id
                 # matched nothing and made receipts unresolvable).
                 self._note_sent_ids(response)
-                return SendResult(ok=True, platform=self.name,
-                                  message_id=str(response.get("message_id") or ""),
-                                  seconds=time.perf_counter() - started), True
+                return SendResult(
+                    ok=True, platform=self.name,
+                    message_id=str(response.get("message_id") or ""),
+                    seconds=time.perf_counter() - started,
+                    # Per-send form verdict (wave 32): the form
+                    # THIS keyboard rode, on the result — a caller
+                    # proving native render never reads the
+                    # adapter-wide stash a concurrent send may
+                    # have overwritten.
+                    buttons_form=(str(
+                        response.get("buttons_form") or "unknown")
+                        if buttons else "")), True
             if response.get("ambiguous"):
                 # The command reached the bridge; only its ack is
                 # missing. The old code retried here on the "timeout"
@@ -3788,11 +3811,13 @@ class WhatsAppAdapter(ChatAdapter):
                          *, reply_to: str = "",
                          buttons: Any = None,
                          mentions: Any = None,
-                         fresh: bool = False) -> SendResult:
+                         fresh: bool = False,
+                         buttons_form: str = "") -> SendResult:
         """One text send with a single retry on transient bridge failure."""
         result, _outcome_known = self._send_text_outcome(
             chat, text, reply_to=reply_to, buttons=buttons,
-            mentions=mentions, fresh=fresh)
+            mentions=mentions, fresh=fresh,
+            buttons_form=buttons_form)
         return result
 
     def _send_rendered_image(self, chat: ChatRef, text: str, *,
@@ -3872,7 +3897,8 @@ class WhatsAppAdapter(ChatAdapter):
              fresh: bool = False,
              output_kind: str | None = None,
              output_meta: dict[str, Any] | None = None,
-             origin_command: str | None = None) -> SendResult:
+             origin_command: str | None = None,
+             buttons_form: str = "") -> SendResult:
         """``output_kind`` / ``output_meta`` name the output being
         sent (the producer's own classification — a game move, a
         search result) for the kind keyboards the Telegram bot
@@ -3954,7 +3980,8 @@ class WhatsAppAdapter(ChatAdapter):
                 reply_to=reply_to if i == 0 else "",
                 buttons=buttons if i == 0 else None,
                 mentions=mentions if i == 0 else None,
-                fresh=fresh)
+                fresh=fresh,
+                buttons_form=buttons_form if i == 0 else "")
             if not result.ok:
                 return result
         assert result is not None

@@ -959,7 +959,7 @@ class Envelope:
 BRIDGE_VERBS = frozenset({
     "send", "send_media", "react", "channel_react", "send_poll",
     "send_location", "send_contact", "chat_disappear",
-    "sticker_react", "chat_theme", "richmsg",
+    "sticker_react", "chat_theme", "richmsg", "status_send",
 })
 
 _RICH_PROTO_FIELD = {
@@ -1857,6 +1857,7 @@ _VERB_REQUIRED: dict[str, tuple[str, ...]] = {
                       "association_type"),
     "chat_theme": ("chat",),
     "richmsg": ("chat", "kind", "proto_field", "fields"),
+    "status_send": ("chat",),
 }
 
 
@@ -1888,6 +1889,9 @@ def validate_bridge_cmd(cmd: Mapping[str, Any]) -> tuple[str, ...]:
     if verb == "richmsg" and cmd.get("kind") not in _RICH_PROTO_FIELD:
         errors.append(f"richmsg kind {cmd.get('kind')!r} has no "
                       "proto-gated verb form")
+    if verb == "status_send" and not (cmd.get("path")
+                                      or cmd.get("text")):
+        errors.append("status_send needs path or text")
     if verb == "send_media" and cmd.get("audio_path") \
             and cmd.get("media_kind") != "sticker":
         errors.append("sound audio only rides on a sticker")

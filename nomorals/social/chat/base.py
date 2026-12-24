@@ -513,13 +513,21 @@ class SendResult:
     #: durable series is the channel drive's views re-read; this
     #: is only the send-time seed.
     views: int | None = None
+    #: The keyboard form the bridge reported for THIS send
+    #: (WhatsApp: ``interactive`` | ``list`` | ``text`` |
+    #: ``unknown`` when a stale bridge reported none). Empty on
+    #: platforms/sends with no form verdict — never invented
+    #: (wave 32: the buttons probe reads its render evidence
+    #: here, per send, not from a racy adapter-wide stash).
+    buttons_form: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "platform": self.platform, "message_id": self.message_id,
                 "error": self.error, "seconds": round(self.seconds, 3),
                 "delivery_degraded": self.delivery_degraded,
                 "media_file_id": self.media_file_id,
-                "views": self.views}
+                "views": self.views,
+                "buttons_form": self.buttons_form}
 
 
 class ChatAdapter(ABC):

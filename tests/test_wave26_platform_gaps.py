@@ -388,13 +388,15 @@ UPGRADED = {
 def test_parity_counts_after_wave26():
     c = counts()
     assert c["total"] == 181
-    # before: implemented 72, partial 41, gap 54, platform-limited 6,
-    # unverified 8 -> 22 gaps + 2 platform-limited lifted to partial
-    assert c["by_status"] == {"implemented": 72, "partial": 65, "gap": 32,
+    # wave26: implemented 72, partial 41->65, gap 54->32 (22 gaps +
+    # 2 platform-limited lifted).  Wave32 lifted 21 more gaps, so the
+    # live catalog now reads partial 86 / gap 11 (see
+    # test_wave32_platform.py for the wave-32 assertion).
+    assert c["by_status"] == {"implemented": 72, "partial": 86, "gap": 11,
                               "platform-limited": 4, "unverified": 8}
-    assert c["by_platform"]["whatsapp"]["gap"] == 8
-    assert c["by_platform"]["telegram"]["gap"] == 11
-    assert c["by_platform"]["discord"]["gap"] == 13
+    assert c["by_platform"]["whatsapp"]["gap"] == 2
+    assert c["by_platform"]["telegram"]["gap"] == 4
+    assert c["by_platform"]["discord"]["gap"] == 5
     assert c["by_platform"]["discord"]["platform-limited"] == 0
 
 

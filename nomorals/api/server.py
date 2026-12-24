@@ -1279,10 +1279,24 @@ class APIServer:
             _log.warning("deployment routes not registered",
                          exc_info=True)
 
+        # Deployment probe endpoints + real runners (wave 31/32):
+        # POST /probe/sparks|buttons|start-bot. Runners are built
+        # from deployment env config (NM_PROBE_* — see
+        # docs/WAVE32_PROBES.md); an unconfigured probe gets no
+        # runner and answers an honest 503, and building/registering
+        # sends nothing. Runners resolve the live gateway per call,
+        # so adapter pairing may attach after the API starts.
         try:
             from .probe_routes import register_probe_routes
+            from .probe_runners import build_probe_runners
 
-            register_probe_routes(self, context)
+            _probe_runners = build_probe_runners(context)
+            self.probe_runner_wiring = _probe_runners.wiring
+            register_probe_routes(
+                self, context,
+                sparks_runner=_probe_runners.sparks,
+                buttons_runner=_probe_runners.buttons,
+                start_bot_runner=_probe_runners.start_bot)
         except Exception:  # noqa: BLE001 - probe routes additive
             _log.warning("probe routes not registered", exc_info=True)
 

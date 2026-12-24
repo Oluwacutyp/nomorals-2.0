@@ -97,7 +97,9 @@ class InterlockEngine:
                            action: str, *,
                            now: float | None = None) -> str:
         now = self._now(now)
-        token = secrets.token_urlsafe(18)
+        # Prefixed: a bare token_urlsafe can start with "-", which
+        # the CLI grammar then parses as a flag (wave-32 sibling fix).
+        token = "cfm_" + secrets.token_urlsafe(18)
         self._tokens[token] = _Token(token, principal.name, uid, action,
                                      now + self.confirm_ttl_s)
         return token

@@ -99,6 +99,8 @@ def test_defaults_cover_departments_with_verified_sources():
         "python-insider-rss", "ffmpeg-news-rss",
         "chrome-releases-atom", "whatsmeow-commits-atom",
         "tdlib-commits-atom", "discord-py-tags-atom",
+        # wave 32: WABetaInfo RSS verified live, enabled w/ parser
+        "wabetainfo-whatsapp-beta",
     }
     # Honest gaps ship disabled with notes, never guessed live URLs.
     for name in ("whatsapp-platform-changes",
@@ -153,9 +155,9 @@ def test_enabled_defaults_build_one_producer_per_source():
         config, transport=FakeTransport({}), env={},
         sleeper=lambda _s: None, clock=lambda: NOW)
     names = [p.name for p in producers]
-    # 12 enabled feeds + 5 repos + 2 providers; disabled entries
-    # (whatsapp/mtproto-layers/mt5/telethon) build nothing.
-    assert len(names) == 19
+    # 13 enabled feeds (wave 32 added verified WABetaInfo) + 5
+    # repos + 2 providers; disabled entries build nothing.
+    assert len(names) == 20
     assert "live:github:WhiskeySockets/Baileys" in names
     assert "live:feed:discord-developer-change-log" in names
     assert not any("whatsapp-platform" in n for n in names)

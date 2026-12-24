@@ -473,6 +473,7 @@ LAYERS: dict[str, int] = {
     "richmsg": 4,
     "arena": 4,
     "platform_gaps": 4,
+    "designux": 4,
 }
 
 #: Modules that sit outside the layer stack and may be imported by anything.
