@@ -3003,6 +3003,93 @@ class Arena:
              slot: int | None = None,
              source: str = "manual",
              interval_s: float | None = None) -> dict[str, Any]:
+        """One arena tick, composed (wave 30): department hooks
+        first (boss/clash, jail, bunker, departure — see
+        .tick_hooks), then the living/season/governance core,
+        then the world fresh-restart reset when the core closed
+        a season.  Hooks run in their own receipt-idempotent
+        transactions under op ids derived from this tick's
+        identity (op_id, else slot), never nested inside the
+        core transaction (combat shares the arena file lock —
+        nesting would deadlock on flock).  A duplicate firing
+        replays every receipt: nothing advances, mints or
+        notifies twice.  A crash between hooks and core still
+        completes on retry — hooks replay, core runs, and fresh
+        hook output is reported even when the core slot was
+        already claimed.  One department's failure is isolated
+        in ``hook_errors``; the rest of the world still ticks."""
+        from .tick_hooks import (run_department_ticks,
+                                 tick_base_op,
+                                 world_season_reset_hook)
+        moment = float(now if now is not None else time.time())
+        base_op = tick_base_op(tenant, op_id, slot)
+        # a tenant that disabled the arena disabled its
+        # departments too: no hook advances, no money settles
+        enabled = bool((self.config(tenant, now=moment)
+                        .get("config") or {}).get("enabled", True))
+        hooks = run_department_ticks(
+            self, tenant, now=moment, base_op=base_op) \
+            if enabled else {"events": [], "notify": [],
+                             "errors": {}, "hooks": {
+                                 "skipped": "arena_disabled"}}
+        core = self._tick_core(
+            tenant, rng=rng, generator=generator,
+            living_generator=living_generator, now=moment,
+            op_id=op_id, slot=slot, source=source,
+            interval_s=interval_s)
+        # a receipt replay of the core carries the ORIGINAL
+        # events/notify; the first firing already reported them
+        core_duplicate = bool(core.get("duplicate")
+                              or core.get("duplicate_tick"))
+        events = list(hooks["events"])
+        notify = list(hooks["notify"])
+        if not core.get("duplicate"):
+            events += core.get("events") or []
+            notify += core.get("notify") or []
+        hook_errors = dict(hooks["errors"])
+        hook_report = dict(hooks["hooks"])
+        # season close -> world fresh-restart (elders exempt),
+        # exactly once per closed season number
+        if not core_duplicate:
+            for event in core.get("events") or []:
+                if event.get("kind") != "season_closed":
+                    continue
+                number = (event.get("archive") or {}).get(
+                    "number")
+                try:
+                    reset = world_season_reset_hook(
+                        self, tenant, now=moment,
+                        base_op=base_op, season_number=number)
+                except Exception as exc:  # noqa: BLE001
+                    hook_errors["world_season"] = \
+                        f"{type(exc).__name__}: {exc}"[:300]
+                    continue
+                hook_report["world_season"] = {
+                    "ok": bool(reset.get("ok", True)),
+                    "duplicate": bool(reset.get("duplicate")),
+                    "skipped": reset.get("skipped"),
+                    "events": len(reset.get("events") or []),
+                    "notify": len(reset.get("notify") or [])}
+                events += reset.get("events") or []
+                notify += reset.get("notify") or []
+        duplicate_tick = core_duplicate and not events \
+            and not notify
+        return {**core, "ok": bool(core.get("ok"))
+                and not hook_errors,
+                "events": events, "notify": notify,
+                "duplicate_tick": duplicate_tick,
+                "core_duplicate": core_duplicate,
+                "hooks": hook_report,
+                "hook_errors": hook_errors}
+
+    def _tick_core(self, tenant: str, *, rng: Any = None,
+             generator: Any = None,
+             living_generator: Any = None,
+             now: float | None = None,
+             op_id: str = "",
+             slot: int | None = None,
+             source: str = "manual",
+             interval_s: float | None = None) -> dict[str, Any]:
         """Advance the world: generate/announce/activate/resolve
         living events, advance NPCs/factions/news/social dynamics
         (wave 27, exactly-once per tenant-local day), close

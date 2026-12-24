@@ -26,10 +26,18 @@ preparing, reviewing, and testing it can never generate traffic:
 
 Probes: ``provider``, ``deployment``, ``surface`` (the three ladder
 kinds), ``telegram-roster`` and ``whatsapp-selfchat`` (stronger surface
-round-trips, recorded as ``surface`` records), and
-``goldenswing-doctor`` (checklist only -- GoldenSwing is a separate
-repo and its doctor runs on the RDP next to MT5; this script refuses to
-fake it).
+round-trips, recorded as ``surface`` records), ``sparks-exactly-once``,
+``whatsapp-buttons`` and ``sparks-start-bot`` (wave-30: the sparks /
+buttons live test Stephanie runs from her phone -- see
+``docs/WAVE30_LIVE_PROOF.md``), and ``goldenswing-doctor`` (checklist
+only -- GoldenSwing is a separate repo and its doctor runs on the RDP
+next to MT5; this script refuses to fake it).
+
+The sparks probes deliberately contain **no start-bot bypass**: a bot
+cannot DM a member who never started it (Telegram rejects the send
+server-side; see ``docs/WAVE29_SPARKS.md`` and the wave-30 doc). The
+legitimate routes -- Start deep-link button, ephemeral in-group card,
+write-access grants, owner bot-invite -- are what the probes verify.
 
 See ``docs/LIVE_PROOF_CAMPAIGN.md`` for the ordered campaign: where each
 step runs (Stephanie's phone, the Devon deployment, the RDP), the exact
@@ -258,6 +266,160 @@ PROBES: dict[str, dict[str, Any]] = {
                   "not deployed yet -- that deployment work is the "
                   "remedy, not a manual workaround. Nothing arrives on "
                   "the phone: WhatsApp route/session down in deployment.",
+    },
+    "sparks-exactly-once": {
+        "kind": "surface",
+        "where": "triggered from the Devon deployment against ONE "
+                 "designated test group; Stephanie watches that group "
+                 "+ her DM on her phone",
+        "summary": "Trigger one sparks pass for a probe event, then "
+                   "trigger the SAME probe event again: the first pass "
+                   "must send exactly one aggregate summary (personal "
+                   "cards at most once per person, zero own-account "
+                   "bulk DM, no phone exposed, Start-bot button "
+                   "present whenever cards queue pending) and the "
+                   "second must be deduped with zero new sends. This "
+                   "is the wave-29 live bug (same card x9 in a minute) "
+                   "proven fixed by round-trip, not by a status flag.",
+        "steps": [
+            "POST {probe, probe_event_id} to the deployment sparks "
+            "probe endpoint (bearer from env, live only). The "
+            "deployment runs one economy/sparks pass for the test "
+            "group under that probe event id and acks counts only.",
+            "Require ack: triggered=true, aggregate_summaries=1, "
+            "duplicates=0, own_account_bulk_dm=0, phone_exposed=false; "
+            "if pending_queued>0 then start_bot_button=true.",
+            "POST the identical probe_event_id again (the retry / "
+            "second-surface / saturation-replay shape).",
+            "Require ack: deduped=true and new_sends=0. Any second "
+            "summary, duplicate card, or bulk DM fails the probe and "
+            "mints nothing.",
+            "Stephanie corroborates on her phone: one summary in the "
+            "group, at most one personal card, no raw phone anywhere.",
+        ],
+        "sends": "two POSTs to the deployment probe endpoint, which "
+                 "runs two sparks passes for the one test group (the "
+                 "second must send nothing)",
+        "env_required": ["LIVE_PROOF_SPARKS_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_SPARKS_BEARER (only if the "
+                         "endpoint needs auth)",
+                         "LIVE_PROOF_SPARKS_SURFACE (default: telegram)",
+                         "LIVE_PROOF_SPARKS_ACCOUNT_LABEL (default: "
+                         "devon-sparks-test)"],
+        "unlocks": "surface proof for the sparks surface (fresh 6h); "
+                   "the exactly-once sparks claim itself",
+        "remedy": "Second pass sent again: ledger not shared across "
+                  "surfaces/processes -- check NM_NOTIFICATION_LEDGER_"
+                  "PATH points every surface at one file (wave 29). "
+                  "own_account_bulk_dm>0: allow_userbot_dm is on for "
+                  "the test group or the fanout policy regressed. "
+                  "phone_exposed=true: stop, redact path regressed -- "
+                  "fix before any wider test. Endpoint 404: probe "
+                  "endpoint not deployed yet; that deployment work is "
+                  "the remedy, not a manual workaround.",
+    },
+    "whatsapp-buttons": {
+        "kind": "surface",
+        "where": "triggered from the Devon deployment; Stephanie taps "
+                 "the button in WhatsApp (self-chat or the test "
+                 "group) on her phone",
+        "summary": "Send ONE native WhatsApp interactive card "
+                   "(quick-reply / list) to Stephanie and require her "
+                   "tap to come back and dispatch exactly once. A "
+                   "numbered-text fallback does NOT pass: it proves "
+                   "the fallback, not buttons (wave-28 route cells "
+                   "stay partial/unverified until this lands).",
+        "steps": [
+            "POST {probe, kinds:[quick_reply, list]} to the "
+            "deployment buttons probe endpoint (bearer from env, "
+            "live only). The deployment sends one bound interactive "
+            "card (ix: token, member-scoped, single-use) and waits "
+            "for the tap.",
+            "Stephanie taps a button on her phone.",
+            "Require ack: sent=true, render='native' (route named: "
+            "baileys / whatsmeow / cloud), tap_received=true, "
+            "dispatched_once=true, duplicate_dispatches=0.",
+            "A redelivered tap replaying as duplicate is fine and "
+            "expected; a second dispatch is a failure.",
+        ],
+        "sends": "one POST to the deployment probe endpoint, which "
+                 "sends exactly one interactive card to Stephanie",
+        "env_required": ["LIVE_PROOF_BUTTONS_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_BUTTONS_BEARER (only if the "
+                         "endpoint needs auth)",
+                         "LIVE_PROOF_BUTTONS_ACCOUNT_LABEL (default: "
+                         "devon-whatsapp-buttons)"],
+        "unlocks": "surface proof for whatsapp (fresh 6h); promotes "
+                   "the tapped kind x route cell from partial/"
+                   "unverified on evidence only",
+        "remedy": "render='numbered': the route degraded -- the ack "
+                  "must name why (unacked-interactive learning, "
+                  "bridge verb missing); fix that, do not claim "
+                  "buttons. Card arrives as plain text / no tap "
+                  "returns: bridge interactive verb or tap parsing "
+                  "gap on that route. Tap dispatches twice: binding/"
+                  "dedupe regression -- stop and fix before menus "
+                  "rely on it. Endpoint 404: probe endpoint not "
+                  "deployed yet.",
+    },
+    "sparks-start-bot": {
+        "kind": "surface",
+        "where": "Stephanie's phone (she taps the Start bot button / "
+                 "deep link) + the Devon deployment (it acks what "
+                 "the /start delivered)",
+        "summary": "The honest start-bot route, proven end to end: a "
+                   "queued sparks card delivers exactly once when "
+                   "the member starts the bot via the deep link, and "
+                   "a second /start delivers nothing new. There is "
+                   "NO bypass probe: a bot cannot DM a member who "
+                   "never started it -- Telegram rejects that send "
+                   "server-side (403 'bot can't initiate conversation "
+                   "with a user' / 400 chat not found), access hashes "
+                   "from getParticipants are addressing proof, not "
+                   "initiation permission, and this script will not "
+                   "attempt an unsolicited DM to test circumvention. "
+                   "Legitimate routes: Start deep-link button, "
+                   "ephemeral in-group card (admin bot, Bot API "
+                   "10.2+), write-access grants (attachment menu / "
+                   "Web App), owner bot-invite (Bot API 10.5), or "
+                   "the member claiming in-group.",
+        "steps": [
+            "Precondition: at least one personal sparks card is "
+            "queued pending for Stephanie (sparks-exactly-once with "
+            "pending_queued>0, or a real pass).",
+            "POST {probe, phase:'await_start'} to the deployment "
+            "probe endpoint; it waits for Stephanie's bot-DM /start "
+            "(payload sparks / sparks_<token>) after she taps the "
+            "Start bot button in the group.",
+            "Require ack: start_received=true, deep_link_valid=true, "
+            "pending_delivered>=1, menu_dispatched=true, "
+            "bypass_attempted=false (a deployment claiming it DM'd "
+            "a non-starter fails this probe loudly).",
+            "POST {probe, phase:'await_start_again'}; Stephanie "
+            "sends /start sparks once more.",
+            "Require ack: pending_delivered=0 -- the queued card "
+            "delivered exactly once, never twice.",
+        ],
+        "sends": "two POSTs to the deployment probe endpoint; the "
+                 "only Telegram messages are Stephanie's own /start "
+                 "and Devon's replies to her",
+        "env_required": ["LIVE_PROOF_START_BOT_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_START_BOT_BEARER (only if the "
+                         "endpoint needs auth)",
+                         "LIVE_PROOF_START_BOT_ACCOUNT_LABEL "
+                         "(default: devon-public-bot)"],
+        "unlocks": "surface proof for telegram (fresh 6h); the "
+                   "pending-on-start delivery claim",
+        "remedy": "pending_delivered=0 on first /start: identity "
+                  "match failed (dm_id/token) or nothing was queued "
+                  "-- queue a card first; an unlinked identity must "
+                  "stay queued, never leak to a stranger. Delivered "
+                  "twice: ledger claim-before-deliver regressed. "
+                  "No Start button in group: public_bot_username / "
+                  "NM_PUBLIC_BOT_USERNAME unset. Do NOT remedy any "
+                  "of this by DM-ing non-starters from a userbot or "
+                  "MTProto session -- that is the wave-29 bug, not "
+                  "a route.",
     },
     "goldenswing-doctor": {
         "kind": None,
@@ -528,6 +690,7 @@ def _live_telegram_roster(
         "surface", evidence=evidence, surface="telegram",
         account_label=(env.get("LIVE_PROOF_TELEGRAM_ACCOUNT_LABEL")
                        or "devon-public-bot"),
+        probe="telegram-roster",
         bot_standing=standing, roster_counted=counted,
         chat_member_total=total, roster_coverage=coverage)
     return record, (f"telegram bot is {standing}; getParticipants "
@@ -561,10 +724,215 @@ def _live_whatsapp_selfchat(env: Mapping[str, str],
         "surface", evidence=raw, latency_ms=latency, surface="whatsapp",
         account_label=(env.get("LIVE_PROOF_WHATSAPP_ACCOUNT_LABEL")
                        or "devon-whatsapp-self"),
+        probe="whatsapp-selfchat",
         round_trip_command="/help", round_trip_target="self-chat")
     return record, (f"whatsapp self-chat /help round-trip replied "
                     f"({latency}ms); corroborate in self-chat on the "
                     "phone")
+
+
+def _probe_post(env: Mapping[str, str], url_env: str, bearer_env: str,
+                payload: dict[str, Any], transport: Transport,
+                what: str) -> tuple[dict[str, Any], bytes, float]:
+    """One POST to a deployment probe endpoint; ack must be a JSON
+    object.  Counts/flags only -- bodies are hashed as evidence by
+    the caller, never printed."""
+    _require_env(env, [url_env])
+    headers = {"Content-Type": "application/json"}
+    if env.get(bearer_env):
+        headers["Authorization"] = f"Bearer {env[bearer_env]}"
+    status, raw, latency = _timed(
+        transport, "POST", env[url_env], headers,
+        json.dumps(payload).encode())
+    if status != 200:
+        raise ProbeFailure(f"{what} probe endpoint answered "
+                           f"HTTP {status} (body withheld)")
+    return _json_body(raw, what), raw, latency
+
+
+def _ack_int(body: Mapping[str, Any], field: str, what: str) -> int:
+    value = body.get(field)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ProbeFailure(
+            f"{what} ack missing integer {field} -- partial proof "
+            "mints nothing")
+    return value
+
+
+def _live_sparks_exactly_once(env: Mapping[str, str],
+                              transport: Transport
+                              ) -> tuple[dict, str]:
+    import uuid
+    event_id = f"probe-{uuid.uuid4().hex}"
+    payload = {"probe": "sparks-exactly-once",
+               "probe_event_id": event_id}
+    first, raw1, latency1 = _probe_post(
+        env, "LIVE_PROOF_SPARKS_PROBE_URL", "LIVE_PROOF_SPARKS_BEARER",
+        payload, transport, "sparks-exactly-once")
+    if first.get("triggered") is not True:
+        raise ProbeFailure("deployment did not confirm the sparks "
+                           "pass triggered -- no proof, no record")
+    summaries = _ack_int(first, "aggregate_summaries",
+                         "sparks-exactly-once")
+    if summaries != 1:
+        raise ProbeFailure(
+            f"first sparks pass sent {summaries} aggregate "
+            "summaries, expected exactly 1 -- the wave-29 duplicate "
+            "class; fix root cause, then re-run")
+    duplicates = _ack_int(first, "duplicates", "sparks-exactly-once")
+    if duplicates != 0:
+        raise ProbeFailure(
+            f"first sparks pass reported {duplicates} duplicate "
+            "deliveries -- exactly-once is not proven")
+    bulk = _ack_int(first, "own_account_bulk_dm",
+                    "sparks-exactly-once")
+    if bulk != 0:
+        raise ProbeFailure(
+            f"own account bulk-DM'd {bulk} members -- the wave-29 "
+            "userbot fanout bug; check allow_userbot_dm and the "
+            "fanout policy before any wider test")
+    if first.get("phone_exposed") is not False:
+        raise ProbeFailure(
+            "ack does not confirm phone_exposed=false -- stop; the "
+            "redaction path must be proven before this test widens")
+    pending = _ack_int(first, "pending_queued", "sparks-exactly-once")
+    if pending > 0 and first.get("start_bot_button") is not True:
+        raise ProbeFailure(
+            f"{pending} card(s) queued pending but no Start-bot "
+            "button on the summary -- queued members have no route "
+            "to their card")
+    second, raw2, latency2 = _probe_post(
+        env, "LIVE_PROOF_SPARKS_PROBE_URL", "LIVE_PROOF_SPARKS_BEARER",
+        payload, transport, "sparks-exactly-once")
+    if second.get("deduped") is not True:
+        raise ProbeFailure(
+            "re-triggering the same probe event was not deduped -- "
+            "a retry/second surface would re-send; exactly-once is "
+            "not proven")
+    new_sends = _ack_int(second, "new_sends", "sparks-exactly-once")
+    if new_sends != 0:
+        raise ProbeFailure(
+            f"deduped re-trigger still sent {new_sends} new "
+            "message(s) -- exactly-once is not proven")
+    record = make_probe_record(
+        "surface", evidence=raw1 + raw2,
+        latency_ms=round(latency1 + latency2, 1),
+        surface=(env.get("LIVE_PROOF_SPARKS_SURFACE") or "telegram"),
+        account_label=(env.get("LIVE_PROOF_SPARKS_ACCOUNT_LABEL")
+                       or "devon-sparks-test"),
+        probe="sparks-exactly-once",
+        round_trip_command="sparks pass x2 (same probe event)",
+        round_trip_target="test group")
+    return record, ("sparks pass sent exactly one aggregate summary "
+                    f"({pending} pending, 0 duplicates, 0 bulk DM) "
+                    "and the identical re-trigger deduped with 0 "
+                    "new sends; corroborate one summary in the "
+                    "group on the phone")
+
+
+def _live_whatsapp_buttons(env: Mapping[str, str],
+                           transport: Transport) -> tuple[dict, str]:
+    body, raw, latency = _probe_post(
+        env, "LIVE_PROOF_BUTTONS_PROBE_URL",
+        "LIVE_PROOF_BUTTONS_BEARER",
+        {"probe": "whatsapp-buttons",
+         "kinds": ["quick_reply", "list"]},
+        transport, "whatsapp-buttons")
+    if body.get("sent") is not True:
+        raise ProbeFailure("deployment did not confirm the "
+                           "interactive card sent -- no proof, "
+                           "no record")
+    render = str(body.get("render") or "")
+    if render != "native":
+        raise ProbeFailure(
+            f"card rendered as {render or 'unknown'!r}, not native "
+            "buttons -- the fallback working is not buttons "
+            "working; route cells stay partial/unverified")
+    route = str(body.get("route") or "")
+    if route not in ("baileys", "whatsmeow", "cloud"):
+        raise ProbeFailure(
+            f"ack route {route or 'absent'!r} is not a named "
+            "WhatsApp route (baileys/whatsmeow/cloud) -- an unnamed "
+            "route promotes no cell")
+    if body.get("tap_received") is not True:
+        raise ProbeFailure(
+            "no tap came back -- card may have rendered as text or "
+            "tap parsing missed it on this route")
+    if body.get("dispatched_once") is not True:
+        raise ProbeFailure("tap did not dispatch exactly once")
+    dup = _ack_int(body, "duplicate_dispatches", "whatsapp-buttons")
+    if dup != 0:
+        raise ProbeFailure(
+            f"tap dispatched {dup} extra time(s) -- binding/dedupe "
+            "regression; stop before menus rely on it")
+    record = make_probe_record(
+        "surface", evidence=raw, latency_ms=latency,
+        surface="whatsapp",
+        account_label=(env.get("LIVE_PROOF_BUTTONS_ACCOUNT_LABEL")
+                       or "devon-whatsapp-buttons"),
+        probe="whatsapp-buttons",
+        round_trip_command="interactive card tap",
+        round_trip_target=route)
+    return record, (f"native WhatsApp buttons rendered via {route}, "
+                    "tap received and dispatched exactly once "
+                    f"({latency}ms)")
+
+
+def _live_sparks_start_bot(env: Mapping[str, str],
+                           transport: Transport) -> tuple[dict, str]:
+    first, raw1, latency1 = _probe_post(
+        env, "LIVE_PROOF_START_BOT_PROBE_URL",
+        "LIVE_PROOF_START_BOT_BEARER",
+        {"probe": "sparks-start-bot", "phase": "await_start"},
+        transport, "sparks-start-bot")
+    if first.get("bypass_attempted") is not False:
+        raise ProbeFailure(
+            "ack does not confirm bypass_attempted=false -- this "
+            "probe proves the legitimate Start route only; a "
+            "deployment DM-ing non-starters is the wave-29 bug, "
+            "not a route")
+    if first.get("start_received") is not True:
+        raise ProbeFailure(
+            "no /start received -- tap the Start bot button in the "
+            "group (deep link ?start=sparks), then re-run")
+    if first.get("deep_link_valid") is not True:
+        raise ProbeFailure(
+            "deep link did not validate -- check "
+            "public_bot_username / NM_PUBLIC_BOT_USERNAME")
+    delivered = _ack_int(first, "pending_delivered",
+                         "sparks-start-bot")
+    if delivered < 1:
+        raise ProbeFailure(
+            "no queued card delivered on /start -- queue one first "
+            "(sparks pass with pending_queued>0); an unlinked "
+            "identity staying queued is correct, but it proves "
+            "nothing here")
+    if first.get("menu_dispatched") is not True:
+        raise ProbeFailure(
+            "queued card delivered but the menu turn did not "
+            "dispatch after /start")
+    second, raw2, latency2 = _probe_post(
+        env, "LIVE_PROOF_START_BOT_PROBE_URL",
+        "LIVE_PROOF_START_BOT_BEARER",
+        {"probe": "sparks-start-bot", "phase": "await_start_again"},
+        transport, "sparks-start-bot")
+    again = _ack_int(second, "pending_delivered", "sparks-start-bot")
+    if again != 0:
+        raise ProbeFailure(
+            f"second /start delivered {again} card(s) again -- "
+            "pending delivery is not exactly-once")
+    record = make_probe_record(
+        "surface", evidence=raw1 + raw2,
+        latency_ms=round(latency1 + latency2, 1),
+        surface="telegram",
+        account_label=(env.get("LIVE_PROOF_START_BOT_ACCOUNT_LABEL")
+                       or "devon-public-bot"),
+        probe="sparks-start-bot",
+        round_trip_command="/start sparks x2",
+        round_trip_target="bot DM")
+    return record, (f"Start deep link delivered {delivered} queued "
+                    "sparks card(s) exactly once; second /start "
+                    "delivered 0; no bypass attempted")
 
 
 _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
@@ -573,6 +941,9 @@ _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
     "surface": _live_surface,
     "telegram-roster": _live_telegram_roster,
     "whatsapp-selfchat": _live_whatsapp_selfchat,
+    "sparks-exactly-once": _live_sparks_exactly_once,
+    "whatsapp-buttons": _live_whatsapp_buttons,
+    "sparks-start-bot": _live_sparks_start_bot,
 }
 
 
@@ -605,8 +976,12 @@ def merge_record(path: Path, record: dict) -> None:
         existing = data.get("surface")
         records = existing if isinstance(existing, list) else (
             [existing] if existing else [])
+        # Key by (surface, probe): whatsapp-selfchat and
+        # whatsapp-buttons are distinct proofs on one surface and
+        # must not clobber each other (wave-30).
         records = [r for r in records
-                   if r.get("surface") != record.get("surface")]
+                   if (r.get("surface"), r.get("probe"))
+                   != (record.get("surface"), record.get("probe"))]
         records.append(record)
         data["surface"] = records
     else:

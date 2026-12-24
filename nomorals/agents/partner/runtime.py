@@ -17758,7 +17758,7 @@ class PartnerRuntime(
             return self._control_features(command.tail or arg)
 
         # ── living-world arena (wave 28) ─────────────────────────────────────
-        # The 43 catalog primaries + /arena <living-verb>, dispatched
+        # The 43 core + 58 department primaries + /arena <verb>, dispatched
         # through arena.binding with tenant/member/role/message-id
         # (exactly-once reply + ledger notify, menu renders bound
         # ix: buttons at send).  The literal kind set is deliberate:
@@ -17784,7 +17784,30 @@ class PartnerRuntime(
                     "arena_passport", "arena_visa",
                     "arena_monopoly", "arena_monopoly_join",
                     "arena_monopoly_roll", "arena_monopoly_buy",
-                    "arena_config"} or kind == "arena":
+                    "arena_config",
+                    # wave 30: 58 department primaries
+                    "arena_quest", "arena_quickstart", "arena_register",
+                    "arena_paycheck", "arena_promotion", "arena_depart",
+                    "arena_return", "arena_land", "arena_districts",
+                    "arena_plots", "arena_buyland", "arena_build",
+                    "arena_buildall", "arena_giftland",
+                    "arena_sellland", "arena_buylisted",
+                    "arena_myplots", "arena_collectrent",
+                    "arena_blackmarket", "arena_landbarons",
+                    "arena_landconfig", "arena_combat", "arena_boss",
+                    "arena_boss_join", "arena_boss_strike",
+                    "arena_contracts", "arena_troops", "arena_clash",
+                    "arena_ring", "arena_ring_join", "arena_ring_bust",
+                    "arena_defense", "arena_jail", "arena_bail",
+                    "arena_appeal", "arena_pardon", "arena_council",
+                    "arena_decree", "arena_ticket", "arena_bunker",
+                    "arena_safe", "arena_offshore", "arena_wire",
+                    "arena_casino", "arena_slots", "arena_odds",
+                    "arena_crash", "arena_forbes", "arena_news",
+                    "arena_kingmakers", "arena_world",
+                    "arena_register_world", "arena_travel",
+                    "arena_relocate", "arena_passport2", "arena_visa2",
+                    "arena_pass", "arena_titles"} or kind == "arena":
             from ...arena.binding import handle_arena_command
             _arena_ctx = self._arena_ctx(
                 message, chat_key, is_owner=is_owner)
@@ -18902,7 +18925,22 @@ class PartnerRuntime(
             inner = getattr(result, "result", None) or {}
             menu_id = str(inner.get("menu")
                           or inner.get("opened_menu") or "home")
-            menu = build_menu(menu_id)
+            dept_actions = inner.get("menu_actions") or []
+            if dept_actions:
+                # wave-30 department menu: bind ITS actions
+                # (land/combat/justice/…), never the core home
+                # menu wearing department labels
+                from ...arena.menus import Menu, MenuAction
+                menu = Menu(
+                    id=menu_id, title=menu_id,
+                    actions=[MenuAction(
+                        str(a.get("id") or ""),
+                        str(a.get("label") or a.get("id") or ""),
+                        str(a.get("command") or ""))
+                        for a in dept_actions
+                        if a.get("id")][:10])
+            else:
+                menu = build_menu(menu_id)
             bound = bind_menu(
                 menu, tenant=result.tenant,
                 room=str(chat_key or result.tenant),
@@ -18967,11 +19005,16 @@ class PartnerRuntime(
                     return None
             except Exception:  # noqa: BLE001 - precedence is a bonus
                 pass
+        dept_prefixes = ("mkt:", "casino:", "world:",
+                         "justice:", "vault:", "land:")
         if not is_tap and not bare.startswith("arena:") \
+                and not bare.startswith(dept_prefixes) \
                 and not bare.isdigit():
             # exact action id/label only — no arena state read
-            # for ordinary chat
+            # for ordinary chat (core + department menus)
             try:
+                from ...arena.departments import (
+                    DEPARTMENT_ACTIONS)
                 from ...arena.menus import MENUS
                 labels = {
                     str(a.label).lower()
@@ -18979,6 +19022,7 @@ class PartnerRuntime(
                     for a in spec["actions"]}
                 ids = {a.id for spec in MENUS.values()
                        for a in spec["actions"]}
+                ids |= set(DEPARTMENT_ACTIONS)
             except Exception:  # noqa: BLE001
                 return None
             if bare.lower() not in labels and bare not in ids:
@@ -19029,6 +19073,13 @@ class PartnerRuntime(
             result = handle_arena_menu_text(
                 text, ctx, context=self.context)
             if result is None:
+                if bare.startswith("arena:") or \
+                        bare.startswith(dept_prefixes):
+                    # a button payload nobody claimed: honest
+                    # line, never a silent dead tap
+                    return ("that button expired or isn't "
+                            "yours — open /arena_home for a "
+                            "fresh menu.")
                 return None
             return self._arena_reply(result, message.chat.key)
         except Exception as exc:  # noqa: BLE001 - hook never eats chat

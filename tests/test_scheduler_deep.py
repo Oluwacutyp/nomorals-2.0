@@ -396,7 +396,7 @@ class RetryBackoffTests(unittest.TestCase):
 
 
 class ProfileGatingTests(unittest.TestCase):
-    def test_termux_defaults_to_single_concurrency(self):
+    def test_termux_defaults_to_floor_two_concurrency(self):
         import os as _os
 
         ctx = _ctx()
@@ -409,7 +409,9 @@ class ProfileGatingTests(unittest.TestCase):
                 del _os.environ["NM_PROFILE"]
             else:
                 _os.environ["NM_PROFILE"] = old
-        self.assertEqual(sched.max_concurrent, 1)
+        # Floor is 2 even on termux: small-thread systems get more
+        # lanes, never designed down to a single serial lane.
+        self.assertEqual(sched.max_concurrent, 2)
         # explicit wins
         _os.environ["NM_PROFILE"] = "termux"
         try:

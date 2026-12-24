@@ -510,15 +510,19 @@ class TestTrackedTreeScoping(unittest.TestCase):
             mod = self._load_layering_copy(repo)
             names = {p.name for p in mod.iter_modules()}
             self.assertNotIn("build.py", names)
-            case = mod.TestLayering("test_no_upward_imports")
-            case.test_no_upward_imports()  # must not raise
+            # Tracked-only scan (the update health gate's scope)
+            # ignores the stray; the suite's default scan includes
+            # untracked files and must see it (M-6).
+            mod.scan_layering(include_untracked=False)
+            with self.assertRaises(SyntaxError):
+                mod.scan_layering()
             # Once the file is IN the index, the gate sees it — the
             # scoping is by tracked set, not by ignoring errors.
             _git(repo, "add", "nomorals/core/build.py")
             names = {p.name for p in mod.iter_modules()}
             self.assertIn("build.py", names)
             with self.assertRaises(SyntaxError):
-                case.test_no_upward_imports()
+                mod.scan_layering(include_untracked=False)
 
     def test_layering_failure_line_has_full_path_and_interpreter(self):
         from nomorals.os.update import default_health_checks

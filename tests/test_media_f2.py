@@ -226,6 +226,10 @@ class PipelineTests(unittest.TestCase):
 
 class StubVisionProvider(LLMProvider):
     name = "stub-vision"
+    # Zero-cost by construction (scripted reply, no network): the
+    # router budget gate blocks spendable providers until a daily
+    # budget is set, exempting only zero-cost chains.
+    zero_cost = True
 
     def __init__(self, text: str, **kw: Any) -> None:
         super().__init__(**kw)

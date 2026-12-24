@@ -711,12 +711,19 @@ class _TenantStore:
                                   "_audit": (f"{op}:refused",
                                              refuse.reason)}
                     result.setdefault("ok", True)
-                    audit_kind, audit_detail = result.pop(
-                        "_audit", (op, ""))
-                    entry = self._audit(
-                        state, audit_kind, actor, audit_detail,
-                        moment, base_op)
-                    result["audit_seq"] = entry["seq"]
+                    audit = result.pop("_audit", (op, ""))
+                    if audit is None:
+                        # empty tick advance: no state transition,
+                        # no audit entry — a 15-minute tick must
+                        # not grow the hash-chained ledger forever
+                        result["audit_seq"] = len(
+                            state.get("audit") or [])
+                    else:
+                        audit_kind, audit_detail = audit
+                        entry = self._audit(
+                            state, audit_kind, actor,
+                            audit_detail, moment, base_op)
+                        result["audit_seq"] = entry["seq"]
                     if op_id:
                         receipts[op_id] = {
                             "_fp": fingerprint,
@@ -2630,9 +2637,13 @@ class Justice(_TenantStore):
                                      base_op, events, notify)
             return {"events": events, "notify": notify,
                     "_audit": ("advance",
-                               f"events={len(events)}")}
+                               f"events={len(events)}")
+                    if events else None}
+        # fingerprint excludes `now`: the op id IS the tick
+        # identity, a duplicate firing at a later clock replays
+        # the receipt instead of conflicting with it
         return self._run(tenant, "advance", "", op_id, now,
-                         _fp("advance", now), fn)
+                         _fp("advance"), fn)
 
     def _advance_ticket(self, tenant: str, cfg: dict[str, Any],
                         ticket: dict[str, Any], moment: float,

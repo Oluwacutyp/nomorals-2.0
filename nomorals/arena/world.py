@@ -1421,10 +1421,14 @@ class World:
                      op_id=""):
         """Fresh-restart registration (frame): everyone must
         re-register EXCEPT council elders/flames and kingmakers,
-        who stay active with titles/pass/passport intact."""
+        who stay active with titles/pass/passport intact.
+        ``role="system"`` is the arena tick closing a season
+        (wave 30); surface dispatch derives roles from the room
+        and never mints "system", so members cannot claim it."""
         def fn(state, cfg, moment, base_op):
             if str(role).lower() not in ("group_owner", "group_admin",
-                                         "moderator", "admin"):
+                                         "moderator", "admin",
+                                         "system"):
                 raise _Refuse("not_admin", role=role)
             exempt = set(state["council"]["elders"]) | set(
                 state["council"]["seats"].values())

@@ -100,6 +100,7 @@ __all__ = [
     "gap_report",
     # wave 20: remedies wired into dispatch/send
     "ARENA_KINDS", "ARENA_MENU_KINDS",
+    "ARENA_DEPARTMENT_KINDS", "ARENA_ALL_KINDS",
     "cell_for",
     "status_redirect_message",
     "REMEDY_KINDS",
@@ -368,8 +369,15 @@ CATALOG_KINDS: frozenset[str] = frozenset(
 #: silent and none is faked as button-native.
 ARENA_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_COMMANDS", ()))
-ARENA_MENU_KINDS: frozenset[str] = frozenset({
-    "arena_home", "arena_night", "arena_heist", "arena_gov"})
+#: Wave-30 department primaries + the full arena surface.
+ARENA_DEPARTMENT_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_DEPARTMENT_COMMANDS", ()))
+ARENA_ALL_KINDS: frozenset[str] = \
+    ARENA_KINDS | ARENA_DEPARTMENT_KINDS
+ARENA_MENU_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_MENU_COMMANDS", ()) or {
+        "arena_home", "arena_night", "arena_heist",
+        "arena_gov"})
 
 
 @dataclass(frozen=True)
@@ -397,7 +405,7 @@ def _tags_for(kind: str) -> frozenset[str]:
         tags.add("visual")
     if kind in CATALOG_KINDS:
         tags.add("catalog")
-    if kind in ARENA_KINDS:
+    if kind in ARENA_ALL_KINDS:
         tags.add("arena")
     if kind in ARENA_MENU_KINDS:
         tags.add("arena_menu")
@@ -940,6 +948,13 @@ REQUIRED_CELLS: tuple[tuple[str, str, Verdict], ...] = (
     ("arena_home", "whatsapp-self", Verdict.WORKS),
     ("arena_home", "whatsapp-group", Verdict.DEGRADED),
     ("arena_wallet", "whatsapp-group", Verdict.WORKS),
+    # wave 30: department primaries reach the public surfaces
+    ("arena_quest", "telegram-public", Verdict.WORKS),
+    ("arena_land", "whatsapp-group", Verdict.DEGRADED),
+    ("arena_combat", "whatsapp-group", Verdict.DEGRADED),
+    ("arena_ticket", "whatsapp-self", Verdict.WORKS),
+    ("arena_casino", "telegram-public", Verdict.WORKS),
+    ("arena_world", "whatsapp-group", Verdict.DEGRADED),
 )
 
 

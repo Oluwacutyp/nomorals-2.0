@@ -626,6 +626,14 @@ def _vision_call(
     if router is not None:
         try:
             response = router.describe_image(payload, instruction)
+            if getattr(response, "error", ""):
+                # Error-response contract: a failed dispatch returns
+                # ok=False/error instead of raising. Strict callers
+                # must see the failure, not an empty "success" that
+                # degrades to a placeholder summary (wave-30 queue:
+                # budget-gated vision read as no usable description).
+                raise ModelError(
+                    f"vision provider failed: {response.error}")
             description, provider, model = response.text, response.provider, response.model
             usage_raw = response.usage.as_dict
             usage = dict(usage_raw() if callable(usage_raw) else usage_raw)

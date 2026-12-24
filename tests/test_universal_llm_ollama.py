@@ -90,7 +90,9 @@ class OllamaConstructionTests(unittest.TestCase):
 
     def test_capabilities(self):
         provider = OllamaProvider(model="x")
-        self.assertEqual(provider.capabilities, {"chat", "complete", "embed", "vision"})
+        self.assertEqual(provider.capabilities,
+                         {"chat", "complete", "embed", "vision",
+                          "stream", "tools"})
 
     def test_health_true_and_false(self):
         good = OllamaProvider(model="x", max_retries=1)
@@ -139,16 +141,22 @@ class OllamaChatTests(unittest.TestCase):
         _, _, payload = provider.http.calls[0]
         self.assertEqual(payload["format"], "json")
 
-    def test_chat_server_error_raises_provider_error(self):
+    def test_chat_server_error_is_error_response(self):
+        # Error-response contract: chat() returns ok=False with the
+        # classified error named, never raises, never fakes text.
         provider = self.make_provider({"error": 'model "nope" not found'})
-        with self.assertRaises(ProviderError):
-            provider.chat([Message.user("hi")])
+        response = provider.chat([Message.user("hi")])
+        self.assertFalse(response.ok)
+        self.assertEqual(response.text, "")
+        self.assertIn("nope", response.error)
 
-    def test_chat_transport_failure_raises_provider_error(self):
+    def test_chat_transport_failure_is_error_response(self):
         provider = OllamaProvider(model="x", max_retries=1)
         provider.http = FakeHttp(fail_with=ConnectionError("refused"))
-        with self.assertRaises(ProviderError):
-            provider.chat([Message.user("hi")])
+        response = provider.chat([Message.user("hi")])
+        self.assertFalse(response.ok)
+        self.assertEqual(response.text, "")
+        self.assertTrue(response.error)
 
     def test_complete_uses_generate_endpoint(self):
         body = {

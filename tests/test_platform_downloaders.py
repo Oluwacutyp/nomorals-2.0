@@ -645,6 +645,8 @@ def test_new_commands_have_dispatch_branches():
            ).read_text()
     assert 'kind in {"tiktok", "ttdl"}' in src
     assert 'kind == "instagram"' in src
-    assert 'kind == "spotify"' in src
+    # spotify is the fallthrough of the download-family branch.
+    assert '"spotify"}:' in src
+    assert "return self._control_spotify(" in src
     assert 'kind == "aio"' in src
 

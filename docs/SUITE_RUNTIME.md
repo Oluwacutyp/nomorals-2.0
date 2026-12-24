@@ -11,13 +11,13 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-23, wave-29 working tree (counts re-derived by the wave-29 integrator; tool census 1178 -> 1180, arena/home ticks)
-- **Test files:** 2,813 (`tests/test_*.py`)
-- **Test functions:** 57,791 test functions (`def test_` in
+- **Test files:** 2,816 (`tests/test_*.py`)
+- **Test functions:** 57,837 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,640,992 non-blank, non-comment lines across 6,777 files (1,766,449 lines in `nomorals/` across 3,922 files)
+- **Python in repo:** 2,645,209 non-blank, non-comment lines across 6,782 files (1,769,450 lines in `nomorals/` across 3,924 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -737,6 +737,31 @@ scanner class), reachability_ws2 3, statusfix 2, singles 7.
 Details: `docs/WAVE28_SUITE.md`. Resume:
 `scripts/suite_shards.py --root <snapshot> --out
 ~/workspace/suite-runs-w28/campaign --shards 4 --parallel 2
+--chunk-files 25 --chunk-timeout 800 --resume`.
+Until a campaign lands complete executed == collected with zero
+failures/errors: **not green, not claimed green.**
+
+## Wave-30 — campaign slice + 40/44 queue root-fixed (2026-12-23)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Base `09762e46`
+(wave 29; its queue edits landed in that commit). Campaign on a
+fresh snapshot (`git archive 09762e46`; parallel builders on the
+main tree) at `~/workspace/suite-runs-w30/`: 6/116 chunks,
+140/2,813 files, executed 3,439, passed 2,771, failed 44,
+errors 0, skipped 624, wall 698 s, exit INCOMPLETE.
+
+Queue 44: root-fixed 40 (vision strict error-response product
+fix, updater layering tracked-only scope, owner-grant harness
+doc20p2/k4a/vectorcraft, attribution-clone + render3d-binary
+named env skips, media_f2 zero-cost stub, ollama caps/error-
+response repins, passport WAL scan, platform dispatch pin,
+scheduler termux floor-2 pin); 10 addressed files after fixes:
+294 passed, 19 skipped. Remaining queue: gapfix_cobalt ×4
+(yt_dlp absent in venv + kit stage never engages after direct
+failure for direct-media URLs — downloader chain fallthrough,
+classified in `docs/WAVE30_SUITE.md`, not skipped).
+Resume: `scripts/suite_shards.py --root <snapshot> --out
+~/workspace/suite-runs-w30/campaign --shards 4 --parallel 2
 --chunk-files 25 --chunk-timeout 800 --resume`.
 Until a campaign lands complete executed == collected with zero
 failures/errors: **not green, not claimed green.**

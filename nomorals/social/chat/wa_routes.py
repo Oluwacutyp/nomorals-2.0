@@ -113,7 +113,9 @@ __all__ = [
     "ASSOCIATION_TYPE_STICKER_REACTION",
     # wave 28 arena command routes
     "ARENA_WA_COMMANDS", "ARENA_WA_MENU_COMMANDS",
+    "ARENA_WA_DEPARTMENT_COMMANDS", "ARENA_WA_ALL_COMMANDS",
     "arena_wa_route", "arena_wa_cells",
+    "arena_wa_department_cells", "arena_wa_all_cells",
     # wave 28 native interactive buttons
     "interactive_cells", "interactive_render",
 ]
@@ -1459,10 +1461,37 @@ ARENA_WA_COMMANDS: tuple[str, ...] = (
     "arena_config",
 )
 
+#: Wave-30 department primaries on WhatsApp (pinned against
+#: arena.departments + control ARENA_DEPARTMENT_COMMANDS).
+ARENA_WA_DEPARTMENT_COMMANDS: tuple[str, ...] = (
+    'arena_quest', 'arena_quickstart', 'arena_register',
+    'arena_paycheck', 'arena_promotion', 'arena_depart', 'arena_return',
+    'arena_land', 'arena_districts', 'arena_plots', 'arena_buyland',
+    'arena_build', 'arena_buildall', 'arena_giftland', 'arena_sellland',
+    'arena_buylisted', 'arena_myplots', 'arena_collectrent',
+    'arena_blackmarket', 'arena_landbarons', 'arena_landconfig',
+    'arena_combat', 'arena_boss', 'arena_boss_join',
+    'arena_boss_strike', 'arena_contracts', 'arena_troops',
+    'arena_clash', 'arena_ring', 'arena_ring_join', 'arena_ring_bust',
+    'arena_defense', 'arena_jail', 'arena_bail', 'arena_appeal',
+    'arena_pardon', 'arena_council', 'arena_decree', 'arena_ticket',
+    'arena_bunker', 'arena_safe', 'arena_offshore', 'arena_wire',
+    'arena_casino', 'arena_slots', 'arena_odds', 'arena_crash',
+    'arena_forbes', 'arena_news', 'arena_kingmakers', 'arena_world',
+    'arena_register_world', 'arena_travel', 'arena_relocate',
+    'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles'
+)
+ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
+    ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS
+
 #: Kinds whose reply opens a button/list menu.
 ARENA_WA_MENU_COMMANDS: frozenset[str] = frozenset({
     "arena_home", "arena_night", "arena_heist", "arena_gov",
-})
+    'arena_boss', 'arena_bunker', 'arena_casino', 'arena_combat',
+    'arena_contracts', 'arena_council', 'arena_defense',
+    'arena_districts', 'arena_jail', 'arena_land', 'arena_odds',
+    'arena_pass', 'arena_quest', 'arena_quickstart', 'arena_ring',
+    'arena_safe', 'arena_ticket', 'arena_world'})
 
 
 def arena_wa_route(command: str, *, chat_kind: str = "group",
@@ -1477,7 +1506,7 @@ def arena_wa_route(command: str, *, chat_kind: str = "group",
     pick, ranked candidates, per-route rejections and the
     fallback — never a silent no-route."""
     kind = str(command or "").strip().lower().lstrip("/")
-    if kind not in ARENA_WA_COMMANDS:
+    if kind not in ARENA_WA_ALL_COMMANDS:
         raise KeyError(f"unknown arena command {command!r}")
     menu = kind in ARENA_WA_MENU_COMMANDS
     if menu:
@@ -1528,14 +1557,9 @@ def arena_wa_route(command: str, *, chat_kind: str = "group",
     }
 
 
-def arena_wa_cells() -> tuple[dict[str, Any], ...]:
-    """43 commands x WA routes as parity-shaped cells: text
-    kinds work on every programmable route serving groups;
-    menu kinds degrade to numbered where interactive rendering
-    is partial; cloud is DM-only/unprovisioned and the official
-    client is not programmable — named, remedied, never silent."""
+def _arena_wa_cells_for(commands) -> tuple[dict[str, Any], ...]:
     cells = []
-    for kind in ARENA_WA_COMMANDS:
+    for kind in commands:
         menu = kind in ARENA_WA_MENU_COMMANDS
         for route in WA_ROUTES:
             if not route.programmable:
@@ -1567,6 +1591,21 @@ def arena_wa_cells() -> tuple[dict[str, Any], ...]:
                 "verdict": verdict, "reason": reason,
                 "remedy": remedy, "probed": False})
     return tuple(cells)
+
+
+def arena_wa_cells() -> tuple[dict[str, Any], ...]:
+    """43 core commands x WA routes as parity-shaped cells."""
+    return _arena_wa_cells_for(ARENA_WA_COMMANDS)
+
+
+def arena_wa_department_cells() -> tuple[dict[str, Any], ...]:
+    """58 department commands x WA routes, same cell law."""
+    return _arena_wa_cells_for(ARENA_WA_DEPARTMENT_COMMANDS)
+
+
+def arena_wa_all_cells() -> tuple[dict[str, Any], ...]:
+    """All 101 arena primaries x WA routes: no missing cell."""
+    return _arena_wa_cells_for(ARENA_WA_ALL_COMMANDS)
 
 
 # ── native interactive buttons (wave 28) ──────────────────────

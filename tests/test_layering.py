@@ -2596,7 +2596,8 @@ def scan_dynamic_imports() -> set[tuple[str, str]]:
     return found
 
 
-def scan_layering() -> tuple[list[str], list[str],
+def scan_layering(*, include_untracked: bool = True
+                  ) -> tuple[list[str], list[str],
                              set[tuple[str, str]], set[str]]:
     """Scan the package once, classifying every upward import.
 
@@ -2609,13 +2610,17 @@ def scan_layering() -> tuple[list[str], list[str],
     health gate (nomorals/os/update.py), which applies subset
     semantics over the same baseline: an update is healthy when
     ``new_lines`` is empty, however many grandfathered lines remain
-    — or stop occurring.
+    — or stop occurring. The suite scan includes untracked files
+    (M-6: a stray module must not violate invisibly); the update
+    health gate passes ``include_untracked=False`` — it walks the
+    tree the pull installed, and an untracked stray (even a syntax
+    error) must not roll back a healthy update (wave-30 queue).
     """
     new_lines: list[str] = []
     known_lines: list[str] = []
     seen_pairs: set[tuple[str, str]] = set()
     scanned: set[str] = set()
-    for path in iter_modules(include_untracked=True):
+    for path in iter_modules(include_untracked=include_untracked):
         rel = path.relative_to(PACKAGE_ROOT)
         own_layer = module_layer(rel)
         module_parts = tuple(rel.with_suffix("").parts)

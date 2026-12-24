@@ -800,6 +800,63 @@ class CombatDepartment:
             if boss.get("status") == "active" else 0
         return view
 
+    def _create_boss(self, tenant, state, combat, cfg, tier,
+                     seed_material, moment, spawned_by):
+        """Generate + register one boss.  Shared by member
+        scouting and the tick's pressure spawn (spawned_by=
+        "system" — no fake member record is created for it)."""
+        ccfg = self._cfg(combat)
+        n = self._counter(combat, "boss")
+        seed_material = seed_material or f"boss-{n}"
+        rng = seeded_rng(tenant, "boss", seed_material, tier)
+        locale = cfg.get("locale", "en")
+        name = self._fresh_name(combat, tenant,
+                                seed_material, locale, "boss")
+        members = max(1, len(state.get("members") or {}))
+        max_hp = int(round(
+            650 * (tier ** 1.55)
+            * (1 + min(2.0, members * 0.04))
+            * rng.uniform(0.85, 1.2)
+            * float(ccfg["boss_hp_scale"])))
+        bounty = int(round(
+            max_hp * rng.uniform(0.75, 1.05)
+            * float(ccfg["boss_bounty_scale"])))
+        boss_id = "boss-" + hashlib.sha256(
+            f"{tenant}|{seed_material}|{n}".encode()
+        ).hexdigest()[:10]
+        boss = {
+            "id": boss_id, "name": name,
+            "kind": rng.choice(_BOSS_KINDS), "tier": tier,
+            "affixes": rng.sample(
+                _AFFIXES, k=min(3, 1 + tier // 2)),
+            "weakness": rng.choice(_WEAKNESSES),
+            "region": rng.choice(cfg["regions"]),
+            "status": "active", "hp": float(max_hp),
+            "max_hp": float(max_hp), "bounty": bounty,
+            "team": {}, "damage": {}, "strikes": 0,
+            "phase": 1, "spawned_by": spawned_by,
+            "spawned_at": moment,
+            "expires_at": moment
+            + float(ccfg["boss_hours"]) * 3600,
+            "seed": str(seed_material),
+        }
+        combat["bosses"][boss_id] = boss
+        self._prune(combat, moment)
+        self._history(combat, "boss_spawn",
+                      f"{name} tier={tier} hp={max_hp} "
+                      f"bounty={bounty}", moment)
+        return boss
+
+    def _boss_notify(self, cfg, boss):
+        return self.arena._notify(
+            "group", "arena_combat_boss",
+            f"👹 {boss['name']} ({boss['kind']}) has taken "
+            f"{boss['region']}! HP {int(boss['max_hp'])}, bounty "
+            f"{format_money(cfg, boss['bounty'])}. Weak to "
+            f"{boss['weakness']} strikes. Join the "
+            f"raid team and strike together.",
+            f"arena:combat_boss:{boss['id']}")
+
     def spawn_boss(self, tenant, member, tier=1, *, seed="",
                    now=None, op_id=""):
         """Scout a generated boss into the tenant.  One active
@@ -826,58 +883,15 @@ class CombatDepartment:
                             active, moment))
                 self._expire_boss(state, combat, cfg, active,
                                   moment)
-            n = self._counter(combat, "boss")
-            seed_material = seed or f"boss-{n}"
-            rng = seeded_rng(tenant, "boss", seed_material, tier)
-            locale = cfg.get("locale", "en")
-            name = self._fresh_name(combat, tenant,
-                                    seed_material, locale, "boss")
-            members = max(1, len(state.get("members") or {}))
-            max_hp = int(round(
-                650 * (tier ** 1.55)
-                * (1 + min(2.0, members * 0.04))
-                * rng.uniform(0.85, 1.2)
-                * float(ccfg["boss_hp_scale"])))
-            bounty = int(round(
-                max_hp * rng.uniform(0.75, 1.05)
-                * float(ccfg["boss_bounty_scale"])))
-            boss_id = "boss-" + hashlib.sha256(
-                f"{tenant}|{seed_material}|{n}".encode()
-            ).hexdigest()[:10]
-            boss = {
-                "id": boss_id, "name": name,
-                "kind": rng.choice(_BOSS_KINDS), "tier": tier,
-                "affixes": rng.sample(
-                    _AFFIXES, k=min(3, 1 + tier // 2)),
-                "weakness": rng.choice(_WEAKNESSES),
-                "region": rng.choice(cfg["regions"]),
-                "status": "active", "hp": float(max_hp),
-                "max_hp": float(max_hp), "bounty": bounty,
-                "team": {}, "damage": {}, "strikes": 0,
-                "phase": 1, "spawned_by": key,
-                "spawned_at": moment,
-                "expires_at": moment
-                + float(ccfg["boss_hours"]) * 3600,
-                "seed": str(seed_material),
-            }
-            combat["bosses"][boss_id] = boss
-            self._prune(combat, moment)
-            self._history(combat, "boss_spawn",
-                          f"{name} tier={tier} hp={max_hp} "
-                          f"bounty={bounty}", moment)
+            boss = self._create_boss(
+                tenant, state, combat, cfg, tier, seed, moment,
+                key)
             self.arena._audit(state, "combat_boss_spawn", key,
-                              f"boss={boss_id} tier={tier}",
+                              f"boss={boss['id']} tier={tier}",
                               moment)
             return {"ok": True,
                     "boss": self._boss_view(boss, moment),
-                    "notify": [self.arena._notify(
-                        "group", "arena_combat_boss",
-                        f"👹 {name} ({boss['kind']}) has taken "
-                        f"{boss['region']}! HP {max_hp}, bounty "
-                        f"{format_money(cfg, bounty)}. Weak to "
-                        f"{boss['weakness']} strikes. Join the "
-                        f"raid team and strike together.",
-                        f"arena:combat_boss:{boss_id}")]}
+                    "notify": [self._boss_notify(cfg, boss)]}
         return self.arena._run(tenant, op_id, now, fn)
 
     def _get_boss(self, combat, boss_id, moment):
@@ -1298,6 +1312,57 @@ class CombatDepartment:
             if ring.get("status") == "active" else 0
         return view
 
+    def _create_ring(self, tenant, state, combat, cfg, tier,
+                     seed_material, moment, spawned_by):
+        """Generate + register one ring (member intel or tick
+        pressure spawn; see _create_boss)."""
+        ccfg = self._cfg(combat)
+        n = self._counter(combat, "ring")
+        seed_material = seed_material or f"ring-{n}"
+        rng = seeded_rng(tenant, "ring", seed_material, tier)
+        locale = cfg.get("locale", "en")
+        name = self._fresh_name(combat, tenant,
+                                seed_material, locale, "ring")
+        aliases = []
+        for i in range(rng.randint(3, 6)):
+            aliases.append(self._fresh_name(
+                combat, tenant, f"{seed_material}-alias-{i}",
+                locale, "person"))
+        ring_id = "ring-" + hashlib.sha256(
+            f"{tenant}|{seed_material}|{n}".encode()
+        ).hexdigest()[:10]
+        ring = {
+            "id": ring_id, "name": name,
+            "kind": rng.choice(_RING_KINDS), "tier": tier,
+            "status": "active",
+            "region": rng.choice(cfg["regions"]),
+            "stash": int(500 * (tier ** 1.4)
+                         * rng.uniform(0.8, 1.4)),
+            "defense": round(35 * (tier ** 1.3)
+                             * rng.uniform(0.85, 1.2), 1),
+            "members": aliases, "heat": rng.randint(20, 80),
+            "team": {}, "relocations": 0, "arrested": 0,
+            "spawned_by": spawned_by, "spawned_at": moment,
+            "expires_at": moment
+            + float(ccfg["ring_hours"]) * 3600,
+            "seed": str(seed_material),
+        }
+        combat["rings"][ring_id] = ring
+        self._prune(combat, moment)
+        self._history(combat, "ring_spawn",
+                      f"{name} stash={ring['stash']} "
+                      f"region={ring['region']}", moment)
+        return ring
+
+    def _ring_notify(self, cfg, ring):
+        return self.arena._notify(
+            "group", "arena_combat_ring",
+            f"🕵️ Intel: {ring['name']} ({ring['kind']}) is "
+            f"running out of {ring['region']} with a "
+            f"stash of {format_money(cfg, ring['stash'])}. "
+            f"Form a raid team and bust them.",
+            f"arena:combat_ring:{ring['id']}")
+
     def spawn_ring(self, tenant, member, tier=1, *, seed="",
                    now=None, op_id=""):
         """Intel surfaces a generated scammer ring: named aliases,
@@ -1320,53 +1385,15 @@ class CombatDepartment:
             if active:
                 active["status"] = "gone_to_ground"
                 active["settled_at"] = moment
-            n = self._counter(combat, "ring")
-            seed_material = seed or f"ring-{n}"
-            rng = seeded_rng(tenant, "ring", seed_material, tier)
-            locale = cfg.get("locale", "en")
-            name = self._fresh_name(combat, tenant,
-                                    seed_material, locale, "ring")
-            aliases = []
-            for i in range(rng.randint(3, 6)):
-                aliases.append(self._fresh_name(
-                    combat, tenant, f"{seed_material}-alias-{i}",
-                    locale, "person"))
-            ring_id = "ring-" + hashlib.sha256(
-                f"{tenant}|{seed_material}|{n}".encode()
-            ).hexdigest()[:10]
-            ring = {
-                "id": ring_id, "name": name,
-                "kind": rng.choice(_RING_KINDS), "tier": tier,
-                "status": "active",
-                "region": rng.choice(cfg["regions"]),
-                "stash": int(500 * (tier ** 1.4)
-                             * rng.uniform(0.8, 1.4)),
-                "defense": round(35 * (tier ** 1.3)
-                                 * rng.uniform(0.85, 1.2), 1),
-                "members": aliases, "heat": rng.randint(20, 80),
-                "team": {}, "relocations": 0, "arrested": 0,
-                "spawned_by": key, "spawned_at": moment,
-                "expires_at": moment
-                + float(ccfg["ring_hours"]) * 3600,
-                "seed": str(seed_material),
-            }
-            combat["rings"][ring_id] = ring
-            self._prune(combat, moment)
-            self._history(combat, "ring_spawn",
-                          f"{name} stash={ring['stash']} "
-                          f"region={ring['region']}", moment)
+            ring = self._create_ring(
+                tenant, state, combat, cfg, tier, seed, moment,
+                key)
             self.arena._audit(state, "combat_ring_spawn", key,
-                              f"ring={ring_id} tier={tier}",
+                              f"ring={ring['id']} tier={tier}",
                               moment)
             return {"ok": True,
                     "ring": self._ring_view(ring, moment),
-                    "notify": [self.arena._notify(
-                        "group", "arena_combat_ring",
-                        f"🕵️ Intel: {name} ({ring['kind']}) is "
-                        f"running out of {ring['region']} with a "
-                        f"stash of {format_money(cfg, ring['stash'])}. "
-                        f"Form a raid team and bust them.",
-                        f"arena:combat_ring:{ring_id}")]}
+                    "notify": [self._ring_notify(cfg, ring)]}
         return self.arena._run(tenant, op_id, now, fn)
 
     def _get_ring(self, combat, ring_id, moment):
@@ -1925,18 +1952,62 @@ class CombatDepartment:
                               else ".")),
                         f"arena:combat_threat_struck:"
                         f"{threat['id']}"))
-            if spawn_pressure:
+            # clash upkeep: expired personnel/gear prune on the
+            # tick, not only when the member next touches combat
+            pruned = 0
+            for profile in (combat.get("members") or {}).values():
+                before = sum(len(profile.get(kind) or [])
+                             for kind in ("bodyguards",
+                                          "mercenaries")) + sum(
+                    1 for kind in ("pmc", "safecracker", "vest")
+                    if profile.get(kind))
+                self._refresh(profile, moment)
+                after = sum(len(profile.get(kind) or [])
+                            for kind in ("bodyguards",
+                                         "mercenaries")) + sum(
+                    1 for kind in ("pmc", "safecracker", "vest")
+                    if profile.get(kind))
+                pruned += max(0, before - after)
+            if pruned:
+                events.append(f"personnel_pruned:{pruned}")
+            if spawn_pressure and state.get("members"):
                 day = local_date(cfg["timezone"], moment)
                 roll = seeded_rng(tenant, "combat-pressure", day)
-                # at most one pressure spawn per tenant-day: the
-                # day-seeded roll + active checks make replays
-                # converge instead of stacking spawns
+                # at most one pressure spawn per kind per
+                # tenant-day: day-seeded roll + active check +
+                # day marker, so a boss killed by noon does not
+                # respawn on the next tick and replays converge
+                pressure = combat.setdefault("pressure", {})
+                tier_roll = seeded_rng(
+                    tenant, "combat-pressure-tier", day)
                 if not self._active(combat, "bosses") \
+                        and pressure.get("boss_day") != day \
                         and roll.random() < 0.35:
-                    events.append("pressure:boss_due")
+                    boss = self._create_boss(
+                        tenant, state, combat, cfg,
+                        tier_roll.randint(1, 3),
+                        f"pressure:{day}", moment, "system")
+                    pressure["boss_day"] = day
+                    events.append(f"boss_spawned:{boss['id']}")
+                    notify.append(self._boss_notify(cfg, boss))
+                    self.arena._audit(
+                        state, "combat_boss_spawn", "system",
+                        f"boss={boss['id']} pressure day={day}",
+                        moment)
                 if not self._active(combat, "rings") \
+                        and pressure.get("ring_day") != day \
                         and roll.random() < 0.35:
-                    events.append("pressure:ring_due")
+                    ring = self._create_ring(
+                        tenant, state, combat, cfg,
+                        tier_roll.randint(1, 3),
+                        f"pressure:{day}", moment, "system")
+                    pressure["ring_day"] = day
+                    events.append(f"ring_spawned:{ring['id']}")
+                    notify.append(self._ring_notify(cfg, ring))
+                    self.arena._audit(
+                        state, "combat_ring_spawn", "system",
+                        f"ring={ring['id']} pressure day={day}",
+                        moment)
             self._prune(combat, moment)
             return {"ok": True, "events": events,
                     "notify": notify}

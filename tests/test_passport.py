@@ -95,7 +95,11 @@ def test_no_secrets_in_db():
     p = s.generate("X", income_band="500k-1m", kyc_summary="verified")
     s.add_doc_ref(p.passport_id, "vault:doc_passport_9f2", "Intl passport")
     s.add_reference(p.passport_id, "Emeka", "employer", "contact:emeka_hr")
-    raw = open(path, "rb").read().decode("utf-8", "ignore")
+    # WAL mode: recent writes may live in the -wal sidecar until
+    # checkpoint; scan both files (a secret in either fails).
+    raw = b"".join(
+        open(p, "rb").read() for p in (path, path + "-wal")
+        if __import__("os").path.exists(p)).decode("utf-8", "ignore")
     # vault reference IDs are fine; raw secrets are not
     assert "vault:doc_passport_9f2" in raw
     for pattern in (r"sk_live", r"sk-[A-Za-z0-9]{8,}", r"password\s*[:=]",

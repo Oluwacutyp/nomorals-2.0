@@ -1,0 +1,476 @@
+"""Arena tick hooks + canonical economy binding (wave 30, B).
+
+Wave 29 built the Septorch departments (combat, justice, vaults,
+careers/quests, land, markets, casino, world) as standalone
+systems, each naming the same two integrator seams: (1) call its
+``advance``/sweep from the arena tick, (2) bind its money to the
+canonical group-economy ledger instead of its standalone purse.
+This module is that binding, in one place:
+
+* **One money supply, no double mint.**  Every department is
+  constructed over the arena's own :class:`GroupEconomy` and data
+  dir.  Departments that take injected callables (quests/careers
+  ``credit``, markets/casino ``ledger``+``balance_fn``, world
+  debit/credit/balance) get adapters from :class:`EconomyBinding`
+  that namespace every leg's ``op_id`` per department
+  (``arena:<dept>:<op>``) so an op id minted by one department can
+  never collide with another's in the shared ledger, and refuse
+  legs with an empty ``op_id`` — an un-deduped leg is exactly how
+  a retry double-mints, so it never reaches the ledger.  Earn-type
+  credits (quest/career rewards) ride ``award`` (verified member,
+  group earn caps); house debits ride ``contribute_treasury``;
+  payouts ride ``wager_credit`` — the same legs the engine itself
+  uses, so there is one monetary policy, not nine.
+
+* **Tick integration.**  :func:`run_department_ticks` advances
+  boss/clash (combat), jail (justice), bunker (vaults) and
+  departure (careers sweep over the arena-state slice) for one
+  tenant, each in its own receipt-idempotent transaction with an
+  op id derived from the tick's base op.  The engine tick runs
+  these hooks first, then its living/season/governance core, then
+  the world season reset when the core closed a season — so a
+  duplicate firing (same slot/op, any later clock) replays every
+  receipt and advances/mints/notifies nothing twice, while a
+  crash between hooks and core still completes on retry: hooks
+  replay, core runs.  One department's failure is isolated and
+  reported in ``hook_errors``; it never blocks the rest of the
+  world, and it is never silent.
+
+* **No state churn for unused departments.**  Justice/vaults only
+  advance when their state file exists (a tenant that never used
+  the jail/bunker gets no justice.json minted by the tick), and
+  empty advances write no audit entry (see justice/vaults).
+
+Departments are cached per (data_dir, economy) so the in-memory
+departments (markets/casino/quests/careers) are singletons for a
+store — constructing a second set would fork their state and
+their receipts, which is a double-mint vector of its own.
+
+Fake transport only in tests; no network anywhere in this module.
+"""
+from __future__ import annotations
+
+import hashlib
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from ..community.group_economy import (
+    GroupEconomy, canonical_member_key)
+from ..community.tenancy import tenant_id_of
+
+__all__ = [
+    "EconomyBinding", "ArenaDepartments", "build_departments",
+    "departments_for", "run_department_ticks",
+    "world_season_reset_hook", "career_slice", "quest_slice",
+    "tick_base_op",
+]
+
+
+def _namespaced(dept: str, op_id: Any) -> str:
+    """Ledger op id for one department leg, or "" when the caller
+    supplied none (the binding refuses those legs)."""
+    op = str(op_id or "").strip()
+    if not op:
+        return ""
+    prefix = f"arena:{dept}:"
+    return op if op.startswith(prefix) else prefix + op
+
+
+class EconomyBinding:
+    """Canonical-ledger adapters for every department money seam.
+
+    All legs are exactly-once: the ledger dedupes by ``op_id``,
+    the binding namespaces op ids per department so collisions
+    across departments cannot alias two different legs onto one
+    receipt, and a leg without an op id is refused (``False``)
+    rather than minted un-deduped.
+    """
+
+    def __init__(self, economy: GroupEconomy):
+        self.economy = economy
+
+    # ── reads ────────────────────────────────────────────────────
+    def balance(self, tenant: str, member: str) -> int:
+        return int(self.economy.balance(
+            tenant, canonical_member_key(member)))
+
+    def treasury_balance(self, tenant: str) -> int:
+        return int(self.economy.treasury_balance(tenant))
+
+    def _ensure_verified(self, tenant: str, key: str) -> None:
+        if not self.economy.is_verified(tenant, key):
+            self.economy.verify_member(tenant, key)
+
+    # ── earn credits: quests / careers ───────────────────────────
+    def credit_earn(self, tenant: str, member: str, amount: int,
+                    reason: str, ref: str, now: float,
+                    op_id: str) -> bool:
+        """``CreditFn`` contract (quests.run_receipt_op): reward
+        legs ride ``award`` — verified member, group earn caps,
+        receipt on retry.  ``False`` refuses the whole operation
+        (the department rolls back), never a silent half-pay."""
+        amount = int(amount)
+        if amount <= 0:
+            return True
+        op = _namespaced("earn", op_id)
+        key = canonical_member_key(member)
+        if not op or not key or \
+                self.economy.is_pseudo_member(key):
+            return False
+        self._ensure_verified(tenant, key)
+        return self.economy.award(
+            tenant, key, amount, str(reason or "arena reward"),
+            ref=str(ref or "arena"), now=float(now),
+            op_id=op) is not None
+
+    # ── signed-delta ledger: markets / casino ────────────────────
+    def ledger_delta(self, dept: str) -> Callable[..., bool]:
+        """``ledger(tenant, member, delta, op_id, reason)`` for
+        markets/casino: debits land in the treasury (the house),
+        credits are wager payouts — engine monetary policy."""
+        def ledger(tenant: str, member: str, delta: int,
+                   op_id: str, reason: str = "") -> bool:
+            delta = int(delta)
+            if delta == 0:
+                return True
+            op = _namespaced(dept, op_id)
+            key = canonical_member_key(member)
+            if not op or not key or \
+                    self.economy.is_pseudo_member(key):
+                return False
+            self._ensure_verified(tenant, key)
+            if delta < 0:
+                return bool(self.economy.contribute_treasury(
+                    tenant, key, -delta, op_id=op))
+            return self.economy.wager_credit(
+                tenant, key, delta,
+                str(reason or f"arena {dept} payout"),
+                ref=f"arena:{dept}", op_id=op) is not None
+        return ledger
+
+    # ── world debit/credit/balance ───────────────────────────────
+    def world_hooks(self) -> dict[str, Callable[..., Any]]:
+        """World's injected hooks, namespaced + op-id-guarded
+        (supersedes ``world.economy_hooks`` for production: that
+        adapter passes caller op ids through un-namespaced and
+        would mint on an empty op id)."""
+        def debit(tenant, member, amount, op_id, reason=""):
+            amount = int(amount)
+            if amount <= 0:
+                return True
+            op = _namespaced("world", op_id)
+            key = canonical_member_key(member)
+            if not op or not key or \
+                    self.economy.is_pseudo_member(key):
+                return False
+            self._ensure_verified(tenant, key)
+            return bool(self.economy.contribute_treasury(
+                tenant, key, amount, op_id=op))
+
+        def credit(tenant, member, amount, op_id, reason=""):
+            amount = int(amount)
+            if amount <= 0:
+                return True
+            op = _namespaced("world", op_id)
+            key = canonical_member_key(member)
+            if not op or not key or \
+                    self.economy.is_pseudo_member(key):
+                return False
+            self._ensure_verified(tenant, key)
+            return self.economy.wager_credit(
+                tenant, key, amount,
+                str(reason or "arena world payout"),
+                ref="arena:world", op_id=op) is not None
+
+        return {"debit": debit, "credit": credit,
+                "balance": self.balance}
+
+
+@dataclass
+class ArenaDepartments:
+    """Every wave-29 department, bound to one arena store."""
+
+    arena: Any
+    binding: EconomyBinding
+    combat: Any
+    justice: Any
+    vaults: Any
+    land: Any
+    world: Any
+    markets: Any
+    casino: Any
+    quests: Any
+    careers: Any
+
+    def binding_report(self) -> dict[str, Any]:
+        """Proof every department shares the one ledger/store and
+        none kept a standalone purse.  Machine-checkable so a
+        future constructor change that reintroduces a second
+        money supply fails a test, not a member's balance."""
+        economy = self.arena.economy
+        data_dir = Path(self.arena.data_dir)
+        return {
+            "economy_shared": all(
+                getattr(dept, "economy", None) is economy
+                for dept in (self.justice, self.vaults, self.land)),
+            "data_dir_shared": all(
+                Path(dept.data_dir) == data_dir
+                for dept in (self.justice, self.vaults, self.land,
+                             self.world)),
+            "combat_over_arena": self.combat.arena is self.arena,
+            "quests_credit_bound": self.quests.credit is not None,
+            "careers_credit_bound": self.careers.credit is not None,
+            "markets_ledger_bound":
+                self.markets._ledger is not None
+                and self.markets._balance_fn is not None,
+            "casino_ledger_bound":
+                self.casino._ledger is not None
+                and self.casino._balance_fn is not None,
+            "world_hooks_bound":
+                self.world._debit is not None
+                and self.world._credit is not None
+                and self.world._balance is not None,
+        }
+
+
+_DEPARTMENTS: dict[tuple[str, int], ArenaDepartments] = {}
+_DEPARTMENTS_LOCK = threading.Lock()
+
+
+def build_departments(arena: Any) -> ArenaDepartments:
+    """Construct (once per store) every department bound to the
+    arena's economy + data dir.  Cached: the in-memory
+    departments' state/receipts must never fork."""
+    key = (str(Path(arena.data_dir)), id(arena.economy))
+    with _DEPARTMENTS_LOCK:
+        cached = _DEPARTMENTS.get(key)
+        if cached is not None and cached.arena is arena:
+            return cached
+        from .careers import CareerBook
+        from .casino import CasinoEngine
+        from .combat import CombatDepartment
+        from .justice import Justice
+        from .land import LandOffice
+        from .markets import MarketEngine
+        from .quests import QuestBook
+        from .vaults import Vaults
+        from .world import World
+
+        binding = EconomyBinding(arena.economy)
+        hooks = binding.world_hooks()
+        departments = ArenaDepartments(
+            arena=arena,
+            binding=binding,
+            combat=CombatDepartment(arena),
+            justice=Justice(economy=arena.economy,
+                            data_dir=arena.data_dir),
+            vaults=Vaults(economy=arena.economy,
+                          data_dir=arena.data_dir),
+            land=LandOffice(
+                economy=arena.economy, data_dir=arena.data_dir,
+                # live arena config + clean-money view, read-only
+                config_provider=lambda t: arena.config(t),
+                clean_balance_hook=lambda t, m:
+                    arena.wallet(t, m).get("clean", 0)),
+            world=World(arena.data_dir, debit=hooks["debit"],
+                        credit=hooks["credit"],
+                        balance=hooks["balance"]),
+            markets=MarketEngine(
+                ledger=binding.ledger_delta("markets"),
+                balance_fn=binding.balance),
+            casino=CasinoEngine(
+                ledger=binding.ledger_delta("casino"),
+                balance_fn=binding.balance),
+            quests=QuestBook(credit=binding.credit_earn),
+            careers=CareerBook(credit=binding.credit_earn),
+        )
+        _DEPARTMENTS[key] = departments
+        return departments
+
+
+#: Readable alias for call sites that resolve rather than build.
+departments_for = build_departments
+
+
+def tick_base_op(tenant: str, op_id: str = "",
+                 slot: int | None = None) -> str:
+    """The tick's identity for derived hook op ids: the caller's
+    op id, else the scheduler slot identity (same derivation as
+    scheduling.run_tick_batch), else a fresh manual-tick id."""
+    if op_id:
+        return str(op_id)
+    if slot is not None:
+        digest = hashlib.sha256(
+            str(tenant).encode()).hexdigest()[:12]
+        return f"arena-tick:{digest}:{int(slot)}"
+    return f"arena-tick:manual:{time.time_ns()}"
+
+
+def career_slice(state: dict[str, Any],
+                 tenant: str) -> dict[str, Any]:
+    """The careers department slice inside arena state (combat
+    precedent: ``state["combat"]``).  Command wiring drives the
+    careers module functions over this slice inside ``Arena._run``
+    with ``binding.credit_earn``; the tick sweeps departures from
+    the same slice, so there is one record of who departed."""
+    from .quests import ensure_state
+    return ensure_state(state.setdefault("careers", {}), tenant)
+
+
+def quest_slice(state: dict[str, Any],
+                tenant: str) -> dict[str, Any]:
+    """The quests department slice inside arena state."""
+    from .quests import ensure_state
+    return ensure_state(state.setdefault("quests", {}), tenant)
+
+
+def _normalize_events(department: str,
+                      raw: list[Any]) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for event in raw or []:
+        if isinstance(event, dict):
+            events.append({"department": department, **event})
+        else:
+            text = str(event)
+            events.append({
+                "department": department,
+                "kind": text.split(":", 1)[0],
+                "detail": text})
+    return events
+
+
+def _fresh(result: dict[str, Any]) -> bool:
+    """A hook result contributes events/notify only when it is
+    not a receipt replay — the first firing already reported."""
+    return not result.get("duplicate")
+
+
+def run_department_ticks(arena: Any, tenant: str, *,
+                         now: float, base_op: str
+                         ) -> dict[str, Any]:
+    """Advance boss/clash, jail, bunker and departure for one
+    tenant.  Each hook is receipt-idempotent under
+    ``<base_op>:<hook>``; failures are isolated per department
+    and named in ``errors`` (the tick still advances the rest).
+    """
+    tenant = tenant_id_of(tenant)
+    departments = build_departments(arena)
+    events: list[dict[str, Any]] = []
+    notify: list[dict[str, Any]] = []
+    errors: dict[str, str] = {}
+    hooks: dict[str, dict[str, Any]] = {}
+
+    def run(name: str, fn: Callable[[], dict[str, Any]]) -> None:
+        try:
+            result = fn() or {}
+        except Exception as exc:  # noqa: BLE001 - isolate dept
+            errors[name] = f"{type(exc).__name__}: {exc}"[:300]
+            hooks[name] = {"ok": False, "error": errors[name]}
+            return
+        hooks[name] = {
+            "ok": bool(result.get("ok", True)),
+            "duplicate": bool(result.get("duplicate")),
+            "events": len(result.get("events") or []),
+            "notify": len(result.get("notify") or []),
+        }
+        if result.get("skipped"):
+            hooks[name]["skipped"] = result["skipped"]
+        if not _fresh(result):
+            hooks[name]["events"] = 0
+            hooks[name]["notify"] = 0
+            return
+        events.extend(_normalize_events(
+            name, result.get("events") or []))
+        notify.extend(result.get("notify") or [])
+        if result.get("purged"):
+            events.append({
+                "department": name, "kind": "departure_purged",
+                "purged": list(result["purged"]),
+                "mode": result.get("mode")})
+
+    # boss/clash: expiry, threat strikes, personnel prune,
+    # day-seeded pressure spawns (combat.advance)
+    run("combat", lambda: departments.combat.advance(
+        tenant, now=now, op_id=f"{base_op}:combat",
+        spawn_pressure=True))
+    # jail: sentence expiry, bail forfeit, decree/SLA advance —
+    # only when the tenant ever used justice (no file minted)
+    if departments.justice._path(tenant).exists():
+        run("justice", lambda: departments.justice.advance(
+            tenant, now=now, op_id=f"{base_op}:justice"))
+    else:
+        hooks["justice"] = {"ok": True, "skipped": "no_state",
+                            "events": 0, "notify": 0}
+    # bunker: airlock/shelter/reservation, wire settlement, yield
+    if departments.vaults._path(tenant).exists():
+        run("vaults", lambda: departments.vaults.advance(
+            tenant, now=now, op_id=f"{base_op}:vaults"))
+    else:
+        hooks["vaults"] = {"ok": True, "skipped": "no_state",
+                           "events": 0, "notify": 0}
+    # departure: grace-expired purge over the arena-state careers
+    # slice AND the bound CareerBook slice (either wiring the
+    # command surface uses; the sweep is idempotent, purging a
+    # record from one slice can never re-purge it from the other)
+    def departure() -> dict[str, Any]:
+        from .careers import departure_sweep
+
+        def fn(state, cfg, moment, _base_op):
+            swept = departure_sweep(
+                career_slice(state, tenant), tenant,
+                cfg=cfg, now=moment)
+            return {"ok": True, "events": [],
+                    "notify": [], "purged": swept["purged"],
+                    "mode": swept["mode"]}
+        result = arena._run(
+            tenant, f"{base_op}:departure", now, fn)
+        if _fresh(result):
+            book = departments.careers.sweep(tenant, now=now)
+            extra = [m for m in book.get("purged") or []
+                     if m not in result.get("purged", [])]
+            if extra:
+                result = {**result,
+                          "purged": list(result.get("purged") or [])
+                          + extra}
+        return result
+    run("departure", departure)
+
+    return {"events": events, "notify": notify,
+            "errors": errors, "hooks": hooks}
+
+
+def world_season_reset_hook(arena: Any, tenant: str, *,
+                            now: float, base_op: str,
+                            season_number: Any
+                            ) -> dict[str, Any]:
+    """Fresh-restart re-registration in the world department when
+    the engine tick closed a season (elders/kingmakers exempt —
+    world law).  Exactly-once under a season-scoped op id, and a
+    no-op for tenants that never used the world department."""
+    tenant = tenant_id_of(tenant)
+    departments = build_departments(arena)
+    if not departments.world._path(tenant).exists():
+        return {"ok": True, "skipped": "no_state", "events": [],
+                "notify": []}
+    result = departments.world.season_reset(
+        tenant, role="system", now=now,
+        op_id=f"{base_op}:world-season:{season_number}")
+    if result.get("duplicate") or not result.get("ok"):
+        return {**result, "events": [], "notify": []}
+    return {
+        **result,
+        "events": [{
+            "department": "world", "kind": "world_season_reset",
+            "season": result.get("season"),
+            "exempt_kept": result.get("exempt_kept"),
+            "must_reregister": result.get("must_reregister")}],
+        "notify": [{
+            "member": "group", "kind": "arena_season_reset",
+            "text": "🌍 A new season begins — re-register to "
+                    "play. Elders and Kingmakers stay active.",
+            "event_key":
+                f"arena:world_season:{result.get('season')}"}],
+    }

@@ -395,8 +395,29 @@ def default_health_checks(
                 test_layering = _load_tree_layering_module(
                     Path(repo_dir) / "tests")
 
-                new, known, _seen, _scanned = \
-                    test_layering.scan_layering()
+                try:
+                    # Tracked tree only: an untracked stray in the
+                    # deployment must not roll back a healthy update.
+                    new, known, _seen, _scanned = \
+                        test_layering.scan_layering(
+                            include_untracked=False)
+                except TypeError:
+                    # Older tree: scan_layering has no scoping
+                    # parameter; the env seam forces tracked-only.
+                    import os as _os
+                    _prev = _os.environ.get(
+                        "NM_LAYERING_INCLUDE_UNTRACKED")
+                    _os.environ["NM_LAYERING_INCLUDE_UNTRACKED"] = "0"
+                    try:
+                        new, known, _seen, _scanned = \
+                            test_layering.scan_layering()
+                    finally:
+                        if _prev is None:
+                            _os.environ.pop(
+                                "NM_LAYERING_INCLUDE_UNTRACKED", None)
+                        else:
+                            _os.environ[
+                                "NM_LAYERING_INCLUDE_UNTRACKED"] = _prev
             except SyntaxError as exc:  # noqa: BLE001
                 # test_layering parses with filename=<full path>, so
                 # the report names the exact offending file — the EC2

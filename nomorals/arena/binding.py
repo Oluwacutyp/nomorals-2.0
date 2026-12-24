@@ -86,6 +86,8 @@ from .scheduling import (ARENA_TICK_TOOL, DEFAULT_INTERVAL_S,
 
 __all__ = [
     "ARENA_KINDS", "ARENA_VERBS", "PRESERVED_ARENA_VERBS",
+    "DEPARTMENT_KINDS", "DEPARTMENT_MENU_KINDS",
+    "ALL_ARENA_KINDS", "ARENA_MENU_KINDS",
     "ArenaCommandContext", "ArenaResult",
     "classify_arena_verb", "is_arena_kind",
     "handle_arena_command", "handle_arena_menu_text",
@@ -105,6 +107,118 @@ ARENA_KINDS: tuple[str, ...] = tuple(
 ARENA_VERBS: tuple[str, ...] = tuple(
     e["verb"] for e in catalog_entries())
 assert len(ARENA_KINDS) == 43, ARENA_KINDS
+
+#: Wave-30: the 58 wave-29 department primaries (quests/
+#: careers, land, combat, justice/vaults, markets/casino,
+#: world), pinned against departments.DEPARTMENT_KINDS by
+#: tests.  Literal here so binding stays import-light; the
+#: hub itself is imported lazily at dispatch.
+DEPARTMENT_KINDS: tuple[str, ...] = (
+    'arena_quest', 'arena_quickstart', 'arena_register', 'arena_paycheck',
+    'arena_promotion', 'arena_depart', 'arena_return', 'arena_land',
+    'arena_districts', 'arena_plots', 'arena_buyland', 'arena_build',
+    'arena_buildall', 'arena_giftland', 'arena_sellland', 'arena_buylisted',
+    'arena_myplots', 'arena_collectrent', 'arena_blackmarket',
+    'arena_landbarons', 'arena_landconfig', 'arena_combat', 'arena_boss',
+    'arena_boss_join', 'arena_boss_strike', 'arena_contracts',
+    'arena_troops', 'arena_clash', 'arena_ring', 'arena_ring_join',
+    'arena_ring_bust', 'arena_defense', 'arena_jail', 'arena_bail',
+    'arena_appeal', 'arena_pardon', 'arena_council', 'arena_decree',
+    'arena_ticket', 'arena_bunker', 'arena_safe', 'arena_offshore',
+    'arena_wire', 'arena_casino', 'arena_slots', 'arena_odds',
+    'arena_crash', 'arena_forbes', 'arena_news', 'arena_kingmakers',
+    'arena_world', 'arena_register_world', 'arena_travel', 'arena_relocate',
+    'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles'
+)
+DEPARTMENT_MENU_KINDS: frozenset[str] = frozenset({
+    'arena_boss', 'arena_bunker', 'arena_casino', 'arena_combat',
+    'arena_contracts', 'arena_council', 'arena_defense', 'arena_districts',
+    'arena_jail', 'arena_land', 'arena_odds', 'arena_pass', 'arena_quest',
+    'arena_quickstart', 'arena_ring', 'arena_safe', 'arena_ticket',
+    'arena_world'})
+
+ALL_ARENA_KINDS: tuple[str, ...] = ARENA_KINDS + DEPARTMENT_KINDS
+ARENA_MENU_KINDS: frozenset[str] = frozenset({
+    "arena_home", "arena_night", "arena_heist", "arena_gov",
+}) | DEPARTMENT_MENU_KINDS
+#: /arena <verb|alias> -> department primary.
+_DEPARTMENT_VERBS: dict[str, str] = {
+    'quest': 'arena_quest',
+    'quests': 'arena_quest',
+    'quickstart': 'arena_quickstart',
+    'start2': 'arena_quickstart',
+    'register': 'arena_register',
+    'register2': 'arena_register',
+    'paycheck': 'arena_paycheck',
+    'promotion': 'arena_promotion',
+    'exam': 'arena_promotion',
+    'depart': 'arena_depart',
+    'leave2': 'arena_depart',
+    'return': 'arena_return',
+    'return2': 'arena_return',
+    'land': 'arena_land',
+    'landmenu': 'arena_land',
+    'districts': 'arena_districts',
+    'plots': 'arena_plots',
+    'buyland': 'arena_buyland',
+    'buyplot': 'arena_buyland',
+    'build': 'arena_build',
+    'buildall': 'arena_buildall',
+    'giftland': 'arena_giftland',
+    'sellland': 'arena_sellland',
+    'buylisted': 'arena_buylisted',
+    'myplots': 'arena_myplots',
+    'collectrent': 'arena_collectrent',
+    'blackmarket': 'arena_blackmarket',
+    'landbarons': 'arena_landbarons',
+    'landconfig': 'arena_landconfig',
+    'combat': 'arena_combat',
+    'boss': 'arena_boss',
+    'boss_join': 'arena_boss_join',
+    'boss_strike': 'arena_boss_strike',
+    'strike': 'arena_boss_strike',
+    'contracts': 'arena_contracts',
+    'troops': 'arena_troops',
+    'clash': 'arena_clash',
+    'ring': 'arena_ring',
+    'ring_join': 'arena_ring_join',
+    'ring_bust': 'arena_ring_bust',
+    'bust': 'arena_ring_bust',
+    'defense': 'arena_defense',
+    'defence': 'arena_defense',
+    'jail': 'arena_jail',
+    'jailstatus': 'arena_jail',
+    'bail': 'arena_bail',
+    'appeal': 'arena_appeal',
+    'appeal2': 'arena_appeal',
+    'pardon': 'arena_pardon',
+    'council': 'arena_council',
+    'decree': 'arena_decree',
+    'ticket': 'arena_ticket',
+    'support2': 'arena_ticket',
+    'bunker': 'arena_bunker',
+    'safe': 'arena_safe',
+    'offshore': 'arena_offshore',
+    'wire': 'arena_wire',
+    'casino': 'arena_casino',
+    'slots': 'arena_slots',
+    'slots2': 'arena_slots',
+    'odds': 'arena_odds',
+    'crash': 'arena_crash',
+    'forbes': 'arena_forbes',
+    'news': 'arena_news',
+    'marketnews': 'arena_news',
+    'kingmakers': 'arena_kingmakers',
+    'world': 'arena_world',
+    'world2': 'arena_world',
+    'register_world': 'arena_register_world',
+    'travel': 'arena_travel',
+    'relocate': 'arena_relocate',
+    'passport2': 'arena_passport2',
+    'visa2': 'arena_visa2',
+    'pass': 'arena_pass',
+    'titles': 'arena_titles',
+}
 
 #: ``/arena <verb>`` forms the living world owns beyond the 43
 #: verbs: wave 26 declared ``menu``/``clock`` in the catalog
@@ -127,6 +241,10 @@ PRESERVED_ARENA_VERBS: frozenset[str] = frozenset({
 })
 assert not (set(ARENA_VERBS) & PRESERVED_ARENA_VERBS), \
     "living verb collides with a preserved /arena verb"
+assert not (set(_DEPARTMENT_VERBS) & PRESERVED_ARENA_VERBS), \
+    "department verb collides with a preserved /arena verb"
+assert not (set(DEPARTMENT_KINDS) & set(ARENA_KINDS)), \
+    "department primary collides with a core primary"
 
 #: Tenants served per heartbeat firing by default.  Bounded so a
 #: fleet of groups can never monopolise the background lane;
@@ -136,7 +254,7 @@ DEFAULT_TICK_BUDGET = 128
 
 
 def is_arena_kind(kind: str) -> bool:
-    return str(kind or "").strip().lower() in ARENA_KINDS
+    return str(kind or "").strip().lower() in ALL_ARENA_KINDS
 
 
 def classify_arena_verb(verb: str) -> str | None:
@@ -152,7 +270,7 @@ def classify_arena_verb(verb: str) -> str | None:
     entry = resolve_command(token)
     if entry is not None and entry["verb"] == token:
         return entry["name"]
-    return None
+    return _DEPARTMENT_VERBS.get(token)
 
 
 # ── command context / result ────────────────────────────────────
@@ -460,22 +578,31 @@ def _finish(out: dict[str, Any], ctx: ArenaCommandContext, *,
         notify_pending=delivery["pending"])
 
 
+def _resolve_hub(context, arena, departments):
+    from .departments import resolve_departments
+    return resolve_departments(context, arena=arena,
+                               hub=departments)
+
+
 def handle_arena_command(
         kind: str, tail: str, ctx: ArenaCommandContext, *,
         context: Any = None, arena: Arena | None = None,
+        departments: Any = None,
         ledger: Any = None, gateway: Any = None,
         transport: Callable | None = None,
         now: float | None = None,
         rng: Any = None) -> ArenaResult | None:
     """Dispatch one arena command.  ``None`` = not ours.
 
-    Accepts the 43 primaries (``arena_checkin`` …) and the
-    ``arena`` kind with a living verb tail (``/arena checkin``,
+    Accepts the 43 core primaries, the 58 wave-29 department
+    primaries, and the ``arena`` kind with a living/department
+    verb or alias tail (``/arena checkin``, ``/arena quest``,
     ``/arena menu``).  ``/arena`` with a preserved PvP/content
     verb — or an unknown verb, which the content handler treats
     as a topic — returns None so the existing handler runs
-    untouched.  Everything else dispatches through
-    ``commands.dispatch`` with tenant/member/role/message-id."""
+    untouched.  Core dispatches through ``commands.dispatch``,
+    departments through ``DepartmentHub.dispatch``, both with
+    tenant/member/role/message-id exactly-once."""
     token = str(kind or "").strip().lower().lstrip("/")
     token = token.split("@")[0]
     args: list[str] = []
@@ -485,12 +612,11 @@ def handle_arena_command(
             # bare /arena is the content arena's status page —
             # preserved, not claimed by the living world
             return None
-        else:
-            command = classify_arena_verb(parts[0])
-            if command is None:
-                return None
-            args = parts[1:]
-    elif token in ARENA_KINDS:
+        command = classify_arena_verb(parts[0])
+        if command is None:
+            return None
+        args = parts[1:]
+    elif token in ALL_ARENA_KINDS:
         command = token
         args = str(tail or "").strip().split()
     else:
@@ -513,16 +639,28 @@ def handle_arena_command(
                    f"{'/'.join(clock.get('phases') or []) or 'closed'}"),
             tenant=ctx.tenant, member=ctx.member, role=ctx.role,
             result=clock)
-    out = dispatch(engine, ctx.tenant, ctx.member, command,
-                   args, role=ctx.role, now=now,
-                   op_id=_op_id(ctx, command), rng=rng)
+    if command in DEPARTMENT_KINDS:
+        hub = _resolve_hub(context, engine, departments)
+        out = hub.dispatch(command, ctx.tenant, ctx.member,
+                           args, role=ctx.role,
+                           op_id=_op_id(ctx, command), now=now)
+    else:
+        out = dispatch(engine, ctx.tenant, ctx.member, command,
+                       args, role=ctx.role, now=now,
+                       op_id=_op_id(ctx, command), rng=rng)
     return _finish(out, ctx, context=context, ledger=ledger,
                    gateway=gateway, transport=transport, now=now)
+
+
+#: Native department button payload prefixes (wave 29 menus).
+_DEPARTMENT_PAYLOAD_PREFIXES = (
+    "mkt:", "casino:", "world:", "justice:", "vault:", "land:")
 
 
 def handle_arena_menu_text(
         text: str, ctx: ArenaCommandContext, *,
         context: Any = None, arena: Arena | None = None,
+        departments: Any = None,
         ledger: Any = None, gateway: Any = None,
         transport: Callable | None = None,
         now: float | None = None,
@@ -531,23 +669,55 @@ def handle_arena_menu_text(
     ``None`` = not an arena menu reply (no live session, or the
     text does not resolve against it) — ordinary chat and other
     systems' picks are never eaten.  A claimed reply dispatches
-    the leaf command for real, exactly once per message id."""
+    the leaf command for real, exactly once per message id.
+    Core sessions win bare numbers/labels they resolve;
+    department payloads and hub sessions claim the rest."""
     raw = str(text or "").strip()
     if not raw or not ctx.member:
         return None
     engine = resolve_arena(context, arena=arena)
-    session = engine.menu_session(ctx.tenant, ctx.member,
-                                  now=now)
-    if not session.get("live"):
+    bare = raw.lstrip("/")
+    hub_out = None
+    if bare.startswith(_DEPARTMENT_PAYLOAD_PREFIXES):
+        hub = _resolve_hub(context, engine, departments)
+        hub_out = hub.handle_menu_text(
+            raw, ctx.tenant, ctx.member, role=ctx.role,
+            op_id=_op_id(ctx, "menu_reply"), now=now)
+    else:
+        session = engine.menu_session(ctx.tenant, ctx.member,
+                                      now=now)
+        core_claims = False
+        if session.get("live"):
+            from .menus import build_menu, parse_reply
+            menu = build_menu(
+                str(session.get("menu") or "home"))
+            core_claims = parse_reply(raw, menu) is not None
+        if core_claims:
+            out = dispatch_menu_reply(
+                engine, ctx.tenant, ctx.member, raw,
+                role=ctx.role, now=now,
+                op_id=_op_id(ctx, "menu_reply"), rng=rng)
+            return _finish(out, ctx, context=context,
+                           ledger=ledger, gateway=gateway,
+                           transport=transport, now=now)
+        # department hub: arena:<action> / ix: tail / number /
+        # label against its persisted session, native actions
+        hub = _resolve_hub(context, engine, departments)
+        hub_out = hub.handle_menu_text(
+            raw, ctx.tenant, ctx.member, role=ctx.role,
+            op_id=_op_id(ctx, "menu_reply"), now=now)
+    if hub_out is None:
         return None
-    from .menus import build_menu, parse_reply
-    menu = build_menu(str(session.get("menu") or "home"))
-    if parse_reply(raw, menu) is None:
-        return None
-    out = dispatch_menu_reply(
-        engine, ctx.tenant, ctx.member, raw, role=ctx.role,
-        now=now, op_id=_op_id(ctx, "menu_reply"), rng=rng)
-    return _finish(out, ctx, context=context, ledger=ledger,
+    if hub_out.get("core_command"):
+        # department back-button into the core surface
+        return handle_arena_command(
+            str(hub_out["core_command"]),
+            " ".join(hub_out.get("core_args") or []), ctx,
+            context=context, arena=engine,
+            departments=departments, ledger=ledger,
+            gateway=gateway, transport=transport, now=now,
+            rng=rng)
+    return _finish(hub_out, ctx, context=context, ledger=ledger,
                    gateway=gateway, transport=transport, now=now)
 
 

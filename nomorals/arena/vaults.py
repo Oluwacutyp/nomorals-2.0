@@ -1399,9 +1399,13 @@ class Vaults(_TenantStore):
                                "owed": earned - paid})
             return {"events": events, "notify": notify,
                     "_audit": ("advance",
-                               f"events={len(events)}")}
+                               f"events={len(events)}")
+                    if events else None}
+        # fingerprint excludes `now`: the op id IS the tick
+        # identity, a duplicate firing at a later clock replays
+        # the receipt instead of conflicting with it
         return self._run(tenant, "advance", "", op_id, now,
-                         _fp("advance", now), fn)
+                         _fp("advance"), fn)
 
     # ── menus / buttons ──────────────────────────────────────
     def menu(self, menu_id: str = "home") -> dict[str, Any]:

@@ -63,6 +63,8 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "list_catalog", "LIST_GROUPS", "LIST_ONELINERS", "GAME_COMMANDS",
            "GAME_START_COMMANDS",
            "PUBLIC_COMMANDS", "PUBLIC_GAME_COMMANDS", "ARENA_COMMANDS",
+           "ARENA_DEPARTMENT_COMMANDS", "ARENA_ALL_COMMANDS",
+           "ARENA_MENU_COMMANDS",
            "caller_may_run",
            "CATALOG_COMMANDS", "GROUP_ADMIN_COMMANDS",
            "GROUP_DECISION_COMMANDS", "command_scope",
@@ -227,6 +229,44 @@ ARENA_COMMANDS: tuple[str, ...] = (
     "arena_monopoly_roll", "arena_monopoly_buy", "arena_config",
 )
 
+#: Wave-30: the 58 wave-29 department primaries (quests/careers,
+#: land, combat, justice/vaults, markets/casino, world) — same
+#: public-first multi-tenant law as the core 43; departments
+#: enforce phase/role/admin law in-room.  Bare verbs are NOT
+#: registered (collisions: build/bail/ticket/bunker/slots/news/
+#: world…); the ``/arena <verb|alias>`` namespace routes through
+#: arena.binding + DepartmentHub.  Pinned against
+#: arena.departments.DEPARTMENT_KINDS by tests.
+ARENA_DEPARTMENT_COMMANDS: tuple[str, ...] = (
+    'arena_quest', 'arena_quickstart', 'arena_register',
+    'arena_paycheck', 'arena_promotion', 'arena_depart', 'arena_return',
+    'arena_land', 'arena_districts', 'arena_plots', 'arena_buyland',
+    'arena_build', 'arena_buildall', 'arena_giftland', 'arena_sellland',
+    'arena_buylisted', 'arena_myplots', 'arena_collectrent',
+    'arena_blackmarket', 'arena_landbarons', 'arena_landconfig',
+    'arena_combat', 'arena_boss', 'arena_boss_join',
+    'arena_boss_strike', 'arena_contracts', 'arena_troops',
+    'arena_clash', 'arena_ring', 'arena_ring_join', 'arena_ring_bust',
+    'arena_defense', 'arena_jail', 'arena_bail', 'arena_appeal',
+    'arena_pardon', 'arena_council', 'arena_decree', 'arena_ticket',
+    'arena_bunker', 'arena_safe', 'arena_offshore', 'arena_wire',
+    'arena_casino', 'arena_slots', 'arena_odds', 'arena_crash',
+    'arena_forbes', 'arena_news', 'arena_kingmakers', 'arena_world',
+    'arena_register_world', 'arena_travel', 'arena_relocate',
+    'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles'
+)
+ARENA_ALL_COMMANDS: tuple[str, ...] = \
+    ARENA_COMMANDS + ARENA_DEPARTMENT_COMMANDS
+#: Arena primaries whose reply opens a button/list menu
+#: (numbered text always rides as the body).
+ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
+    "arena_home", "arena_night", "arena_heist", "arena_gov",
+    'arena_boss', 'arena_bunker', 'arena_casino', 'arena_combat',
+    'arena_contracts', 'arena_council', 'arena_defense',
+    'arena_districts', 'arena_jail', 'arena_land', 'arena_odds',
+    'arena_pass', 'arena_quest', 'arena_quickstart', 'arena_ring',
+    'arena_safe', 'arena_ticket', 'arena_world'})
+
 #: The public BotFather command list — the ONLY commands a non-owner
 #: may run on the public Telegram bot. Owner-only commands stay hidden
 #: from the menu AND denied by :func:`caller_may_run`.
@@ -313,6 +353,8 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     # wave 28: the 43 living-world arena primaries — public-first,
     # tenant-scoped, engine role/phase gates enforce in-room.
     *ARENA_COMMANDS,
+    # wave 30: wave-29 department primaries, public-first
+    *ARENA_DEPARTMENT_COMMANDS,
     "awoo", "baka", "bite", "blush", "bonk", "bored",
     "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
     "feed", "glomp", "handhold", "handshake", "happy", "highfive",
@@ -915,6 +957,66 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "arena_monopoly_roll": (0, None),  # /arena_monopoly_roll · /arena monopoly_roll
     "arena_monopoly_buy": (0, None),  # /arena_monopoly_buy · /arena monopoly_buy
     "arena_config": (0, None),  # /arena_config <key> <value> · /arena config
+    # wave 30: 58 department primaries (DepartmentHub dispatch;
+    # arity 0..n — dispatch owns usage/implicit ids)
+    'arena_quest': (0, None),  # /arena_quest [claim|daily|reset] · /arena quest
+    'arena_quickstart': (0, None),  # /arena_quickstart [region] · /arena quickstart
+    'arena_register': (0, None),  # /arena_register [region] · /arena register
+    'arena_paycheck': (0, None),  # /arena_paycheck [claim] · /arena paycheck
+    'arena_promotion': (0, None),  # /arena_promotion [exam|pass] · /arena promotion
+    'arena_depart': (0, None),  # /arena_depart  · /arena depart
+    'arena_return': (0, None),  # /arena_return  · /arena return
+    'arena_land': (0, None),  # /arena_land  · /arena land
+    'arena_districts': (0, None),  # /arena_districts  · /arena districts
+    'arena_plots': (0, None),  # /arena_plots [district] · /arena plots
+    'arena_buyland': (0, None),  # /arena_buyland <district|plot> [count|all|all_affordable] · /arena buyland
+    'arena_build': (0, None),  # /arena_build <building> [plot] · /arena build
+    'arena_buildall': (0, None),  # /arena_buildall <building> · /arena buildall
+    'arena_giftland': (0, None),  # /arena_giftland <plot> <member> · /arena giftland
+    'arena_sellland': (0, None),  # /arena_sellland <plot> [price] · /arena sellland
+    'arena_buylisted': (0, None),  # /arena_buylisted <plot> · /arena buylisted
+    'arena_myplots': (0, None),  # /arena_myplots  · /arena myplots
+    'arena_collectrent': (0, None),  # /arena_collectrent  · /arena collectrent
+    'arena_blackmarket': (0, None),  # /arena_blackmarket [buy <offer>|sell <plot>|register <plot>] · /arena blackmarket
+    'arena_landbarons': (0, None),  # /arena_landbarons  · /arena landbarons
+    'arena_landconfig': (0, None),  # /arena_landconfig <json patch> · /arena landconfig
+    'arena_combat': (0, None),  # /arena_combat  · /arena combat
+    'arena_boss': (0, None),  # /arena_boss [tier] · /arena boss
+    'arena_boss_join': (0, None),  # /arena_boss_join  · /arena boss_join
+    'arena_boss_strike': (0, None),  # /arena_boss_strike [standard|heavy|precise|support] [ammo] · /arena boss_strike
+    'arena_contracts': (0, None),  # /arena_contracts [bodyguard|mercenary|vest|ammo|pmc|safecracker] [tier] [qty] [days] · /arena contracts
+    'arena_troops': (0, None),  # /arena_troops <atk|def> <count> · /arena troops
+    'arena_clash': (0, None),  # /arena_clash <member> [troops] · /arena clash
+    'arena_ring': (0, None),  # /arena_ring [tier] · /arena ring
+    'arena_ring_join': (0, None),  # /arena_ring_join  · /arena ring_join
+    'arena_ring_bust': (0, None),  # /arena_ring_bust  · /arena ring_bust
+    'arena_defense': (0, None),  # /arena_defense [balanced|fortress|vault|ambush|resolve] · /arena defense
+    'arena_jail': (0, None),  # /arena_jail [status|sentence <member> <minutes> [fine]|charge <member> <charge>|fine <sentence>|ledger] · /arena jail
+    'arena_bail': (0, None),  # /arena_bail [quote <sentence>|pay <sentence>|surrender <sentence>|flames [member]] · /arena bail
+    'arena_appeal': (0, None),  # /arena_appeal <sentence> <grounds>|decide <sentence> <uphold|overturn|reduce [minutes]> · /arena appeal
+    'arena_pardon': (0, None),  # /arena_pardon [request <sentence> [reason]|grant <sentence>|deny <sentence>] · /arena pardon
+    'arena_council': (0, None),  # /arena_council [ledger|seats|appoint <member>|remove <member>|decrees] · /arena council
+    'arena_decree': (0, None),  # /arena_decree <kind> <member> [value]|propose <kind> [title]|vote <id> yes/no|repeal <id>|list · /arena decree
+    'arena_ticket': (0, None),  # /arena_ticket [open <subject>|mine|queue|reply <id> <text>|resolve <id> <text>|rate <id> <1-5>|reopen <id>] · /arena ticket
+    'arena_bunker': (0, None),  # /arena_bunker [enter|confirm|exit|waitlist|leave|lockdown on/off] · /arena bunker
+    'arena_safe': (0, None),  # /arena_safe [deposit <amount>|withdraw <amount>|statement] · /arena safe
+    'arena_offshore': (0, None),  # /arena_offshore [deposit <amount> <jurisdiction>|withdraw <amount> [jurisdiction]|yield] · /arena offshore
+    'arena_wire': (0, None),  # /arena_wire [quote <member> <amount> [rail]|<member> <amount> [rail]|list|cancel <id>] · /arena wire
+    'arena_casino': (0, None),  # /arena_casino [slots|odds|crash|stats|rules|limits|exclude] · /arena casino
+    'arena_slots': (0, None),  # /arena_slots <stake> · /arena slots
+    'arena_odds': (0, None),  # /arena_odds [books|bet <book> <outcome> <stake>] · /arena odds
+    'arena_crash': (0, None),  # /arena_crash [open|bet <stake> [auto]|cashout|settle] · /arena crash
+    'arena_forbes': (0, None),  # /arena_forbes  · /arena forbes
+    'arena_news': (0, None),  # /arena_news [limit] · /arena news
+    'arena_kingmakers': (0, None),  # /arena_kingmakers  · /arena kingmakers
+    'arena_world': (0, None),  # /arena_world  · /arena world
+    'arena_register_world': (0, None),  # /arena_register_world [state] · /arena register_world
+    'arena_travel': (0, None),  # /arena_travel <place> · /arena travel
+    'arena_relocate': (0, None),  # /arena_relocate <place> · /arena relocate
+    'arena_passport2': (0, None),  # /arena_passport2  · /arena passport2
+    'arena_visa2': (0, None),  # /arena_visa2 <country> [type] · /arena visa2
+    'arena_pass': (0, None),  # /arena_pass buy [tier]|gift <member> [tier]|status · /arena pass
+    'arena_titles': (0, None),  # /arena_titles [member] · /arena titles
     "create": (0, None),      # /create [scene|motion] <brief> — procedural creation: an executable description (studio composition / Scene3D document / motion explainer) rendered, inspected and repaired by her own engines — never a generation model
     # per-emotion reaction GIFs (wave C): /<emotion> [@someone] | as a reply —
     # sources + captions live in expression.REACTION_GIFS
@@ -2515,6 +2617,7 @@ NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     *GAME_COMMANDS,
     # living-world arena: stateful money/menu moves, one per message
     *ARENA_COMMANDS,
+    *ARENA_DEPARTMENT_COMMANDS,
     "game", "npc", "charagent", "dm", "predict",
     "quit", "forget", "restart", "deploy", "update", "pull",
     "provision", "models",
@@ -3942,7 +4045,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "features": {"what": "list or toggle system features: arena, group_posts, proactive_dm, vision, search.",
                  "usage": "/features [name on|off]", "example": "/features arena on",
                  "related": "/arena /power"},
-    "arena": {"what": "three arenas, one verb namespace, routed by verb: the content arena (research a topic, stream drafts, review, export, approve builds — Devon's self-improvement arena), PvP (/arena challenge @user duel, /arena raid boss, /arena accept <code>), and the living-world arena (/arena menu|checkin|wallet|clock|work|night|heist|gov|… — seasons, tenant-local day/night, streaks, jobs, nightlife, monopoly, clean/dirty money, heat, governance, generative daily/seasonal events; global presets, tenant-configurable, each group its own world). The 43 living-world primaries also run directly as /arena_<verb>.",
+    "arena": {"what": "three arenas, one verb namespace, routed by verb: the content arena (research a topic, stream drafts, review, export, approve builds — Devon's self-improvement arena), PvP (/arena challenge @user duel, /arena raid boss, /arena accept <code>), and the living-world arena (/arena menu|checkin|wallet|clock|work|night|heist|gov|… — seasons, tenant-local day/night, streaks, jobs, nightlife, monopoly, clean/dirty money, heat, governance, generative daily/seasonal events; global presets, tenant-configurable, each group its own world). The 43 core + 58 department living-world primaries also run directly as /arena_<verb>.",
               "usage": "/arena [challenge @user|raid|accept <code>] · /arena [status|run [topic]|topics|stream [n]|export [n]|approve <id>|deny <id>] · /arena [menu|checkin|wallet|clock|<living-verb> …] · /arena_<verb> …",
               "example": "/arena menu · /arena checkin · /arena challenge @user · /arena run llama fine-tuning",
               "related": "/arena_home · /features /research · /game arena · /pvp"},
@@ -4468,6 +4571,238 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "arena_config": {"what": "Group-admin arena config (preset/tz/windows/theme). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
                 "usage": '/arena_config <key> <value>· /arena config <key> <value>',
                 "example": "/arena config",
+                "related": "/arena_home · /arena"},
+    'arena_quest': {"what": "Starter/daily quest progress and claim buttons. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_quest [claim|daily|reset]· /arena quest [claim|daily|reset]',
+                "example": '/arena quest',
+                "related": "/arena_home · /arena"},
+    'arena_quickstart': {"what": "One-tap onboarding: register, welcome bonus, starter quest, first-shift menu. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_quickstart [region]· /arena quickstart [region]',
+                "example": '/arena quickstart',
+                "related": "/arena_home · /arena"},
+    'arena_register': {"what": "Register as a citizen of a state/region (welcome bonus, balanced assignment). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_register [region]· /arena register [region]',
+                "example": '/arena register',
+                "related": "/arena_home · /arena"},
+    'arena_paycheck': {"what": "Pending paycheck, payslips, claim wages. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_paycheck [claim]· /arena paycheck [claim]',
+                "example": '/arena paycheck',
+                "related": "/arena_home · /arena"},
+    'arena_promotion': {"what": "Promotion ladder, level cap, cap pass / exam. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_promotion [exam|pass]· /arena promotion [exam|pass]',
+                "example": '/arena promotion',
+                "related": "/arena_home · /arena"},
+    'arena_depart': {"what": "Depart (archive + grace; return restores you). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_depart · /arena depart',
+                "example": '/arena depart',
+                "related": "/arena_home · /arena"},
+    'arena_return': {"what": "Return from departure inside the grace window. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_return · /arena return',
+                "example": '/arena return',
+                "related": "/arena_home · /arena"},
+    'arena_land': {"what": "Land office menu: districts, plots, rent. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_land · /arena land',
+                "example": '/arena land',
+                "related": "/arena_home · /arena"},
+    'arena_districts': {"what": "Districts, scarcity, sold-out state, prices. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_districts · /arena districts',
+                "example": '/arena districts',
+                "related": "/arena_home · /arena"},
+    'arena_plots': {"what": "Available plots in a district. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_plots [district]· /arena plots [district]',
+                "example": '/arena plots',
+                "related": "/arena_home · /arena"},
+    'arena_buyland': {"what": "Buy a plot (or bulk/all) + stamp duty. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_buyland <district|plot> [count|all|all_affordable]· /arena buyland <district|plot> [count|all|all_affordable]',
+                "example": '/arena buyland',
+                "related": "/arena_home · /arena"},
+    'arena_build': {"what": "Build/upgrade gemmine/oilrig/bungalow/duplex/mansion/safehouse/nightclub/hotel. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_build <building> [plot]· /arena build <building> [plot]',
+                "example": '/arena build',
+                "related": "/arena_home · /arena"},
+    'arena_buildall': {"what": "Build on every eligible empty plot you own. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_buildall <building>· /arena buildall <building>',
+                "example": '/arena buildall',
+                "related": "/arena_home · /arena"},
+    'arena_giftland': {"what": "Gift a plot (stamp duty). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_giftland <plot> <member>· /arena giftland <plot> <member>',
+                "example": '/arena giftland',
+                "related": "/arena_home · /arena"},
+    'arena_sellland': {"what": "List a plot for sale, or instant house buyback. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_sellland <plot> [price]· /arena sellland <plot> [price]',
+                "example": '/arena sellland',
+                "related": "/arena_home · /arena"},
+    'arena_buylisted': {"what": "Buy a member's listed plot (tax + stamp duty). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_buylisted <plot>· /arena buylisted <plot>',
+                "example": '/arena buylisted',
+                "related": "/arena_home · /arena"},
+    'arena_myplots': {"what": "Your plots, buildings, valuation, rent due. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_myplots · /arena myplots',
+                "example": '/arena myplots',
+                "related": "/arena_home · /arena"},
+    'arena_collectrent': {"what": "Collect accrued rent (upkeep + tax withheld). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_collectrent · /arena collectrent',
+                "example": '/arena collectrent',
+                "related": "/arena_home · /arena"},
+    'arena_blackmarket': {"what": "Off-books deeds, permits, fence sales (heat). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_blackmarket [buy <offer>|sell <plot>|register <plot>]· /arena blackmarket [buy <offer>|sell <plot>|register <plot>]',
+                "example": '/arena blackmarket',
+                "related": "/arena_home · /arena"},
+    'arena_landbarons': {"what": "Biggest landlords by valuation. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_landbarons · /arena landbarons',
+                "example": '/arena landbarons',
+                "related": "/arena_home · /arena"},
+    'arena_landconfig': {"what": "Group-admin land config (districts/tax/stamp). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_landconfig <json patch>· /arena landconfig <json patch>',
+                "example": '/arena landconfig',
+                "related": "/arena_home · /arena"},
+    'arena_combat': {"what": "Combat menu: boss, contracts, clash, ring, defence. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_combat · /arena combat',
+                "example": '/arena combat',
+                "related": "/arena_home · /arena"},
+    'arena_boss': {"what": "Boss raid: scout a generated boss (HP/bounty). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_boss [tier]· /arena boss [tier]',
+                "example": '/arena boss',
+                "related": "/arena_home · /arena"},
+    'arena_boss_join': {"what": "Join the boss raid team. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_boss_join · /arena boss_join',
+                "example": '/arena boss_join',
+                "related": "/arena_home · /arena"},
+    'arena_boss_strike': {"what": "Strike the boss (ammo, team synergy, MVP). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_boss_strike [standard|heavy|precise|support] [ammo]· /arena boss_strike [standard|heavy|precise|support] [ammo]',
+                "example": '/arena boss_strike',
+                "related": "/arena_home · /arena"},
+    'arena_contracts': {"what": "Hire bodyguards/mercenaries/PMC/safecracker, buy vest/ammo. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_contracts [bodyguard|mercenary|vest|ammo|pmc|safecracker] [tier] [qty] [days]· /arena contracts [bodyguard|mercenary|vest|ammo|pmc|safecracker] [tier] [qty] [days]',
+                "example": '/arena contracts',
+                "related": "/arena_home · /arena"},
+    'arena_troops': {"what": "Recruit attack/defence troops. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_troops <atk|def> <count>· /arena troops <atk|def> <count>',
+                "example": '/arena troops',
+                "related": "/arena_home · /arena"},
+    'arena_clash': {"what": "Citizen clash: troops/PMC/safecracker, losses. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_clash <member> [troops]· /arena clash <member> [troops]',
+                "example": '/arena clash',
+                "related": "/arena_home · /arena"},
+    'arena_ring': {"what": "Scammer ring intel: surface a generated ring. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_ring [tier]· /arena ring [tier]',
+                "example": '/arena ring',
+                "related": "/arena_home · /arena"},
+    'arena_ring_join': {"what": "Join the ring raid team. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_ring_join · /arena ring_join',
+                "example": '/arena ring_join',
+                "related": "/arena_home · /arena"},
+    'arena_ring_bust': {"what": "Bust the scammer ring with your raid team. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_ring_bust · /arena ring_bust',
+                "example": '/arena ring_bust',
+                "related": "/arena_home · /arena"},
+    'arena_defense': {"what": "Heist defence: arm a stance, resolve threats. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_defense [balanced|fortress|vault|ambush|resolve]· /arena defense [balanced|fortress|vault|ambush|resolve]',
+                "example": '/arena defense',
+                "related": "/arena_home · /arena"},
+    'arena_jail': {"what": "Jail status, sentencing, charges, fines, ledger. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_jail [status|sentence <member> <minutes> [fine]|charge <member> <charge>|fine <sentence>|ledger]· /arena jail [status|sentence <member> <minutes> [fine]|charge <member> <charge>|fine <sentence>|ledger]',
+                "example": '/arena jail',
+                "related": "/arena_home · /arena"},
+    'arena_bail': {"what": "Bail quote/pay/surrender (ally may pay); flames = council bail. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_bail [quote <sentence>|pay <sentence>|surrender <sentence>|flames [member]]· /arena bail [quote <sentence>|pay <sentence>|surrender <sentence>|flames [member]]',
+                "example": '/arena bail',
+                "related": "/arena_home · /arena"},
+    'arena_appeal': {"what": "Appeal a sentence; council decides (separation of duties). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_appeal <sentence> <grounds>|decide <sentence> <uphold|overturn|reduce [minutes]>· /arena appeal <sentence> <grounds>|decide <sentence> <uphold|overturn|reduce [minutes]>',
+                "example": '/arena appeal',
+                "related": "/arena_home · /arena"},
+    'arena_pardon': {"what": "Request/grant/deny a pardon. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_pardon [request <sentence> [reason]|grant <sentence>|deny <sentence>]· /arena pardon [request <sentence> [reason]|grant <sentence>|deny <sentence>]',
+                "example": '/arena pardon',
+                "related": "/arena_home · /arena"},
+    'arena_council': {"what": "Council roster + Council of Six Flames ledger/seats. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_council [ledger|seats|appoint <member>|remove <member>|decrees]· /arena council [ledger|seats|appoint <member>|remove <member>|decrees]',
+                "example": '/arena council',
+                "related": "/arena_home · /arena"},
+    'arena_decree': {"what": "Council decree (Six Flames) or justice decree proposal/vote. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_decree <kind> <member> [value]|propose <kind> [title]|vote <id> yes/no|repeal <id>|list· /arena decree <kind> <member> [value]|propose <kind> [title]|vote <id> yes/no|repeal <id>|list',
+                "example": '/arena decree',
+                "related": "/arena_home · /arena"},
+    'arena_ticket': {"what": "Support tickets: AI triage, queue, SLA, CSAT. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_ticket [open <subject>|mine|queue|reply <id> <text>|resolve <id> <text>|rate <id> <1-5>|reopen <id>]· /arena ticket [open <subject>|mine|queue|reply <id> <text>|resolve <id> <text>|rate <id> <1-5>|reopen <id>]',
+                "example": '/arena ticket',
+                "related": "/arena_home · /arena"},
+    'arena_bunker': {"what": "Fallout bunker: airlock, shelter, waitlist. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_bunker [enter|confirm|exit|waitlist|leave|lockdown on/off]· /arena bunker [enter|confirm|exit|waitlist|leave|lockdown on/off]',
+                "example": '/arena bunker',
+                "related": "/arena_home · /arena"},
+    'arena_safe': {"what": "Safe deposit/withdraw (fees, insured cap). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_safe [deposit <amount>|withdraw <amount>|statement]· /arena safe [deposit <amount>|withdraw <amount>|statement]',
+                "example": '/arena safe',
+                "related": "/arena_home · /arena"},
+    'arena_offshore': {"what": "Offshore accounts: jurisdictions, yield, caps. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_offshore [deposit <amount> <jurisdiction>|withdraw <amount> [jurisdiction]|yield]· /arena offshore [deposit <amount> <jurisdiction>|withdraw <amount> [jurisdiction]|yield]',
+                "example": '/arena offshore',
+                "related": "/arena_home · /arena"},
+    'arena_wire': {"what": "Wires: quote-pinned fees, offshore settlement. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_wire [quote <member> <amount> [rail]|<member> <amount> [rail]|list|cancel <id>]· /arena wire [quote <member> <amount> [rail]|<member> <amount> [rail]|list|cancel <id>]',
+                "example": '/arena wire',
+                "related": "/arena_home · /arena"},
+    'arena_casino': {"what": "Casino floor menu: slots, crash, odds books. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_casino [slots|odds|crash|stats|rules|limits|exclude]· /arena casino [slots|odds|crash|stats|rules|limits|exclude]',
+                "example": '/arena casino',
+                "related": "/arena_home · /arena"},
+    'arena_slots': {"what": "Spin the slots (published RTP, progressive pool). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_slots <stake>· /arena slots <stake>',
+                "example": '/arena slots',
+                "related": "/arena_home · /arena"},
+    'arena_odds': {"what": "Odds books: disclosed overround, escrowed stakes. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_odds [books|bet <book> <outcome> <stake>]· /arena odds [books|bet <book> <outcome> <stake>]',
+                "example": '/arena odds',
+                "related": "/arena_home · /arena"},
+    'arena_crash': {"what": "Crash rounds: committed point, auto-cashout. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_crash [open|bet <stake> [auto]|cashout|settle]· /arena crash [open|bet <stake> [auto]|cashout|settle]',
+                "example": '/arena crash',
+                "related": "/arena_home · /arena"},
+    'arena_forbes': {"what": "Forbes wealth ranking (published edition). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_forbes · /arena forbes',
+                "example": '/arena forbes',
+                "related": "/arena_home · /arena"},
+    'arena_news': {"what": "Market news feed (regimes, shocks, briefings). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_news [limit]· /arena news [limit]',
+                "example": '/arena news',
+                "related": "/arena_home · /arena"},
+    'arena_kingmakers': {"what": "Kingmakers + Forbes: graduates and influence. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_kingmakers · /arena kingmakers',
+                "example": '/arena kingmakers',
+                "related": "/arena_home · /arena"},
+    'arena_world': {"what": "Your place, pass, titles, council rank. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_world · /arena world',
+                "example": '/arena world',
+                "related": "/arena_home · /arena"},
+    'arena_register_world': {"what": "Register; assigned a state. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_register_world [state]· /arena register_world [state]',
+                "example": '/arena register_world',
+                "related": "/arena_home · /arena"},
+    'arena_travel': {"what": "Travel between regions/countries. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_travel <place>· /arena travel <place>',
+                "example": '/arena travel',
+                "related": "/arena_home · /arena"},
+    'arena_relocate': {"what": "Move your home region. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_relocate <place>· /arena relocate <place>',
+                "example": '/arena relocate',
+                "related": "/arena_home · /arena"},
+    'arena_passport2': {"what": "Passport issue/renew/status. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_passport2 · /arena passport2',
+                "example": '/arena passport2',
+                "related": "/arena_home · /arena"},
+    'arena_visa2': {"what": "Visa application. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_visa2 <country> [type]· /arena visa2 <country> [type]',
+                "example": '/arena visa2',
+                "related": "/arena_home · /arena"},
+    'arena_pass': {"what": "Pass tiers: shifts, level cap, perks. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_pass buy [tier]|gift <member> [tier]|status· /arena pass buy [tier]|gift <member> [tier]|status',
+                "example": '/arena pass',
+                "related": "/arena_home · /arena"},
+    'arena_titles': {"what": "Titles + hierarchy. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_titles [member]· /arena titles [member]',
+                "example": '/arena titles',
                 "related": "/arena_home · /arena"},
     "joke": {"what": "a joke, fetched fresh from her joke sources (JokeAPI in safe mode, then the official-joke-api — health-checked like every source; a two-parter lands in one message, punchline on its own line). All sources down earns one honest line, never an invented joke passed off as fetched.",
               "usage": "/joke",
@@ -7385,7 +7720,23 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "arena_season", "arena_gov", "arena_citizen", "arena_offices",
       "arena_nominate", "arena_vote", "arena_referendum", "arena_tax",
       "arena_passport", "arena_visa", "arena_monopoly", "arena_monopoly_join",
-      "arena_monopoly_roll", "arena_monopoly_buy", "arena_config"]),
+      "arena_monopoly_roll", "arena_monopoly_buy", "arena_config",
+      'arena_quest', 'arena_quickstart', 'arena_register',
+      'arena_paycheck', 'arena_promotion', 'arena_depart', 'arena_return',
+      'arena_land', 'arena_districts', 'arena_plots', 'arena_buyland',
+      'arena_build', 'arena_buildall', 'arena_giftland', 'arena_sellland',
+      'arena_buylisted', 'arena_myplots', 'arena_collectrent',
+      'arena_blackmarket', 'arena_landbarons', 'arena_landconfig',
+      'arena_combat', 'arena_boss', 'arena_boss_join',
+      'arena_boss_strike', 'arena_contracts', 'arena_troops',
+      'arena_clash', 'arena_ring', 'arena_ring_join', 'arena_ring_bust',
+      'arena_defense', 'arena_jail', 'arena_bail', 'arena_appeal',
+      'arena_pardon', 'arena_council', 'arena_decree', 'arena_ticket',
+      'arena_bunker', 'arena_safe', 'arena_offshore', 'arena_wire',
+      'arena_casino', 'arena_slots', 'arena_odds', 'arena_crash',
+      'arena_forbes', 'arena_news', 'arena_kingmakers', 'arena_world',
+      'arena_register_world', 'arena_travel', 'arena_relocate',
+      'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles']),
     ("discovery",
      ["list", "commands", "menu", "help", "pack"]),
 ]
@@ -7610,6 +7961,64 @@ LIST_ONELINERS: dict[str, str] = {
     "arena_monopoly_roll": 'Roll the dice — /arena_monopoly_roll',
     "arena_monopoly_buy": 'Buy the tile you landed on — /arena_monopoly_buy',
     "arena_config": 'Group-admin arena config (preset/tz/windows/theme) — /arena_config',
+    'arena_quest': 'Starter/daily quest progress and claim buttons — /arena_quest',
+    'arena_quickstart': 'One-tap onboarding: register, welcome bonus, starter quest, first-shift menu — /arena_quickstart',
+    'arena_register': 'Register as a citizen of a state/region (welcome bonus, balanced assignment) — /arena_register',
+    'arena_paycheck': 'Pending paycheck, payslips, claim wages — /arena_paycheck',
+    'arena_promotion': 'Promotion ladder, level cap, cap pass / exam — /arena_promotion',
+    'arena_depart': 'Depart (archive + grace; return restores you) — /arena_depart',
+    'arena_return': 'Return from departure inside the grace window — /arena_return',
+    'arena_land': 'Land office menu: districts, plots, rent — /arena_land',
+    'arena_districts': 'Districts, scarcity, sold-out state, prices — /arena_districts',
+    'arena_plots': 'Available plots in a district — /arena_plots',
+    'arena_buyland': 'Buy a plot (or bulk/all) + stamp duty — /arena_buyland',
+    'arena_build': 'Build/upgrade gemmine/oilrig/bungalow/duplex/mansion/safehouse/nightclub/hotel — /arena_build',
+    'arena_buildall': 'Build on every eligible empty plot you own — /arena_buildall',
+    'arena_giftland': 'Gift a plot (stamp duty) — /arena_giftland',
+    'arena_sellland': 'List a plot for sale, or instant house buyback — /arena_sellland',
+    'arena_buylisted': "Buy a member's listed plot (tax + stamp duty) — /arena_buylisted",
+    'arena_myplots': 'Your plots, buildings, valuation, rent due — /arena_myplots',
+    'arena_collectrent': 'Collect accrued rent (upkeep + tax withheld) — /arena_collectrent',
+    'arena_blackmarket': 'Off-books deeds, permits, fence sales (heat) — /arena_blackmarket',
+    'arena_landbarons': 'Biggest landlords by valuation — /arena_landbarons',
+    'arena_landconfig': 'Group-admin land config (districts/tax/stamp) — /arena_landconfig',
+    'arena_combat': 'Combat menu: boss, contracts, clash, ring, defence — /arena_combat',
+    'arena_boss': 'Boss raid: scout a generated boss (HP/bounty) — /arena_boss',
+    'arena_boss_join': 'Join the boss raid team — /arena_boss_join',
+    'arena_boss_strike': 'Strike the boss (ammo, team synergy, MVP) — /arena_boss_strike',
+    'arena_contracts': 'Hire bodyguards/mercenaries/PMC/safecracker, buy vest/ammo — /arena_contracts',
+    'arena_troops': 'Recruit attack/defence troops — /arena_troops',
+    'arena_clash': 'Citizen clash: troops/PMC/safecracker, losses — /arena_clash',
+    'arena_ring': 'Scammer ring intel: surface a generated ring — /arena_ring',
+    'arena_ring_join': 'Join the ring raid team — /arena_ring_join',
+    'arena_ring_bust': 'Bust the scammer ring with your raid team — /arena_ring_bust',
+    'arena_defense': 'Heist defence: arm a stance, resolve threats — /arena_defense',
+    'arena_jail': 'Jail status, sentencing, charges, fines, ledger — /arena_jail',
+    'arena_bail': 'Bail quote/pay/surrender (ally may pay); flames = council bail — /arena_bail',
+    'arena_appeal': 'Appeal a sentence; council decides (separation of duties) — /arena_appeal',
+    'arena_pardon': 'Request/grant/deny a pardon — /arena_pardon',
+    'arena_council': 'Council roster + Council of Six Flames ledger/seats — /arena_council',
+    'arena_decree': 'Council decree (Six Flames) or justice decree proposal/vote — /arena_decree',
+    'arena_ticket': 'Support tickets: AI triage, queue, SLA, CSAT — /arena_ticket',
+    'arena_bunker': 'Fallout bunker: airlock, shelter, waitlist — /arena_bunker',
+    'arena_safe': 'Safe deposit/withdraw (fees, insured cap) — /arena_safe',
+    'arena_offshore': 'Offshore accounts: jurisdictions, yield, caps — /arena_offshore',
+    'arena_wire': 'Wires: quote-pinned fees, offshore settlement — /arena_wire',
+    'arena_casino': 'Casino floor menu: slots, crash, odds books — /arena_casino',
+    'arena_slots': 'Spin the slots (published RTP, progressive pool) — /arena_slots',
+    'arena_odds': 'Odds books: disclosed overround, escrowed stakes — /arena_odds',
+    'arena_crash': 'Crash rounds: committed point, auto-cashout — /arena_crash',
+    'arena_forbes': 'Forbes wealth ranking (published edition) — /arena_forbes',
+    'arena_news': 'Market news feed (regimes, shocks, briefings) — /arena_news',
+    'arena_kingmakers': 'Kingmakers + Forbes: graduates and influence — /arena_kingmakers',
+    'arena_world': 'Your place, pass, titles, council rank — /arena_world',
+    'arena_register_world': 'Register; assigned a state — /arena_register_world',
+    'arena_travel': 'Travel between regions/countries — /arena_travel',
+    'arena_relocate': 'Move your home region — /arena_relocate',
+    'arena_passport2': 'Passport issue/renew/status — /arena_passport2',
+    'arena_visa2': 'Visa application — /arena_visa2',
+    'arena_pass': 'Pass tiers: shifts, level cap, perks — /arena_pass',
+    'arena_titles': 'Titles + hierarchy — /arena_titles',
     "card": "labelled creative payment-style card preview — /card <amount> <currency> [note…]",
     "create": "procedural creation, no generation model: a brief becomes a description her renderers execute, inspect and repair — /create [scene|motion] <brief>",
     "awoo": "reaction GIF: awoos at them — /awoo [@someone] or as a reply",

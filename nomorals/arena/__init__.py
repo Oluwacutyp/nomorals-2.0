@@ -51,7 +51,9 @@ from .menus import (COMMAND_INTENTS, MENUS, build_menu,
                     declared_commands, parse_reply,
                     render_numbered, render_telegram,
                     render_whatsapp)
-from .binding import (ARENA_KINDS, ARENA_VERBS,
+from .binding import (ALL_ARENA_KINDS, ARENA_KINDS,
+                      ARENA_MENU_KINDS, ARENA_VERBS,
+                      DEPARTMENT_KINDS, DEPARTMENT_MENU_KINDS,
                       PRESERVED_ARENA_VERBS, ArenaCommandContext,
                       ArenaResult, classify_arena_verb,
                       deliver_arena_notifications,
@@ -75,8 +77,20 @@ from .vaults import Vaults
 from .markets import MarketEngine
 from .casino import CasinoEngine
 from .world import World
+from .departments import (DEPARTMENT_INTENTS, DepartmentHub,
+                          all_catalog_entries,
+                          department_catalog_entries,
+                          resolve_department_command,
+                          resolve_departments)
+from .tick_hooks import (ArenaDepartments, EconomyBinding,
+                         build_departments, career_slice,
+                         departments_for, quest_slice,
+                         run_department_ticks)
 
 __all__ = [
+    "ArenaDepartments", "EconomyBinding", "build_departments",
+    "departments_for", "run_department_ticks", "career_slice",
+    "quest_slice",
     "QuestBook", "CareerBook", "LandOffice", "CombatDepartment",
     "Justice", "Vaults", "MarketEngine", "CasinoEngine", "World",
     "Arena", "ArenaError", "PRESETS", "resolve_config",
@@ -99,6 +113,12 @@ __all__ = [
     "living_effects", "headline_novelty",
     # wave 28: boot-path binding (tick tool + command routing)
     "ARENA_KINDS", "ARENA_VERBS", "PRESERVED_ARENA_VERBS",
+    # wave 30: department command surface
+    "DEPARTMENT_KINDS", "DEPARTMENT_MENU_KINDS",
+    "ALL_ARENA_KINDS", "ARENA_MENU_KINDS",
+    "DEPARTMENT_INTENTS", "DepartmentHub",
+    "department_catalog_entries", "all_catalog_entries",
+    "resolve_department_command", "resolve_departments",
     "ArenaCommandContext", "ArenaResult", "classify_arena_verb",
     "is_arena_kind", "handle_arena_command",
     "handle_arena_menu_text", "resolve_arena",

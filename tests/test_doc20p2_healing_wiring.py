@@ -342,6 +342,14 @@ class ExecutorWiringTests(unittest.TestCase):
         self.registry = ToolRegistry()
         self.addCleanup(set_error_system, None)
 
+    def _call(self, name: str):
+        # Owner surface: explicit grant (wave-26 craftfonts
+        # pattern). Test tools declare a real capability (CR-7);
+        # a bare system call stays denied by policy.
+        from nomorals.core.policy import CapabilitySet
+        return self.registry.call(
+            name, actor="owner", capabilities=CapabilitySet.all())
+
     def tearDown(self) -> None:
         set_error_system(None)
 
@@ -374,8 +382,8 @@ class ExecutorWiringTests(unittest.TestCase):
                 raise _FlakyError("transient")
             return "ok-result"
 
-        self.registry.register("flaky", flaky)
-        outcome = self.registry.call("flaky")
+        self.registry.register("flaky", flaky, capability="fs.read")
+        outcome = self._call("flaky")
         # No error system: no retry, no healing — the first
         # failure is the result, exactly as before P2.
         self.assertFalse(outcome.ok)
@@ -391,8 +399,8 @@ class ExecutorWiringTests(unittest.TestCase):
                 raise _FlakyError("transient network blip")
             return "ok-result"
 
-        self.registry.register("flaky", flaky)
-        outcome = self.registry.call("flaky")
+        self.registry.register("flaky", flaky, capability="fs.read")
+        outcome = self._call("flaky")
         self.assertTrue(outcome.ok)
         self.assertEqual(outcome.value, "ok-result")
         self.assertEqual(len(calls), 2)
@@ -411,8 +419,8 @@ class ExecutorWiringTests(unittest.TestCase):
             calls.append(1)
             raise _FlakyError("still down")
 
-        self.registry.register("broken", broken)
-        outcome = self.registry.call("broken")
+        self.registry.register("broken", broken, capability="fs.read")
+        outcome = self._call("broken")
         # The caller sees the tool's own failure, unchanged.
         self.assertFalse(outcome.ok)
         self.assertIn("still down", outcome.error.message)
@@ -433,8 +441,8 @@ class ExecutorWiringTests(unittest.TestCase):
             calls.append(1)
             raise ValueError("bad input shape")
 
-        self.registry.register("buggy", buggy)
-        outcome = self.registry.call("buggy")
+        self.registry.register("buggy", buggy, capability="fs.read")
+        outcome = self._call("buggy")
         self.assertFalse(outcome.ok)
         self.assertIn("bad input shape", outcome.error.message)
         self.assertEqual(len(calls), 1)
@@ -450,16 +458,16 @@ class ExecutorWiringTests(unittest.TestCase):
             raise RuntimeError("healer broke")
 
         self.es.healer_for = boom  # type: ignore[method-assign]
-        self.registry.register("fine", lambda: "ok-result")
-        outcome = self.registry.call("fine")
+        self.registry.register("fine", lambda: "ok-result", capability="fs.read")
+        outcome = self._call("fine")
         self.assertTrue(outcome.ok)
         self.assertEqual(outcome.value, "ok-result")
 
         def broken() -> str:
             raise ValueError("the tool's own failure")
 
-        self.registry.register("broken2", broken)
-        outcome = self.registry.call("broken2")
+        self.registry.register("broken2", broken, capability="fs.read")
+        outcome = self._call("broken2")
         self.assertFalse(outcome.ok)
         self.assertIn("the tool's own failure", outcome.error.message)
 
@@ -474,8 +482,8 @@ class ExecutorWiringTests(unittest.TestCase):
                 raise RuntimeError("executor died afterwards")
 
         self.es.healer_for = lambda subsystem: _DyingHealer()  # type: ignore[method-assign]
-        self.registry.register("fine", lambda: "ok-result")
-        outcome = self.registry.call("fine")
+        self.registry.register("fine", lambda: "ok-result", capability="fs.read")
+        outcome = self._call("fine")
         self.assertTrue(outcome.ok)
         self.assertEqual(outcome.value, "ok-result")
 

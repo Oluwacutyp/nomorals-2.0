@@ -39,12 +39,12 @@ fresh together.
 Where: any checkout. Who: whoever is about to run the campaign.
 
 ```bash
-for p in provider deployment surface telegram-roster whatsapp-selfchat goldenswing-doctor; do
+for p in provider deployment surface telegram-roster whatsapp-selfchat sparks-exactly-once whatsapp-buttons sparks-start-bot goldenswing-doctor; do
   python scripts/probe_live_proof.py $p
 done
 ```
 
-Expected: six `DRY-RUN plan:` blocks naming where each runs, its steps,
+Expected: nine `DRY-RUN plan:` blocks naming where each runs, its steps,
 traffic, required env var *names*, claim tier unlocked, and remedy.
 No network, no credential reads. If a plan surprises you, stop here —
 that is what this step is for.
@@ -117,6 +117,17 @@ self-chat routing/parity dispatch root cause in the deployment, re-run.
 Endpoint 404 → the probe endpoint isn't deployed yet; deploying it is
 the remedy, not a manual workaround. Nothing on the phone → WhatsApp
 route/session down in the deployment.
+
+### Steps 3b–3d — Sparks exactly-once, WhatsApp buttons, start-bot (wave 30)
+
+The sparks/buttons live test Stephanie runs from her phone, in
+order: `sparks-exactly-once` (one summary, identical re-trigger
+deduped, zero bulk DM), `whatsapp-buttons` (native card, her tap
+dispatches once — numbered fallback fails), `sparks-start-bot`
+(queued card delivered exactly once via the Start deep link; there
+is no start-bot bypass and none is probed). Full checklist,
+endpoint contracts owed deployment-side, and the honest bypass
+research: `docs/WAVE30_LIVE_PROOF.md`.
 
 ### Step 4 — Provider proof, last (deployment host)
 
