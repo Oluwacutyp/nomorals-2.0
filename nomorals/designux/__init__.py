@@ -20,8 +20,15 @@ from .experiment import (Experiment, Variant, attractiveness_score,
 from .formatting import (PLATFORMS, Block, Button, Message, Platform,
                          button_tone, chunk, render)
 from .icons import ICONS, icon, kaomoji_for, labelled, strip_emoji
-from .identity import (Palette, VisualIdentity, contrast_ratio,
-                       harmony, identity_for, repair_contrast, season_for)
+from .identity import (SEASONS, THEME_FAMILIES, THEME_PICK,
+                       THEME_NAMES,
+                       Palette, RotationPolicy, RotationSlot,
+                       ThemeDecision, ThemeFamily, VisualIdentity,
+                       audit_theme, contrast_ratio, harmony,
+                       identity_for, repair_contrast, rotation_schedule,
+                       season_for, theme_family, theme_for_day,
+                       theme_palette, themed_identity)
+from .themes import ThemePreview, preview_all, preview_theme, record_pick
 from .motion import AnimationSpec, Keyframe, ease, preset, ticker_frames
 from .typography import (FONTS, apply_font, coverage, display_width,
                          font_names, plain, readability, style_text,
@@ -32,7 +39,13 @@ __all__ = [
     "FONTS", "apply_font", "style_text", "plain", "coverage",
     "readability", "font_names", "display_width", "wrap_display",
     "Palette", "VisualIdentity", "identity_for", "season_for",
+    "SEASONS",
     "contrast_ratio", "repair_contrast", "harmony",
+    "ThemeFamily", "THEME_FAMILIES", "THEME_NAMES", "theme_family",
+    "theme_palette", "themed_identity", "audit_theme",
+    "RotationPolicy", "RotationSlot", "ThemeDecision",
+    "rotation_schedule", "theme_for_day", "THEME_PICK",
+    "ThemePreview", "preview_theme", "preview_all", "record_pick",
     "RichCard", "MediaHook", "FakeMediaTransport", "card_kinds",
     "sticker_pack_spec", "audio_cue_spec",
     "Message", "Block", "Button", "Platform", "PLATFORMS", "render",

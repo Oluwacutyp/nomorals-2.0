@@ -47,7 +47,10 @@ class _FakeAdapter:
         self.calls += 1
         if self._exc is not None:
             raise self._exc
-        return list(self._hits[:limit])
+        # Adapter contract (search_all's per-source ask): limit<=0
+        # is unlimited, exactly as every real adapter reads it
+        # ("if limit and len(hits) >= limit: break").
+        return list(self._hits[:limit]) if limit else list(self._hits)
 
 
 def _hit(title, source, **kw):

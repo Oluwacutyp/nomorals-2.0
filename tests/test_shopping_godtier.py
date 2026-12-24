@@ -74,7 +74,8 @@ class FxHelperTests(unittest.TestCase):
 
     def test_cached_value_reused(self):
         with mock.patch.object(
-            naija_shopping, "_fetch_fx_rate", return_value=1400.0
+            naija_shopping, "_fetch_fx_rate_info",
+            return_value=(1400.0, "01 Jan 2027")
         ) as fetch:
             first = get_fx_rate("USD")
             second = get_fx_rate("usd")  # case-insensitive, same cache key
@@ -84,7 +85,7 @@ class FxHelperTests(unittest.TestCase):
 
     def test_fallback_when_network_fails(self):
         with mock.patch.object(
-            naija_shopping, "_fetch_fx_rate", side_effect=URLError("nope")
+            naija_shopping, "_fetch_fx_rate_info", side_effect=URLError("nope")
         ):
             for cur, expected in (
                 ("USD", FALLBACK_RATES["USD"]),
@@ -96,20 +97,35 @@ class FxHelperTests(unittest.TestCase):
 
     def test_fallback_is_cached(self):
         with mock.patch.object(
-            naija_shopping, "_fetch_fx_rate", side_effect=URLError("nope")
+            naija_shopping, "_fetch_fx_rate_info", side_effect=URLError("nope")
         ) as fetch:
             get_fx_rate("USD")
             get_fx_rate("USD")
             self.assertEqual(fetch.call_count, 1)
 
+    def test_cached_fallback_stays_approximate(self):
+        # Provenance rides the cache: the second (cached) answer
+        # must not upgrade a fallback rate to "live".
+        with mock.patch.object(
+            naija_shopping, "_fetch_fx_rate_info",
+            side_effect=URLError("nope"),
+        ):
+            first = naija_shopping.get_fx_rate_info("USD")
+            second = naija_shopping.get_fx_rate_info("USD")
+            self.assertTrue(first["approximate"])
+            self.assertEqual(first["source"], "fallback")
+            self.assertTrue(second["approximate"])
+            self.assertEqual(second["source"], "fallback")
+            self.assertEqual(second["rate"], FALLBACK_RATES["USD"])
+
     def test_same_currency_returns_one(self):
-        with mock.patch.object(naija_shopping, "_fetch_fx_rate") as fetch:
+        with mock.patch.object(naija_shopping, "_fetch_fx_rate_info") as fetch:
             self.assertEqual(get_fx_rate("NGN", "NGN"), 1.0)
             fetch.assert_not_called()
 
     def test_unknown_currency_raises(self):
         with mock.patch.object(
-            naija_shopping, "_fetch_fx_rate", side_effect=URLError("nope")
+            naija_shopping, "_fetch_fx_rate_info", side_effect=URLError("nope")
         ):
             with self.assertRaises(ValueError):
                 get_fx_rate("XYZ")

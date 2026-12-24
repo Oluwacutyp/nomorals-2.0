@@ -148,7 +148,7 @@ NEEDS_BRAIN_CENSUS = 83
 #: uno/clicker/guesssong/namethetune (slice 39), re-derived live.
 #: 848 after wave-28 (+43 living-world arena primaries,
 #: arena_home..arena_config; measured live 2026-12-23).
-CONTROL_COMMAND_CENSUS = 906
+CONTROL_COMMAND_CENSUS = 925
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -158,7 +158,7 @@ CONTROL_COMMAND_CENSUS = 906
 #: all 786 listed, none unlisted).
 #: 401 after wave-28 (the 43 arena primaries are public,
 #: multi-tenant; measured live 2026-12-23).
-PUBLIC_COMMAND_CENSUS = 459
+PUBLIC_COMMAND_CENSUS = 478
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

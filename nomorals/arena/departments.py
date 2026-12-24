@@ -71,6 +71,7 @@ from .casino import CasinoEngine
 from .combat import (COMBAT_COMMAND_INTENTS, CombatDepartment,
                      dispatch_combat)
 from .justice import Justice
+from .lagos_life import LAGOS_LIFE_INTENTS, LagosLife
 from .land import (LAND_COMMANDS, LandOffice, dispatch_land,
                    dispatch_land_action)
 from .markets import MarketEngine
@@ -88,6 +89,10 @@ __all__ = [
     "all_catalog_entries", "resolve_department_command",
     "DepartmentHub", "resolve_departments",
     "department_quest_events",
+    # wave 33: Lagos Life primaries (separate tuple; the wave-29
+    # DEPARTMENT_KINDS 58 stay pinned as their own surface)
+    "LIFE_INTENTS", "LIFE_KINDS", "LIFE_VERBS",
+    "LIFE_MENU_KINDS", "life_catalog_entries",
 ]
 
 # ── catalog ─────────────────────────────────────────────────────
@@ -288,6 +293,26 @@ assert len(DEPARTMENT_KINDS) == len(set(DEPARTMENT_KINDS)), \
 assert len(DEPARTMENT_VERBS) == len(set(DEPARTMENT_VERBS)), \
     "department verbs must be unique"
 
+# ── Lagos Life catalog (wave 33) ────────────────────────────────
+# Imported from the department declaration (LAGOS_LIFE_INTENTS)
+# so the catalog cannot drift; 13 primaries, arena_life opens
+# the life menu.  Bare aliases (life/needs/study/gigs/business/
+# transport…) are NOT registered as bare kinds — several collide
+# with existing kinds (/life, /market…); they resolve only in
+# the /arena namespace (binding._LIFE_VERBS).
+LIFE_INTENTS: tuple[dict[str, Any], ...] = tuple(_from_declared(
+    LAGOS_LIFE_INTENTS, "arena-life",
+    menu_opening={"arena_life"}))
+LIFE_KINDS: tuple[str, ...] = tuple(
+    e["name"] for e in LIFE_INTENTS)
+LIFE_VERBS: tuple[str, ...] = tuple(
+    e["verb"] for e in LIFE_INTENTS)
+LIFE_MENU_KINDS: frozenset[str] = frozenset(
+    e["name"] for e in LIFE_INTENTS if e["menu_opening"])
+assert len(LIFE_KINDS) == len(set(LIFE_KINDS))
+assert not (set(LIFE_KINDS) & set(DEPARTMENT_KINDS)), \
+    "life primary collides with a department primary"
+
 
 def department_catalog_entries() -> list[dict[str, Any]]:
     """Wave-29 department intents as integrator catalog data,
@@ -306,10 +331,28 @@ def department_catalog_entries() -> list[dict[str, Any]]:
     return entries
 
 
+def life_catalog_entries() -> list[dict[str, Any]]:
+    """Lagos Life intents as integrator catalog data, same shape
+    as ``department_catalog_entries``."""
+    entries = []
+    for e in LIFE_INTENTS:
+        entries.append({
+            **e, "aliases": list(e["aliases"]),
+            "usage": f"/{e['name']} {e['args']}".strip(),
+            "verb_usage": f"/arena {e['verb']} {e['args']}".strip(),
+            "example": f"/arena {e['verb']}",
+            "handler": "nomorals.arena.departments."
+                       "DepartmentHub.dispatch",
+            "scope": "group",
+        })
+    return entries
+
+
 def all_catalog_entries() -> list[dict[str, Any]]:
-    """Core 43 + department primaries, one catalog."""
+    """Core 43 + department 58 + Lagos Life 13, one catalog."""
     from .commands import catalog_entries
-    return catalog_entries() + department_catalog_entries()
+    return (catalog_entries() + department_catalog_entries()
+            + life_catalog_entries())
 
 
 _BY_TOKEN: dict[str, str] = {}
@@ -318,7 +361,13 @@ for _e in DEPARTMENT_INTENTS:
     _BY_TOKEN[_e["verb"]] = _e["name"]
     for _alias in _e["aliases"]:
         _BY_TOKEN.setdefault(_alias, _e["name"])
-_BY_NAME = {e["name"]: e for e in DEPARTMENT_INTENTS}
+for _e in LIFE_INTENTS:
+    _BY_TOKEN.setdefault(_e["name"], _e["name"])
+    _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+    for _alias in _e["aliases"]:
+        _BY_TOKEN.setdefault(_alias, _e["name"])
+_BY_NAME = {e["name"]: e
+            for e in DEPARTMENT_INTENTS + LIFE_INTENTS}
 
 
 def resolve_department_command(token: Any) -> dict[str, Any] | None:
@@ -389,6 +438,23 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("titles", "🏅 Titles", "arena_titles", ""),
         ("dept_home", "⬅ Arena home", "arena_home", ""),
     )),
+    # wave 33: Lagos Life menu — the department's own 10 actions
+    # (lagos_life.menu), same ids so native payloads align;
+    # study/politics ride their primaries (WA list cap is 10).
+    "life_menu": ("🏙 Life", (
+        ("life_needs", "❤️ Needs", "arena_life_needs", ""),
+        ("life_career", "💼 Career", "arena_life_career", ""),
+        ("life_gigs", "🧰 Gigs", "arena_life_gigs", ""),
+        ("life_market", "🛒 Market", "arena_life_market", ""),
+        ("life_home", "🏠 Home", "arena_life_home", ""),
+        ("life_business", "🏪 Business", "arena_life_business", ""),
+        ("life_transport", "🚌 Transport",
+         "arena_life_transport", ""),
+        ("life_bank", "🏦 Bank", "arena_life_bank", ""),
+        ("life_missions", "🔥 Hustle missions",
+         "arena_life_missions", ""),
+        ("life_gems", "💎 Gem hunt", "arena_life_gems", ""),
+    )),
 }
 _MENU_FOR = {
     "arena_quest": "quest_menu", "arena_quickstart": "quest_menu",
@@ -410,6 +476,7 @@ _MENU_FOR = {
     "arena_travel": "world_home", "arena_relocate": "world_home",
     "arena_passport2": "world_home", "arena_visa2": "world_home",
     "arena_pass": "world_home", "arena_titles": "world_home",
+    **{kind: "life_menu" for kind in LIFE_KINDS},
 }
 #: every department menu action id -> (command, preset args)
 DEPARTMENT_ACTIONS: dict[str, tuple[str, str]] = {}
@@ -583,6 +650,11 @@ _DEPT_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     "arena_titles": (("explore", "world", False),),
     # arena_landconfig / arena_depart: administration and
     # departure never farm quest progress.
+    # wave 33 Lagos Life: visiting banks explore; subverb
+    # mutations (career work, bank deposit) feed in
+    # department_quest_events below.
+    **{kind: (("explore", "life", False),)
+       for kind in LIFE_KINDS},
 }
 _MINE_BUILDINGS = {"gemmine", "gem", "mine", "gem_mine"}
 
@@ -620,6 +692,22 @@ def department_quest_events(
                      "source": "promotion", "mutating": True,
                      "command": name}], None
         return [], None
+    if name == "arena_life_career" and sub == "work":
+        return [{"event": "work_shift", "amount": 1,
+                 "source": "life", "mutating": True,
+                 "command": name},
+                {"event": "explore", "amount": 1,
+                 "source": "life", "mutating": True,
+                 "command": name}], None
+    if name == "arena_life_bank" and sub == "deposit":
+        amount = _amount(args[1]) if len(args) > 1 else None
+        if amount:
+            return [{"event": "deposit", "amount": amount,
+                     "source": "life", "mutating": True,
+                     "command": name},
+                    {"event": "explore", "amount": 1,
+                     "source": "life", "mutating": True,
+                     "command": name}], None
     if name in ("arena_safe", "arena_offshore") \
             and sub == "deposit":
         amount = _amount(args[1]) if len(args) > 1 else None
@@ -706,6 +794,8 @@ class DepartmentHub:
         if shared is not None:
             self.quests = shared.quests
             self.careers = shared.careers
+            self.life = getattr(shared, "life", None) \
+                or self._standalone_life(ov)
             self.land = shared.land
             self.combat = shared.combat
             self.justice = shared.justice
@@ -769,6 +859,7 @@ class DepartmentHub:
                 seed=self._seed("casino"), ledger=ledger,
                 balance_fn=lambda t, m:
                     int(economy.balance(t, m)))
+            self.life = self._standalone_life(ov)
             hooks = economy_hooks(economy)
             self.world = ov.get("world") or World(
                 self.data_dir, debit=hooks["debit"],
@@ -797,6 +888,22 @@ class DepartmentHub:
         except OSError:
             pass  # in-memory seed still plays; named in docs
         return value
+
+    def _standalone_life(self, ov):
+        """LagosLife for the standalone/override hub path, with
+        the same snapshot file the tick binding uses — one state
+        whichever construction path a store takes."""
+        life = ov.get("life") or LagosLife()
+        if not ov.get("life"):
+            from .tick_hooks import load_life_snapshot
+            load_life_snapshot(life, self.data_dir)
+        return life
+
+    def persist_life(self) -> None:
+        """Snapshot-persist Lagos Life beside arena state
+        (tick_hooks seam; called after every life dispatch)."""
+        from .tick_hooks import save_life_snapshot
+        save_life_snapshot(self.life, self.data_dir)
 
     def _read_json(self, name: str) -> dict[str, Any]:
         try:
@@ -1399,6 +1506,8 @@ class DepartmentHub:
             # receipts live in the snapshots)
             try:
                 self._save_books(tenant)
+                if name in LIFE_KINDS:
+                    self.persist_life()
             except Exception as exc:  # noqa: BLE001 - named
                 out = dict(out)
                 out["persist_error"] = \
@@ -1461,6 +1570,9 @@ class DepartmentHub:
     def _dispatch_inner(self, name, tenant, member, argv, *,
                         role, op_id, now):
         dept = _BY_NAME[name]["department"]
+        if dept == "arena-life":
+            return self._life(name, tenant, member, argv,
+                              role=role, op_id=op_id, now=now)
         if dept == "arena-land":
             return self._land(name, tenant, member, argv,
                               role=role, op_id=op_id, now=now)
@@ -1473,6 +1585,46 @@ class DepartmentHub:
             raise RuntimeError(f"no handler for {name}")
         return handler(tenant, member, argv, role=role,
                        op_id=op_id, now=now)
+
+    # ── Lagos Life (wave 33) ───────────────────────────────────
+    def _life(self, name, tenant, member, argv, *, role,
+              op_id, now):
+        """Route a life primary to LagosLife.dispatch with the
+        tenant's own arena config (preset/regions/timezone/theme/
+        lagos_life policy) and the message-id op_id.  Every life
+        reply opens the life menu (buttons + numbered), so the
+        next step is always tappable; refusals answer in words."""
+        cfg = self._tenant_cfg(tenant)
+        if cfg:
+            self.life.set_config(tenant, cfg)
+        result = dict(self.life.dispatch(
+            tenant, member, name, argv, now=now, op_id=op_id))
+        if name == "arena_life" and result.get("ok"):
+            # the department menu payload is replaced by the hub
+            # session menu (same action ids, bound session)
+            status = result.get("status") or {}
+            needs = status.get("needs") or {}
+            balance = status.get("balance") or {}
+            home = status.get("home") or {}
+            body = (
+                f"🏙 Life — ⚡{needs.get('energy', 0):.0f} "
+                f"🧼{needs.get('hygiene', 0):.0f} "
+                f"🎉{needs.get('fun', 0):.0f} "
+                f"💪{needs.get('fitness', 0):.0f} · "
+                f"cash {balance.get('cash', 0)} · "
+                f"savings {balance.get('savings', 0)} · "
+                f"{home.get('tier', 'bunk')}")
+            for key in ("whatsapp", "telegram", "numbered",
+                        "actions", "title", "menu_id"):
+                result.pop(key, None)
+            return self._wrap(body, result, tenant=tenant,
+                              member=member, now=now,
+                              menu_id="life_menu", reply=body)
+        title = f"🏙 {_BY_NAME[name]['blurb']}"
+        body = _humanize(title, result)
+        return self._wrap(title, result, tenant=tenant,
+                          member=member, now=now,
+                          menu_id="life_menu", reply=body)
 
     # ── land / combat (native dispatch) ────────────────────────
     def _land(self, name, tenant, member, argv, *, role,
@@ -2447,6 +2599,7 @@ class DepartmentHub:
                               "world": "world",
                               "justice": "justice",
                               "vault": "vault",
+                              "life": "life",
                               "land": "land"}.get(prefix)
                     action_id = ""
                     if raw.startswith("ix:"):
@@ -2504,7 +2657,8 @@ class DepartmentHub:
                               member=member, now=now,
                               menu_id="world_home")
         for prefix, menu_id in (("justice:", "justice_home"),
-                                ("vault:", "vault_home")):
+                                ("vault:", "vault_home"),
+                                ("life:", "life_menu")):
             if raw.startswith(prefix):
                 action = raw[len(prefix):].split(":")[0]
                 cmd = DEPARTMENT_ACTIONS.get(action)
@@ -2595,7 +2749,7 @@ class DepartmentHub:
                 now=now)
         command = str(action.get("command") or "")
         args = str(action.get("args") or "").split()
-        if command in DEPARTMENT_KINDS:
+        if command in DEPARTMENT_KINDS or command in LIFE_KINDS:
             return self.dispatch(command, tenant, member, args,
                                  role=role, op_id=op_id, now=now)
         # core command (arena_home back button): signal caller

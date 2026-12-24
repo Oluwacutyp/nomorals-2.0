@@ -65,6 +65,8 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "PUBLIC_COMMANDS", "PUBLIC_GAME_COMMANDS", "ARENA_COMMANDS",
            "ARENA_DEPARTMENT_COMMANDS", "ARENA_ALL_COMMANDS",
            "ARENA_MENU_COMMANDS",
+           "ARENA_LIFE_COMMANDS", "DESIGN_COMMANDS",
+           "DESIGN_MENU_COMMANDS",
            "caller_may_run",
            "CATALOG_COMMANDS", "GROUP_ADMIN_COMMANDS",
            "GROUP_DECISION_COMMANDS", "command_scope",
@@ -255,8 +257,32 @@ ARENA_DEPARTMENT_COMMANDS: tuple[str, ...] = (
     'arena_register_world', 'arena_travel', 'arena_relocate',
     'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles'
 )
+#: Wave-33 Lagos Life primaries (13) — same public-first
+#: multi-tenant law; the department enforces needs/career/
+#: politics law in-room.  Bare aliases are NOT registered
+#: (/life, /market… belong to existing kinds); the
+#: ``/arena <verb|alias>`` namespace routes through
+#: arena.binding + DepartmentHub.  Pinned against
+#: arena.departments.LIFE_KINDS by tests.
+ARENA_LIFE_COMMANDS: tuple[str, ...] = (
+    'arena_life', 'arena_life_needs', 'arena_life_career',
+    'arena_life_study', 'arena_life_gigs', 'arena_life_market',
+    'arena_life_home', 'arena_life_business', 'arena_life_transport',
+    'arena_life_bank', 'arena_life_missions', 'arena_life_gems',
+    'arena_life_politics',
+)
+#: Wave-33 Design/UX primaries (6: /design + the five declared
+#: design.* actions) — public-first, per-tenant identity;
+#: compose() rides a fake sender until live proof, and replies
+#: say so.  Pinned against design_wiring.DESIGN_KINDS by tests.
+DESIGN_COMMANDS: tuple[str, ...] = (
+    'design', 'design_identity', 'design_card', 'design_audit',
+    'design_benchmark', 'design_preview',
+)
+DESIGN_MENU_COMMANDS: frozenset[str] = frozenset(DESIGN_COMMANDS)
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
-    ARENA_COMMANDS + ARENA_DEPARTMENT_COMMANDS
+    ARENA_COMMANDS + ARENA_DEPARTMENT_COMMANDS \
+    + ARENA_LIFE_COMMANDS
 #: Arena primaries whose reply opens a button/list menu
 #: (numbered text always rides as the body).
 ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
@@ -265,7 +291,7 @@ ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
     'arena_contracts', 'arena_council', 'arena_defense',
     'arena_districts', 'arena_jail', 'arena_land', 'arena_odds',
     'arena_pass', 'arena_quest', 'arena_quickstart', 'arena_ring',
-    'arena_safe', 'arena_ticket', 'arena_world'})
+    'arena_safe', 'arena_ticket', 'arena_world', 'arena_life'})
 
 #: The public BotFather command list — the ONLY commands a non-owner
 #: may run on the public Telegram bot. Owner-only commands stay hidden
@@ -355,6 +381,9 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     *ARENA_COMMANDS,
     # wave 30: wave-29 department primaries, public-first
     *ARENA_DEPARTMENT_COMMANDS,
+    # wave 33: Lagos Life + Design/UX primaries, public-first
+    *ARENA_LIFE_COMMANDS,
+    *DESIGN_COMMANDS,
     "awoo", "baka", "bite", "blush", "bonk", "bored",
     "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
     "feed", "glomp", "handhold", "handshake", "happy", "highfive",
@@ -1017,6 +1046,26 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_visa2': (0, None),  # /arena_visa2 <country> [type] · /arena visa2
     'arena_pass': (0, None),  # /arena_pass buy [tier]|gift <member> [tier]|status · /arena pass
     'arena_titles': (0, None),  # /arena_titles [member] · /arena titles
+    # wave 33: Lagos Life (13) + Design/UX (6) primaries
+    'arena_life': (0, None),  # /arena_life  · /arena life
+    'arena_life_needs': (0, None),  # /arena_life_needs [sleep|eat|shower|party|gym|stroll|clinic] · /arena life_needs [sleep|eat|shower|party|gym|stroll|clinic]
+    'arena_life_career': (0, None),  # /arena_life_career [apply <track>|work|promote] · /arena life_career [apply <track>|work|promote]
+    'arena_life_study': (0, None),  # /arena_life_study [train <skill>|enroll <degree>|study] · /arena life_study [train <skill>|enroll <degree>|study]
+    'arena_life_gigs': (0, None),  # /arena_life_gigs [do <id>|post <pay> <title>|take <id>] · /arena life_gigs [do <id>|post <pay> <title>|take <id>]
+    'arena_life_market': (0, None),  # /arena_life_market [buy|sell <good> <qty>] · /arena life_market [buy|sell <good> <qty>]
+    'arena_life_home': (0, None),  # /arena_life_home [move <tier>|rent|furniture <id>|repair] · /arena life_home [move <tier>|rent|furniture <id>|repair]
+    'arena_life_business': (0, None),  # /arena_life_business [found <type>|hire|price <x>|stock <n>|serve|collect] · /arena life_business [found <type>|hire|price <x>|stock <n>|serve|collect]
+    'arena_life_transport': (0, None),  # /arena_life_transport [ride <district>|found|fare <n>|collect] · /arena life_transport [ride <district>|found|fare <n>|collect]
+    'arena_life_bank': (0, None),  # /arena_life_bank [deposit|withdraw <n>|bond <n> <days>|redeem <id>] · /arena life_bank [deposit|withdraw <n>|bond <n> <days>|redeem <id>]
+    'arena_life_missions': (0, None),  # /arena_life_missions [claim] · /arena life_missions [claim]
+    'arena_life_gems': (0, None),  # /arena_life_gems [dig <district>|sell <rarity>|set] · /arena life_gems [dig <district>|sell <rarity>|set]
+    'arena_life_politics': (0, None),  # /arena_life_politics [nominate|vote|wage <n>|rate <pct>|law ...] · /arena life_politics [nominate|vote|wage <n>|rate <pct>|law ...]
+    'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
+    'design_identity': (0, None),  # /design_identity [season]
+    'design_card': (0, None),  # /design_card [kind|season] [title...]
+    'design_audit': (0, None),  # /design_audit [text...]
+    'design_benchmark': (0, None),  # /design_benchmark [season]
+    'design_preview': (0, None),  # /design_preview [platform] [season]
     "create": (0, None),      # /create [scene|motion] <brief> — procedural creation: an executable description (studio composition / Scene3D document / motion explainer) rendered, inspected and repaired by her own engines — never a generation model
     # per-emotion reaction GIFs (wave C): /<emotion> [@someone] | as a reply —
     # sources + captions live in expression.REACTION_GIFS
@@ -2618,6 +2667,8 @@ NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     # living-world arena: stateful money/menu moves, one per message
     *ARENA_COMMANDS,
     *ARENA_DEPARTMENT_COMMANDS,
+    *ARENA_LIFE_COMMANDS,
+    *DESIGN_COMMANDS,
     "game", "npc", "charagent", "dm", "predict",
     "quit", "forget", "restart", "deploy", "update", "pull",
     "provision", "models",
@@ -4804,6 +4855,82 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_titles [member]· /arena titles [member]',
                 "example": '/arena titles',
                 "related": "/arena_home · /arena"},
+    'arena_life': {"what": "Lagos Life home: needs, cash, home, missions. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life \u00b7 /arena life",
+                "example": '/arena life',
+                "related": "/arena_life · /arena"},
+    'arena_life_needs': {"what": "Needs bars and care actions. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_needs [sleep|eat|shower|party|gym|stroll|clinic]\u00b7 /arena life_needs [sleep|eat|shower|party|gym|stroll|clinic]",
+                "example": '/arena life_needs',
+                "related": "/arena_life · /arena"},
+    'arena_life_career': {"what": "Career tracks, shifts, promotion. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_career [apply <track>|work|promote]\u00b7 /arena life_career [apply <track>|work|promote]",
+                "example": '/arena life_career',
+                "related": "/arena_life · /arena"},
+    'arena_life_study': {"what": "Skills and degrees. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_study [train <skill>|enroll <degree>|study]\u00b7 /arena life_study [train <skill>|enroll <degree>|study]",
+                "example": '/arena life_study',
+                "related": "/arena_life · /arena"},
+    'arena_life_gigs': {"what": "Daily gig board + player-posted gigs. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_gigs [do <id>|post <pay> <title>|take <id>]\u00b7 /arena life_gigs [do <id>|post <pay> <title>|take <id>]",
+                "example": '/arena life_gigs',
+                "related": "/arena_life · /arena"},
+    'arena_life_market': {"what": "Buy-and-resell market. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_market [buy|sell <good> <qty>]\u00b7 /arena life_market [buy|sell <good> <qty>]",
+                "example": '/arena life_market',
+                "related": "/arena_life · /arena"},
+    'arena_life_home': {"what": "Homes, rent ladder, furniture, repairs. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_home [move <tier>|rent|furniture <id>|repair]\u00b7 /arena life_home [move <tier>|rent|furniture <id>|repair]",
+                "example": '/arena life_home',
+                "related": "/arena_life · /arena"},
+    'arena_life_business': {"what": "Your business: staff, prices, till. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_business [found <type>|hire|price <x>|stock <n>|serve|collect]\u00b7 /arena life_business [found <type>|hire|price <x>|stock <n>|serve|collect]",
+                "example": '/arena life_business',
+                "related": "/arena_life · /arena"},
+    'arena_life_transport': {"what": "Transport companies and rides. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_transport [ride <district>|found|fare <n>|collect]\u00b7 /arena life_transport [ride <district>|found|fare <n>|collect]",
+                "example": '/arena life_transport',
+                "related": "/arena_life · /arena"},
+    'arena_life_bank': {"what": "Savings, bonds, central bank. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_bank [deposit|withdraw <n>|bond <n> <days>|redeem <id>]\u00b7 /arena life_bank [deposit|withdraw <n>|bond <n> <days>|redeem <id>]",
+                "example": '/arena life_bank',
+                "related": "/arena_life · /arena"},
+    'arena_life_missions': {"what": "Daily hustle missions and streak. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_missions [claim]\u00b7 /arena life_missions [claim]",
+                "example": '/arena life_missions',
+                "related": "/arena_life · /arena"},
+    'arena_life_gems': {"what": "Gem hunt. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_gems [dig <district>|sell <rarity>|set]\u00b7 /arena life_gems [dig <district>|sell <rarity>|set]",
+                "example": '/arena life_gems',
+                "related": "/arena_life · /arena"},
+    'arena_life_politics': {"what": "Governor wage laws, central-bank politics. Lagos Life living-world department, per-tenant (your group's own generated world); needs/career/politics law enforced in-room.",
+                "usage": "/arena_life_politics [nominate|vote|wage <n>|rate <pct>|law ...]\u00b7 /arena life_politics [nominate|vote|wage <n>|rate <pct>|law ...]",
+                "example": '/arena life_politics',
+                "related": "/arena_life · /arena"},
+    'design': {"what": "Design/UX home: identity, cards, audit, benchmark, preview. Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
+                "usage": "/design [identity|card|audit|benchmark|preview] [season]",
+                "example": '/design',
+                "related": "/design · /richmsg"},
+    'design_identity': {"what": "This room's visual identity: palette, fonts, motif, season. Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
+                "usage": "/design_identity [season]\u00b7 /design identity [season]",
+                "example": '/design_identity',
+                "related": "/design · /richmsg"},
+    'design_card': {"what": "Compose a rich card for this room (fake sender). Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
+                "usage": "/design_card [kind|season] [title...]\u00b7 /design card [kind|season] [title...]",
+                "example": '/design_card',
+                "related": "/design · /richmsg"},
+    'design_audit': {"what": "Accessibility audit of text (or a sample card). Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
+                "usage": "/design_audit [text...]\u00b7 /design audit [text...]",
+                "example": '/design_audit',
+                "related": "/design · /richmsg"},
+    'design_benchmark': {"what": "Design benchmark vs Septorch/LagosLife/SilentTech archetypes. Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
+                "usage": "/design_benchmark [season]\u00b7 /design benchmark [season]",
+                "example": '/design_benchmark',
+                "related": "/design · /richmsg"},
+    'design_preview': {"what": "Preview the composed card on a platform (fake sender). Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
+                "usage": "/design_preview [platform] [season]\u00b7 /design preview [platform] [season]",
+                "example": '/design_preview',
+                "related": "/design · /richmsg"},
     "joke": {"what": "a joke, fetched fresh from her joke sources (JokeAPI in safe mode, then the official-joke-api — health-checked like every source; a two-parter lands in one message, punchline on its own line). All sources down earns one honest line, never an invented joke passed off as fetched.",
               "usage": "/joke",
               "example": "/joke",
@@ -7607,6 +7734,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "audiosticker", "saudio",
       "birthday", "bday", "birthdays", "bdays",
       "richmsg", "card", "create",
+      'design', 'design_identity', 'design_card', 'design_audit',
+      'design_benchmark', 'design_preview',
       "awoo", "baka", "bite", "blush", "bonk", "bored",
       "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
       "feed", "glomp", "handhold", "handshake", "happy", "highfive",
@@ -7736,7 +7865,12 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_casino', 'arena_slots', 'arena_odds', 'arena_crash',
       'arena_forbes', 'arena_news', 'arena_kingmakers', 'arena_world',
       'arena_register_world', 'arena_travel', 'arena_relocate',
-      'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles']),
+      'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles',
+      'arena_life', 'arena_life_needs', 'arena_life_career',
+      'arena_life_study', 'arena_life_gigs', 'arena_life_market',
+      'arena_life_home', 'arena_life_business', 'arena_life_transport',
+      'arena_life_bank', 'arena_life_missions', 'arena_life_gems',
+      'arena_life_politics',]),
     ("discovery",
      ["list", "commands", "menu", "help", "pack"]),
 ]
@@ -8019,6 +8153,25 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_visa2': 'Visa application — /arena_visa2',
     'arena_pass': 'Pass tiers: shifts, level cap, perks — /arena_pass',
     'arena_titles': 'Titles + hierarchy — /arena_titles',
+    'arena_life': "Lagos Life home: needs, cash, home, missions \u2014 /arena_life",
+    'arena_life_needs': "Needs bars and care actions \u2014 /arena_life_needs",
+    'arena_life_career': "Career tracks, shifts, promotion \u2014 /arena_life_career",
+    'arena_life_study': "Skills and degrees \u2014 /arena_life_study",
+    'arena_life_gigs': "Daily gig board + player-posted gigs \u2014 /arena_life_gigs",
+    'arena_life_market': "Buy-and-resell market \u2014 /arena_life_market",
+    'arena_life_home': "Homes, rent ladder, furniture, repairs \u2014 /arena_life_home",
+    'arena_life_business': "Your business: staff, prices, till \u2014 /arena_life_business",
+    'arena_life_transport': "Transport companies and rides \u2014 /arena_life_transport",
+    'arena_life_bank': "Savings, bonds, central bank \u2014 /arena_life_bank",
+    'arena_life_missions': "Daily hustle missions and streak \u2014 /arena_life_missions",
+    'arena_life_gems': "Gem hunt \u2014 /arena_life_gems",
+    'arena_life_politics': "Governor wage laws, central-bank politics \u2014 /arena_life_politics",
+    'design': "Design/UX home: identity, cards, audit, benchmark, preview \u2014 /design",
+    'design_identity': "This room's visual identity: palette, fonts, motif, season \u2014 /design_identity",
+    'design_card': "Compose a rich card for this room (fake sender) \u2014 /design_card",
+    'design_audit': "Accessibility audit of text (or a sample card) \u2014 /design_audit",
+    'design_benchmark': "Design benchmark vs Septorch/LagosLife/SilentTech archetypes \u2014 /design_benchmark",
+    'design_preview': "Preview the composed card on a platform (fake sender) \u2014 /design_preview",
     "card": "labelled creative payment-style card preview — /card <amount> <currency> [note…]",
     "create": "procedural creation, no generation model: a brief becomes a description her renderers execute, inspect and repair — /create [scene|motion] <brief>",
     "awoo": "reaction GIF: awoos at them — /awoo [@someone] or as a reply",

@@ -562,13 +562,15 @@ def test_flow_fails_over_to_cloud_route():
 def test_catalog_counts_after_wave32():
     c = counts()
     assert c["total"] == 181
-    # before: partial 65, gap 32 -> 21 gaps lifted to partial
-    assert c["by_status"] == {"implemented": 72, "partial": 86,
-                              "gap": 11, "platform-limited": 4,
+    # wave32: partial 65->86, gap 32->11 (21 gaps lifted).
+    # Wave33 lifted the last 11, so the live catalog now reads
+    # partial 97 / gap 0 (see test_wave33_platform.py).
+    assert c["by_status"] == {"implemented": 72, "partial": 97,
+                              "gap": 0, "platform-limited": 4,
                               "unverified": 8}
-    assert c["by_platform"]["whatsapp"]["gap"] == 2
-    assert c["by_platform"]["telegram"]["gap"] == 4
-    assert c["by_platform"]["discord"]["gap"] == 5
+    assert c["by_platform"]["whatsapp"]["gap"] == 0
+    assert c["by_platform"]["telegram"]["gap"] == 0
+    assert c["by_platform"]["discord"]["gap"] == 0
 
 
 def test_upgraded_rows_partial_with_matching_probes():
@@ -584,14 +586,18 @@ def test_upgraded_rows_partial_with_matching_probes():
                 if re.search(row.probe, (ROOT / f).read_text())]
         assert hits, f"{fid}: probe {row.probe!r} matches no probe file"
     gaps = {r.id for r in CATALOG if r.status.value == "gap"}
-    assert gaps == REMAINING_GAPS
+    # wave32 left REMAINING_GAPS; wave33 lifted all 11 to partial
+    assert gaps == set()
+    assert all(rows[fid].status.value == "partial"
+               for fid in REMAINING_GAPS)
     assert verify_evidence(ROOT) == []
 
 
 def test_gap_wiring_covers_wave32_rows():
     wiring = {w.feature_id: w for w in GAP_WIRING}
     assert UPGRADED <= set(wiring)
-    assert len(GAP_WIRING) == 45        # 24 wave-26/27 + 21 wave-32
+    # 24 wave-26/27 + 21 wave-32 + 11 wave-33
+    assert len(GAP_WIRING) == 56
     for fid in UPGRADED:
         assert wiring[fid].status == "partial"
         assert wiring[fid].live_owed

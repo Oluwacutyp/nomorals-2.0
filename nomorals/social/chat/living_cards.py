@@ -426,10 +426,19 @@ class CardStore:
                 except (TypeError, ValueError):
                     stored = None
             if pending is not None:
-                if stored is None or stored.revision < pending.revision:
-                    # the submitted revise has not landed yet (or
-                    # the durable row is older) — serve the pending
-                    # card, the newest intent
+                if stored is None or stored.revision < pending.revision \
+                        or (stored.revision == pending.revision
+                            and stored.to_dict() != pending.to_dict()):
+                    # The submitted save has not landed yet (or the
+                    # durable row is older) — serve the pending
+                    # card, the newest intent. Same revision counts:
+                    # publish records delivered/message_id in a
+                    # second save at the SAME revision, and when the
+                    # first (undelivered) row lands before that save
+                    # does, revision alone cannot tell them apart —
+                    # serving the durable row there drops the
+                    # message_id and the next revise re-sends a twin
+                    # instead of editing (announcement-once race).
                     return Card.from_dict(pending.to_dict())
                 # the durable row caught up (or a newer revision
                 # superseded it) — reconcile the overlay
@@ -468,7 +477,12 @@ class CardStore:
                 by_id[card.card_id] = card
             for card in matching:
                 stored = by_id.get(card.card_id)
-                if stored is None or stored.revision < card.revision:
+                if stored is None or stored.revision < card.revision \
+                        or (stored.revision == card.revision
+                            and stored.to_dict() != card.to_dict()):
+                    # Same-revision divergence is a not-yet-landed
+                    # save (publish's delivered/message_id), not a
+                    # caught-up row — see _read.
                     by_id[card.card_id] = \
                         Card.from_dict(card.to_dict())
                 else:
@@ -823,6 +837,12 @@ class CardHost:
         job — :meth:`revise` delivers now, :meth:`revise_queued`
         delivers through the queue."""
         fresh = self.store.get(card.card_id) or card
+        # Delivery identity is monotonic: a re-read that lost the
+        # message_id publish recorded (stale row) must not turn
+        # this revision into a twin send instead of an edit.
+        if not fresh.message_id and card.message_id:
+            fresh.message_id = card.message_id
+        fresh.delivered = fresh.delivered or card.delivered
         old_revision = fresh.revision
         for key, value in changes.items():
             if key in ("title", "body", "rows", "status", "actions",

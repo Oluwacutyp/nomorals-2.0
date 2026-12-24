@@ -1092,7 +1092,11 @@ class SourceAdapter(ABC):
         return any(host == d or host.endswith("." + d) for d in self.domains)
 
     @abstractmethod
-    def search(self, query: str, *, limit: int = 10) -> list[SearchHit]: ...
+    def search(self, query: str, *, limit: int = 10) -> list[SearchHit]:
+        """Search this source. ``limit<=0`` is UNLIMITED — every
+        hit the source has (search_all's per-source ask for a
+        ``limit=None`` caller); never read 0 as "return nothing"."""
+        ...
 
     @abstractmethod
     def novel(self, url: str) -> StoryMeta: ...

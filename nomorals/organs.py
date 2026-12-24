@@ -44,11 +44,17 @@ import argparse
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
-from .core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
+
+if __package__ in (None, ""):  # standalone script: bootstrap the tree
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = "nomorals"
+
+from .core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor  # noqa: E402
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "compact", "configure_organ_bus",

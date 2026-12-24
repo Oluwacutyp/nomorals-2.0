@@ -18,6 +18,14 @@ fact-check recognition, AI-editor equivalent; super reactions,
 soundboard, activities, onboarding/welcome, discovery, boosts,
 decorations, clips), wired code-side over the transport-seams pool.
 
+Wave 33 adds the last 11 gap rows in ``remaining`` (passkey
+guidance/attestation, persona avatar equivalent; live-story and
+monoforum recognition + triage, Passport scope/intake, voice-chat
+recognition/plans; stage instances + request-to-speak, message-
+effect recognition/equivalent, quests/orbs ledger, Family Center
+guidance, Clyde recognition/Devon routing), with ``RADAR_WATCH``
+naming the radar watch + live proof owed per row.
+
 Nothing here is live-proofed; the parity catalog marks these rows
 ``partial`` until that leg lands.
 """
@@ -41,6 +49,15 @@ from .telegram_more import (REWRITE_STYLES, ProxyLink,
 from .whatsapp import (BusinessAutomation, Cart, GroupEvent,
                        LiveLocationSession, Order, SavedReply,
                        WhatsAppGapService, voice_speed_plan)
+from .remaining import (FAMILY_CENTER_CHECKS, PASSPORT_SCOPES,
+                        PASSKEY_CHECKS, RADAR_WATCH, REMAINING_FEATURES,
+                        DiscordRemainingGapService,
+                        TelegramRemainingGapService,
+                        WhatsAppRemainingGapService, parse_avatar_message,
+                        parse_clyde_message, parse_live_story,
+                        parse_message_effect, parse_monoforum_chat,
+                        parse_passport_data, parse_quest_payload,
+                        parse_voice_chat_event, parse_voice_stage_channel)
 from .whatsapp_more import (Annotation, ChannelTier, CollagePlan,
                             CtwaReferral, FlowMessage, FormField,
                             FormSession, Subscription,

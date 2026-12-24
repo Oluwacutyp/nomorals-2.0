@@ -1481,8 +1481,26 @@ ARENA_WA_DEPARTMENT_COMMANDS: tuple[str, ...] = (
     'arena_register_world', 'arena_travel', 'arena_relocate',
     'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles'
 )
+#: Wave-33 Lagos Life primaries on WhatsApp (pinned against
+#: arena.departments LIFE_KINDS + control ARENA_LIFE_COMMANDS).
+ARENA_WA_LIFE_COMMANDS: tuple[str, ...] = (
+    'arena_life', 'arena_life_needs', 'arena_life_career',
+    'arena_life_study', 'arena_life_gigs', 'arena_life_market',
+    'arena_life_home', 'arena_life_business', 'arena_life_transport',
+    'arena_life_bank', 'arena_life_missions', 'arena_life_gems',
+    'arena_life_politics',
+)
 ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
-    ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS
+    ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS \
+    + ARENA_WA_LIFE_COMMANDS
+#: Wave-33 Design/UX primaries on WhatsApp (pinned against
+#: design_wiring.DESIGN_KINDS + control DESIGN_COMMANDS).
+DESIGN_WA_COMMANDS: tuple[str, ...] = (
+    'design', 'design_identity', 'design_card', 'design_audit',
+    'design_benchmark', 'design_preview',
+)
+DESIGN_WA_MENU_COMMANDS: frozenset[str] = frozenset(
+    DESIGN_WA_COMMANDS)
 
 #: Kinds whose reply opens a button/list menu.
 ARENA_WA_MENU_COMMANDS: frozenset[str] = frozenset({
@@ -1491,7 +1509,7 @@ ARENA_WA_MENU_COMMANDS: frozenset[str] = frozenset({
     'arena_contracts', 'arena_council', 'arena_defense',
     'arena_districts', 'arena_jail', 'arena_land', 'arena_odds',
     'arena_pass', 'arena_quest', 'arena_quickstart', 'arena_ring',
-    'arena_safe', 'arena_ticket', 'arena_world'})
+    'arena_safe', 'arena_ticket', 'arena_world', 'arena_life'})
 
 
 def arena_wa_route(command: str, *, chat_kind: str = "group",
@@ -1557,10 +1575,13 @@ def arena_wa_route(command: str, *, chat_kind: str = "group",
     }
 
 
-def _arena_wa_cells_for(commands) -> tuple[dict[str, Any], ...]:
+def _arena_wa_cells_for(commands, menu_kinds=None
+                        ) -> tuple[dict[str, Any], ...]:
     cells = []
     for kind in commands:
-        menu = kind in ARENA_WA_MENU_COMMANDS
+        menu = kind in (menu_kinds
+                        if menu_kinds is not None
+                        else ARENA_WA_MENU_COMMANDS)
         for route in WA_ROUTES:
             if not route.programmable:
                 verdict, reason = (
@@ -1604,8 +1625,48 @@ def arena_wa_department_cells() -> tuple[dict[str, Any], ...]:
 
 
 def arena_wa_all_cells() -> tuple[dict[str, Any], ...]:
-    """All 101 arena primaries x WA routes: no missing cell."""
+    """All arena primaries (core+department+life) x WA routes:
+    no missing cell."""
     return _arena_wa_cells_for(ARENA_WA_ALL_COMMANDS)
+
+
+def arena_wa_life_cells() -> tuple[dict[str, Any], ...]:
+    """13 Lagos Life commands x WA routes, same cell law."""
+    return _arena_wa_cells_for(ARENA_WA_LIFE_COMMANDS)
+
+
+def design_wa_cells() -> tuple[dict[str, Any], ...]:
+    """6 Design/UX commands x WA routes, same cell law
+    (menu kinds render buttons/list + numbered; compose rides
+    a fake sender until live proof)."""
+    return _arena_wa_cells_for(
+        DESIGN_WA_COMMANDS, DESIGN_WA_MENU_COMMANDS)
+
+
+def design_wa_route(command: str, *, chat_kind: str = "group",
+                    health: Mapping[str, Any] | None = None,
+                    prefer: Iterable[str] = ()) -> dict[str, Any]:
+    """Best WA route + render shape for one design command."""
+    kind = str(command or "").strip().lower().lstrip("/")
+    if kind not in DESIGN_WA_COMMANDS:
+        raise KeyError(f"unknown design command {command!r}")
+    ranked = rank_routes("lists_buttons", chat_kind=chat_kind,
+                         health=health, prefer=prefer)
+    explained = explain_pick("lists_buttons",
+                             chat_kind=chat_kind,
+                             health=health, prefer=prefer)
+    return {
+        "command": kind, "chat_kind": chat_kind,
+        "route": ranked[0].route.id if ranked else None,
+        "candidates": [r.route.id for r in ranked],
+        "rejected": explained["rejected"],
+        "support": ranked[0].support.value if ranked else "none",
+        "render": "buttons_or_list+numbered",
+        "fallback": "numbered text menu; reply with a number "
+                    "(handle_arena_menu_text dispatches the "
+                    "same design leaf a tap would)",
+        "sender": "fake (recorded, not sent; live send owed)",
+    }
 
 
 # ── native interactive buttons (wave 28) ──────────────────────

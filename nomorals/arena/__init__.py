@@ -54,6 +54,8 @@ from .menus import (COMMAND_INTENTS, MENUS, build_menu,
 from .binding import (ALL_ARENA_KINDS, ARENA_KINDS,
                       ARENA_MENU_KINDS, ARENA_VERBS,
                       DEPARTMENT_KINDS, DEPARTMENT_MENU_KINDS,
+                      DESIGN_KINDS, DESIGN_MENU_KINDS,
+                      LIFE_KINDS, LIFE_MENU_KINDS,
                       PRESERVED_ARENA_VERBS, ArenaCommandContext,
                       ArenaResult, classify_arena_verb,
                       deliver_arena_notifications,
@@ -79,15 +81,18 @@ from .casino import CasinoEngine
 from .world import World
 from .lagos_life import (LAGOS_LIFE_INTENTS, LagosLife,
                          generate_life_world)
-from .departments import (DEPARTMENT_INTENTS, DepartmentHub,
-                          all_catalog_entries,
+from .departments import (DEPARTMENT_INTENTS, LIFE_INTENTS,
+                          DepartmentHub, all_catalog_entries,
                           department_catalog_entries,
+                          life_catalog_entries,
                           resolve_department_command,
                           resolve_departments)
 from .tick_hooks import (ArenaDepartments, EconomyBinding,
                          build_departments, career_slice,
-                         departments_for, quest_slice,
-                         run_department_ticks)
+                         departments_for, life_snapshot_path,
+                         load_life_snapshot, quest_slice,
+                         run_department_ticks,
+                         save_life_snapshot)
 
 __all__ = [
     "ArenaDepartments", "EconomyBinding", "build_departments",
@@ -121,6 +126,11 @@ __all__ = [
     "ALL_ARENA_KINDS", "ARENA_MENU_KINDS",
     "DEPARTMENT_INTENTS", "DepartmentHub",
     "department_catalog_entries", "all_catalog_entries",
+    # wave 33: Lagos Life + Design/UX wiring
+    "LIFE_KINDS", "LIFE_MENU_KINDS", "LIFE_INTENTS",
+    "life_catalog_entries", "DESIGN_KINDS",
+    "DESIGN_MENU_KINDS", "life_snapshot_path",
+    "load_life_snapshot", "save_life_snapshot",
     "resolve_department_command", "resolve_departments",
     "ArenaCommandContext", "ArenaResult", "classify_arena_verb",
     "is_arena_kind", "handle_arena_command",

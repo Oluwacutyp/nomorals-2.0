@@ -51,6 +51,8 @@ Fake transport only in tests; no network anywhere in this module.
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -66,6 +68,9 @@ __all__ = [
     "departments_for", "run_department_ticks",
     "world_season_reset_hook", "career_slice", "quest_slice",
     "tick_base_op",
+    # wave 33: Lagos Life snapshot persist seam
+    "life_snapshot_path", "load_life_snapshot",
+    "save_life_snapshot",
 ]
 
 
@@ -204,6 +209,10 @@ class ArenaDepartments:
     casino: Any
     quests: Any
     careers: Any
+    # wave 33: Lagos Life department (snapshot-persisted; its
+    # conserved internal accounts are the provable mirror until
+    # the canonical-ledger binding lands — see WAVE33_WIRING.md)
+    life: Any = None
 
     def binding_report(self) -> dict[str, Any]:
         """Proof every department shares the one ledger/store and
@@ -233,11 +242,75 @@ class ArenaDepartments:
                 self.world._debit is not None
                 and self.world._credit is not None
                 and self.world._balance is not None,
+            "life_bound": self.life is not None,
+            # snapshot seam wired (path/recovery detail rides
+            # life_snapshot_path / life.snapshot_recovery)
+            "life_snapshot_seam": self.life is not None,
         }
+
+
+# ── Lagos Life snapshot persist seam (wave 33) ──────────────────
+# One file beside the other department state
+# (``_departments/lagos_life.json``), atomic tmp+replace, written
+# after every life dispatch (hub) and every life tick advance
+# (here) so command and tick surfaces share ONE state + receipts.
+# A corrupt snapshot is never silently overwritten: it is moved
+# aside (timestamped) and the recovery is named on the instance
+# (``snapshot_recovery``) and in ``binding_report``.
+
+def life_snapshot_path(data_dir: Any) -> Path:
+    return Path(data_dir) / "_departments" / "lagos_life.json"
+
+
+def load_life_snapshot(life: Any, data_dir: Any) -> bool:
+    """Restore ``life`` from its snapshot file.  True = restored,
+    False = no file yet (fresh world, nothing minted)."""
+    path = life_snapshot_path(data_dir)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("snapshot is not an object")
+    except ValueError as exc:
+        aside = path.with_name(
+            f"lagos_life.corrupt-{int(time.time())}.json")
+        try:
+            os.replace(path, aside)
+        except OSError:
+            aside = path
+        life.snapshot_recovery = {
+            "reason": f"{type(exc).__name__}: {exc}"[:200],
+            "moved_to": str(aside)}
+        return False
+    life.restore(data)
+    return True
+
+
+def save_life_snapshot(life: Any, data_dir: Any) -> Path:
+    """Persist ``life.snapshot()`` atomically beside arena state."""
+    path = life_snapshot_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(life.snapshot()), encoding="utf-8")
+    os.replace(tmp, path)
+    return path
 
 
 _DEPARTMENTS: dict[tuple[str, int], ArenaDepartments] = {}
 _DEPARTMENTS_LOCK = threading.Lock()
+
+
+def _build_life(arena: Any) -> Any:
+    """LagosLife over the arena store: snapshot restored, tenant
+    config applied per dispatch/tick (preset/regions/timezone/
+    theme/lagos_life policy from the tenant's own arena config)."""
+    from .lagos_life import LagosLife
+    life = LagosLife()
+    load_life_snapshot(life, arena.data_dir)
+    return life
 
 
 def build_departments(arena: Any) -> ArenaDepartments:
@@ -255,6 +328,7 @@ def build_departments(arena: Any) -> ArenaDepartments:
         from .justice import Justice
         from .land import LandOffice
         from .markets import MarketEngine
+        from .lagos_life import LagosLife
         from .quests import QuestBook
         from .vaults import Vaults
         from .world import World
@@ -286,6 +360,7 @@ def build_departments(arena: Any) -> ArenaDepartments:
                 balance_fn=binding.balance),
             quests=QuestBook(credit=binding.credit_earn),
             careers=CareerBook(credit=binding.credit_earn),
+            life=_build_life(arena),
         )
         _DEPARTMENTS[key] = departments
         return departments
@@ -354,7 +429,8 @@ def _fresh(result: dict[str, Any]) -> bool:
 def run_department_ticks(arena: Any, tenant: str, *,
                          now: float, base_op: str
                          ) -> dict[str, Any]:
-    """Advance boss/clash, jail, bunker and departure for one
+    """Advance boss/clash, jail, bunker, Lagos Life and departure
+    for one
     tenant.  Each hook is receipt-idempotent under
     ``<base_op>:<hook>``; failures are isolated per department
     and named in ``errors`` (the tick still advances the rest).
@@ -414,6 +490,37 @@ def run_department_ticks(arena: Any, tenant: str, *,
     else:
         hooks["vaults"] = {"ok": True, "skipped": "no_state",
                            "events": 0, "notify": 0}
+    # Lagos Life (wave 33): daily settlement (rent/interest/
+    # wages/trading/routes/drift/spoilage/wear/term expiry) via
+    # LagosLife.advance — day-bucketed + receipt-idempotent under
+    # <base_op>:life, snapshot persisted after.  Only for tenants
+    # that ever entered the life world: the tick mints no life
+    # state (and no world float) for a room that never played.
+    life = getattr(departments, "life", None)
+    if life is None or not life.has_tenant(tenant):
+        hooks["life"] = {"ok": True, "skipped": "no_state",
+                         "events": 0, "notify": 0}
+    else:
+        def life_tick() -> dict[str, Any]:
+            cfg = (arena.config(tenant).get("config")
+                   if hasattr(arena, "config") else None)
+            if isinstance(cfg, dict) and cfg:
+                life.set_config(tenant, cfg)
+            result = dict(life.advance(
+                tenant, now=now, op_id=f"{base_op}:life"))
+            if not result.get("duplicate"):
+                save_life_snapshot(life, arena.data_dir)
+            settled = result.get("settled_days") or []
+            result["events"] = ([{
+                "kind": "life_settled", "settled_days": settled,
+                "rent": result.get("rent"),
+                "evictions": result.get("evictions"),
+                "interest": result.get("interest"),
+                "wages": result.get("wages")}] if settled
+                and not result.get("duplicate") else [])
+            result.setdefault("notify", [])
+            return result
+        run("life", life_tick)
     # departure: grace-expired purge over the arena-state careers
     # slice AND the bound CareerBook slice (either wiring the
     # command surface uses; the sweep is idempotent, purging a

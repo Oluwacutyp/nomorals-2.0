@@ -250,19 +250,42 @@ def rig(tmp_path_factory):
     bridge.close()
 
 
-def _op(rig, text, *, platform="whatsapp", chat_id=PN_POSTER,
+SELF_CHAT = f"{OWNER}@s.whatsapp.net"
+
+
+def _op(rig, text, *, platform="whatsapp", chat_id=SELF_CHAT,
         kind=ChatKind.DM, title="", sender_id=None, mid=""):
+    # The composed chain runs from the owner's SELF-CHAT — his
+    # own surface, where personal replies answer in place (the
+    # parity13 pattern). It used to default to a contact DM:
+    # there the private-lane remedy correctly keeps the
+    # personal answer out of the contact's room, so in-room
+    # text pins could never hold. Current-chat commands
+    # (/find) are driven in the contact DM explicitly below,
+    # pinning the pointer in the room AND the full answer's
+    # private delivery — never the answer in front of the
+    # contact.
     if sender_id is None:
         sender_id = OWNER
     chat = ChatRef(platform=platform, chat_id=chat_id,
                    kind=kind, title=title, peer=chat_id)
+    meta = {"owner_command": True}
+    if chat_id == SELF_CHAT:
+        meta["self_chat"] = True
     msg = ChatMessage(
         chat=chat, incoming=True, text=text, sender="Owner",
         sender_id=sender_id,
         message_id=mid or f"op-{next(_MSG_SEQ)}",
-        ts=MIDDAY_TS, meta={"owner_command": True})
+        ts=MIDDAY_TS, meta=meta)
     return rig["runtime"].handle_control(
         text, chat.key, message=msg)
+
+
+def _private_sends(rig, before):
+    """Bridge ``send`` cmds landed since ``before`` (a count):
+    the private-lane deliveries, as (chat, text) pairs."""
+    return [(c.get("chat", ""), c.get("text", ""))
+            for c in rig["bridge"].cmds("send")[before:]]
 
 
 # ── bridge source pins (both engines + the binaries) ───────
@@ -722,22 +745,39 @@ def test_chatop_bot_surface_answers_platform_truth():
 # ── composed chain: /find + /findall on WhatsApp ───────────
 
 def test_find_in_chat_lists_matches_newest_first(rig):
-    out = _op(rig, "/find invoice")
-    assert "2 messages match “invoice” in this chat:" in out
-    assert "INVOICE paid off today" in out
-    assert "the invoice for october is ready" in out
+    # /find searches THIS chat, so it is typed in the
+    # contact's DM — and the personal answer must not land
+    # in front of the contact: the room gets the private-
+    # lane pointer, the full listing is delivered to the
+    # owner's private lane (the parity13 contact-DM pin).
+    before = len(rig["bridge"].cmds("send"))
+    out = _op(rig, "/find invoice", chat_id=PN_POSTER)
+    assert "private lane" in out
+    assert "INVOICE paid off today" not in out
+    sends = _private_sends(rig, before)
+    assert len(sends) == 1
+    chat, delivered = sends[0]
+    assert chat in (OWNER, SELF_CHAT, f"{OWNER}@c.us")
+    assert "2 messages match “invoice” in this chat:" in delivered
+    assert "INVOICE paid off today" in delivered
+    assert "the invoice for october is ready" in delivered
     # newest first in the rendered list
-    assert out.index("INVOICE paid off today") < out.index(
-        "the invoice for october is ready")
-    assert "bridge has seen this session" in out
+    assert delivered.index("INVOICE paid off today") < (
+        delivered.index("the invoice for october is ready"))
+    assert "bridge has seen this session" in delivered
     cmds = rig["bridge"].cmds("search")
     assert cmds and cmds[-1]["chat"] == PN_POSTER
     assert cmds[-1]["query"] == "invoice"
 
 
 def test_find_no_match_and_no_words(rig):
-    out = _op(rig, "/find zzz-no-hit")
-    assert "no messages match “zzz-no-hit” in this chat." in out
+    before = len(rig["bridge"].cmds("send"))
+    out = _op(rig, "/find zzz-no-hit", chat_id=PN_POSTER)
+    assert "private lane" in out
+    sends = _private_sends(rig, before)
+    assert len(sends) == 1
+    assert "no messages match “zzz-no-hit” in this chat." in (
+        sends[0][1])
     before = len(rig["bridge"].cmds("search"))
     # no words at all: the catalog's own arg gate refuses
     # before the handler — an honest usage refusal either way
@@ -759,6 +799,7 @@ def test_find_bridge_refusal_is_named(rig):
 
 
 def test_findall_names_each_conversation(rig):
+    before = len(rig["bridge"].cmds("search"))
     out = _op(rig, "/findall invoice")
     assert "3 messages match “invoice”" in out
     assert "every chat on this surface" in out
@@ -769,7 +810,10 @@ def test_findall_names_each_conversation(rig):
     assert out.index("who has the invoice template?") < (
         out.index("INVOICE paid off today"))
     assert rig["bridge"].cmds("chats")
-    searched = {c["chat"] for c in rig["bridge"].cmds("search")}
+    # this call's fan-out only — earlier pins searched the
+    # self-chat too (the bridge-refusal read)
+    searched = {c["chat"]
+                for c in rig["bridge"].cmds("search")[before:]}
     assert searched == {PN_POSTER, GROUP}
 
 
@@ -782,8 +826,17 @@ def test_find_is_a_read_not_an_act_under_owner_stop(rig):
     # contrast to /sendloc's pin in the #9 suite.
     rig["sup"].registry.set_owner_stopped("whatsapp", True)
     try:
-        out = _op(rig, "/find invoice")
-        assert "2 messages match “invoice”" in out
+        # typed in the contact DM (this-chat search): the
+        # read still runs under the stop — pointer in the
+        # room, listing in the private lane. The query's
+        # case differs from the earlier pin so the private
+        # delivery is a fresh send, not a dedupe replay.
+        before = len(rig["bridge"].cmds("send"))
+        out = _op(rig, "/find Invoice", chat_id=PN_POSTER)
+        assert "private lane" in out
+        sends = _private_sends(rig, before)
+        assert len(sends) == 1
+        assert "2 messages match “Invoice”" in sends[0][1]
         out = _op(rig, "/findall invoice")
         assert "3 messages match “invoice”" in out
     finally:

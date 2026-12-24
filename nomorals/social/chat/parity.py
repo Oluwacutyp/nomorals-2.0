@@ -101,6 +101,7 @@ __all__ = [
     # wave 20: remedies wired into dispatch/send
     "ARENA_KINDS", "ARENA_MENU_KINDS",
     "ARENA_DEPARTMENT_KINDS", "ARENA_ALL_KINDS",
+    "ARENA_LIFE_KINDS", "DESIGN_KINDS", "DESIGN_MENU_KINDS",
     "cell_for",
     "status_redirect_message",
     "REMEDY_KINDS",
@@ -372,8 +373,15 @@ ARENA_KINDS: frozenset[str] = frozenset(
 #: Wave-30 department primaries + the full arena surface.
 ARENA_DEPARTMENT_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_DEPARTMENT_COMMANDS", ()))
+#: Wave-33 Lagos Life primaries + Design/UX primaries.
+ARENA_LIFE_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_LIFE_COMMANDS", ()))
+DESIGN_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "DESIGN_COMMANDS", ()))
+DESIGN_MENU_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "DESIGN_MENU_COMMANDS", ()))
 ARENA_ALL_KINDS: frozenset[str] = \
-    ARENA_KINDS | ARENA_DEPARTMENT_KINDS
+    ARENA_KINDS | ARENA_DEPARTMENT_KINDS | ARENA_LIFE_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_MENU_COMMANDS", ()) or {
         "arena_home", "arena_night", "arena_heist",
@@ -409,6 +417,11 @@ def _tags_for(kind: str) -> frozenset[str]:
         tags.add("arena")
     if kind in ARENA_MENU_KINDS:
         tags.add("arena_menu")
+    if kind in DESIGN_KINDS:
+        tags.add("design")
+        tags.add("visual")
+    if kind in DESIGN_MENU_KINDS:
+        tags.add("design_menu")
     if kind in _control.GAME_COMMANDS:
         tags.add("game")
     if kind in getattr(_control, "CONFIRMABLE_COMMANDS", ()):  # quit/forget
@@ -710,6 +723,24 @@ def _verdict_for(spec: CommandSpec, surface: Surface) -> Cell:
             "reply with the number (or the action label); it "
             "dispatches the same leaf command a tap would, "
             "exactly once per message id")
+    if "design_menu" in tags and not surface.has("buttons"):
+        return cell(
+            Verdict.DEGRADED,
+            "no native buttons on this surface; the design menu "
+            "rides as numbered text, card as text + alt text",
+            "reply with the number (or the action label); it "
+            "dispatches the same design leaf a tap would, "
+            "exactly once per message id")
+    if "design_menu" in tags and sid in ("whatsapp-group",
+                                         "whatsapp-dm"):
+        return cell(
+            Verdict.DEGRADED,
+            "WhatsApp interactive rendering is partial on "
+            "personal-account routes; design menus render "
+            "list/buttons with tenant/member-bound taps, "
+            "compose rides a fake sender until live proof",
+            "numbered text body always — every action "
+            "reachable by tap or number; live send owed")
     if "arena_menu" in tags and sid in ("whatsapp-group",
                                         "whatsapp-dm"):
         return cell(

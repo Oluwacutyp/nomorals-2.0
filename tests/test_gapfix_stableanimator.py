@@ -305,26 +305,33 @@ def test_license_entry():
 
 
 def test_tool_animate_photo_say_wiring(tmp_path):
+    from types import SimpleNamespace
+
+    from nomorals.core.policy import CapabilitySet
     from nomorals.tools import directed as mod
     from nomorals.tools.registry import ToolRegistry
-    reg = ToolRegistry()
+    # Owner grant on the context (AgentContext's default shape): a
+    # bare registry stays deny-closed at the capability gate.
+    reg = ToolRegistry(SimpleNamespace(capabilities=CapabilitySet.all()))
     mod.register(reg)
     img = _person_png(tmp_path)
-    # say without voice: honest error, no render attempted.
+    # say without voice: honest error, no render attempted. CR-10:
+    # the handler's {"ok": False, "error": ...} dict is translated
+    # by the registry into a typed Err, never wrapped as success.
     half = reg.call("animate_photo", image=img, action="nod",
                     say="hello there")
-    assert half.ok
-    assert half.value["ok"] is False
-    assert "both" in half.value["error"]
+    assert not half.ok
+    assert half.error.code == "tool.error"
+    assert "both" in str(half.error)
     # unknown backend: honest error.
     bad = reg.call("animate_photo", image=img, action="nod", backend="nope")
-    assert bad.ok
-    assert bad.value["ok"] is False
-    assert "unknown backend" in bad.value["error"]
+    assert not bad.ok
+    assert bad.error.code == "tool.error"
+    assert "unknown backend" in str(bad.error)
     # say + unknown voice: warp renders, then the voice step fails
     # honestly naming the voice (no fake speech, no crash).
     voiced = reg.call("animate_photo", image=img, action="nod",
                       say="hello there", voice="no-such-voice")
-    assert voiced.ok
-    assert voiced.value["ok"] is False
-    assert "no-such-voice" in voiced.value["error"]
+    assert not voiced.ok
+    assert voiced.error.code == "tool.error"
+    assert "no-such-voice" in str(voiced.error)

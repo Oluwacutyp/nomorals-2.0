@@ -193,7 +193,11 @@ FALLBACK_RATES: dict[str, float] = {
     "GBP": 1980.0,
 }
 
-_FX_CACHE: dict[str, tuple[float, float]] = {}  # "SRC:DST" -> (rate, fetched_at)
+# "SRC:DST" -> (rate, fetched_at, approximate, source, rate_date).
+# Provenance rides the cache: a cached FALLBACK rate must keep
+# reading approximate/fallback, never upgrade itself to "live"
+# on the second call within the TTL.
+_FX_CACHE: dict[str, tuple[float, float, bool, str, str]] = {}
 
 
 def clear_fx_cache() -> None:
@@ -248,8 +252,8 @@ def get_fx_rate_info(base: str = "USD", quote: str = "NGN",
     now = time.time()
     cached = _FX_CACHE.get(key)
     if cached and (now - cached[1]) < FX_CACHE_TTL:
-        return {"rate": cached[0], "approximate": False, "source": "live",
-                "rate_date": ""}
+        return {"rate": cached[0], "approximate": cached[2],
+                "source": cached[3], "rate_date": cached[4]}
     try:
         rate, date = _fetch_fx_rate_info(base, quote, timeout)
         _log.debug(f"FX live rate {key} = {rate}")
@@ -262,10 +266,10 @@ def get_fx_rate_info(base: str = "USD", quote: str = "NGN",
             f"using fallback rate {fallback} (approximate, not a market rate)"
         )
         rate, date = fallback, ""
-        _FX_CACHE[key] = (rate, now)
+        _FX_CACHE[key] = (rate, now, True, "fallback", date)
         return {"rate": rate, "approximate": True, "source": "fallback",
                 "rate_date": date}
-    _FX_CACHE[key] = (rate, now)
+    _FX_CACHE[key] = (rate, now, False, "live", date)
     return {"rate": rate, "approximate": False, "source": "live",
             "rate_date": date}
 

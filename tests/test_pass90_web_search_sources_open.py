@@ -546,16 +546,20 @@ def test_health_loop_never_marks_a_keyed_engine_dead_from_its_root():
 
 
 def _sched_ctx(tmp_path):
+    from nomorals.core.policy import CapabilitySet
     from nomorals.storage.db import Database
     from nomorals.tools.registry import ToolRegistry
 
     db = Database(":memory:")
     db.migrate()
+    # Owner grant on the context, as AgentContext carries by default:
+    # the registry's context grant mode reads it from here, and a
+    # bare context stays deny-closed (net.out refused).
     ctx = SimpleNamespace(
         db=db,
         settings=SimpleNamespace(home_path=tmp_path,
                                  workspace_dir=str(tmp_path)),
-        extras={}, tools=None)
+        extras={}, tools=None, capabilities=CapabilitySet.all())
     registry = ToolRegistry(ctx)
     registry.register_builtins()
     ctx.tools = registry

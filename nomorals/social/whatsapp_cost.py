@@ -188,7 +188,7 @@ class CostTracker:
             pass
         self.db_path = path
         self._now = now or time.time
-        self._db: sqlite3.Connection | None = None
+        self._db: Any = None  # ThreadLocalSQLite (organ_connection)
         self._port: Any = None
         self._imported_max_cost = 0
         from ..storage.sidecars import sidecar_port
@@ -198,7 +198,15 @@ class CostTracker:
             self._import_into(port)
             self._port = port
             return
-        self._db = sqlite3.connect(path)
+        # Thread-local hardened connection (the organ_connection
+        # shape): sends arrive on scheduler/group lanes, and a bare
+        # sqlite3.connect is bound to its creating thread — every
+        # cross-thread track()/check_budget() died with
+        # ProgrammingError, silently swallowed, so cart-recovery
+        # sends went out untracked and hard budgets never blocked.
+        from ..storage.db import organ_connection
+
+        self._db = organ_connection(path)
         self._db.row_factory = sqlite3.Row
         self._init_schema()
 

@@ -385,10 +385,14 @@ def test_cli_pattern_study_and_list(tmp_path, monkeypatch, capsys):
 def test_tool_patterns_action(tmp_path):
     from types import SimpleNamespace as NS2
 
+    from nomorals.core.policy import CapabilitySet
     from nomorals.tools.registry import ToolRegistry
 
     settings, _home, _pstore, _cstore = _stores(tmp_path)
-    registry = ToolRegistry(NS2(db=None, settings=settings))
+    # Owner grant on the context (AgentContext's default shape): a
+    # bare context stays deny-closed at the capability gate.
+    registry = ToolRegistry(NS2(db=None, settings=settings,
+                                capabilities=CapabilitySet.all()))
     registry.register_builtins()
     assert "marketdesk" in registry._tools
     out = registry.call("marketdesk", action="patterns", verb="list")

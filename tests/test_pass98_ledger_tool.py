@@ -30,6 +30,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.media.motion_studio import _core
 from nomorals.media.motion_studio._core import ledger_status, record_ledger
 from nomorals.tools.registry import ToolRegistry
@@ -40,9 +41,13 @@ WINDOW = _core.LEDGER_WINDOW_SIZE  # 500
 @pytest.fixture(scope="module")
 def registry():
     """The real builtin registry, assembled the production way."""
+    # Owner grant on the context, as AgentContext carries by default
+    # (capabilities=CapabilitySet.all): the registry's context grant
+    # mode reads it from here, and a bare context stays deny-closed.
     context = SimpleNamespace(
         settings=SimpleNamespace(workspace_dir="."),
-        workspace=".", db=None, router=None)
+        workspace=".", db=None, router=None,
+        capabilities=CapabilitySet.all())
     reg = ToolRegistry(context)
     reg.register_builtins()
     return reg
@@ -170,3 +175,12 @@ def test_tool_is_read_only(registry, ledger_home):
     after = (ledger_home.read_bytes(), archive.read_bytes())
     assert before == after
     assert ledger_status()["total_entries"] == 4
+
+
+def test_narrowed_grant_is_still_denied(registry, ledger_home):
+    # The owner grant above is what opens the gate — an explicit
+    # narrowed grant without fs.read is refused, never widened.
+    outcome = registry.call("motion_ledger_status", actor="test",
+                            capabilities=CapabilitySet.none())
+    assert not outcome.ok
+    assert "fs.read" in str(outcome.error)

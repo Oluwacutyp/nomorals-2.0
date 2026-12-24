@@ -17823,7 +17823,19 @@ class PartnerRuntime(
                     "arena_kingmakers", "arena_world",
                     "arena_register_world", "arena_travel",
                     "arena_relocate", "arena_passport2", "arena_visa2",
-                    "arena_pass", "arena_titles"} or kind == "arena":
+                    "arena_pass", "arena_titles",
+                    # wave 33: 13 Lagos Life primaries
+                    "arena_life", "arena_life_needs",
+                    "arena_life_career", "arena_life_study",
+                    "arena_life_gigs", "arena_life_market",
+                    "arena_life_home", "arena_life_business",
+                    "arena_life_transport", "arena_life_bank",
+                    "arena_life_missions", "arena_life_gems",
+                    "arena_life_politics",
+                    # wave 33: 6 Design/UX primaries (fake sender)
+                    "design", "design_identity", "design_card",
+                    "design_audit", "design_benchmark",
+                    "design_preview"} or kind == "arena":
             from ...arena.binding import handle_arena_command
             _arena_ctx = self._arena_ctx(
                 message, chat_key, is_owner=is_owner)
@@ -19022,7 +19034,8 @@ class PartnerRuntime(
             except Exception:  # noqa: BLE001 - precedence is a bonus
                 pass
         dept_prefixes = ("mkt:", "casino:", "world:",
-                         "justice:", "vault:", "land:")
+                         "justice:", "vault:", "land:", "life:",
+                         "design:")
         if not is_tap and not bare.startswith("arena:") \
                 and not bare.startswith(dept_prefixes) \
                 and not bare.isdigit():
@@ -19039,8 +19052,14 @@ class PartnerRuntime(
                 ids = {a.id for spec in MENUS.values()
                        for a in spec["actions"]}
                 ids |= set(DEPARTMENT_ACTIONS)
+                from ...social.chat.design_wiring import (
+                    DESIGN_ACTIONS)
+                ids |= set(DESIGN_ACTIONS)
             except Exception:  # noqa: BLE001
                 return None
+            labels |= {"🎨 identity", "🃏 card", "👀 preview",
+                       "♿ audit", "🏆 benchmark",
+                       "⬅ design home"}
             if bare.lower() not in labels and bare not in ids:
                 return None
         try:

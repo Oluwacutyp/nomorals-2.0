@@ -419,10 +419,16 @@ def test_organs_dispatch_parallel_order_owner_poison():
     organs.emit(db, "p", "owner", "work", {"n": -1})
     handled: dict[str, list[int]] = {}
     lock = threading.Lock()
+    inflight = [0]
+    peak = [0]
 
     def handler(event):
+        with lock:
+            inflight[0] += 1
+            peak[0] = max(peak[0], inflight[0])
         time.sleep(0.005)
         with lock:
+            inflight[0] -= 1
             handled.setdefault(event["dst"], []).append(
                 event["payload"]["n"])
 
@@ -433,7 +439,11 @@ def test_organs_dispatch_parallel_order_owner_poison():
     assert all(handled[f"topic{t}"] == list(range(6))
                for t in range(5))
     assert handled["owner"] == [-1]
-    assert elapsed < 31 * 0.005 * 0.8  # parallel, no HOL blocking
+    # Structural parallelism proof (peak in-flight across lanes),
+    # not a wall-clock bound a loaded box breaks; elapsed only
+    # has to beat the serial shape (31 x 0.005).
+    assert peak[0] >= 4, f"dispatch did not parallelise: peak {peak[0]}"
+    assert elapsed < 31 * 0.005, "parallel, no HOL blocking"
     # Fair-share limit: total claimed never exceeds the budget and
     # no destination starves.
     organs.emit_many(db, [

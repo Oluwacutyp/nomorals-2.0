@@ -347,21 +347,43 @@ def rig(tmp_path_factory):
     bridge.close()
 
 
-def _op(rig, text, *, platform="whatsapp", chat_id=PN_POSTER,
+SELF_CHAT = f"{OWNER}@s.whatsapp.net"
+
+
+def _op(rig, text, *, platform="whatsapp", chat_id=SELF_CHAT,
         kind=ChatKind.DM, title="", sender_id=None, mid="",
         reply_to=""):
+    # The composed chain runs from the owner's SELF-CHAT —
+    # his own surface, where personal replies answer in
+    # place (the parity13 pattern). It used to default to a
+    # contact DM: there the private-lane remedy correctly
+    # keeps the personal answer out of the contact's room,
+    # so in-room text pins could never hold. The this-chat
+    # verbs (/labels chat|msg) are driven in the contact DM
+    # explicitly below, pinning the pointer in the room AND
+    # the confirmation's private delivery.
     if sender_id is None:
         sender_id = OWNER
     chat = ChatRef(platform=platform, chat_id=chat_id,
                    kind=kind, title=title, peer=chat_id)
+    meta = {"owner_command": True}
+    if chat_id == SELF_CHAT:
+        meta["self_chat"] = True
     msg = ChatMessage(
         chat=chat, incoming=True, text=text, sender="Owner",
         sender_id=sender_id,
         message_id=mid or f"op-{next(_MSG_SEQ)}",
         reply_to=reply_to, ts=MIDDAY_TS,
-        meta={"owner_command": True})
+        meta=meta)
     return rig["runtime"].handle_control(
         text, chat.key, message=msg)
+
+
+def _private_sends(rig, before):
+    """Bridge ``send`` cmds landed since ``before`` (a
+    count): the private-lane deliveries, (chat, text)."""
+    return [(c.get("chat", ""), c.get("text", ""))
+            for c in rig["bridge"].cmds("send")[before:]]
 
 
 def _journal_rows(rig, kind):
@@ -857,23 +879,48 @@ def test_labels_delete_and_bad_number(rig):
 def test_labels_chat_and_message(rig):
     listing = _op(rig, "/labels")
     vip = _ordinal(listing, "VIP Gold")
-    out = _op(rig, f"/labels chat {vip}")
-    assert "this chat is labeled “VIP Gold”" in out
+    # The this-chat verbs are typed in the contact's DM —
+    # the label lands on that chat, but the personal
+    # confirmation must not land in front of the contact:
+    # pointer in the room, confirmation in the private
+    # lane (the parity13 contact-DM pin).
+    before = len(rig["bridge"].cmds("send"))
+    out = _op(rig, f"/labels chat {vip}", chat_id=PN_POSTER)
+    assert "private lane" in out
+    assert "VIP Gold" not in out
+    sends = _private_sends(rig, before)
+    assert len(sends) == 1
+    assert sends[0][0] in (OWNER, SELF_CHAT, f"{OWNER}@c.us")
+    assert "this chat is labeled “VIP Gold”" in sends[0][1]
     sent = rig["bridge"].cmds("label_chat")[-1]
     assert sent["chat"] == PN_POSTER
     assert sent["label_id"] == "L1"
     assert sent["labeled"] is True
-    out = _op(rig, f"/labels chat {vip} off")
-    assert "is off this chat" in out
+    before = len(rig["bridge"].cmds("send"))
+    out = _op(rig, f"/labels chat {vip} off",
+              chat_id=PN_POSTER)
+    assert "private lane" in out
+    sends = _private_sends(rig, before)
+    assert len(sends) == 1
+    assert "is off this chat" in sends[0][1]
     assert rig["bridge"].cmds("label_chat")[-1]["labeled"] \
         is False
     # a message label needs the reply it lands on
     before = len(rig["bridge"].cmds("label_message"))
-    out = _op(rig, f"/labels msg {vip}")
-    assert "reply to the message" in out
+    sends_before = len(rig["bridge"].cmds("send"))
+    out = _op(rig, f"/labels msg {vip}", chat_id=PN_POSTER)
+    assert "private lane" in out
+    sends = _private_sends(rig, sends_before)
+    assert len(sends) == 1
+    assert "reply to the message" in sends[0][1]
     assert len(rig["bridge"].cmds("label_message")) == before
-    out = _op(rig, f"/labels msg {vip}", reply_to="m9")
-    assert "that message is labeled “VIP Gold”" in out
+    sends_before = len(rig["bridge"].cmds("send"))
+    out = _op(rig, f"/labels msg {vip}", chat_id=PN_POSTER,
+              reply_to="m9")
+    assert "private lane" in out
+    sends = _private_sends(rig, sends_before)
+    assert len(sends) == 1
+    assert "that message is labeled “VIP Gold”" in sends[0][1]
     sent = rig["bridge"].cmds("label_message")[-1]
     assert sent["message_id"] == "m9"
     assert sent["label_id"] == "L1"

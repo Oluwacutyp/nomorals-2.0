@@ -51,9 +51,13 @@ def test_task_named_features_present():
             "dc.slash_commands", "dc.components", "dc.threads",
             "dc.forum_channels", "dc.polls", "dc.reactions"):
         assert required in ids, required
-    # every platform carries real gaps, not a victory lap
+    # wave25: every platform carried real gaps.  Waves 26/32/33
+    # lifted them all to partial, so gap is now empty — but every
+    # platform still carries open partial rows, not a victory lap
+    # (partial = code-side only, live proof owed).
     for platform in PLATFORMS:
-        assert catalog(platform, "gap"), platform
+        assert catalog(platform, "gap") == (), platform
+        assert catalog(platform, "partial"), platform
 
 
 def test_counts_and_filters():
@@ -69,7 +73,8 @@ def test_counts_and_filters():
 
 
 def test_catalog_dict_machine_readable():
-    payload = catalog_dict("telegram", "gap")
+    # wave33: no gap rows remain; partial rows carry the shape
+    payload = catalog_dict("telegram", "partial")
     json.dumps(payload)  # serializable
     assert payload["counts"]["total"] == len(payload["features"])
     row = payload["features"][0]
@@ -108,10 +113,14 @@ def test_signals_for_gaps_radar_shape():
     assert not impl_ids & {s.external_id.split(":", 1)[1]
                            for s in signals}
     assert len(signals_for_gaps(now=0, limit=3)) == 3
-    gap_only = signals_for_gaps(
-        now=0, statuses=(ParityStatus.GAP,))
-    assert gap_only and all(
-        dict(s.raw)["parity_status"] == "gap" for s in gap_only)
+    # wave33: gap rows are gone, so gap-only signals are empty;
+    # partial rows still emit radar signals with their status
+    assert signals_for_gaps(now=0, statuses=(ParityStatus.GAP,)) == []
+    partial_only = signals_for_gaps(
+        now=0, statuses=(ParityStatus.PARTIAL,))
+    assert partial_only and all(
+        dict(s.raw)["parity_status"] == "partial"
+        for s in partial_only)
 
 
 def test_producer_duck_typed_context():
@@ -169,11 +178,17 @@ def test_audit_bundles_counts_open_drift_signals(tmp_path):
 
 
 def test_cli_json_gaps_signals_verify(tmp_path, capsys):
+    # wave33: --status gap is honestly empty; partial carries rows
     assert main(["--json", "--platform", "discord",
                  "--status", "gap"]) == 0
     payload = json.loads(capsys.readouterr().out)
+    assert payload["features"] == []
+    assert main(["--json", "--platform", "discord",
+                 "--status", "partial"]) == 0
+    payload = json.loads(capsys.readouterr().out)
     assert payload["features"]
-    assert all(f["platform"] == "discord" and f["status"] == "gap"
+    assert all(f["platform"] == "discord"
+               and f["status"] == "partial"
                for f in payload["features"])
 
     assert main(["--gaps", "--json"]) == 0

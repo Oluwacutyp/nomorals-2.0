@@ -646,7 +646,11 @@ class TestAnnouncementOnce(unittest.TestCase):
 
     def _run_update(self, runtime, message):
         class FakeUpdater:
-            def __init__(self, repo, snapshots, quiesce=None):
+            # Mirror UpdateManager's constructor contract: the chat
+            # runtime also wires media_cache_sweeper/font_pruner —
+            # a fake missing them TypeErrors before the restart
+            # card opens and no card is ever published.
+            def __init__(self, repo, snapshots, quiesce=None, **kwargs):
                 pass
 
             def run(self, pull=True):
@@ -673,6 +677,10 @@ class TestAnnouncementOnce(unittest.TestCase):
     def test_failed_update_publishes_one_card(self):
         replies, cards, edits = self._drive([self._msg("m-1")])
         self.assertIn("update failed", replies[0])
+        # Not the wiring-crash reply, whose text also contains
+        # "update failed" ("/update failed to start: ...") and
+        # would mask a card that never opened.
+        self.assertNotIn("failed to start", replies[0])
         self.assertEqual(len(cards), 1, cards)
         self.assertTrue(edits, "stages advance by editing the card")
 
@@ -685,6 +693,50 @@ class TestAnnouncementOnce(unittest.TestCase):
         _replies, cards, _edits = self._drive(
             [self._msg("m-1"), self._msg("m-2")])
         self.assertEqual(len(cards), 2, cards)
+
+    def test_same_revision_publish_save_survives_stale_row(self):
+        # The twin-send race, deterministically: publish records
+        # delivered/message_id in a second save at the SAME
+        # revision. If the first (undelivered) queued write lands
+        # before the second, a revision-only overlay check serves
+        # the stale row, the revise loses the message_id, and it
+        # re-sends instead of editing.
+        from nomorals.social.chat.living_cards import Card, CardStore
+
+        class _QueuedDb:
+            def __init__(self):
+                self.queue = []
+                self.landed = {}
+
+            def execute(self, sql, params=()):
+                return None
+
+            def submit(self, sql, params=()):
+                self.queue.append(params)
+
+            def flush_one(self):
+                params = self.queue.pop(0)
+                self.landed[params[0]] = params[6]  # payload
+
+            def query_one(self, sql, params=()):
+                payload = self.landed.get(params[0])
+                return {"payload": payload} if payload else None
+
+        db = _QueuedDb()
+        store = CardStore(db)
+        card = Card(card_id="c1", family="restart",
+                    platform="telegram-personal", title="Devon restart")
+        store.save(card)                    # undelivered, queued
+        db.flush_one()                      # first write lands
+        card.delivered = True
+        card.message_id = "card-1"
+        store.save(card)                    # same revision, queued
+        got = store.get("c1")
+        self.assertEqual(got.message_id, "card-1")
+        self.assertTrue(got.delivered)
+        db.flush_one()                      # second write lands
+        got = store.get("c1")               # durable row caught up
+        self.assertEqual(got.message_id, "card-1")
 
 
 class TestStaleSurvivorReplacement(unittest.TestCase):

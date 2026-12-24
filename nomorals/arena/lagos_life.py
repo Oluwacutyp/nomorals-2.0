@@ -451,6 +451,15 @@ class LagosLife:
             }
         return self._states[tenant]
 
+    def has_tenant(self, tenant: str) -> bool:
+        """True when this tenant ever entered the life world
+        (state exists).  The arena tick advances only those —
+        it must never mint a world for a room that never played."""
+        return tenant_id_of(tenant) in self._states
+
+    def tenants(self) -> list[str]:
+        return sorted(self._states)
+
     def snapshot(self) -> dict[str, Any]:
         return copy.deepcopy(self._states)
 

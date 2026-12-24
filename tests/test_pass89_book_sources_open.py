@@ -482,16 +482,19 @@ def test_health_loop_verifies_the_book_class():
 
 
 def _sched_ctx(tmp_path):
+    from nomorals.core.policy import CapabilitySet
     from nomorals.storage.db import Database
     from nomorals.tools.registry import ToolRegistry
 
     db = Database(":memory:")
     db.migrate()
+    # Owner grant on the context (AgentContext's default shape):
+    # a bare context stays deny-closed at the capability gate.
     ctx = SimpleNamespace(
         db=db,
         settings=SimpleNamespace(home_path=tmp_path,
                                  workspace_dir=str(tmp_path)),
-        extras={}, tools=None)
+        extras={}, tools=None, capabilities=CapabilitySet.all())
     registry = ToolRegistry(ctx)
     registry.register_builtins()
     ctx.tools = registry

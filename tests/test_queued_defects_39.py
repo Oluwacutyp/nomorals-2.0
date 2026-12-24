@@ -270,7 +270,12 @@ class _FakeDriver:
         self.vault = vault
         self._step = step
 
-    def provision(self, service_id: str) -> ProvisionResult:
+    def provision(self, service_id: str, progress=None,
+                  cancel=None) -> ProvisionResult:
+        # Mirror ProvisionDriver.provision's contract (slice 37):
+        # the runtime passes progress/cancel hooks on every drive.
+        if progress is not None:
+            progress("provisioning odds-api")
         return ProvisionResult(
             ProvisionOutcome.PAGE_CHANGED, "odds-api",
             FAILURE_MESSAGE, step=self._step)

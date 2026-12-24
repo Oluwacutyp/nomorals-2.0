@@ -60,14 +60,20 @@ class StatusCardTests(unittest.TestCase):
             out = _status_instance()._control_status()
         # the Card frame: designed title + titled sections
         # (deliberate pin update — owner order, 2026-12-06:
-        # /status wears the design now, double-struck header,
-        # monospace section titles, double-struck digits; the
-        # canonical ** markers still frame them pre-gateway).
+        # /status wears the STATUS surface's own fonts,
+        # per-surface, never the games double-struck map:
+        # serif-bold header, sans-bold section titles,
+        # serif-bold digits; the canonical ** markers still
+        # frame them pre-gateway).
         from nomorals.social.chat import design as _design
 
-        self.assertIn(_design.header("Devon — status"), out)
-        self.assertIn(_design.section("State"), out)
-        self.assertIn(_design.section("Traffic"), out)
+        self.assertIn(
+            _design.surface_header("status", "Devon — status"),
+            out)
+        self.assertIn(
+            _design.surface_section("status", "State"), out)
+        self.assertIn(
+            _design.surface_section("status", "Traffic"), out)
         # every fact the old eight-line dump carried — checked
         # via plain(), since the key numbers are double-struck now
         plain = _design.plain(out)
@@ -81,10 +87,11 @@ class StatusCardTests(unittest.TestCase):
         self.assertIn("replies", plain)
         self.assertIn("errors", plain)
         self.assertIn("commands", plain)
-        # the Traffic numbers themselves are double-struck digits
-        self.assertIn(_design.number(3), out)
-        self.assertIn(_design.number(2), out)
-        self.assertIn(_design.number(1), out)
+        # the Traffic numbers themselves wear the status
+        # surface's digit font
+        self.assertIn(_design.surface_number("status", 3), out)
+        self.assertIn(_design.surface_number("status", 2), out)
+        self.assertIn(_design.surface_number("status", 1), out)
         # healthy: no degradation, no failure ledger
         self.assertNotIn("degradation:", out)
         self.assertNotIn("partner failures", out)
@@ -119,11 +126,16 @@ class CatalogCardTests(unittest.TestCase):
 
         catalog = list_catalog()
         # Deliberate pin update (owner order, 2026-12-06): the
-        # catalog wears the design now — double-struck title,
-        # monospace group sections, double-struck command count.
-        self.assertIn(_design.header("Devon — commands"), catalog)
+        # catalog wears the HELP surface's own fonts —
+        # per-surface, never the games double-struck map.
+        self.assertIn(
+            _design.surface_header("help", "Devon — commands"),
+            catalog)
         self.assertIn("tap any", catalog)
-        self.assertIn(_design.section("🔍 search & research"), catalog)
+        self.assertIn(
+            _design.surface_section(
+                "help", "🔍 search & research"),
+            catalog)
         for kind in CONTROL_COMMANDS:
             self.assertIn(f"/{kind}", catalog)
         m = re.search(r"(\d+) commands", _design.plain(catalog))
@@ -151,9 +163,13 @@ class CatalogCardTests(unittest.TestCase):
 
     def test_public_catalog_excludes_owner_commands(self):
         text = list_catalog("", public_only=True)
-        for kind in ("/update", "/exness", "/status", "/quit"):
-            self.assertNotIn(kind, text, kind)
-        self.assertIn("/search", text)
+        # No owner-command ROW in the public catalog. The row
+        # shape is the pin: a bare "/status" substring also
+        # matches prose inside a public one-liner ("Passport
+        # issue/renew/status"), which advertises nothing.
+        for kind in ("update", "exness", "status", "quit"):
+            self.assertNotIn(f"<code>/{kind}</code>", text, kind)
+        self.assertIn("<code>/search</code>", text)
 
 
 class HelpOverviewCardTests(unittest.TestCase):
@@ -164,7 +180,13 @@ class HelpOverviewCardTests(unittest.TestCase):
         self.assertIn("topic pages:", out)
         self.assertIn("**her day**", out)
         self.assertIn("**search & research**", out)
-        self.assertIn("**everything else**", out)
+        # The help groups are derived from LIST_GROUPS (one
+        # grouping), so every command is grouped — there is
+        # no ungrouped "everything else" dump left, and the
+        # overview is complete by construction.
+        self.assertNotIn("**everything else**", out)
+        for kind in CONTROL_COMMANDS:
+            self.assertIn(f"/{kind}", out, kind)
         self.assertIn("how she works", out)
         self.assertIn("console:", out)
         self.assertIn("_𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁_", out)

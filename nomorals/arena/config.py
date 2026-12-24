@@ -171,6 +171,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "daily_caps": {"work": None, "hustle": None, "heist": None,
                    "launder": None, "spray": None, "market_gain": None,
                    "rent": None, "checkin": None},
+    # Lagos Life department policy overrides (wave 33 wiring):
+    # validated by lagos_life.resolve_life_policy at use; the key
+    # set is pinned against DEFAULT_LIFE_POLICY by tests.
+    "lagos_life": {},
 }
 
 _SEPTORCH_CAPS = {"work": 600, "hustle": 500, "heist": 3000,
@@ -435,6 +439,23 @@ def validate_patch(patch: Any) -> dict[str, Any]:
             raise ValueError("currency.position: prefix|suffix")
         if "decimals" in cur and cur["decimals"] not in (0, 2):
             raise ValueError("currency.decimals: 0|2")
+    if "lagos_life" in patch:
+        life_cfg = patch["lagos_life"]
+        if not isinstance(life_cfg, dict):
+            raise ValueError("lagos_life must be an object")
+        unknown_life = set(life_cfg) - {
+            "starting_grant", "world_float", "wage_tax_pct",
+            "min_wage_default", "min_wage_band",
+            "policy_rate_default_pct", "policy_rate_band_pct",
+            "savings_spread_pct", "bond_premium_pct",
+            "bond_early_penalty_pct", "market_spread_pct",
+            "max_gigs_per_day", "max_digs_per_day",
+            "rent_grace_days", "election_hours", "term_days",
+            "referendum_quorum_pct"}
+        if unknown_life:
+            raise ValueError(
+                f"unknown lagos_life policy keys: "
+                f"{sorted(unknown_life)}")
     for dotted, (lo, hi) in _NUMERIC_RANGES.items():
         node: Any = patch
         for part in dotted.split("."):

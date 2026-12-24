@@ -101,6 +101,9 @@ __all__ = [
     "ARENA_KINDS", "ARENA_VERBS", "PRESERVED_ARENA_VERBS",
     "DEPARTMENT_KINDS", "DEPARTMENT_MENU_KINDS",
     "ALL_ARENA_KINDS", "ARENA_MENU_KINDS",
+    # wave 33: Lagos Life + Design/UX primaries
+    "LIFE_KINDS", "LIFE_MENU_KINDS",
+    "DESIGN_KINDS", "DESIGN_MENU_KINDS",
     "ArenaCommandContext", "ArenaResult",
     "classify_arena_verb", "is_arena_kind",
     "handle_arena_command", "handle_arena_menu_text",
@@ -151,10 +154,34 @@ DEPARTMENT_MENU_KINDS: frozenset[str] = frozenset({
     'arena_quickstart', 'arena_ring', 'arena_safe', 'arena_ticket',
     'arena_world'})
 
-ALL_ARENA_KINDS: tuple[str, ...] = ARENA_KINDS + DEPARTMENT_KINDS
+#: Wave-33 Lagos Life primaries (13), pinned against
+#: departments.LIFE_KINDS / lagos_life.LAGOS_LIFE_INTENTS by
+#: tests.  Literal here so binding stays import-light.
+LIFE_KINDS: tuple[str, ...] = (
+    'arena_life', 'arena_life_needs', 'arena_life_career',
+    'arena_life_study', 'arena_life_gigs', 'arena_life_market',
+    'arena_life_home', 'arena_life_business',
+    'arena_life_transport', 'arena_life_bank',
+    'arena_life_missions', 'arena_life_gems',
+    'arena_life_politics',
+)
+LIFE_MENU_KINDS: frozenset[str] = frozenset({"arena_life"})
+#: Wave-33 Design/UX primaries (6: /design + the five declared
+#: design.* actions), pinned against
+#: social.chat.design_wiring.DESIGN_KINDS by tests.  Design
+#: dispatch delegates to design_wiring (fake sender); it rides
+#: this binding so menu taps/numbers share one recency law.
+DESIGN_KINDS: tuple[str, ...] = (
+    'design', 'design_identity', 'design_card', 'design_audit',
+    'design_benchmark', 'design_preview',
+)
+DESIGN_MENU_KINDS: frozenset[str] = frozenset(DESIGN_KINDS)
+
+ALL_ARENA_KINDS: tuple[str, ...] = \
+    ARENA_KINDS + DEPARTMENT_KINDS + LIFE_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset({
     "arena_home", "arena_night", "arena_heist", "arena_gov",
-}) | DEPARTMENT_MENU_KINDS
+}) | DEPARTMENT_MENU_KINDS | LIFE_MENU_KINDS
 #: /arena <verb|alias> -> department primary.
 _DEPARTMENT_VERBS: dict[str, str] = {
     'quest': 'arena_quest',
@@ -234,6 +261,30 @@ _DEPARTMENT_VERBS: dict[str, str] = {
     'titles': 'arena_titles',
 }
 
+#: /arena <verb|alias> -> Lagos Life primary (declared aliases
+#: only; bare kinds are never stolen — /life stays the personal
+#: life command, /market the game).
+_LIFE_VERBS: dict[str, str] = {
+    'life': 'arena_life', 'lagoslife': 'arena_life',
+    'life_needs': 'arena_life_needs', 'needs': 'arena_life_needs',
+    'life_career': 'arena_life_career',
+    'lifecareer': 'arena_life_career',
+    'life_study': 'arena_life_study', 'study': 'arena_life_study',
+    'life_gigs': 'arena_life_gigs', 'gigs': 'arena_life_gigs',
+    'life_market': 'arena_life_market',
+    'lifemarket': 'arena_life_market',
+    'life_home': 'arena_life_home', 'lifehome': 'arena_life_home',
+    'life_business': 'arena_life_business',
+    'business': 'arena_life_business',
+    'life_transport': 'arena_life_transport',
+    'transport': 'arena_life_transport',
+    'life_bank': 'arena_life_bank', 'lifebank': 'arena_life_bank',
+    'life_missions': 'arena_life_missions',
+    'hustle_missions': 'arena_life_missions',
+    'life_gems': 'arena_life_gems', 'gemhunt': 'arena_life_gems',
+    'life_politics': 'arena_life_politics',
+    'lifepolitics': 'arena_life_politics',
+}
 #: ``/arena <verb>`` forms the living world owns beyond the 43
 #: verbs: wave 26 declared ``menu``/``clock`` in the catalog
 #: section; ``home`` is the menu verb proper.
@@ -259,6 +310,12 @@ assert not (set(_DEPARTMENT_VERBS) & PRESERVED_ARENA_VERBS), \
     "department verb collides with a preserved /arena verb"
 assert not (set(DEPARTMENT_KINDS) & set(ARENA_KINDS)), \
     "department primary collides with a core primary"
+assert not (set(_LIFE_VERBS) & PRESERVED_ARENA_VERBS), \
+    "life verb collides with a preserved /arena verb"
+assert not (set(LIFE_KINDS) & set(ARENA_KINDS)), \
+    "life primary collides with a core primary"
+assert not (set(LIFE_KINDS) & set(DEPARTMENT_KINDS)), \
+    "life primary collides with a department primary"
 
 #: Tenants served per heartbeat firing by default.  Bounded so a
 #: fleet of groups can never monopolise the background lane;
@@ -284,7 +341,7 @@ def classify_arena_verb(verb: str) -> str | None:
     entry = resolve_command(token)
     if entry is not None and entry["verb"] == token:
         return entry["name"]
-    return _DEPARTMENT_VERBS.get(token)
+    return _DEPARTMENT_VERBS.get(token) or _LIFE_VERBS.get(token)
 
 
 # ── command context / result ────────────────────────────────────
@@ -726,11 +783,17 @@ def handle_arena_command(
         if command is None:
             return None
         args = parts[1:]
-    elif token in ALL_ARENA_KINDS:
+    elif token in ALL_ARENA_KINDS or token in DESIGN_KINDS:
         command = token
         args = str(tail or "").strip().split()
     else:
         return None
+    if command == "arena_life" and args:
+        # /arena life needs eat == /arena needs eat: the life
+        # home verb routes a leading sub-verb to its primary
+        sub = _LIFE_VERBS.get(args[0].lower())
+        if sub and sub != "arena_life":
+            command, args = sub, args[1:]
     if not ctx.member:
         return ArenaResult(
             ok=False, command=command,
@@ -749,7 +812,18 @@ def handle_arena_command(
                    f"{'/'.join(clock.get('phases') or []) or 'closed'}"),
             tenant=ctx.tenant, member=ctx.member, role=ctx.role,
             result=clock)
-    if command in DEPARTMENT_KINDS:
+    if command in DESIGN_KINDS:
+        from ..social.chat.design_wiring import \
+            handle_design_command
+        out = handle_design_command(
+            command, args, ctx.tenant, ctx.member,
+            platform=ctx.platform,
+            op_id=_op_id(ctx, command), now=now,
+            context=context)
+        return _finish(out, ctx, context=context,
+                       ledger=ledger, gateway=gateway,
+                       transport=transport, now=now)
+    if command in DEPARTMENT_KINDS or command in LIFE_KINDS:
         hub = _resolve_hub(context, engine, departments)
         out = hub.dispatch(command, ctx.tenant, ctx.member,
                            args, role=ctx.role,
@@ -769,7 +843,8 @@ def handle_arena_command(
 
 #: Native department button payload prefixes (wave 29 menus).
 _DEPARTMENT_PAYLOAD_PREFIXES = (
-    "mkt:", "casino:", "world:", "justice:", "vault:", "land:")
+    "mkt:", "casino:", "world:", "justice:", "vault:", "land:",
+    "life:")
 
 
 def _hub_session_claims(session, raw: str) -> bool:
@@ -848,6 +923,20 @@ def handle_arena_menu_text(
                     result={"ok": True, "duplicate": True})
         except Exception:  # noqa: BLE001 - engine receipts guard
             pass
+    # wave 33 design payloads: design:<action> and bound taps
+    # arena:design[_<verb>] route to design_wiring, never the hub
+    if bare.startswith("design:") or bare == "arena:design" \
+            or bare.startswith("arena:design_"):
+        from ..social.chat.design_wiring import \
+            handle_design_menu_text
+        design_out = handle_design_menu_text(
+            raw, ctx.tenant, ctx.member, platform=ctx.platform,
+            op_id=menu_op, now=now, context=context)
+        if design_out is None:
+            return None
+        return _finish(design_out, ctx, context=context,
+                       ledger=ledger, gateway=gateway,
+                       transport=transport, now=now)
     hub_out = None
     if bare.startswith(_DEPARTMENT_PAYLOAD_PREFIXES):
         hub = _resolve_hub(context, engine, departments)
@@ -872,6 +961,37 @@ def handle_arena_menu_text(
         except Exception:  # noqa: BLE001 - core path still owns
             hub = None
         hub_claims = _hub_session_claims(hub_session, raw)
+        # wave 33: design menu session is a third claimant; the
+        # most recently opened menu wins the bare number/label
+        design_session = None
+        try:
+            from ..social.chat.design_wiring import \
+                design_menu_session
+            design_session = design_menu_session(
+                ctx.tenant, ctx.member, now=now,
+                context=context)
+        except Exception:  # noqa: BLE001 - arena paths still own
+            design_session = None
+        design_claims = _hub_session_claims(design_session, raw)
+        if design_claims:
+            design_opened = _session_opened_at(design_session)
+            rivals = []
+            if core_claims:
+                rivals.append(_session_opened_at(session))
+            if hub_claims:
+                rivals.append(_session_opened_at(hub_session))
+            if not rivals or design_opened >= max(rivals):
+                from ..social.chat.design_wiring import \
+                    handle_design_menu_text
+                design_out = handle_design_menu_text(
+                    raw, ctx.tenant, ctx.member,
+                    platform=ctx.platform, op_id=menu_op,
+                    now=now, context=context)
+                if design_out is not None:
+                    return _finish(
+                        design_out, ctx, context=context,
+                        ledger=ledger, gateway=gateway,
+                        transport=transport, now=now)
         if core_claims and hub_claims:
             core_opened = _session_opened_at(session)
             hub_opened = _session_opened_at(hub_session)

@@ -847,6 +847,15 @@ def wa_gap_bridge_cmd(method: str,
                 "path": str(p.get("path") or ""),
                 "caption": str(p.get("caption") or ""),
                 "annotations": p.get("annotations") or []}
+    # Wave-33: Devon persona (avatar-equivalent) stickers ride the
+    # same real send_media verb, media_kind preserved.
+    if method == "wa.send_media":
+        cmd = {"cmd": "send_media", "chat": chat,
+               "path": str(p.get("path") or ""),
+               "caption": str(p.get("caption") or "")}
+        if p.get("media_kind"):
+            cmd["media_kind"] = p["media_kind"]
+        return cmd
     if method == "wa.flow_message.send":
         raise RouteUnsupported(
             "WhatsApp Flows are a Cloud API surface; companion "
@@ -1594,6 +1603,55 @@ GAP_WIRING: tuple[GapWiring, ...] = (
               live_owed="live profile decoration read proof"),
     GapWiring("dc.clips_remix", "discord", ("discord-bot",), (),
               live_owed="live clip intake + render leg proof"),
+    # Wave-33 rows (platform_gaps/remaining.py): the last 11 gaps,
+    # honest partials — recognition / labelled equivalent / real
+    # REST shape, radar watch + live proof owed per RADAR_WATCH.
+    GapWiring("wa.passkeys", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.send_text",),
+              live_owed="owner native passkey setup proof; Devon "
+                        "attestation is unverified, radar: bridge "
+                        "passkey-state exposure"),
+    GapWiring("wa.avatar", "whatsapp",
+              ("wa-whatsmeow", "wa-baileys"), ("wa.send_media",),
+              live_owed="live avatar/Meta-AI intake shape + persona "
+                        "sticker bridge proof; radar: bridge avatar "
+                        "surface exposure"),
+    GapWiring("tg.live_stories", "telegram", ("tg-bot", "tg-userbot"),
+              ("sendMessage",),
+              live_owed="MTProto live-story constructor probe + "
+                        "intake shape proof; Devon live session is "
+                        "the labelled equivalent"),
+    GapWiring("tg.direct_messages_channel", "telegram",
+              ("tg-bot", "tg-userbot"), ("sendMessage",),
+              live_owed="live monoforum intake + reply routing "
+                        "proof; radar: monoforum constructors"),
+    GapWiring("tg.passport", "telegram", ("tg-bot",), (),
+              live_owed="owner-gated Passport end-to-end + decrypt "
+                        "leg with key custody named; off by default"),
+    GapWiring("tg.voice_chats", "telegram", ("tg-bot", "tg-userbot"),
+              (),
+              live_owed="group-call join/speak WebRTC leg proof; "
+                        "Devon audio rooms interim"),
+    GapWiring("dc.voice_stage", "discord", ("discord-bot",),
+              ("POST /stage-instances",
+               "PATCH /guilds/{id}/voice-states/@me"),
+              live_owed="bot stage/request-to-speak guild proof + "
+                        "voice gateway join/speak leg"),
+    GapWiring("dc.message_effects", "discord", ("discord-bot",),
+              ("PUT /channels/{id}/messages/{id}/reactions/"
+               "{emoji}/@me",),
+              live_owed="live effect intake + native send shape "
+                        "probe; reaction is the labelled equivalent"),
+    GapWiring("dc.quests_orbs", "discord", ("discord-bot",), (),
+              live_owed="owner-reported quest/orbs intake proof; "
+                        "claims owner-surface only, never automated"),
+    GapWiring("dc.family_center", "discord", ("discord-bot",), (),
+              live_owed="owner guidance walk on a real guardian "
+                        "account; no teen-account access"),
+    GapWiring("dc.clyde_ai", "discord", ("discord-bot",),
+              ("POST /channels/{id}/messages",),
+              live_owed="live Clyde intake recognition; Devon "
+                        "replies stay Devon-labelled"),
 )
 
 
@@ -1611,6 +1669,9 @@ class GapServices:
     whatsapp_more: Any = None       # wave-32 extended departments
     telegram_more: Any = None
     discord_more: Any = None
+    whatsapp_remaining: Any = None  # wave-33 last-11 departments
+    telegram_remaining: Any = None
+    discord_remaining: Any = None
     wiring: tuple[GapWiring, ...] = GAP_WIRING
     missing_platforms: tuple[str, ...] = ()
 
@@ -1642,10 +1703,13 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
     """
     from ...platform_gaps import (DiscordBotRoute,
                                   DiscordExtendedGapService,
+                                  DiscordRemainingGapService,
                                   TelegramExtendedGapService,
                                   TelegramGapService,
+                                  TelegramRemainingGapService,
                                   WhatsAppExtendedGapService,
-                                  WhatsAppGapService)
+                                  WhatsAppGapService,
+                                  WhatsAppRemainingGapService)
     if pool is None:
         pool = build_transport_pool(config, env=env,
                                     injections=injections,
@@ -1683,6 +1747,20 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
             bot_username=cfg.tg_bot_username)
             if "telegram" in present else None),
         discord_more=(DiscordExtendedGapService(
+            pool.gap_transport("discord"),
+            application_id=cfg.discord_application_id,
+            bot_token_ref=(cfg.secret_refs["discord-bot"].ref
+                           if "discord-bot" in cfg.secret_refs
+                           else ""))
+            if "discord" in present else None),
+        whatsapp_remaining=(WhatsAppRemainingGapService(
+            pool.gap_transport("whatsapp"))
+            if "whatsapp" in present else None),
+        telegram_remaining=(TelegramRemainingGapService(
+            pool.gap_transport("telegram"),
+            bot_username=cfg.tg_bot_username)
+            if "telegram" in present else None),
+        discord_remaining=(DiscordRemainingGapService(
             pool.gap_transport("discord"),
             application_id=cfg.discord_application_id,
             bot_token_ref=(cfg.secret_refs["discord-bot"].ref

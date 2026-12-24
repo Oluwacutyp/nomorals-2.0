@@ -296,6 +296,29 @@ def test_budget_blocks_cart_recovery_sequence():
     assert t.spent_week(client="suyaspot") == RATE_MARKETING_KOBO
 
 
+def test_tracker_works_from_worker_threads(tmp_path):
+    # Sends arrive on scheduler/group lanes: a tracker built on
+    # the boot thread must record and budget-check from any
+    # thread (a bare sqlite3.connect died cross-thread, silently).
+    import threading
+
+    t = CostTracker(str(tmp_path / "wa_cost.db"))
+    t.set_budget("shop", RATE_MARKETING_KOBO)
+    results = []
+
+    def _send():
+        aware = CostAwareSender(lambda p, x: True, tracker=t,
+                                client="shop", category="marketing")
+        results.append(aware("+2348000000001", "hi"))
+        results.append(aware("+2348000000001", "again"))
+
+    worker = threading.Thread(target=_send)
+    worker.start()
+    worker.join(timeout=10)
+    assert results == [True, False]  # tracked, then budget blocks
+    assert t.message_count(client="shop") == 1
+
+
 def test_default_db_honours_nm_home(tmp_path, monkeypatch):
     """Slice 165: the CostTracker default honours NM_HOME (via the seam)."""
     import os
