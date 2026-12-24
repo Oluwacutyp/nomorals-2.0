@@ -25,6 +25,7 @@ from nomorals.games.skills import (
     resolve_skill,
     tier_name,
 )
+from nomorals.social.chat.design import plain as _plain
 from nomorals.storage.db import Database
 
 
@@ -251,7 +252,7 @@ class ArenaTierTests(unittest.TestCase):
         room = _Room(state, [ADA])
         hp_before = state["house"]["hp"]
         msg = game._cast_skill(room, ADA, "dragon punch", mind)
-        self.assertIn("Dragon Emperor Fist", msg)
+        self.assertIn("Dragon Emperor Fist", _plain(msg))
         self.assertLess(state["house"]["hp"], hp_before)
         # tier III cooldown is 2, not the base 3
         self.assertEqual(state["skill_cd"]["dragon_punch"], 2)
@@ -266,13 +267,13 @@ class ArenaTierTests(unittest.TestCase):
         state["skill_used"] = []
         room = _Room(state, [ADA])
         msg = game._cast_skill(room, ADA, "war cry", mind)
-        self.assertIn("+5 attack", msg)
+        self.assertIn("+5 attack", _plain(msg))
         self.assertEqual(state["you"]["atk"], 15)
         # fade removes exactly the tier-II buff
         state["you"]["warcry_turns"] = 1
         notes = tick_fighter(state["you"], state["skill_cd"])
         self.assertEqual(state["you"]["atk"], 10)
-        self.assertTrue(any("war cry" in n for n in notes))
+        self.assertTrue(any("war cry" in _plain(n) for n in notes))
 
     def test_shadow_step_three_counters(self):
         engine, db, sent = make_engine()
@@ -287,7 +288,7 @@ class ArenaTierTests(unittest.TestCase):
         msg = game._cast_skill(room, ADA, "shadow step", mind)
         self.assertTrue(state["you"]["dodge_next"])
         self.assertLess(state["house"]["hp"], hp_before)  # counter landed
-        self.assertIn("dark", msg)
+        self.assertIn("dark", _plain(msg))
 
     def test_second_wind_tier_two_heals_more(self):
         engine, db, sent = make_engine()
@@ -326,7 +327,7 @@ class ArenaTierTests(unittest.TestCase):
         state["skill_used"] = []
         room = _Room(state, [ADA])
         msg = game._cast_skill(room, ADA, "dragon punch", mind)
-        self.assertIn("Dragon Punch!", msg)
+        self.assertIn("Dragon Punch!", _plain(msg))
         self.assertEqual(state["skill_cd"]["dragon_punch"], 3)
 
 
@@ -354,7 +355,7 @@ class PvpTierTests(unittest.TestCase):
             msg = game._cast_skill(room, pada, pada.key, pbob.key,
                                    "dragon punch", engine._mind,
                                    "Ada", "Bob", foe_key=pbob.key)
-            self.assertIn("Dragon Emperor Fist", msg)
+            self.assertIn("Dragon Emperor Fist", _plain(msg))
             self.assertEqual(
                 room.state["skill_cd"][pada.key]["dragon_punch"], 2)
         finally:
@@ -379,7 +380,7 @@ class PvpTierTests(unittest.TestCase):
                                    "Ada", "Bob", foe_key=pbob.key)
             self.assertTrue(room.state["fighters"][pada.key]["dodge_next"])
             self.assertLess(room.state["fighters"][pbob.key]["hp"], hp_before)
-            self.assertIn("dark", msg)
+            self.assertIn("dark", _plain(msg))
         finally:
             engine.shutdown()
 

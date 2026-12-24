@@ -12328,6 +12328,340 @@ class TelegramBotAdapter(ChatAdapter):
         verdict["native_premium"] = False
         return verdict
 
+    # -- wave 43: collectible gifts, view-once TTL, voice
+    #    transcription, giveaways, affiliate, AI editor --
+    @staticmethod
+    def parse_collectible_gift(msg: dict[str, Any]
+                               ) -> dict[str, Any] | None:
+        """Collectible-gift recognition: unique-gift fields
+        (name/number/model/backdrop/symbol) when present,
+        plain gift otherwise -- never upgraded in the telling."""
+        gift = (msg or {}).get("gift")
+        if not isinstance(gift, dict):
+            return None
+        inner = gift.get("gift") or {}
+        unique = gift.get("unique_gift") or inner.get(
+            "unique_gift") or {}
+        return {
+            "gift_id": str(inner.get("id") or ""),
+            "star_count": inner.get("star_count"),
+            "convert_star_count": gift.get(
+                "convert_star_count"),
+            "is_private": bool(gift.get("is_private")),
+            "collectible": bool(unique),
+            "unique_name": str(unique.get("name") or ""),
+            "unique_number": unique.get("number"),
+            "model": str((unique.get("model") or {}).get(
+                "name") or ""),
+            "backdrop": str((unique.get("backdrop") or {}).get(
+                "name") or ""),
+            "symbol": str((unique.get("symbol") or {}).get(
+                "name") or ""),
+            "text": str(gift.get("text") or "")}
+
+    def upgrade_or_transfer_gift(self, *args: Any,
+                                 **kwargs: Any
+                                 ) -> dict[str, Any]:
+        """Upgrade/transfer is MTProto/userbot territory, not
+        Bot API: refuse by name instead of faking a send."""
+        return {"ok": False, "error": (
+            "gift upgrade/transfer rides the MTProto userbot "
+            "route with owner flow; Bot API cannot do it -- "
+            "live proof owed, never faked")}
+
+    def send_ttl_media(self, chat: Any, media: str, *,
+                       kind: str = "photo", ttl_seconds: int = 0,
+                       caption: str = "",
+                       userbot_sender=None) -> dict[str, Any]:
+        """View-once / TTL media. Bot API has no TTL field:
+        the send rides an injected userbot sender; unbound
+        refuses by name. ttl_seconds 0 = view-once."""
+        kind = str(kind or "").lower()
+        if kind not in ("photo", "video"):
+            return {"ok": False, "error": (
+                "TTL media kind is photo or video")}
+        if not str(media or "").strip():
+            return {"ok": False, "error": "TTL media required"}
+        if int(ttl_seconds) < 0:
+            return {"ok": False, "error": "ttl_seconds >= 0"}
+        if userbot_sender is None:
+            return {"ok": False, "error": (
+                "view-once/TTL send needs the MTProto userbot "
+                "route bound; Bot API has no TTL field")}
+        try:
+            verdict = userbot_sender(
+                self._chat_id(chat), str(media), kind=kind,
+                ttl_seconds=int(ttl_seconds),
+                caption=str(caption or ""))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)[:300]}
+        out = dict(verdict) if isinstance(verdict, dict) \
+            else {"ok": bool(verdict)}
+        out.setdefault("view_once", int(ttl_seconds) == 0)
+        out.setdefault("ttl_seconds", int(ttl_seconds))
+        return out
+
+    @staticmethod
+    def parse_ttl_media(msg: dict[str, Any]
+                        ) -> dict[str, Any] | None:
+        """TTL receive guard: recognise, never persist the
+        media reference -- hash-only audit shape."""
+        msg = msg or {}
+        ttl = msg.get("ttl_seconds")
+        media = msg.get("photo") or msg.get("video")
+        if ttl is None and not msg.get("view_once"):
+            return None
+        if not media and not msg.get("view_once"):
+            return None
+        import hashlib
+        ref = str(msg.get("media_ref") or "")
+        return {"view_once": bool(msg.get("view_once"))
+                or int(ttl or 0) == 0,
+                "ttl_seconds": int(ttl or 0),
+                "persist_media": False,
+                "audit_hash": hashlib.sha256(
+                    ref.encode()).hexdigest()[:16] if ref
+                else "",
+                "message_id": msg.get("message_id")}
+
+    def transcribe_voice(self, chat: Any, message_id: int,
+                         voice_ref: str, transcriber, *,
+                         edit: bool = False) -> dict[str, Any]:
+        """Voice transcription, Devon leg: injected STT,
+        labelled transcript edited in or replied. Unbound
+        transcriber refuses; native Premium never claimed."""
+        if transcriber is None:
+            return {"ok": False, "error": (
+                "voice transcription needs a bound transcriber")}
+        if not str(voice_ref or "").strip():
+            return {"ok": False, "error": "voice_ref required"}
+        try:
+            text = str(transcriber(str(voice_ref))
+                       or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)[:300]}
+        if not text:
+            return {"ok": False, "error": (
+                "transcriber returned no text")}
+        labelled = f"🎙️ Devon transcript:\n{text}"
+        if edit:
+            verdict = self._verdict(
+                "editMessageText", chat_id=self._chat_id(chat),
+                message_id=int(message_id),
+                text=labelled[:4096])
+        else:
+            verdict = self._verdict(
+                "sendMessage", chat_id=self._chat_id(chat),
+                text=labelled[:4096],
+                reply_parameters={"message_id": int(message_id)})
+        verdict["transcript"] = text
+        verdict["native_premium"] = False
+        return verdict
+
+    @staticmethod
+    def parse_giveaway_message(msg: dict[str, Any]
+                               ) -> dict[str, Any] | None:
+        """Native giveaway intake (giveaway / giveaway_created
+        / giveaway_winners shapes), recognition only."""
+        msg = msg or {}
+        for key in ("giveaway_winners", "giveaway_created",
+                    "giveaway"):
+            payload = msg.get(key)
+            if isinstance(payload, dict):
+                return {"kind": key,
+                        "quantity": payload.get("quantity"),
+                        "months": payload.get(
+                            "premium_subscription_month_count"),
+                        "winners": payload.get("winners") or [],
+                        "prize_description": str(payload.get(
+                            "prize_description") or ""),
+                        "message_id": msg.get("message_id")}
+        return None
+
+    def open_giveaway_draw(self, chat: Any, prize: str, *,
+                           winners_count: int = 1,
+                           seed: str = "") -> dict[str, Any]:
+        """Devon giveaway draw, labelled: announcement posts,
+        draw state lives on the adapter, close picks winners
+        deterministically from the seed (auditable replay)."""
+        prize = str(prize or "").strip()
+        if not prize:
+            return {"ok": False, "error": "giveaway prize empty"}
+        if int(winners_count) <= 0:
+            return {"ok": False, "error": "winners_count > 0"}
+        verdict = self._verdict(
+            "sendMessage", chat_id=self._chat_id(chat),
+            text=(f"🎁 Devon giveaway: {prize}\n"
+                  f"{int(winners_count)} winner(s) — enter "
+                  "with /enter")[:4096])
+        if not verdict.get("ok"):
+            return verdict
+        draws = getattr(self, "_giveaway_draws", None)
+        if draws is None:
+            draws = self._giveaway_draws = {}
+        draw_id = f"draw-{len(draws) + 1}"
+        draws[draw_id] = {
+            "prize": prize, "winners_count": int(winners_count),
+            "seed": str(seed or draw_id), "entrants": [],
+            "closed": False, "chat_id": self._chat_id(chat)}
+        return {"ok": True, "draw_id": draw_id,
+                "native_giveaway": False,
+                "label": "Devon giveaway draw",
+                "message_id": (verdict.get("result") or {}).get(
+                    "message_id")}
+
+    def enter_giveaway_draw(self, draw_id: str, user_id: Any
+                            ) -> dict[str, Any]:
+        draws = getattr(self, "_giveaway_draws", {}) or {}
+        draw = draws.get(str(draw_id))
+        if draw is None:
+            return {"ok": False, "error": "unknown draw"}
+        if draw["closed"]:
+            return {"ok": False, "error": "draw closed"}
+        uid = str(user_id)
+        if uid in draw["entrants"]:
+            return {"ok": True, "entered": False,
+                    "reason": "already entered",
+                    "entrants": len(draw["entrants"])}
+        draw["entrants"].append(uid)
+        return {"ok": True, "entered": True,
+                "entrants": len(draw["entrants"])}
+
+    def close_giveaway_draw(self, draw_id: str
+                            ) -> dict[str, Any]:
+        """Deterministic close: entrants ranked by
+        sha256(seed:user) -- anyone can replay the draw."""
+        import hashlib
+        draws = getattr(self, "_giveaway_draws", {}) or {}
+        draw = draws.get(str(draw_id))
+        if draw is None:
+            return {"ok": False, "error": "unknown draw"}
+        if draw["closed"]:
+            return {"ok": False, "error": "draw already closed"}
+        if not draw["entrants"]:
+            return {"ok": False, "error": "no entrants"}
+        ranked = sorted(
+            draw["entrants"],
+            key=lambda u: hashlib.sha256(
+                f"{draw['seed']}:{u}".encode()).hexdigest())
+        winners = ranked[:draw["winners_count"]]
+        draw["closed"] = True
+        draw["winners"] = winners
+        verdict = self._verdict(
+            "sendMessage", chat_id=draw["chat_id"],
+            text=(f"🎁 Devon giveaway closed: {draw['prize']}\n"
+                  "Winner(s): "
+                  + ", ".join(winners))[:4096])
+        return {"ok": bool(verdict.get("ok")),
+                "winners": winners, "seed": draw["seed"],
+                "entrants": len(draw["entrants"]),
+                "native_giveaway": False}
+
+    def register_affiliate(self, ref_code: str, *,
+                           commission_bps: int = 0
+                           ) -> dict[str, Any]:
+        """Affiliate attribution ledger (Devon side): ref code
+        + commission rate; native program enrollment is the
+        named live leg, the ledger precedes enabling."""
+        code = str(ref_code or "").strip()
+        if not code or not all(
+                c.isalnum() or c in "_-" for c in code):
+            return {"ok": False, "error": (
+                "affiliate ref_code is one word")}
+        if not 0 <= int(commission_bps) <= 10000:
+            return {"ok": False, "error": (
+                "commission_bps is 0..10000")}
+        book = getattr(self, "_affiliates", None)
+        if book is None:
+            book = self._affiliates = {}
+        if code in book:
+            return {"ok": False, "error": (
+                f"affiliate {code!r} already registered")}
+        book[code] = {"commission_bps": int(commission_bps),
+                      "referrals": [], "stars_revenue": 0,
+                      "commission_stars": 0}
+        username = str(getattr(self, "_bot_username", "")
+                       or "")
+        link = (f"https://t.me/{username}?start=ref_{code}"
+                if username else "")
+        return {"ok": True, "ref_code": code, "link": link,
+                "link_proven": bool(link),
+                "native_enrollment": "live proof owed"}
+
+    def record_affiliate_referral(self, ref_code: str,
+                                  user_id: Any
+                                  ) -> dict[str, Any]:
+        book = getattr(self, "_affiliates", {}) or {}
+        entry = book.get(str(ref_code))
+        if entry is None:
+            return {"ok": False, "error": "unknown affiliate"}
+        uid = str(user_id)
+        if uid in entry["referrals"]:
+            return {"ok": True, "recorded": False,
+                    "reason": "already attributed",
+                    "referrals": len(entry["referrals"])}
+        entry["referrals"].append(uid)
+        return {"ok": True, "recorded": True,
+                "referrals": len(entry["referrals"])}
+
+    def record_affiliate_revenue(self, ref_code: str,
+                                 stars: int) -> dict[str, Any]:
+        book = getattr(self, "_affiliates", {}) or {}
+        entry = book.get(str(ref_code))
+        if entry is None:
+            return {"ok": False, "error": "unknown affiliate"}
+        if int(stars) <= 0:
+            return {"ok": False, "error": "stars > 0"}
+        entry["stars_revenue"] += int(stars)
+        entry["commission_stars"] = (
+            entry["stars_revenue"]
+            * entry["commission_bps"] // 10000)
+        return {"ok": True, "ref_code": str(ref_code),
+                "stars_revenue": entry["stars_revenue"],
+                "commission_stars": entry["commission_stars"],
+                "referrals": len(entry["referrals"])}
+
+    REWRITE_STYLES = ("formal", "casual", "shorter", "longer",
+                      "fix_grammar", "friendly", "professional")
+
+    def rewrite_message(self, chat: Any, message_id: int,
+                        text: str, style: str, rewriter, *,
+                        edit: bool = True) -> dict[str, Any]:
+        """AI editor, Devon leg: injected rewriter, style
+        validated, output labelled Devon rewrite -- never
+        passed off as Telegram's native AI editor."""
+        style = str(style or "").strip().lower()
+        if style not in self.REWRITE_STYLES:
+            return {"ok": False, "error": (
+                f"rewrite style is one of {self.REWRITE_STYLES}")}
+        if rewriter is None:
+            return {"ok": False, "error": (
+                "AI editor needs a bound rewriter (LLM leg)")}
+        source = str(text or "").strip()
+        if not source:
+            return {"ok": False, "error": "nothing to rewrite"}
+        try:
+            out = str(rewriter(source, style) or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)[:300]}
+        if not out:
+            return {"ok": False, "error": (
+                "rewriter returned no text")}
+        labelled = f"{out}\n\n— Devon rewrite ({style})"
+        if edit:
+            verdict = self._verdict(
+                "editMessageText", chat_id=self._chat_id(chat),
+                message_id=int(message_id),
+                text=labelled[:4096])
+        else:
+            verdict = self._verdict(
+                "sendMessage", chat_id=self._chat_id(chat),
+                text=labelled[:4096],
+                reply_parameters={"message_id": int(message_id)})
+        verdict["rewrite"] = out
+        verdict["native_ai_editor"] = False
+        return verdict
+
     def health(self) -> dict[str, Any]:
         info = super().health()
         info["bot_username"] = self._bot_username

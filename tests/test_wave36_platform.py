@@ -397,13 +397,14 @@ def test_next_ten_honest_partial_registry():
         if fid in ("tg.stars_payments", "tg.payments_fiat",
                    "tg.business_connection", "dc.stickers_emoji",
                    "dc.forward", "dc.presence_status",
-                   "dc.history_search"):  # + wave-41 promotions
+                   "dc.history_search", "tg.premium_gift",
+                   "wa.block_report"):  # + w41/w42/w43 promotions
             assert by_id[fid].status is ParityStatus.IMPLEMENTED, fid
             assert "live-proof owed" in by_id[fid].remedy, fid
         else:
             assert by_id[fid].status is ParityStatus.PARTIAL, fid
-    assert counts()["by_status"]["partial"] == 46
-    assert counts()["by_status"]["implemented"] == 131
+    assert counts()["by_status"]["partial"] == 30
+    assert counts()["by_status"]["implemented"] == 147
 
 
 def test_build_next_services_fake_and_pool():

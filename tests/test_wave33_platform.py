@@ -407,7 +407,7 @@ def test_catalog_counts_after_wave33():
     assert c["total"] == 181
     # before: partial 86, gap 11 -> last 11 lifted to partial;
     # wave35 promoted top 10 partial -> implemented (82/87)
-    assert c["by_status"] == {"implemented": 131, "partial": 46,
+    assert c["by_status"] == {"implemented": 147, "partial": 30,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
     for platform in ("whatsapp", "telegram", "discord"):
@@ -418,11 +418,16 @@ def test_upgraded_rows_partial_with_matching_probes():
     rows = {r.id: r for r in CATALOG}
     for fid in REMAINING_FEATURES:
         row = rows[fid]
-        assert row.status.value == "partial", fid
-        assert "platform_gaps/remaining.py" in row.evidence, fid
-        assert "wave33 wired code-side" in row.remedy, fid
-        assert "live-proof owed" in row.remedy, fid
-        assert "radar:" in row.remedy, fid
+        if row.status.value == "implemented":
+            # Promoted by a later wave (dc.voice_stage, w42):
+            # live proof still owed, probe still matches.
+            assert "live-proof owed" in row.remedy, fid
+        else:
+            assert row.status.value == "partial", fid
+            assert "platform_gaps/remaining.py" in row.evidence, fid
+            assert "wave33 wired code-side" in row.remedy, fid
+            assert "live-proof owed" in row.remedy, fid
+            assert "radar:" in row.remedy, fid
         hits = [f for f in row.files()
                 if re.search(row.probe, (ROOT / f).read_text())]
         assert hits, f"{fid}: probe {row.probe!r} matches no file"
@@ -432,8 +437,10 @@ def test_upgraded_rows_partial_with_matching_probes():
 
 def test_partial_rows_still_emit_radar_signals():
     signal_ids = {s.external_id for s in signals_for_gaps()}
+    rows = {r.id: r for r in CATALOG}
     for fid in REMAINING_FEATURES:
-        assert f"parity-audit:{fid}" in signal_ids, fid
+        if rows[fid].status.value == "partial":
+            assert f"parity-audit:{fid}" in signal_ids, fid
 
 
 def test_gap_wiring_covers_wave33_rows():
@@ -441,7 +448,9 @@ def test_gap_wiring_covers_wave33_rows():
     assert set(REMAINING_FEATURES) <= set(wiring)
     assert len(GAP_WIRING) == 105  # +8 wave-39 unverified rows  # +10 wave-36 +10 wave-37 +10 wave-38  # +10 wave-35 implemented  # 24 + 21 wave-32 + 11 wave-33
     for fid in REMAINING_FEATURES:
-        assert wiring[fid].status == "partial"
+        assert wiring[fid].status == (
+            "implemented" if fid == "dc.voice_stage"
+            else "partial"), fid  # w42 promotion
         assert wiring[fid].live_owed
     assert wiring["dc.voice_stage"].methods[0] == \
         "POST /stage-instances"

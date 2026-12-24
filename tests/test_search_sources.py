@@ -331,9 +331,15 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(all(s["type"] and s["description"] for s in srcs))
 
     def test_build_adapters_needs_context(self):
+        # context=None is legal by design: local adapters
+        # probe-report unavailable, web backends are
+        # env-configured (raising here silently killed
+        # dev-answer retrieval). Unknown backends still raise.
         from nomorals.search.errors import SearchError
+        adapters = build_adapters(None)
+        self.assertTrue(adapters)
         with self.assertRaises(SearchError):
-            build_adapters(None)
+            build_adapters(None, web_backends=["no-such-backend"])
 
     def test_build_adapters_all_sources(self):
         ads = build_adapters(_ctx())

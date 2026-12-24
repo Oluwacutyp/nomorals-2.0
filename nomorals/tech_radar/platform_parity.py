@@ -1426,6 +1426,104 @@ _ROWS = [
     if row.id in _PROMOTED_W42 else row
     for row in _ROWS]
 
+
+# Wave-43 promotions: sixteen partial rows whose adapter lifecycle
+# now exists code-side (WhatsAppAdapter / TelegramBotAdapter over
+# fake bridge verbs / fake Bot API, injected live legs). Live proof
+# stays owed and is named in every remedy.
+_PROMOTED_W43: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
+    fid: (evidence, remedy, probe, (module,))
+    for fid, evidence, remedy, probe, module in (
+        ('wa.list_messages',
+         'nomorals/social/chat/whatsapp.py:WhatsAppAdapter send_list_message (shape law, <=10 rows)/parse_interactive_tap',
+         'wave43 code-complete; live-proof owed: list rendering + tap return per bridge/account',
+         r"send_list_message|parse_interactive_tap",
+         'nomorals/social/chat/whatsapp.py'),
+        ('wa.buttons',
+         'nomorals/social/chat/whatsapp.py:WhatsAppAdapter send_buttons_message (quick-reply/CTA validation)/parse_interactive_tap',
+         'wave43 code-complete; live-proof owed: quick-reply + CTA rendering per bridge/account',
+         r"send_buttons_message",
+         'nomorals/social/chat/whatsapp.py'),
+        ('wa.business_quick_replies',
+         'nomorals/social/chat/whatsapp.py:WhatsAppAdapter upsert/list/delete/send_quick_reply (variable render, unfilled refuses)',
+         'wave43 code-complete; live-proof owed: app-state quickReplies sync + send on a live business number',
+         r"upsert_quick_reply|send_quick_reply",
+         'nomorals/social/chat/whatsapp.py'),
+        ('wa.business_away_greeting',
+         'nomorals/social/chat/whatsapp.py:WhatsAppAdapter set_business_automation/decide_auto_reply/handle_business_inbound',
+         'wave43 code-complete; live-proof owed: inbound-triggered away/greeting on a live business number + app-state sync',
+         r"set_business_automation|decide_auto_reply",
+         'nomorals/social/chat/whatsapp.py'),
+        ('wa.catalog_cart_orders',
+         'nomorals/social/chat/whatsapp.py:WhatsAppAdapter checkout_cart (minor-unit totals)/parse_order_message/update_order_status',
+         'wave43 code-complete; live-proof owed: bridge order-message send/receive/status live',
+         r"checkout_cart|parse_order_message|update_order_status",
+         'nomorals/social/chat/whatsapp.py'),
+        ('wa.flows',
+         'nomorals/social/chat/whatsapp.py:WhatsAppAdapter send_flow (Cloud payload, bridges refuse by name)/parse_flow_response',
+         'wave43 code-complete; live-proof owed: Cloud provisioning + live flow round-trip',
+         r"send_flow|parse_flow_response",
+         'nomorals/social/chat/whatsapp.py'),
+        ('wa.broadcast_lists',
+         'nomorals/social/chat/whatsapp.py:WhatsAppAdapter broadcast_send (labelled fan-out, opt-outs, receipts, native_broadcast=False)',
+         'wave43 code-complete fan-out equivalent; live-proof owed: native broadcast-list probe on both bridges',
+         r"broadcast_send",
+         'nomorals/social/chat/whatsapp.py'),
+        ('wa.live_location',
+         'nomorals/social/chat/whatsapp.py:WhatsAppAdapter start/update/stop_live_location (coord + duration law)',
+         'wave43 code-complete; live-proof owed: liveLocationMessage render/update/stop on both bridges',
+         r"start_live_location|update_live_location|stop_live_location",
+         'nomorals/social/chat/whatsapp.py'),
+        ('wa.group_events',
+         'nomorals/social/chat/whatsapp.py:WhatsAppAdapter create/rsvp/cancel_group_event/parse_event_rsvp',
+         'wave43 code-complete; live-proof owed: eventMessage render + RSVP intake on both bridges',
+         r"create_group_event|rsvp_group_event|parse_event_rsvp",
+         'nomorals/social/chat/whatsapp.py'),
+        ('wa.block_report',
+         'nomorals/social/chat/whatsapp.py:WhatsAppAdapter block_user/report_contact (confirm-gated)/block_and_report (separate acts)',
+         'wave43 code-complete; live-proof owed: report-contact shape proof on both bridges (block verb is real)',
+         r"report_contact|block_and_report",
+         'nomorals/social/chat/whatsapp.py'),
+        ('tg.collectible_gifts',
+         'nomorals/social/chat/telegram.py:TelegramBotAdapter available_gifts/send_gift (owner gate)/parse_collectible_gift/upgrade_or_transfer_gift (MTProto refusal named)',
+         'wave43 code-complete; live-proof owed: live gift send + upgrade/transfer MTProto probe',
+         r"parse_collectible_gift|upgrade_or_transfer_gift",
+         'nomorals/social/chat/telegram.py'),
+        ('tg.view_once_ttl',
+         'nomorals/social/chat/telegram.py:TelegramBotAdapter send_ttl_media (injected userbot leg)/parse_ttl_media (no-persist guard)',
+         'wave43 code-complete; live-proof owed: TTL send/receive per route + no-persist audit',
+         r"send_ttl_media|parse_ttl_media",
+         'nomorals/social/chat/telegram.py'),
+        ('tg.voice_transcription',
+         'nomorals/social/chat/telegram.py:TelegramBotAdapter transcribe_voice (injected STT, Devon-labelled, edit or reply)',
+         'wave43 code-complete Devon leg; live-proof owed: inline transcript on receipt (native Premium never claimed)',
+         r"transcribe_voice",
+         'nomorals/social/chat/telegram.py'),
+        ('tg.giveaways',
+         'nomorals/social/chat/telegram.py:TelegramBotAdapter parse_giveaway_message/open/enter/close_giveaway_draw (seeded auditable Devon draw)',
+         'wave43 code-complete; live-proof owed: native giveaway create/results intake + draw in a live chat',
+         r"parse_giveaway_message|open_giveaway_draw|close_giveaway_draw",
+         'nomorals/social/chat/telegram.py'),
+        ('tg.affiliate',
+         'nomorals/social/chat/telegram.py:TelegramBotAdapter register_affiliate/record_affiliate_referral/record_affiliate_revenue (attribution ledger)',
+         'wave43 code-complete ledger; live-proof owed: native affiliate program enrollment/API probe',
+         r"register_affiliate|record_affiliate_revenue",
+         'nomorals/social/chat/telegram.py'),
+        ('tg.ai_editor',
+         'nomorals/social/chat/telegram.py:TelegramBotAdapter rewrite_message (style law, injected rewriter, Devon-labelled)',
+         'wave43 code-complete Devon leg; live-proof owed: LLM binding + composer surface proof (native editor never claimed)',
+         r"rewrite_message|REWRITE_STYLES",
+         'nomorals/social/chat/telegram.py'),
+    )}
+_ROWS = [
+    replace(row, status=ParityStatus.IMPLEMENTED,
+            evidence=_PROMOTED_W43[row.id][0],
+            remedy=_PROMOTED_W43[row.id][1],
+            probe=_PROMOTED_W43[row.id][2],
+            probe_files=_PROMOTED_W43[row.id][3])
+    if row.id in _PROMOTED_W43 else row
+    for row in _ROWS]
+
 CATALOG: tuple[Feature, ...] = tuple(_ROWS)
 
 

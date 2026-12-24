@@ -168,18 +168,20 @@ BUILTIN_NAMES = [
 def test_persisted_pre_flag_rows_backfilled_to_legacy_classification():
     db = Database(":memory:")
     db.migrate()
-    # rows as a pre-#71 database holds them: no routine column exists
-    # until a Scheduler is constructed on this database.
+    # Rows as a pre-#71 database holds them: the migration now
+    # carries the routine column, so pre-flag rows are the
+    # sentinel shape (routine = -1, unbackfilled) a Scheduler
+    # construction must classify exactly once.
     cols = [r["name"] for r in db.query("PRAGMA table_info(schedule_jobs)")]
-    assert "routine" not in cols
+    assert "routine" in cols
     import json as _json
     import time as _time
     for i, name in enumerate(BUILTIN_NAMES):
         db.execute(
             "INSERT INTO schedule_jobs (id, name, kind, spec, "
             "payload_kind, payload, enabled, next_run, created_at, "
-            "updated_at) VALUES (?, ?, 'every', '3600', 'tool', ?, 1, "
-            "?, ?, ?)",
+            "updated_at, routine) VALUES (?, ?, 'every', '3600', "
+            "'tool', ?, 1, ?, ?, ?, -1)",
             (f"legacy-{i}", name, _json.dumps({"tool": "echo"}),
              _time.time() + 3600, _time.time(), _time.time()))
     ctx = SimpleNamespace(db=db, tools=_Tools({}), settings=SimpleNamespace(),

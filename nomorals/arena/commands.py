@@ -1086,6 +1086,73 @@ def _festival_month(arena, tenant, member, argv, **kw):
 
 
 def _chronicle(arena, tenant, member, argv, **kw):
+    # Wave 43 almanac subverbs over remembered history:
+    # almanac | search <words> | diff <kind> <a> <b> |
+    # onthisday [MM-DD]. Unbound store says so, never fakes.
+    if argv and argv[0] in ("almanac", "search", "diff",
+                            "onthisday"):
+        store = _snapshot_store(arena)
+        if not store.persistent:
+            return {"ok": False, "reason": "snapshots_unbound",
+                    "detail": "world history is unbound on "
+                              "this arena (no data_dir)",
+                    "reply_text": "📚 World history is unbound "
+                                  "here — nothing remembered "
+                                  "yet."}
+        verb = argv[0]
+        if verb == "almanac":
+            md = _fun_day(kw).strftime("%m-%d")
+            almanac = store.render_almanac(tenant, month_day=md)
+            return {"ok": True, "almanac": almanac,
+                    "reply_text": almanac["plain"]}
+        if verb == "search":
+            result = store.search(tenant, " ".join(argv[1:]))
+            if not result.get("ok"):
+                return {"ok": False, "reason": "bad_search",
+                        "detail": result["error"],
+                        "reply_text": "🔎 " + result["error"]}
+            lines = [f"🔎 {result['total']} hit(s) for "
+                     f"{result['query']!r} in world history"]
+            lines += [f"• {h['kind']} {h['key']}"
+                      for h in result["hits"][:10]]
+            return {"ok": True, "search": result,
+                    "reply_text": "\n".join(lines)}
+        if verb == "diff":
+            if len(argv) != 4:
+                return {"ok": False, "reason": "bad_diff",
+                        "detail": "diff <kind> <key-a> <key-b>",
+                        "reply_text": "Usage: arena_chronicle "
+                                      "diff <kind> <a> <b>"}
+            result = store.diff(tenant, argv[1], argv[2],
+                                argv[3])
+            if not result.get("ok"):
+                return {"ok": False, "reason": "diff_missing",
+                        "detail": result["error"],
+                        "reply_text": "📜 " + result["error"]}
+            if result["identical"]:
+                text = (f"📜 {argv[1]} {argv[2]} ≡ {argv[3]}"
+                        " — identical snapshots")
+            else:
+                text = (f"📜 {argv[1]} {argv[2]} → {argv[3]}: "
+                        f"{len(result['changed'])} changed, "
+                        f"{len(result['added'])} added, "
+                        f"{len(result['removed'])} removed "
+                        f"({', '.join(sorted(result['changed']))})")
+            return {"ok": True, "diff": result,
+                    "reply_text": text}
+        md = argv[1] if len(argv) > 1 else \
+            _fun_day(kw).strftime("%m-%d")
+        result = store.on_this_day(tenant, md)
+        if not result.get("ok"):
+            return {"ok": False, "reason": "bad_month_day",
+                    "detail": result["error"],
+                    "reply_text": "📅 " + result["error"]}
+        lines = [f"📅 On {result['month_day']} in world "
+                 f"history: {result['total']} snapshot(s)"]
+        lines += [f"• {r['kind']} {r['key']}"
+                  for r in result["snapshots"]]
+        return {"ok": True, "on_this_day": result,
+                "reply_text": "\n".join(lines)}
     chronicle = world_chronicle(tenant, day=_fun_day(kw))
     lines = ["📜 Chronicle"]
     lines += [f"Year {e['era_year']}: {e['text']}"

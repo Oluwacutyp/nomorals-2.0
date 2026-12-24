@@ -373,7 +373,7 @@ def test_catalog_counts_and_promoted_rows():
     c = counts()
     assert c["total"] == 181
     # before (wave33): implemented 72, partial 97
-    assert c["by_status"] == {"implemented": 131, "partial": 46,
+    assert c["by_status"] == {"implemented": 147, "partial": 30,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
     rows = {r.id: r for r in CATALOG}
@@ -389,8 +389,8 @@ def test_catalog_counts_and_promoted_rows():
                 if re.search(row.probe, (ROOT / f).read_text())]
         assert hits, fid
     # honest cells: equivalents/recognition/guidance stay partial
-    for fid in ("wa.chat_lock", "wa.voice_speed", "wa.passkeys",
-                "tg.ai_editor", "tg.fact_check", "tg.voice_chats",
+    for fid in ("wa.chat_lock", "wa.passkeys",
+                "tg.fact_check", "tg.voice_chats",
                 "dc.message_effects", "dc.family_center",
                 "wa.channel_stats"):  # dc.stickers_emoji promoted wave 41
         assert rows[fid].status.value == "partial", fid

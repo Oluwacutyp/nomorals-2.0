@@ -318,6 +318,167 @@ class SnapshotStore:
         return {"tenant": _tenant(tenant), "total": len(rows),
                 "shown": shown, "plain": "\n".join(lines)}
 
+    # -- wave 43: almanac -- diff / search / on-this-day /
+    #    coverage over the remembered world --
+    def diff(self, tenant: str, kind: str, key_a: str,
+             key_b: str) -> dict[str, Any]:
+        """Field-level diff between two snapshots of one kind.
+        Missing side refuses by name; identical hashes are an
+        honest empty diff, never invented change."""
+        a = self.get(kind, tenant, key_a)
+        b = self.get(kind, tenant, key_b)
+        if a is None or b is None:
+            missing = [k for k, rec in
+                       ((key_a, a), (key_b, b)) if rec is None]
+            return {"ok": False, "error": (
+                f"no {kind} snapshot for {missing} "
+                f"(tenant {_tenant(tenant)})")}
+        pa, pb = a.get("packet") or {}, b.get("packet") or {}
+        changed, added, removed = {}, [], []
+        for field in sorted(set(pa) | set(pb)):
+            if field not in pa:
+                added.append(field)
+            elif field not in pb:
+                removed.append(field)
+            elif pa[field] != pb[field]:
+                changed[field] = {"from": pa[field],
+                                  "to": pb[field]}
+        return {"ok": True, "kind": kind,
+                "tenant": _tenant(tenant),
+                "from_key": str(key_a), "to_key": str(key_b),
+                "identical": a["hash"] == b["hash"],
+                "changed": changed, "added": added,
+                "removed": removed,
+                "from_hash": a["hash"], "to_hash": b["hash"]}
+
+    def search(self, tenant: str, query: str, *,
+               limit: int = 20) -> dict[str, Any]:
+        """Full-text search over remembered packets (tenant
+        sealed): kind/key + the matched snippet, newest first.
+        Empty query refuses; no match is an honest empty."""
+        needle = str(query or "").strip().lower()
+        if not needle:
+            return {"ok": False, "error": "search query empty"}
+        hits = []
+        for rec in self._records.values():
+            if rec["tenant"] != _tenant(tenant):
+                continue
+            body = json.dumps(rec.get("packet") or {},
+                              ensure_ascii=False)
+            idx = body.lower().find(needle)
+            if idx < 0:
+                continue
+            start = max(0, idx - 40)
+            hits.append({
+                "kind": rec["kind"], "key": rec["key"],
+                "hash": rec["hash"],
+                "recorded_at": rec["recorded_at"],
+                "snippet": body[start:idx + len(needle) + 40]})
+        hits.sort(key=lambda h: h["recorded_at"] or 0,
+                  reverse=True)
+        return {"ok": True, "tenant": _tenant(tenant),
+                "query": str(query), "total": len(hits),
+                "hits": hits[:max(1, int(limit))]}
+
+    def on_this_day(self, tenant: str, month_day: str
+                    ) -> dict[str, Any]:
+        """Anniversaries: snapshots whose key carries this
+        MM-DD in any year (poster keys included)."""
+        md = str(month_day or "").strip()
+        parts = md.split("-")
+        if len(parts) != 2 or not all(
+                p.isdigit() for p in parts) \
+                or not 1 <= int(parts[0]) <= 12 \
+                or not 1 <= int(parts[1]) <= 31:
+            return {"ok": False, "error": (
+                "on_this_day needs MM-DD")}
+        md = f"{int(parts[0]):02d}-{int(parts[1]):02d}"
+        rows = [r for r in self.history(tenant=tenant)
+                if f"-{md}" in r["key"]
+                or r["key"].endswith(md)]
+        rows.sort(key=lambda r: r["key"])
+        return {"ok": True, "tenant": _tenant(tenant),
+                "month_day": md, "total": len(rows),
+                "snapshots": rows}
+
+    def coverage(self, tenant: str) -> dict[str, Any]:
+        """Recorded-day coverage: which days the world is
+        remembered for, the gaps between first and last, and
+        the longest consecutive streak. Gaps are named, never
+        papered over with regenerated packets."""
+        from datetime import date as _date, timedelta
+        days = set()
+        for rec in self._records.values():
+            if rec["tenant"] != _tenant(tenant):
+                continue
+            head = str(rec["key"]).split("|")[0]
+            try:
+                days.add(_date.fromisoformat(head))
+            except ValueError:
+                continue
+        if not days:
+            return {"ok": True, "tenant": _tenant(tenant),
+                    "recorded_days": 0, "first": None,
+                    "last": None, "gaps": [],
+                    "longest_streak": 0, "current_streak": 0}
+        ordered = sorted(days)
+        gaps, streak, longest = [], 1, 1
+        for prev, cur in zip(ordered, ordered[1:]):
+            delta = (cur - prev).days
+            if delta == 1:
+                streak += 1
+                longest = max(longest, streak)
+            else:
+                gaps.extend(
+                    (prev + timedelta(days=i)).isoformat()
+                    for i in range(1, delta))
+                streak = 1
+        return {"ok": True, "tenant": _tenant(tenant),
+                "recorded_days": len(ordered),
+                "first": ordered[0].isoformat(),
+                "last": ordered[-1].isoformat(),
+                "gaps": gaps, "gap_count": len(gaps),
+                "longest_streak": longest,
+                "current_streak": streak}
+
+    def render_almanac(self, tenant: str, *,
+                       month_day: str = "") -> dict[str, Any]:
+        """Designed almanac page: coverage + streaks + drift +
+        on-this-day anniversaries, plain twin included."""
+        cov = self.coverage(tenant)
+        drift = self.drift_report(tenant)
+        lines = [f"📚 World almanac — {_tenant(tenant)}"]
+        if not cov["recorded_days"]:
+            lines.append("No remembered days yet — the world "
+                         "renders first, then remembers.")
+        else:
+            lines.append(
+                f"Remembered {cov['recorded_days']} day(s), "
+                f"{cov['first']} → {cov['last']}; longest "
+                f"streak {cov['longest_streak']}d, current "
+                f"{cov['current_streak']}d, "
+                f"{cov['gap_count']} gap day(s) named in "
+                "coverage.")
+        if drift["drift_count"]:
+            lines.append(
+                f"⚠️ {drift['drift_count']} generator-drift "
+                "note(s) — originals kept as history")
+        anniversaries = None
+        if month_day:
+            anniversaries = self.on_this_day(tenant, month_day)
+            if anniversaries.get("ok") \
+                    and anniversaries["total"]:
+                lines.append(
+                    f"On {anniversaries['month_day']} in "
+                    "world history:")
+                lines += [f"• {r['kind']} {r['key']}"
+                          for r in anniversaries["snapshots"]]
+        return {"tenant": _tenant(tenant), "coverage": cov,
+                "drift_count": drift["drift_count"],
+                "anniversaries": anniversaries,
+                "plain": "\n".join(lines)}
+
+
 
 def snapshot_world(store: SnapshotStore, tenant: str, *,
                    day: date | None = None,

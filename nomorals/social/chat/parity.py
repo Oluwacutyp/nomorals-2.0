@@ -2391,6 +2391,7 @@ class ParityDispatcher:
         # failure line, never the personal text, never silence.
         if remedy == "private_lane_pointer" \
                 and _control.command_scope(kind) == "personal" \
+                and kind not in _control.ROOM_REPLY_COMMANDS \
                 and self._may_run(kind, ctx):
             if self._private_sender is None:
                 changes["detail"] = (

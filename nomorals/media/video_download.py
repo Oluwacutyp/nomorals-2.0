@@ -186,7 +186,8 @@ def classify_url(url: str, *, probe_fn: Callable | None = None,
         return "video", None
     if ext in _AUDIO_EXTS:
         return "audio", None
-    if not ytdlp_available() and not ensure_ytdlp():
+    if probe_fn is None and not ytdlp_available() \
+            and not ensure_ytdlp():
         # No extractor on the box and provisioning failed: the
         # honest answer is "cannot tell", and the caller's old path
         # reports the missing tool instead of this organ guessing.
@@ -335,7 +336,10 @@ def download_video(url: str, dest_dir: str | Path, *,
         result.errors.append("not a link")
         result.hint = "paste a link starting with https://"
         return result
-    if not ytdlp_available() and not ensure_ytdlp():
+    # An injected download_fn IS the extractor seam: provisioning
+    # yt-dlp must not gate it (fake transports stay isolated).
+    if download_fn is None and not ytdlp_available() \
+            and not ensure_ytdlp():
         result.errors.append("yt-dlp is not available on this box")
         result.hint = YTDLP_INSTALL_HELP
         return result

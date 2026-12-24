@@ -478,6 +478,11 @@ GROUP_ADMIN_COMMANDS: frozenset[str] = frozenset([
 #: room-bound.
 ROOM_REPLY_COMMANDS: frozenset[str] = frozenset([
     "makepoll", "pollres",
+    # Wave-43 sibling: /relay's report (rooms, modes, journal)
+    # is the room's receipt for an act the owner armed in the
+    # room; private-lane routing it breaks the relay surface
+    # exactly as it broke pollres. Grant stays personal.
+    "relay",
 ])
 
 

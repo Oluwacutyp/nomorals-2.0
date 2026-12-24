@@ -54,7 +54,7 @@ from .bindings import (
     load_library,
 )
 from .device import DeviceConfig
-from .errors import KinectError
+from .errors import KinectError, NoSdkError
 from .frames import (
     Frame,
     decode_depth16,
@@ -574,10 +574,16 @@ def _run_case(case: dict[str, Any]) -> None:
             raise KinectError("probe report shape is wrong",
                               kind="mismatch")
         json.dumps(report.as_dict())  # must be JSON-serialisable
+        if not report.sdk_present:
+            # SDK absence is the box's state, named as a skip --
+            # never a parity failure, never a silent pass.
+            raise ParitySkipped(
+                "libk4a SDK absent on this box "
+                f"({report.sdk_error or 'not found'})")
         if report.sdk_present != bool(expect.get("sdk_present",
                                                  True)):
             raise KinectError(
-                "probe says the SDK is absent", kind="mismatch")
+                "probe SDK presence mismatch", kind="mismatch")
         return
 
     if op == "jpeg_sniff":
@@ -629,6 +635,11 @@ def run_parity(source: str | Path | None = None) -> dict[str, Any]:
             _run_case(case)
         except ParitySkipped as exc:
             skipped.append({"id": case_id, "reason": str(exc)})
+        except NoSdkError as exc:
+            # SDK-gated case on a box without libk4a: skipped
+            # by name, exactly like the display gate.
+            skipped.append({"id": case_id,
+                            "reason": f"SDK absent: {exc}"})
         except Exception as exc:  # noqa: BLE001 — one case's failure
             failures.append({"id": case_id,
                              "reason": f"{type(exc).__name__}: {exc}"})

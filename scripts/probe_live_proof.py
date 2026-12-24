@@ -810,6 +810,83 @@ PROBES: dict[str, dict[str, Any]] = {
                   "approved send. WhatsApp leg refused: bridge "
                   "verb absent on that engine -- name the engine.",
     },
+    "arena-almanac": {
+        "kind": "surface",
+        "where": "triggered from the Devon deployment against ONE "
+                 "designated test group; Stephanie watches that "
+                 "group on her phone",
+        "summary": "Wave-43 world almanac: coverage/streaks/gaps "
+                   "named over remembered days, search hits, "
+                   "on-this-day anniversaries, snapshot diff "
+                   "(identical pair empty, changed pair named).",
+        "steps": [
+            "POST {probe, phase:'almanac'}: ack recorded_days>=1, "
+            "longest_streak integer, gap_count integer, "
+            "almanac_rendered=true.",
+            "POST {probe, phase:'query'}: ack search_hits>=1, "
+            "anniversaries integer, diff_identical=true, "
+            "diff_changed_fields>=1.",
+            "Stephanie corroborates: arena_chronicle almanac in "
+            "the test group shows coverage + streaks.",
+        ],
+        "sends": "two POSTs to the deployment probe endpoint, "
+                 "which renders the almanac into the one test group",
+        "env_required": ["LIVE_PROOF_ARENA_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_ARENA_BEARER (only if the "
+                         "endpoint needs auth)",
+                         "LIVE_PROOF_ARENA_SURFACE (default: "
+                         "whatsapp)",
+                         "LIVE_PROOF_ARENA_ACCOUNT_LABEL "
+                         "(default: devon-arena-test)"],
+        "unlocks": "surface proof for the arena surface (fresh "
+                   "6h); the world-almanac claim",
+        "remedy": "No recorded days: snapshots unbound on the "
+                  "deployment (data_dir). Search empty: history "
+                  "present but query leg broken -- name it, never "
+                  "seed fake history to pass. Diff wrong: packet "
+                  "comparison leg broken.",
+    },
+    "platform-implemented-4": {
+        "kind": "surface",
+        "where": "Devon deployment with the Telegram bot in ONE "
+                 "test chat and WhatsApp bridges + Cloud route on "
+                 "ONE test account; Stephanie watches on her phone",
+        "summary": "Wave-43 partial -> implemented rows, leg by "
+                   "leg: WhatsApp list, buttons, quick replies, "
+                   "away/greeting, cart/orders, flows, broadcast "
+                   "fan-out, live location, group events, "
+                   "block/report; Telegram collectible gifts, "
+                   "view-once TTL, voice transcription, giveaways, "
+                   "affiliate, AI editor. Spend leg (gift) acks "
+                   "only with owner approval. A refused leg keeps "
+                   "its row honest and fails this probe by name.",
+        "steps": [
+            "POST {probe, phase:'whatsapp'}: ten WhatsApp "
+            "lifecycles on the test account; ack flags per leg, "
+            "all true required.",
+            "POST {probe, phase:'telegram'}: six Telegram "
+            "lifecycles in the test chat; ack flags per leg, "
+            "all true required.",
+            "Stephanie corroborates renders on her phone in both "
+            "spaces.",
+        ],
+        "sends": "two POSTs to the deployment probe endpoint, "
+                 "which drives the two routes in the designated "
+                 "test spaces",
+        "env_required": ["LIVE_PROOF_PLATFORM_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_PLATFORM_BEARER (only if "
+                         "the endpoint needs auth)",
+                         "LIVE_PROOF_PLATFORM_ACCOUNT_LABEL "
+                         "(default: devon-platform-test)"],
+        "unlocks": "surface proof (fresh 6h); live evidence for "
+                   "the 16 wave-43 implemented rows",
+        "remedy": "A leg refused keeps its row code-complete, "
+                  "live-owed, never faked. Gift refused: owner "
+                  "approval/Stars -- ack only a real approved "
+                  "send. Flow refused: Cloud provisioning. "
+                  "WhatsApp leg refused: bridge verb absent on "
+                  "that engine -- name the engine.",
+    },
     "goldenswing-doctor": {
         "kind": None,
         "where": "the RDP, inside the GoldenSwing repo next to MT5 -- "
@@ -1760,6 +1837,94 @@ def _live_platform_implemented_3(env: Mapping[str, str],
                     "lifecycle legs acked; corroborate in all "
                     "three spaces on the phone")
 
+
+def _live_arena_almanac(env: Mapping[str, str],
+                        transport: Transport
+                        ) -> tuple[dict, str]:
+    alm, raw1, lat1 = _probe_post(
+        env, "LIVE_PROOF_ARENA_PROBE_URL",
+        "LIVE_PROOF_ARENA_BEARER",
+        {"probe": "arena-almanac", "phase": "almanac"},
+        transport, "arena-almanac")
+    if _ack_int(alm, "recorded_days", "arena-almanac") < 1 \
+            or alm.get("almanac_rendered") is not True:
+        raise ProbeFailure(
+            "arena almanac not proven (recorded_days>=1 and "
+            "almanac_rendered required)")
+    _ack_int(alm, "longest_streak", "arena-almanac")
+    _ack_int(alm, "gap_count", "arena-almanac")
+    query, raw2, lat2 = _probe_post(
+        env, "LIVE_PROOF_ARENA_PROBE_URL",
+        "LIVE_PROOF_ARENA_BEARER",
+        {"probe": "arena-almanac", "phase": "query"},
+        transport, "arena-almanac")
+    if _ack_int(query, "search_hits", "arena-almanac") < 1 \
+            or query.get("diff_identical") is not True \
+            or _ack_int(query, "diff_changed_fields",
+                        "arena-almanac") < 1:
+        raise ProbeFailure(
+            "arena almanac query not proven (search_hits>=1, "
+            "diff_identical, diff_changed_fields>=1 required)")
+    _ack_int(query, "anniversaries", "arena-almanac")
+    record = make_probe_record(
+        "surface", evidence=raw1 + raw2,
+        latency_ms=round(lat1 + lat2, 1),
+        surface=(env.get("LIVE_PROOF_ARENA_SURFACE")
+                 or "whatsapp"),
+        account_label=(env.get("LIVE_PROOF_ARENA_ACCOUNT_LABEL")
+                       or "devon-arena-test"),
+        probe="arena-almanac",
+        round_trip_command="almanac + search/diff/on-this-day",
+        round_trip_target="test group")
+    return record, ("world almanac rendered, search/diff/"
+                    "anniversaries acked; corroborate chronicle "
+                    "almanac in the group")
+
+
+def _live_platform_implemented_4(env: Mapping[str, str],
+                                 transport: Transport
+                                 ) -> tuple[dict, str]:
+    phases = (
+        ("whatsapp", ("list_messages", "buttons",
+                      "business_quick_replies",
+                      "business_away_greeting",
+                      "catalog_cart_orders", "flows",
+                      "broadcast_lists", "live_location",
+                      "group_events", "block_report")),
+        ("telegram", ("collectible_gifts", "view_once_ttl",
+                      "voice_transcription", "giveaways",
+                      "affiliate", "ai_editor")),
+    )
+    raws, latency = b"", 0.0
+    for phase, legs in phases:
+        ack, raw, lat = _probe_post(
+            env, "LIVE_PROOF_PLATFORM_PROBE_URL",
+            "LIVE_PROOF_PLATFORM_BEARER",
+            {"probe": "platform-implemented-4", "phase": phase},
+            transport, "platform-implemented-4")
+        missing = [leg for leg in legs if ack.get(leg) is not True]
+        if missing:
+            raise ProbeFailure(
+                f"{phase} legs not proven: "
+                f"{', '.join(missing)} -- those rows stay "
+                "code-complete, live-owed")
+        raws += raw
+        latency += lat
+    record = make_probe_record(
+        "surface", evidence=raws,
+        latency_ms=round(latency, 1),
+        surface="whatsapp",
+        account_label=(
+            env.get("LIVE_PROOF_PLATFORM_ACCOUNT_LABEL")
+            or "devon-platform-test"),
+        probe="platform-implemented-4",
+        round_trip_command="whatsapp + telegram wave-43 "
+                           "lifecycles",
+        round_trip_target="test account + test chat")
+    return record, ("whatsapp and telegram wave-43 lifecycle "
+                    "legs acked; corroborate in both spaces "
+                    "on the phone")
+
 _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
     "provider": _live_provider,
     "deployment": _live_deployment,
@@ -1777,6 +1942,8 @@ _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
     "platform-implemented-2": _live_platform_implemented_2,
     "arena-history": _live_arena_history,
     "platform-implemented-3": _live_platform_implemented_3,
+    "arena-almanac": _live_arena_almanac,
+    "platform-implemented-4": _live_platform_implemented_4,
 }
 
 

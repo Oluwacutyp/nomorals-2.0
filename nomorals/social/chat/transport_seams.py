@@ -1983,6 +1983,13 @@ GAP_WIRING = tuple(
     if w.feature_id in _W42_IMPLEMENTED else w
     for w in GAP_WIRING)
 
+# Wave-43: wiring status follows the catalog promotions above.
+_W43_IMPLEMENTED = frozenset({"wa.list_messages", "wa.buttons", "wa.business_quick_replies", "wa.business_away_greeting", "wa.catalog_cart_orders", "wa.flows", "wa.broadcast_lists", "wa.live_location", "wa.group_events", "wa.block_report", "tg.collectible_gifts", "tg.view_once_ttl", "tg.voice_transcription", "tg.giveaways", "tg.affiliate", "tg.ai_editor"})
+GAP_WIRING = tuple(
+    _dc_replace(w, status="implemented")
+    if w.feature_id in _W43_IMPLEMENTED else w
+    for w in GAP_WIRING)
+
 
 @dataclass
 class GapServices:

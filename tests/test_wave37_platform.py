@@ -226,19 +226,21 @@ def test_dc_welcome_generated_buttons_raid_held():
 def test_deeper_registry_honest_partial_vs_catalog():
     assert len(DEEPER_WIRING) == 10 == len(DEEPER_FEATURES)
     by_id = {f.id: f for f in CATALOG}
-    promoted41 = {"tg.gifts", "tg.boosts", "dc.new_member_welcome"}
+    promoted = {"tg.gifts", "tg.boosts", "dc.new_member_welcome",
+                "tg.translation", "dc.voice_transcription",
+                "wa.broadcast_lists", "tg.view_once_ttl"}
     for wiring in DEEPER_WIRING:
         assert wiring.status == "partial"  # wave-37 registry shape
         row = by_id[wiring.feature_id]
-        if wiring.feature_id in promoted41:
+        if wiring.feature_id in promoted:
             assert row.status is ParityStatus.IMPLEMENTED
-            assert "wave41" in row.remedy
+            assert "live-proof owed" in row.remedy
         else:
             assert row.status is ParityStatus.PARTIAL
             assert "wave37" in row.remedy
     # wave-36 rows re-judged too, counts unchanged
     assert counts()["by_status"] == {
-        "implemented": 131, "partial": 46, "gap": 0,
+        "implemented": 147, "partial": 30, "gap": 0,
         "platform-limited": 4, "unverified": 0}
     assert verify_evidence(ROOT) == []
 
@@ -252,12 +254,10 @@ def test_gap_wiring_registers_wave36_and_37():
                 "dc.presence_status", "dc.history_search",
                 *DEEPER_FEATURES):
         assert fid in wired, fid
-        promoted41 = {"tg.business_connection", "dc.stickers_emoji",
-                      "dc.forward", "dc.presence_status",
-                      "dc.history_search", "tg.gifts", "tg.boosts",
-                      "dc.new_member_welcome"}
-        assert wired[fid].status == (
-            "implemented" if fid in promoted41 else "partial"), fid
+        # Drift law: wiring status follows the catalog as
+        # later waves promote rows (w41-w43).
+        rows = {r.id: r for r in CATALOG}
+        assert wired[fid].status == rows[fid].status.value, fid
         assert wired[fid].live_owed
     svc = build_gap_services()
     assert svc.whatsapp_next is not None

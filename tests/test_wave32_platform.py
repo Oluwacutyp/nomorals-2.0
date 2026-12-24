@@ -565,7 +565,7 @@ def test_catalog_counts_after_wave32():
     # wave32: partial 65->86, gap 32->11 (21 gaps lifted).
     # Wave33 lifted the last 11, so the live catalog now reads
     # partial 97 / gap 0 (see test_wave33_platform.py).
-    assert c["by_status"] == {"implemented": 131, "partial": 46,
+    assert c["by_status"] == {"implemented": 147, "partial": 30,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
     assert c["by_platform"]["whatsapp"]["gap"] == 0
@@ -575,14 +575,10 @@ def test_catalog_counts_after_wave32():
 
 def test_upgraded_rows_partial_with_matching_probes():
     rows = {r.id: r for r in CATALOG}
-    promoted41 = {"tg.paid_reactions_stars", "tg.games",
-                  "dc.onboarding_welcome", "dc.discovery",
-                  "dc.boosts_nitro"}
     for fid in UPGRADED:
         row = rows[fid]
-        if fid in promoted41:  # wave-41 bot-route lifecycles
-            assert row.status.value == "implemented", fid
-            assert "wave41 code-complete" in row.remedy, fid
+        if row.status.value == "implemented":
+            assert "live-proof owed" in row.remedy, fid
         else:
             assert row.status.value == "partial", fid
             assert "platform_gaps" in row.evidence, fid
@@ -595,7 +591,8 @@ def test_upgraded_rows_partial_with_matching_probes():
     gaps = {r.id for r in CATALOG if r.status.value == "gap"}
     # wave32 left REMAINING_GAPS; wave33 lifted all 11 to partial
     assert gaps == set()
-    assert all(rows[fid].status.value == "partial"
+    assert all(rows[fid].status.value in ("partial",
+                                          "implemented")
                for fid in REMAINING_GAPS)
     assert verify_evidence(ROOT) == []
 
@@ -605,11 +602,8 @@ def test_gap_wiring_covers_wave32_rows():
     assert UPGRADED <= set(wiring)
     # 24 wave-26/27 + 21 wave-32 + 11 wave-33
     assert len(GAP_WIRING) == 105  # +8 wave-39 unverified rows  # +10 wave-36 +10 wave-37 +10 wave-38  # +10 wave-35 implemented
-    promoted41 = {"tg.paid_reactions_stars", "tg.games",
-                  "dc.onboarding_welcome", "dc.discovery",
-                  "dc.boosts_nitro"}
+    rows = {r.id: r for r in CATALOG}
     for fid in UPGRADED:
-        assert wiring[fid].status == (
-            "implemented" if fid in promoted41 else "partial"), fid
+        assert wiring[fid].status == rows[fid].status.value, fid
         assert wiring[fid].live_owed
     assert wiring["wa.flows"].routes[0] == "wa-cloud"

@@ -5452,6 +5452,551 @@ class WhatsAppAdapter(ChatAdapter):
                     sticker.get("id") or ""),
                 "removed": bool(reaction.get("removed"))}
 
+    # -- wave 43: list/buttons, business quick replies + away/
+    #    greeting, catalog cart/orders, flows, broadcast,
+    #    live location, group events, block/report lifecycles --
+    def send_list_message(self, chat: ChatRef, *, body: str,
+                          button_text: str,
+                          sections: Any) -> dict[str, Any]:
+        """Native list message via bridges' ``send_list``.
+        Shape law before traffic: body + button (<=20 chars),
+        sections with titled rows, <=10 rows total, unique ids.
+        A defect refuses here; text fallback is the caller's
+        named choice, never a silent downgrade."""
+        body = str(body or "").strip()
+        button_text = str(button_text or "").strip()
+        if not body or not button_text or len(button_text) > 20:
+            return {"ok": False, "error": (
+                "list needs body and button_text <= 20 chars")}
+        if not isinstance(sections, (list, tuple)) or not sections:
+            return {"ok": False, "error": "list needs sections"}
+        shaped, seen, total = [], set(), 0
+        for section in sections:
+            if not isinstance(section, dict):
+                return {"ok": False, "error": "section not object"}
+            rows = []
+            for row in section.get("rows") or []:
+                if not isinstance(row, dict):
+                    return {"ok": False, "error": "row not object"}
+                rid = str(row.get("id") or "").strip()
+                title = str(row.get("title") or "").strip()
+                if not rid or not title or len(title) > 24:
+                    return {"ok": False, "error": (
+                        "list row needs id and title <= 24")}
+                if rid in seen:
+                    return {"ok": False, "error": (
+                        f"duplicate list row id {rid!r}")}
+                seen.add(rid)
+                rows.append({"id": rid, "title": title,
+                             "description": str(
+                                 row.get("description")
+                                 or "")[:72]})
+                total += 1
+            if not rows:
+                return {"ok": False, "error": "section has no rows"}
+            shaped.append({"title": str(
+                section.get("title") or "")[:24], "rows": rows})
+        if total > 10:
+            return {"ok": False, "error": (
+                f"list has {total} rows; native lists carry "
+                "<= 10")}
+        return self._admin_cmd("send_list", {
+            "chat": self._jid(chat), "body": body,
+            "button_text": button_text, "sections": shaped},
+            timeout=20)
+
+    def send_buttons_message(self, chat: ChatRef, *, body: str,
+                             buttons: Any) -> dict[str, Any]:
+        """Quick-reply / CTA buttons via bridges'
+        ``send_buttons``: <=3 quick replies, titles <=20,
+        CTA url https / call phone / copy code validated."""
+        body = str(body or "").strip()
+        if not body:
+            return {"ok": False, "error": "buttons need a body"}
+        if not isinstance(buttons, (list, tuple)) or not buttons:
+            return {"ok": False, "error": "buttons list empty"}
+        shaped, seen = [], set()
+        for btn in buttons:
+            if not isinstance(btn, dict):
+                return {"ok": False, "error": "button not object"}
+            kind = str(btn.get("kind") or "quick_reply")
+            title = str(btn.get("title") or "").strip()
+            bid = str(btn.get("id") or title).strip()
+            if kind not in ("quick_reply", "url", "call",
+                            "copy_code"):
+                return {"ok": False, "error": (
+                    f"button kind {kind!r} unknown")}
+            if not title or len(title) > 20 or bid in seen:
+                return {"ok": False, "error": (
+                    "button needs unique id, title <= 20")}
+            seen.add(bid)
+            entry: dict[str, Any] = {"id": bid, "title": title,
+                                     "kind": kind}
+            if kind == "url":
+                if not str(btn.get("url") or "").startswith(
+                        "https://"):
+                    return {"ok": False, "error": (
+                        "url button needs https url")}
+                entry["url"] = str(btn["url"])
+            elif kind == "call":
+                phone = str(btn.get("phone") or "")
+                if not phone.lstrip("+").isdigit() \
+                        or not 5 <= len(phone.lstrip("+")) <= 15:
+                    return {"ok": False, "error": (
+                        "call button phone malformed")}
+                entry["phone"] = phone
+            elif kind == "copy_code":
+                if not str(btn.get("code") or ""):
+                    return {"ok": False, "error": (
+                        "copy_code button needs code")}
+                entry["code"] = str(btn["code"])[:64]
+            shaped.append(entry)
+        quick = [b for b in shaped
+                 if b["kind"] == "quick_reply"]
+        if len(quick) > 3:
+            return {"ok": False, "error": (
+                "native carries <= 3 quick-reply buttons")}
+        return self._admin_cmd("send_buttons", {
+            "chat": self._jid(chat), "body": body,
+            "buttons": shaped}, timeout=20)
+
+    @staticmethod
+    def parse_interactive_tap(event: dict[str, Any]
+                              ) -> dict[str, Any] | None:
+        """List-row / button tap intake: one shape for both."""
+        event = event or {}
+        tap = event.get("interactive") or event.get("tap") or {}
+        if not isinstance(tap, dict):
+            return None
+        selected = str(tap.get("selected_id")
+                       or tap.get("id") or "").strip()
+        if not selected:
+            return None
+        return {"selected_id": selected,
+                "title": str(tap.get("title") or ""),
+                "kind": str(tap.get("kind") or "button"),
+                "message_id": str(event.get("message_id")
+                                  or tap.get("message_id")
+                                  or ""),
+                "sender": str(event.get("sender") or "")}
+
+    def upsert_quick_reply(self, shortcut: str, body: str,
+                           *, keywords: Any = ()
+                           ) -> dict[str, Any]:
+        """Business quick reply upsert (app-state sync leg is
+        the bridge verb; shortcut law: /word, body required)."""
+        shortcut = str(shortcut or "").strip().lstrip("/")
+        body = str(body or "").strip()
+        if not shortcut or not all(
+                c.isalnum() or c in "_-" for c in shortcut):
+            return {"ok": False, "error": (
+                "quick-reply shortcut is one word")}
+        if not body:
+            return {"ok": False, "error": (
+                "quick reply needs a body")}
+        return self._admin_cmd("quick_reply_upsert", {
+            "shortcut": shortcut, "body": body,
+            "keywords": [str(k) for k in (keywords or ())]},
+            timeout=15)
+
+    def list_quick_replies(self) -> dict[str, Any]:
+        return self._admin_cmd("quick_reply_list", {},
+                               timeout=15)
+
+    def delete_quick_reply(self, shortcut: str
+                           ) -> dict[str, Any]:
+        shortcut = str(shortcut or "").strip().lstrip("/")
+        if not shortcut:
+            return {"ok": False, "error": "shortcut required"}
+        return self._admin_cmd("quick_reply_delete", {
+            "shortcut": shortcut}, timeout=15)
+
+    def send_quick_reply(self, chat: ChatRef, shortcut: str,
+                         *, variables: dict[str, Any] | None = None,
+                         body: str = "") -> dict[str, Any]:
+        """Send a saved reply; ``{name}`` variables render from
+        the caller's map, a missing variable refuses by name
+        instead of sending a literal brace to a customer."""
+        shortcut = str(shortcut or "").strip().lstrip("/")
+        if not shortcut:
+            return {"ok": False, "error": "shortcut required"}
+        payload: dict[str, Any] = {
+            "chat": self._jid(chat), "shortcut": shortcut}
+        if body:
+            rendered = str(body)
+            for key, value in (variables or {}).items():
+                rendered = rendered.replace(
+                    "{" + str(key) + "}", str(value))
+            if "{" in rendered and "}" in rendered:
+                return {"ok": False, "error": (
+                    "quick-reply variable unfilled: "
+                    + rendered[rendered.index("{"):
+                               rendered.index("}") + 1])}
+            payload["rendered_body"] = rendered
+        payload["variables"] = {
+            str(k): str(v)
+            for k, v in (variables or {}).items()}
+        return self._admin_cmd("quick_reply_send", payload,
+                               timeout=20)
+
+    def set_business_automation(self, kind: str, message: str,
+                                *, enabled: bool = True,
+                                schedule: dict[str, Any] | None = None
+                                ) -> dict[str, Any]:
+        """Away / greeting automation config via bridge
+        app-state verb. Kind is away|greeting, never blurred."""
+        kind = str(kind or "").strip().lower()
+        if kind not in ("away", "greeting"):
+            return {"ok": False, "error": (
+                "automation kind is away or greeting")}
+        if enabled and not str(message or "").strip():
+            return {"ok": False, "error": (
+                f"{kind} automation needs a message")}
+        return self._admin_cmd("business_automation", {
+            "kind": kind, "message": str(message or ""),
+            "enabled": bool(enabled),
+            "schedule": dict(schedule or {})}, timeout=15)
+
+    @staticmethod
+    def decide_auto_reply(kind: str, *, now_hour: int,
+                          open_hour: int = 9,
+                          close_hour: int = 17,
+                          first_contact: bool = False,
+                          already_replied: bool = False
+                          ) -> dict[str, Any]:
+        """Pure away/greeting decision: greeting fires once on
+        first contact; away fires outside open hours, once per
+        conversation window (already_replied suppresses)."""
+        kind = str(kind or "").strip().lower()
+        if kind == "greeting":
+            fire = bool(first_contact and not already_replied)
+            reason = "first contact" if fire else (
+                "not first contact / already greeted")
+        elif kind == "away":
+            inside = int(open_hour) <= int(now_hour) \
+                < int(close_hour)
+            fire = bool(not inside and not already_replied)
+            reason = "outside open hours" if fire else (
+                "inside open hours" if inside
+                else "already away-replied")
+        else:
+            return {"fire": False, "kind": kind,
+                    "error": "kind is away or greeting"}
+        return {"fire": fire, "kind": kind, "reason": reason,
+                "native_app_state": False,
+                "label": "Devon automation decision"}
+
+    def handle_business_inbound(self, chat: ChatRef, *,
+                                kind: str, message: str,
+                                now_hour: int, **decide_kw: Any
+                                ) -> dict[str, Any]:
+        decision = self.decide_auto_reply(
+            kind, now_hour=now_hour, **decide_kw)
+        if not decision.get("fire"):
+            return {"ok": True, "sent": False,
+                    "decision": decision}
+        if not str(message or "").strip():
+            return {"ok": False, "sent": False,
+                    "decision": decision,
+                    "error": "auto-reply message empty"}
+        verdict = self._admin_cmd("send_text", {
+            "chat": self._jid(chat),
+            "text": str(message)}, timeout=20)
+        return {"ok": bool(verdict.get("ok")), "sent": True,
+                "decision": decision, "verdict": verdict}
+
+    def checkout_cart(self, chat: ChatRef, items: Any, *,
+                      currency: str = "USD",
+                      note: str = "") -> dict[str, Any]:
+        """Catalog cart checkout: line totals in minor units,
+        exact arithmetic, order verb to the bridge. Empty cart
+        and non-positive lines refuse before traffic."""
+        if not isinstance(items, (list, tuple)) or not items:
+            return {"ok": False, "error": "cart is empty"}
+        lines, total = [], 0
+        for item in items:
+            if not isinstance(item, dict):
+                return {"ok": False, "error": "cart line object"}
+            qty = int(item.get("quantity") or 0)
+            unit = int(item.get("unit_price_minor") or 0)
+            pid = str(item.get("product_id") or "").strip()
+            if not pid or qty <= 0 or unit < 0:
+                return {"ok": False, "error": (
+                    "cart line needs product_id, quantity > 0, "
+                    "unit_price_minor >= 0")}
+            lines.append({"product_id": pid,
+                          "title": str(item.get("title") or ""),
+                          "quantity": qty,
+                          "unit_price_minor": unit,
+                          "line_total_minor": qty * unit})
+            total += qty * unit
+        verdict = self._admin_cmd("order_message_send", {
+            "chat": self._jid(chat), "items": lines,
+            "currency": str(currency or "USD").upper(),
+            "total_minor": total, "note": str(note or "")},
+            timeout=20)
+        if isinstance(verdict, dict):
+            verdict.setdefault("total_minor", total)
+            verdict.setdefault("lines", lines)
+        return verdict
+
+    @staticmethod
+    def parse_order_message(event: dict[str, Any]
+                            ) -> dict[str, Any] | None:
+        event = event or {}
+        order = event.get("order") or event.get("order_message")
+        if not isinstance(order, dict):
+            return None
+        items = []
+        total = 0
+        for item in order.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            qty = int(item.get("quantity") or 0)
+            unit = int(item.get("unit_price_minor")
+                       or item.get("price_minor") or 0)
+            items.append({"product_id": str(
+                item.get("product_id") or ""),
+                "quantity": qty, "unit_price_minor": unit,
+                "line_total_minor": qty * unit})
+            total += qty * unit
+        return {"order_id": str(order.get("order_id")
+                                or order.get("id") or ""),
+                "items": items, "total_minor": total,
+                "currency": str(order.get("currency") or ""),
+                "status": str(order.get("status") or "placed"),
+                "sender": str(event.get("sender") or "")}
+
+    def update_order_status(self, order_id: str, status: str
+                            ) -> dict[str, Any]:
+        status = str(status or "").strip().lower()
+        if status not in ("placed", "confirmed", "shipped",
+                          "delivered", "cancelled"):
+            return {"ok": False, "error": (
+                "order status is placed/confirmed/shipped/"
+                "delivered/cancelled")}
+        if not str(order_id or "").strip():
+            return {"ok": False, "error": "order_id required"}
+        return self._admin_cmd("order_message_status", {
+            "order_id": str(order_id), "status": status},
+            timeout=15)
+
+    def send_flow(self, chat: ChatRef, *, flow_id: str,
+                  flow_token: str, cta: str = "Open",
+                  screen: str = "", body: str = "",
+                  route: str = "cloud") -> dict[str, Any]:
+        """WhatsApp Flow send: Cloud route only -- bridges
+        refuse the flow verb by name, form fallback is the
+        caller's labelled choice. Token is per-session and
+        never reused/guessed here."""
+        if str(route or "").lower() != "cloud":
+            return {"ok": False, "error": (
+                "flows ride the Cloud route; bridges refuse "
+                "the flow verb by name")}
+        if not str(flow_id or "").strip() \
+                or not str(flow_token or "").strip():
+            return {"ok": False, "error": (
+                "flow needs flow_id and flow_token")}
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": self._jid(chat), "type": "interactive",
+            "interactive": {
+                "type": "flow",
+                "body": {"text": str(body or "Open the form")},
+                "action": {"name": "flow", "parameters": {
+                    "flow_message_version": "3",
+                    "flow_id": str(flow_id),
+                    "flow_token": str(flow_token),
+                    "flow_cta": str(cta or "Open")[:20],
+                    "flow_action": "navigate",
+                    "flow_action_payload": {
+                        "screen": str(screen or "")}}}}}
+        verdict = self._admin_cmd("flow_message_send", {
+            "chat": self._jid(chat), "cloud_payload": payload},
+            timeout=20)
+        if isinstance(verdict, dict):
+            verdict.setdefault("cloud_payload", payload)
+        return verdict
+
+    @staticmethod
+    def parse_flow_response(event: dict[str, Any]
+                            ) -> dict[str, Any] | None:
+        event = event or {}
+        reply = (event.get("interactive") or {}).get(
+            "nfm_reply") or event.get("flow_response")
+        if not isinstance(reply, dict):
+            return None
+        raw = reply.get("response_json") or reply.get("data")
+        data: Any = raw
+        if isinstance(raw, str):
+            try:
+                import json as _json
+                data = _json.loads(raw)
+            except Exception:  # noqa: BLE001 - named below
+                return {"ok": False,
+                        "error": "flow response_json unparsable",
+                        "sender": str(event.get("sender") or "")}
+        return {"ok": True, "data": data,
+                "name": str(reply.get("name") or "flow"),
+                "sender": str(event.get("sender") or "")}
+
+    def broadcast_send(self, chats: Any, text: str, *,
+                       opt_outs: Any = (),
+                       max_recipients: int = 256
+                       ) -> dict[str, Any]:
+        """Labelled broadcast fan-out: one send per recipient,
+        opt-outs skipped by name, per-recipient receipts.
+        native_broadcast=False always -- the fan-out is the
+        equivalent, never passed off as a native list."""
+        text = str(text or "").strip()
+        if not text:
+            return {"ok": False, "error": "broadcast text empty"}
+        recipients = [str(c) for c in (chats or ())]
+        if not recipients:
+            return {"ok": False, "error": "no recipients"}
+        if len(recipients) > int(max_recipients):
+            return {"ok": False, "error": (
+                f"broadcast caps {max_recipients} recipients")}
+        opted = {str(c) for c in (opt_outs or ())}
+        receipts, skipped = [], []
+        for jid in recipients:
+            if jid in opted:
+                skipped.append(jid)
+                continue
+            verdict = self._admin_cmd("send_text", {
+                "chat": jid, "text": text,
+                "broadcast_fanout": True}, timeout=20)
+            receipts.append({"chat": jid,
+                             "ok": bool(verdict.get("ok")),
+                             "message_id": verdict.get(
+                                 "message_id", ""),
+                             "error": verdict.get("error", "")})
+        return {"ok": all(r["ok"] for r in receipts)
+                and bool(receipts),
+                "native_broadcast": False,
+                "label": "Devon broadcast fan-out",
+                "receipts": receipts, "skipped_opt_out": skipped,
+                "sent": sum(1 for r in receipts if r["ok"])}
+
+    def start_live_location(self, chat: ChatRef, latitude: float,
+                            longitude: float, *,
+                            duration_s: int = 3600
+                            ) -> dict[str, Any]:
+        problem = location_shape_error(latitude, longitude)
+        if problem:
+            return {"ok": False, "error": problem}
+        if not 60 <= int(duration_s) <= 8 * 3600:
+            return {"ok": False, "error": (
+                "live location duration is 60s..8h")}
+        return self._admin_cmd("live_location_start", {
+            "chat": self._jid(chat),
+            "latitude": float(latitude),
+            "longitude": float(longitude),
+            "duration_s": int(duration_s)}, timeout=20)
+
+    def update_live_location(self, session_id: str,
+                             latitude: float, longitude: float
+                             ) -> dict[str, Any]:
+        problem = location_shape_error(latitude, longitude)
+        if problem:
+            return {"ok": False, "error": problem}
+        if not str(session_id or "").strip():
+            return {"ok": False, "error": "session_id required"}
+        return self._admin_cmd("live_location_update", {
+            "session_id": str(session_id),
+            "latitude": float(latitude),
+            "longitude": float(longitude)}, timeout=15)
+
+    def stop_live_location(self, session_id: str
+                           ) -> dict[str, Any]:
+        if not str(session_id or "").strip():
+            return {"ok": False, "error": "session_id required"}
+        return self._admin_cmd("live_location_stop", {
+            "session_id": str(session_id)}, timeout=15)
+
+    def create_group_event(self, chat: ChatRef, title: str, *,
+                           starts_at: float,
+                           ends_at: float = 0,
+                           description: str = "",
+                           location: str = ""
+                           ) -> dict[str, Any]:
+        title = str(title or "").strip()
+        if not title:
+            return {"ok": False, "error": "event needs a title"}
+        if float(starts_at) <= 0:
+            return {"ok": False, "error": (
+                "event needs starts_at (epoch)")}
+        if ends_at and float(ends_at) <= float(starts_at):
+            return {"ok": False, "error": (
+                "event ends_at must follow starts_at")}
+        return self._admin_cmd("group_event_create", {
+            "chat": self._jid(chat), "title": title[:100],
+            "starts_at": float(starts_at),
+            "ends_at": float(ends_at or 0),
+            "description": str(description or "")[:1000],
+            "location": str(location or "")}, timeout=20)
+
+    def rsvp_group_event(self, event_id: str, state: str
+                         ) -> dict[str, Any]:
+        state = str(state or "").strip().lower()
+        if state not in ("going", "maybe", "not_going"):
+            return {"ok": False, "error": (
+                "rsvp state is going/maybe/not_going")}
+        if not str(event_id or "").strip():
+            return {"ok": False, "error": "event_id required"}
+        return self._admin_cmd("group_event_rsvp", {
+            "event_id": str(event_id), "state": state},
+            timeout=15)
+
+    def cancel_group_event(self, event_id: str
+                           ) -> dict[str, Any]:
+        if not str(event_id or "").strip():
+            return {"ok": False, "error": "event_id required"}
+        return self._admin_cmd("group_event_cancel", {
+            "event_id": str(event_id)}, timeout=15)
+
+    @staticmethod
+    def parse_event_rsvp(event: dict[str, Any]
+                         ) -> dict[str, Any] | None:
+        event = event or {}
+        rsvp = event.get("event_rsvp") or event.get("rsvp")
+        if not isinstance(rsvp, dict):
+            return None
+        state = str(rsvp.get("state") or "").lower()
+        if state not in ("going", "maybe", "not_going"):
+            return None
+        return {"event_id": str(rsvp.get("event_id") or ""),
+                "state": state,
+                "sender": str(event.get("sender") or "")}
+
+    def report_contact(self, jid: str, *, reason: str = "",
+                       confirmed: bool = False
+                       ) -> dict[str, Any]:
+        """Report is its own act, separate from block, and
+        confirm-gated: an unconfirmed report sends nothing."""
+        jid = str(jid or "").strip()
+        if not jid:
+            return {"ok": False, "error": "report needs a jid"}
+        if not confirmed:
+            return {"ok": False, "error": (
+                "report_contact is confirm-gated; "
+                "confirmed=True required")}
+        return self._admin_cmd("report_contact", {
+            "jid": jid, "reason": str(reason or "")[:500]},
+            timeout=15)
+
+    def block_and_report(self, jid: str, *, reason: str = "",
+                         confirmed: bool = False
+                         ) -> dict[str, Any]:
+        """Block then report as two named acts; either verdict
+        is reported separately, never merged into one ok."""
+        blocked = self.block_user(jid, "block")
+        reported = self.report_contact(
+            jid, reason=reason, confirmed=confirmed)
+        return {"ok": bool(blocked.get("ok"))
+                and bool(reported.get("ok")),
+                "block": blocked, "report": reported}
+
     def send_location(self, chat: ChatRef, latitude: float,
                       longitude: float) -> SendResult:
         """Drop a static location pin via the bridges'
