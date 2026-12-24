@@ -373,7 +373,7 @@ def test_catalog_counts_and_promoted_rows():
     c = counts()
     assert c["total"] == 181
     # before (wave33): implemented 72, partial 97
-    assert c["by_status"] == {"implemented": 96, "partial": 81,
+    assert c["by_status"] == {"implemented": 115, "partial": 62,
                               "gap": 0, "platform-limited": 4,
                               "unverified": 0}
     rows = {r.id: r for r in CATALOG}
@@ -392,7 +392,7 @@ def test_catalog_counts_and_promoted_rows():
     for fid in ("wa.chat_lock", "wa.voice_speed", "wa.passkeys",
                 "tg.ai_editor", "tg.fact_check", "tg.voice_chats",
                 "dc.message_effects", "dc.family_center",
-                "wa.channel_stats", "dc.stickers_emoji"):
+                "wa.channel_stats"):  # dc.stickers_emoji promoted wave 41
         assert rows[fid].status.value == "partial", fid
     assert verify_evidence(ROOT) == []
     # implemented rows no longer emit radar signals; partials still do

@@ -150,7 +150,12 @@ def _render(comp: dict[str, Any], perf_seed: int) -> array:
     rng = random.Random(perf_seed)
     seconds = float(comp["seconds"])
     n = int(SAMPLE_RATE * seconds)
-    out = [0.0] * n
+    try:
+        import numpy as _np
+    except Exception:  # noqa: BLE001 - pure path below
+        _np = None
+    out = _np.zeros(n, dtype=_np.float64) if _np is not None \
+        else [0.0] * n
     detune = 2.0 ** (rng.uniform(-15.0, 15.0) / 1200.0)
     w2 = rng.uniform(0.30, 0.60)
     w3 = rng.uniform(0.10, 0.35)
@@ -166,6 +171,33 @@ def _render(comp: dict[str, Any], perf_seed: int) -> array:
         vib_depth = rng.uniform(0.001, 0.003) if kind == "melody" else 0.0
         nw2 = w2 * rng.uniform(0.85, 1.15)
         nw3 = w3 * rng.uniform(0.85, 1.15)
+        if _np is not None:
+            # Vectorized twin (wave 41): identical RNG draw order
+            # above, identical formulas; the scalar loop below is
+            # the no-numpy fallback.
+            m = max(0, min(dn, n - ns))
+            if m:
+                i = _np.arange(m, dtype=_np.float64)
+                t = i / SAMPLE_RATE
+                if kind == "melody":
+                    env = _np.exp(-2.5 * i / dn) * _np.minimum(
+                        1.0, i / attack)
+                    vib = 1.0 + vib_depth * _np.sin(
+                        2.0 * math.pi * vib_hz * t)
+                    ph = 2.0 * math.pi * f * vib * i / SAMPLE_RATE
+                    out[ns:ns + m] += env * 0.30 * vel * (
+                        _np.sin(ph) + nw2 * _np.sin(2.0 * ph)
+                        + nw3 * _np.sin(3.0 * ph))
+                elif kind == "bass":
+                    env = _np.exp(-1.5 * i / dn)
+                    out[ns:ns + m] += env * 0.16 * vel * _np.sin(
+                        2.0 * math.pi * f * i / SAMPLE_RATE)
+                else:  # pad
+                    trem = 0.75 + 0.25 * _np.sin(
+                        2.0 * math.pi * trem_hz * t)
+                    out[ns:ns + m] += 0.045 * trem * _np.sin(
+                        2.0 * math.pi * f * i / SAMPLE_RATE)
+            continue
         for i in range(dn):
             idx = ns + i
             if idx >= n:
@@ -186,8 +218,15 @@ def _render(comp: dict[str, Any], perf_seed: int) -> array:
                 trem = 0.75 + 0.25 * math.sin(2.0 * math.pi * trem_hz * t)
                 out[idx] += 0.045 * trem * math.sin(
                     2.0 * math.pi * f * i / SAMPLE_RATE)
-    peak = max((abs(v) for v in out), default=0.0) or 1.0
     noise_rng = random.Random(_subseed(perf_seed, "floor"))
+    if _np is not None:
+        peak = float(_np.max(_np.abs(out))) if n else 0.0
+        peak = peak or 1.0
+        noise = _np.asarray(
+            [noise_rng.gauss(0, 0.0012) for _ in range(n)],
+            dtype=_np.float64)
+        return array("d", (out * 0.72 / peak + noise).tolist())
+    peak = max((abs(v) for v in out), default=0.0) or 1.0
     return array("d", [v * 0.72 / peak + noise_rng.gauss(0, 0.0012)
                        for v in out])
 
@@ -210,14 +249,25 @@ def synth_sibling(seed: int, seconds: float = 20.0) -> array:
 def write_wav(path: str | os.PathLike[str], samples: Sequence[float],
               sr: int = SAMPLE_RATE) -> str:
     """Write mono 16-bit WAV. Returns the path as a string."""
-    pcm = array("h", (max(-32768, min(32767, int(s * 32767)))
-                      for s in samples))
+    try:
+        import numpy as _np
+        src = (_np.frombuffer(samples, dtype=_np.float64)
+               if isinstance(samples, array)
+               and samples.typecode == "d"
+               else _np.asarray(samples, dtype=_np.float64))
+        # int() truncates toward zero; clip is the max/min pair.
+        frames = _np.clip(_np.trunc(src * 32767), -32768,
+                          32767).astype("<i2").tobytes()
+    except Exception:  # noqa: BLE001 - scalar fallback
+        frames = array(
+            "h", (max(-32768, min(32767, int(s * 32767)))
+                  for s in samples)).tobytes()
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sr)
-        wf.writeframes(pcm.tobytes())
+        wf.writeframes(frames)
     return str(path)
 
 
@@ -572,8 +622,13 @@ def run_benchmark(out_dir: str | os.PathLike[str], *,
                 qpath = write_wav(
                     out / "queries" / f"q-{name}-{seed}.wav", query)
                 t0 = time.perf_counter()
-                ranked = db.rank_candidates(qpath, limit=5)
-                match = db.match(qpath, threshold=threshold)
+                # One extraction shared by rank + match (wave 41:
+                # each used to fingerprint the query separately).
+                qhashes = fingerprint(qpath)
+                ranked = db.rank_candidates(
+                    qpath, limit=5, _hashes=qhashes)
+                match = db.match(qpath, threshold=threshold,
+                                 _hashes=qhashes)
                 latency = time.perf_counter() - t0
                 top1 = ranked[0] if ranked else {}
                 rows.append({

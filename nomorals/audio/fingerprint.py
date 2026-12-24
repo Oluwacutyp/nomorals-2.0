@@ -45,7 +45,7 @@ import wave
 from array import array
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 from ..core.logging_setup import get_logger
 
@@ -395,6 +395,24 @@ def _read_wav(path: str) -> tuple[array, int]:
     return array("d", vals), int(sr or 8000)
 
 
+_RESAMPLE_INDEX: dict = {}
+
+
+def _resample_index(np, n_src, src_sr, dst_sr, n, ratio):
+    """Cached (lo, hi, frac) for a resample shape (wave 41:
+    rate retry revisits the same 22 shapes per query length)."""
+    key = (n_src, src_sr, dst_sr)
+    got = _RESAMPLE_INDEX.get(key)
+    if got is None:
+        if len(_RESAMPLE_INDEX) >= 64:
+            _RESAMPLE_INDEX.clear()
+        pos = np.arange(n, dtype=np.float64) / ratio
+        lo = pos.astype(np.int64)
+        hi = np.minimum(n_src - 1, lo + 1)
+        got = (lo, hi, pos - lo)
+        _RESAMPLE_INDEX[key] = got
+    return got
+
 def _resample_linear(samples: array, src_sr: int, dst_sr: int) -> array:
     """Linear-interpolation resample. Total (never raises)."""
     try:
@@ -402,6 +420,19 @@ def _resample_linear(samples: array, src_sr: int, dst_sr: int) -> array:
             return array("d", samples)
         ratio = dst_sr / src_sr
         n = max(1, int(round(len(samples) * ratio)))
+        np = _numpy()
+        if np is not None:
+            # Same per-element formula, vectorized (wave 41:
+            # rate retry resamples 22x per negative match).
+            src = (np.frombuffer(samples, dtype=np.float64)
+                   if isinstance(samples, array)
+                   and samples.typecode == "d"
+                   else np.asarray(samples,
+                                   dtype=np.float64))
+            lo, hi, frac = _resample_index(
+                np, len(samples), src_sr, dst_sr, n, ratio)
+            return array("d", (src[lo] * (1.0 - frac)
+                               + src[hi] * frac).tolist())
         out = array("d", [0.0]) * n
         last = len(samples) - 1
         for i in range(n):
@@ -476,12 +507,22 @@ def read_mono(path: str | os.PathLike[str], *,
 # FFT — numpy when present, honest pure-Python Cooley-Tukey otherwise
 # ---------------------------------------------------------------------------
 
+_NUMPY = False  # False=unprobed, None=absent, module=present
+
+
+def _numpy():
+    global _NUMPY
+    if _NUMPY is False:
+        try:
+            import numpy
+            _NUMPY = numpy
+        except Exception:  # noqa: BLE001
+            _NUMPY = None
+    return _NUMPY
+
+
 def has_numpy() -> bool:
-    try:
-        __import__("numpy")
-        return True
-    except Exception:  # noqa: BLE001
-        return False
+    return _numpy() is not None
 
 
 def _fft_pure(x: list[complex]) -> list[complex]:
@@ -513,15 +554,27 @@ def _fft_pure(x: list[complex]) -> list[complex]:
     return a
 
 
+_HANN: dict[int, tuple[float, ...]] = {}
+
+
+def _hann(n: int) -> tuple[float, ...]:
+    """Cached Hann window (wave 41: was recomputed, 4096 cos
+    calls, for every frame of every rate hypothesis)."""
+    win = _HANN.get(n)
+    if win is None:
+        win = tuple(0.5 - 0.5 * math.cos(
+            2.0 * math.pi * i / max(1, n - 1)) for i in range(n))
+        _HANN[n] = win
+    return win
+
+
 def _spectrum_magnitudes(frame: Sequence[float]) -> list[float]:
     """|FFT| of one windowed frame, first half only. Total."""
     n = len(frame)
-    hann = [0.5 - 0.5 * math.cos(2.0 * math.pi * i / max(1, n - 1))
-            for i in range(n)]
+    hann = _hann(n)
     win = [frame[i] * hann[i] for i in range(n)]
-    if has_numpy():
-        import numpy as np
-
+    np = _numpy()
+    if np is not None:
         spec = np.abs(np.fft.rfft(np.asarray(win, dtype=np.float64)))
         return [float(v) for v in spec]
     comp = _fft_pure([complex(v, 0.0) for v in win])
@@ -531,7 +584,15 @@ def _spectrum_magnitudes(frame: Sequence[float]) -> list[float]:
 
 def _frames(samples: Sequence[float], sr: int,
             win: int = _WIN, hop: int = _HOP) -> list[list[float]]:
-    """Windowed magnitude spectra over the samples. Total."""
+    """Windowed magnitude spectra over the samples. Total.
+
+    Numpy path batches every frame into one rfft (wave 41:
+    per-frame rfft + import + Hann was the songrecon bench's
+    dominant cost under the 22-rate retry); identical window,
+    identical spectra."""
+    arr = _frames_array(samples, win=win, hop=hop)
+    if arr is not None:
+        return arr.tolist()
     n = len(samples)
     if n < win:
         return []
@@ -539,6 +600,22 @@ def _frames(samples: Sequence[float], sr: int,
     for start in range(0, n - win + 1, hop):
         out.append(_spectrum_magnitudes(samples[start:start + win]))
     return out
+
+
+def _frames_array(samples, *, win=_WIN, hop=_HOP):
+    """_frames as a numpy array (no list round-trip), or None."""
+    np = _numpy()
+    n = len(samples)
+    if np is None or n < win:
+        return None
+    src = (np.frombuffer(samples, dtype=np.float64)
+           if isinstance(samples, array)
+           and samples.typecode == "d"
+           else np.asarray(samples, dtype=np.float64))
+    framed = np.lib.stride_tricks.sliding_window_view(
+        src, win)[::hop]
+    framed = framed * np.asarray(_hann(win), dtype=np.float64)
+    return np.abs(np.fft.rfft(framed, axis=1))
 
 
 def _bin_freqs(n_bins: int, sr: int, win: int) -> list[float]:
@@ -562,8 +639,12 @@ def _constellation_peaks(frames: list[list[float]], sr: int,
     """
     peaks: list = []
     try:
-        if not frames:
+        if frames is None or len(frames) == 0:
             return peaks
+        np = _numpy()
+        if np is not None:
+            return _constellation_peaks_np(
+                np, frames, sr, win, with_magnitude)
         freqs = _bin_freqs(len(frames[0]), sr, win)
         # log-spaced band edges
         edges = [_FMIN * ((_FMAX / _FMIN) ** (b / _BANDS))
@@ -598,6 +679,56 @@ def _constellation_peaks(frames: list[list[float]], sr: int,
     except Exception:  # noqa: BLE001
         _log.debug("constellation failed", exc_info=True)
         return []
+
+
+
+def _constellation_peaks_np(np, frames, sr, win, with_magnitude):
+    """Vectorized twin of _constellation_peaks (wave 41).
+
+    Selection law preserved exactly: per frame, per log band,
+    the first local maximum (``>=`` both neighbours) attaining
+    the band maximum strictly above twice the frame median
+    (upper median, ``sorted[len//2]``)."""
+    spec = (frames if isinstance(frames, np.ndarray)
+            else np.asarray(frames, dtype=np.float64))
+    if spec.ndim != 2 or spec.shape[1] == 0:
+        return []
+    n_frames, n_bins = spec.shape
+    freqs = _bin_freqs(n_bins, sr, win)
+    edges = [_FMIN * ((_FMAX / _FMIN) ** (b / _BANDS))
+             for b in range(_BANDS + 1)]
+    # Upper median via partition, not a full sort per frame.
+    floor = np.partition(spec, n_bins // 2,
+                         axis=1)[:, n_bins // 2] * 2.0
+    left_ok = np.ones_like(spec, dtype=bool)
+    left_ok[:, 1:] = spec[:, 1:] >= spec[:, :-1]
+    right_ok = np.ones_like(spec, dtype=bool)
+    right_ok[:, :-1] = spec[:, :-1] >= spec[:, 1:]
+    local_max = left_ok & right_ok
+    masked_spec = np.where(local_max, spec, -np.inf)
+    peaks: list = []
+    # Collect per (frame, band) then emit frame-major, band order,
+    # exactly like the scalar loop.
+    found: dict[int, list] = {}
+    for b in range(_BANDS):
+        lo = next((i for i, f in enumerate(freqs)
+                   if f >= edges[b]), n_bins)
+        hi = next((i for i, f in enumerate(freqs)
+                   if f >= edges[b + 1]), n_bins)
+        if lo >= hi:
+            continue
+        masked = masked_spec[:, lo:hi]
+        best_idx = np.argmax(masked, axis=1)
+        best_val = masked[np.arange(n_frames), best_idx]
+        for fi in np.nonzero(best_val > floor)[0].tolist():
+            j = lo + int(best_idx[fi])
+            t = fi * _HOP / sr
+            item = (freqs[j], t, float(best_val[fi])) \
+                if with_magnitude else (freqs[j], t)
+            found.setdefault(fi, []).append(item)
+    for fi in range(n_frames):
+        peaks.extend(found.get(fi, ()))
+    return peaks
 
 
 #: Fraction of the global peak magnitude a landmark must reach to be
@@ -676,8 +807,12 @@ def _hashes_from_samples(samples: Sequence[float], sr: int, *,
     spectrum — rescaling packed hash ints instead loses most
     landmarks to quantization error, measured in SR2).
     """
-    frames = _frames(samples, sr)
+    frames = _frames_array(samples)
+    if frames is None:
+        frames = _frames(samples, sr)
     if (peak_mode or "bands").lower() == "localmax":
+        if not isinstance(frames, list):
+            frames = frames.tolist()
         peaks = _localmax_peaks(frames, sr, with_magnitude=True)
         if not peaks:
             peaks = _constellation_peaks(frames, sr, with_magnitude=True)
@@ -691,6 +826,27 @@ def _hashes_from_samples(samples: Sequence[float], sr: int, *,
                  if m >= gmax * _PEAK_STRENGTH_FRACTION]
     else:
         peaks = []
+    np = _numpy()
+    if np is not None and peaks:
+        freqs = np.asarray([f for f, _t in peaks],
+                           dtype=np.float64)
+        times = np.asarray([t for _f, t in peaks],
+                           dtype=np.float64)
+        n = len(peaks)
+        i_idx = np.repeat(np.arange(n), _FANOUT)
+        j_idx = i_idx + np.tile(np.arange(1, _FANOUT + 1), n)
+        valid = j_idx < n
+        i_idx, j_idx = i_idx[valid], j_idx[valid]
+        dt = times[j_idx] - times[i_idx]
+        valid = (dt > 0) & (dt <= _MAX_DT)
+        i_idx, j_idx, dt = i_idx[valid], j_idx[valid], dt[valid]
+        q1 = (freqs[i_idx] // 8).astype(np.int64) & 0x3FF
+        q2 = (freqs[j_idx] // 8).astype(np.int64) & 0x3FF
+        qd = (dt / 0.02).astype(np.int64) & 0x3FF
+        packed = (q1 << 20) | (q2 << 10) | qd
+        hashes = list(zip(packed.tolist(),
+                          times[i_idx].tolist()))
+        return hashes[:max_hashes] if max_hashes else hashes
     hashes: list[tuple[int, float]] = []
     n = len(peaks)
     for i in range(n):
@@ -970,6 +1126,33 @@ class FingerprintDB:
             "SELECT track_id, offset_ms FROM hashes WHERE hash = ?",
             (h,)).fetchall()
         return [(int(tid), int(off)) for tid, off in rows]
+
+    def _hash_rows_many(self, hashes: Iterable[int]
+                        ) -> dict[int, list[tuple[int, int]]]:
+        """Occurrences for many hashes, per-hash rowid order.
+
+        Wave 41: voting issued one SQL query per distinct query
+        hash (32k queries in one rate-retry match). Native path
+        batches IN(...) chunks ordered by rowid -- identical
+        per-hash lists; seam path keeps per-document gets."""
+        wanted = list(dict.fromkeys(int(h) for h in hashes))
+        out: dict[int, list[tuple[int, int]]] = {
+            h: [] for h in wanted}
+        if self._port is not None:
+            for h in wanted:
+                out[h] = self._hash_rows(h)
+            return out
+        conn = self._connect()
+        for i in range(0, len(wanted), 500):
+            chunk = wanted[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            rows = conn.execute(
+                "SELECT hash, track_id, offset_ms FROM hashes "
+                f"WHERE hash IN ({marks}) ORDER BY rowid",
+                chunk).fetchall()
+            for h, tid, off in rows:
+                out[int(h)].append((int(tid), int(off)))
+        return out
 
     def _track_meta(self, tid: int) -> tuple[str, str, str] | None:
         """``(title, artist, source)`` for one track, or None."""
@@ -1264,6 +1447,142 @@ class FingerprintDB:
 
     def _rank_locked(self, hashes: Sequence[tuple[int, float]]
                      ) -> list[dict[str, Any]]:
+        """Rank catalog candidates (see _rank_locked_scalar for
+        the voting law). Numpy twin when available (wave 41:
+        scalar evidence expansion was ~42k Python appends per
+        rank, 692 ranks in one quick bench); identical output,
+        scalar fallback without numpy."""
+        np = _numpy()
+        if np is None or not hashes:
+            return self._rank_locked_scalar(hashes)
+        try:
+            return self._rank_locked_np(np, hashes)
+        except Exception:  # noqa: BLE001 - scalar is the law
+            _log.debug("numpy rank failed; scalar fallback",
+                       exc_info=True)
+            return self._rank_locked_scalar(hashes)
+
+    def _rank_locked_np(self, np, hashes) -> list[dict[str, Any]]:
+        query_types = len({h for h, _t in hashes})
+        h_arr = np.asarray([int(h) for h, _t in hashes],
+                           dtype=np.int64)
+        q_arr = np.asarray([int(t * 1000) for _h, t in hashes],
+                           dtype=np.int64)
+        uniq, inv = np.unique(h_arr, return_inverse=True)
+        inv = inv.reshape(-1)
+        occ = self._hash_rows_many(uniq.tolist())
+        counts = np.asarray([len(occ[int(h)]) for h in uniq],
+                            dtype=np.int64)
+        if not counts.sum():
+            return []
+        flat: list = []
+        for h in uniq.tolist():
+            flat.extend(occ[int(h)])
+        occ_arr = np.asarray(flat, dtype=np.int64).reshape(-1, 2)
+        occ_start = np.zeros(len(uniq), dtype=np.int64)
+        if len(uniq) > 1:
+            occ_start[1:] = np.cumsum(counts)[:-1]
+        seg = counts[inv]
+        total = int(seg.sum())
+        pair_idx = np.repeat(np.arange(len(hashes)), seg)
+        within = np.arange(total) - np.repeat(
+            np.cumsum(seg) - seg, seg)
+        occ_idx = np.repeat(occ_start[inv], seg) + within
+        tid = occ_arr[occ_idx, 0]
+        off = occ_arr[occ_idx, 1]
+        q_ms = q_arr[pair_idx]
+        h_ev = h_arr[pair_idx]
+        delta = off - q_ms
+        bins = delta // 50
+        # Composite int64 keys: axis=0 unique sorts structured
+        # rows and dominated the rank (wave 41 profile).
+        group_key = tid * 4294967296 + (bins + 2147483648)
+        _uniq_g, first_idx, group_id = np.unique(
+            group_key, return_index=True, return_inverse=True)
+        group_id = group_id.reshape(-1)
+        pair_key = h_ev * 4294967296 + (q_ms + 2147483648)
+        _uniq_p, pair_id = np.unique(pair_key,
+                                     return_inverse=True)
+        pair_id = pair_id.reshape(-1)
+        group_pair = np.unique(
+            group_id * len(_uniq_p) + pair_id)
+        votes_per = np.bincount(group_pair // len(_uniq_p),
+                                minlength=len(_uniq_g))
+        groups = np.stack([tid[first_idx], bins[first_idx]],
+                          axis=1)
+        # Winner per track: most distinct votes, then first
+        # delta closest to zero, then earliest evidence -- the
+        # scalar max() over insertion-ordered bins exactly.
+        winners: dict[int, tuple] = {}
+        for gi in range(len(groups)):
+            t_id = int(groups[gi, 0])
+            key = (int(votes_per[gi]),
+                   -abs(int(delta[first_idx[gi]])),
+                   -int(first_idx[gi]))
+            if t_id not in winners or key > winners[t_id][0]:
+                winners[t_id] = (key, gi)
+        ranked: list[dict[str, Any]] = []
+        for t_id, (key, gi) in winners.items():
+            votes = key[0]
+            mask = group_id == gi
+            coherent_delta = np.sort(delta[mask])
+            offset_ms = int(
+                coherent_delta[len(coherent_delta) // 2])
+            distinct_types = int(len(np.unique(h_ev[mask])))
+            score = votes / max(1, len(hashes))
+            row = self._track_meta(t_id)
+            if not row:
+                continue
+            window = {
+                "query_start_s": round(
+                    int(q_ms[mask].min()) / 1000, 3),
+                "query_end_s": round(
+                    int(q_ms[mask].max()) / 1000, 3),
+                "reference_start_s": round(
+                    int(off[mask].min()) / 1000, 3),
+                "reference_end_s": round(
+                    int(off[mask].max()) / 1000, 3),
+                "coherent_votes": votes,
+            }
+            ranked.append({
+                "track_id": t_id,
+                "recording_id": f"local:{t_id}",
+                "title": row[0], "artist": row[1],
+                "source": row[2],
+                "score": round(score, 3),
+                "match_strength": _match_strength(
+                    score, votes, len(hashes)),
+                "coherent_votes": votes,
+                "distinct_types": distinct_types,
+                "support_fraction": round(
+                    distinct_types / max(1, len(hashes)), 4),
+                "type_recall": round(
+                    distinct_types / max(1, query_types), 4),
+                "offset_ms": offset_ms,
+                "evidence_windows": [window],
+                "alignment": {
+                    "method": "Wang-2003 constellation "
+                              "landmark offset voting",
+                    "bin_width_ms": 50,
+                    "coherent_votes": votes,
+                    "offset_ms": offset_ms,
+                },
+                "offset_map": {
+                    "reference_minus_query_ms": offset_ms,
+                    "query_start_s": window["query_start_s"],
+                    "reference_start_s":
+                        window["reference_start_s"],
+                },
+            })
+        ranked.sort(
+            key=lambda item: (
+                -float(item["score"]),
+                -int(item["coherent_votes"]),
+                str(item.get("title") or "").casefold()))
+        return ranked
+
+    def _rank_locked_scalar(self, hashes: Sequence[tuple[int, float]]
+                     ) -> list[dict[str, Any]]:
         """Rank catalog candidates for one query fingerprint.
 
         Caller must hold ``_lock``. Coherent-offset voting: each
@@ -1280,10 +1599,9 @@ class FingerprintDB:
         """
         query_types = len({h for h, _t in hashes})
         cand: dict[int, list[tuple[int, int, int, int]]] = {}
-        occurrence_cache: dict[int, list[tuple[int, int]]] = {}
+        occurrence_cache = self._hash_rows_many(
+            h for h, _t in hashes)
         for h, t in hashes:
-            if h not in occurrence_cache:
-                occurrence_cache[h] = self._hash_rows(h)
             q_ms = int(t * 1000)
             for tid, off in occurrence_cache[h]:
                 cand.setdefault(tid, []).append(
@@ -1308,11 +1626,13 @@ class FingerprintDB:
                                 []).append(item)
             if not bins:
                 continue
-            coherent = max(
-                bins.values(),
-                key=lambda values: (distinct_votes(values),
-                                    -abs(values[0][0])))
-            votes = distinct_votes(coherent)
+            # Distinct votes computed once per bin (wave 41:
+            # the max key + recount built every set twice).
+            scored = [(distinct_votes(values),
+                       -abs(values[0][0]), values)
+                      for values in bins.values()]
+            votes, _neg, coherent = max(
+                scored, key=lambda row: (row[0], row[1]))
             distinct_types = len({item[3] for item in coherent})
             score = votes / max(1, len(hashes))
             row = self._track_meta(tid)
@@ -1463,10 +1783,15 @@ class FingerprintDB:
         # when direct voting already accepted nothing, and strict
         # acceptance — not the search width — is what guards
         # against false accepts (benchmark negatives verify).
+        # Dedupe (wave 41): adjacent centres share refine rates
+        # (0.91 from both 0.90 and 0.92); probing a rate twice
+        # re-extracts identical landmarks for identical votes.
+        seen_rates = set(_RATE_RETRY_GRID)
         for centre in _RATE_RETRY_GRID:
             for refine in (centre - 0.01, centre + 0.01):
                 rate = round(refine, 2)
-                if 0.88 <= rate <= 1.12 and rate not in _RATE_RETRY_GRID:
+                if 0.88 <= rate <= 1.12 and rate not in seen_rates:
+                    seen_rates.add(rate)
                     consider(rate)
         if best is not None:
             return best[2], best[1]
@@ -1500,7 +1825,9 @@ class FingerprintDB:
         return winner
 
     def rank_candidates(self, path: str | os.PathLike[str], *,
-                        limit: int = 5) -> list[dict[str, Any]]:
+                        limit: int = 5,
+                        _hashes: Sequence[tuple[int, float]] | None = None
+                        ) -> list[dict[str, Any]]:
         """Ranked catalog candidates for ``path``, best first.
 
         The measurement view over the same voting :meth:`match`
@@ -1509,7 +1836,8 @@ class FingerprintDB:
         misses. Never raises; returns [] when nothing can be said.
         """
         try:
-            hashes = fingerprint(path)
+            hashes = (list(_hashes) if _hashes is not None
+                      else fingerprint(path))
             if not hashes:
                 return []
             with self._lock:
@@ -1576,7 +1904,8 @@ class FingerprintDB:
             return []
 
     def match(self, path: str | os.PathLike[str], *,
-              threshold: float = MATCH_THRESHOLD
+              threshold: float = MATCH_THRESHOLD,
+              _hashes: Sequence[tuple[int, float]] | None = None
               ) -> dict[str, Any]:
         """Identify ``path`` against the local database. Never raises.
 
@@ -1600,7 +1929,8 @@ class FingerprintDB:
         query_hash = ""
         query_count = 0
         try:
-            hashes = fingerprint(path)
+            hashes = (list(_hashes) if _hashes is not None
+                      else fingerprint(path))
             query_count = len(hashes)
             query_hash = _query_fingerprint_hash(hashes)
             if not hashes:

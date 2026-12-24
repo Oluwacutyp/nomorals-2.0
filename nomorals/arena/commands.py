@@ -56,6 +56,7 @@ from .fun_deeper import (DEEPER_COMMAND_INTENTS, CoopQuest,
 from .festival import (FESTIVAL_COMMAND_INTENTS, design_audit,
                        generate_festival_month, generate_world_map,
                        world_chronicle)
+from .snapshots import SnapshotStore
 from .today import (LIVING_DAY_COMMAND_INTENTS, ClaimLedger,
                     generate_journey, living_day_packet,
                     poster_packet)
@@ -1030,6 +1031,33 @@ def _fun_fonts(arena, tenant, member, argv, **kw):
 
 
 
+def _snapshot_store(arena):
+    store = getattr(arena, "_snapshot_store", None)
+    if store is None:
+        data_dir = getattr(arena, "data_dir", None)
+        path = (data_dir / "world_snapshots.json"
+                if data_dir else None)
+        store = SnapshotStore(path)
+        try:
+            arena._snapshot_store = store
+        except Exception:  # noqa: BLE001 - frozen fake arena
+            pass
+    return store
+
+
+def _record_snapshot(arena, kind, tenant, key, packet):
+    """Wave 41: persist what was rendered; first write is
+    history, drift is named, an unbound arena says so."""
+    try:
+        store = _snapshot_store(arena)
+        if not store.persistent:
+            return {"status": "unbound", "persistent": False}
+        return store.record(kind, tenant, key, packet)
+    except Exception as exc:  # noqa: BLE001 - named, not fatal
+        return {"status": "refused", "persistent": False,
+                "detail": str(exc)[:200]}
+
+
 def _festival_month(arena, tenant, member, argv, **kw):
     day = _fun_day(kw)
     month = day.month
@@ -1051,6 +1079,9 @@ def _festival_month(arena, tenant, member, argv, **kw):
                  f"{festival['rest_days']} rest, "
                  f"{festival['comeback_doors']} comeback doors")
     return {"ok": True, "festival": festival,
+            "snapshot": _record_snapshot(
+                arena, "festival", tenant,
+                f"{day.year:04d}-{month:02d}", festival),
             "reply_text": "\n".join(lines)}
 
 
@@ -1060,6 +1091,9 @@ def _chronicle(arena, tenant, member, argv, **kw):
     lines += [f"Year {e['era_year']}: {e['text']}"
               for e in chronicle["entries"][:5]]
     return {"ok": True, "chronicle": chronicle,
+            "snapshot": _record_snapshot(
+                arena, "chronicle", tenant,
+                _fun_day(kw).isoformat(), chronicle),
             "reply_text": "\n".join(lines)}
 
 
@@ -1082,7 +1116,11 @@ def _design_audit(arena, tenant, member, argv, **kw):
 def _today(arena, tenant, member, argv, **kw):
     packet = living_day_packet(tenant, day=_fun_day(kw),
                                member=member)
+    shared = living_day_packet(tenant, day=_fun_day(kw))
     return {"ok": True, "today": packet,
+            "snapshot": _record_snapshot(
+                arena, "living_day", tenant,
+                _fun_day(kw).isoformat(), shared),
             "reply_text": packet["plain"]}
 
 
@@ -1133,7 +1171,12 @@ def _poster(arena, tenant, member, argv, **kw):
                            text=" ".join(argv) or "The Arena",
                            day=_fun_day(kw))
     return {"ok": poster["contrast_ok"] and poster["design_ok"],
-            "poster": poster, "reply_text": poster["plain"]}
+            "poster": poster,
+            "snapshot": _record_snapshot(
+                arena, "poster", tenant,
+                f"{_fun_day(kw).isoformat()}|"
+                f"{poster['headline']}", poster),
+            "reply_text": poster["plain"]}
 
 
 HANDLERS: dict[str, Any] = {

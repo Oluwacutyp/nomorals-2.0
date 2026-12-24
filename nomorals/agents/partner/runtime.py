@@ -10031,6 +10031,13 @@ class PartnerRuntime(
                 window_s=float(
                     getattr(self, "_peer_answer_window_s", 20.0)))
             self._peer_deferral_obj = registry
+        else:
+            # A window set after first use must not be silently
+            # ignored (cmdsilence S6 sets it on a live runtime).
+            want = getattr(self, "_peer_answer_window_s", None)
+            if want is not None and \
+                    float(want) != registry._window_s:
+                registry._window_s = float(want)
         return registry
 
     def _command_claim_key_for(self, message) -> str:  # type: ignore[no-untyped-def]
@@ -14742,6 +14749,14 @@ class PartnerRuntime(
                     known_groups=_known)
                 self._parity_message = message
                 _outcome = _disp.handle(text, _ctx)
+                if getattr(_outcome, "private_delivered", False):
+                    # The full answer already landed privately;
+                    # the returned pointer belongs in the room.
+                    # The ephemeral stamp would DM the pointer
+                    # too, leaving the group silent (cmdsilence).
+                    _meta = getattr(message, "meta", None)
+                    if isinstance(_meta, dict):
+                        _meta.pop("ephemeral_reply", None)
                 return _outcome.reply
             except Exception as exc:  # noqa: BLE001 parity never eats dispatch
                 record_failure("runtime.PartnerRuntime.parity_funnel", exc)

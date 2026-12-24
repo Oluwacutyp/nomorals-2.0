@@ -34,7 +34,10 @@ living-day claim exactly-once and the unverified-rows bridge
 legs), ``arena-claim-payout`` and ``platform-implemented``
 (wave-40: claim payout into the canonical economy exactly
 once, and the Discord-bot/Telegram-payments rows promoted
-partial -> implemented), and ``goldenswing-doctor`` (checklist
+partial -> implemented), ``arena-snapshot`` and
+``platform-implemented-2`` (wave-41: world snapshot
+persistence/replay/audit, and the next 19 Discord/Telegram
+rows), and ``goldenswing-doctor`` (checklist
 only -- GoldenSwing is a separate repo and its doctor runs on the RDP
 next to MT5; this script refuses to fake it).
 
@@ -629,6 +632,100 @@ PROBES: dict[str, dict[str, Any]] = {
                   "enabled for the bot. Fiat refused: provider "
                   "token/currency config. Shipping unanswered: "
                   "shipping_query not in allowed_updates.",
+    },
+    "arena-snapshot": {
+        "kind": "surface",
+        "where": "triggered from the Devon deployment against ONE "
+                 "designated test group; Stephanie watches that "
+                 "group on her phone",
+        "summary": "Wave-41 world snapshot persistence: festival, "
+                   "chronicle, living-day and poster packets are "
+                   "recorded first-write-wins, replay with the "
+                   "same hash after restart, and audit verifies "
+                   "stored bodies against regeneration. Drift or "
+                   "tamper must be named, never silently "
+                   "overwritten -- a rewritten history fails.",
+        "steps": [
+            "POST {probe, phase:'snapshot'}: ack recorded/replayed "
+            "status per kind (festival, chronicle, living_day, "
+            "poster) plus a hash per kind; all four required.",
+            "POST {probe, phase:'snapshot'} again (after a "
+            "deployment restart if possible): ack replayed for "
+            "every kind with hashes identical to phase one.",
+            "POST {probe, phase:'audit'}: ack audit_ok=true, "
+            "verified>=4, drifted=0, tampered=0.",
+            "Stephanie corroborates: /arena_today, festival, "
+            "chronicle and poster render in the test group and "
+            "match what the snapshot recorded.",
+        ],
+        "sends": "three POSTs to the deployment probe endpoint, "
+                 "which renders the four world packets into the "
+                 "one test group",
+        "env_required": ["LIVE_PROOF_ARENA_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_ARENA_BEARER (only if the "
+                         "endpoint needs auth)",
+                         "LIVE_PROOF_ARENA_SURFACE (default: "
+                         "whatsapp)",
+                         "LIVE_PROOF_ARENA_ACCOUNT_LABEL "
+                         "(default: devon-arena-test)"],
+        "unlocks": "surface proof for the arena surface (fresh "
+                   "6h); the world-snapshot persistence claim",
+        "remedy": "Status unbound: arena data_dir not wired on "
+                  "the deployment. Hash changed on replay: "
+                  "generator drift or two snapshot files -- "
+                  "original must stay history, drift named. "
+                  "Audit tampered: stored body edited; restore "
+                  "from backup, never reset history to pass.",
+    },
+    "platform-implemented-2": {
+        "kind": "surface",
+        "where": "Devon deployment with the provisioned Discord "
+                 "bot account in ONE designated test guild and "
+                 "the Telegram bot in ONE test chat; Stephanie "
+                 "watches both on her phone",
+        "summary": "Wave-41 partial -> implemented rows, leg by "
+                   "leg: Discord emoji/sticker, onboarding/"
+                   "welcome, discovery, boosts read, history/"
+                   "search, markdown/spoiler/silent, forward, "
+                   "presence, member welcome; Telegram checklist "
+                   "(business), gifts, boosts read, business "
+                   "connection, paid media, games, effects, "
+                   "protected content, link preview, deep links. "
+                   "Spend legs (gift, paid media) ack only with "
+                   "owner approval on the deployment. Each leg "
+                   "acks separately; a refused leg keeps its row "
+                   "honest and fails this probe by name.",
+        "steps": [
+            "POST {probe, phase:'discord'}: deployment runs the "
+            "nine Discord lifecycles in the test guild; ack "
+            "flags per leg, all true required.",
+            "POST {probe, phase:'telegram'}: deployment runs the "
+            "ten Telegram lifecycles in the test chat (spend "
+            "legs only if owner-approved there); ack flags per "
+            "leg, all true required.",
+            "Stephanie corroborates: sticker/silent/forward/"
+            "welcome render in the guild; checklist/game/effect/"
+            "protected/preview render in the test chat; deep "
+            "link opens the bot with its payload.",
+        ],
+        "sends": "two POSTs to the deployment probe endpoint, "
+                 "which drives the Discord bot route and the "
+                 "Telegram bot in the designated test spaces",
+        "env_required": ["LIVE_PROOF_PLATFORM_PROBE_URL"],
+        "env_optional": ["LIVE_PROOF_PLATFORM_BEARER (only if "
+                         "the endpoint needs auth)",
+                         "LIVE_PROOF_PLATFORM_ACCOUNT_LABEL "
+                         "(default: devon-platform-test)"],
+        "unlocks": "surface proof (fresh 6h); live evidence for "
+                   "the 19 wave-41 implemented rows",
+        "remedy": "Discord leg refused: bot account/permissions "
+                  "in the test guild -- the row stays "
+                  "code-complete, live-owed, never faked. "
+                  "Checklist refused: no connected business "
+                  "account. Gift/paid-media refused: owner "
+                  "approval or monetization not enabled -- "
+                  "that refusal is the gate working, ack it "
+                  "only when a real approved send lands.",
     },
     "goldenswing-doctor": {
         "kind": None,
@@ -1386,6 +1483,112 @@ def _live_platform_implemented(env: Mapping[str, str],
                     "in the guild and chat on the phone")
 
 
+
+def _live_arena_snapshot(env: Mapping[str, str],
+                         transport: Transport
+                         ) -> tuple[dict, str]:
+    url, bearer = ("LIVE_PROOF_ARENA_PROBE_URL",
+                   "LIVE_PROOF_ARENA_BEARER")
+    kinds = ("festival", "chronicle", "living_day", "poster")
+    first, raw1, lat1 = _probe_post(
+        env, url, bearer,
+        {"probe": "arena-snapshot", "phase": "snapshot"},
+        transport, "arena-snapshot")
+    hashes = {}
+    for kind in kinds:
+        status = first.get(f"{kind}_status")
+        digest = str(first.get(f"{kind}_hash") or "")
+        if status not in ("recorded", "replayed") or not digest:
+            raise ProbeFailure(
+                f"snapshot leg {kind} not proven "
+                f"(status={status!r}) -- unbound/refused is "
+                "not persistence")
+        hashes[kind] = digest
+    second, raw2, lat2 = _probe_post(
+        env, url, bearer,
+        {"probe": "arena-snapshot", "phase": "snapshot"},
+        transport, "arena-snapshot")
+    for kind in kinds:
+        if second.get(f"{kind}_status") != "replayed":
+            raise ProbeFailure(
+                f"snapshot leg {kind} did not replay -- "
+                "first-write-wins history not proven")
+        if str(second.get(f"{kind}_hash") or "") != hashes[kind]:
+            raise ProbeFailure(
+                f"snapshot leg {kind} hash changed on replay "
+                "-- history was rewritten, not replayed")
+    audit, raw3, lat3 = _probe_post(
+        env, url, bearer,
+        {"probe": "arena-snapshot", "phase": "audit"},
+        transport, "arena-snapshot")
+    if audit.get("audit_ok") is not True \
+            or _ack_int(audit, "verified", "arena-snapshot") < 4 \
+            or _ack_int(audit, "drifted", "arena-snapshot") != 0 \
+            or _ack_int(audit, "tampered", "arena-snapshot") != 0:
+        raise ProbeFailure(
+            "snapshot audit not clean (audit_ok, verified>=4, "
+            "drifted=0, tampered=0 required) -- drift/tamper "
+            "must be named, never passed over")
+    record = make_probe_record(
+        "surface", evidence=raw1 + raw2 + raw3,
+        latency_ms=round(lat1 + lat2 + lat3, 1),
+        surface=(env.get("LIVE_PROOF_ARENA_SURFACE")
+                 or "whatsapp"),
+        account_label=(env.get("LIVE_PROOF_ARENA_ACCOUNT_LABEL")
+                       or "devon-arena-test"),
+        probe="arena-snapshot",
+        round_trip_command="snapshot x2 + audit",
+        round_trip_target="test group")
+    return record, ("world snapshots recorded, replayed with "
+                    "identical hashes, audit clean; corroborate "
+                    "today/festival/chronicle/poster in the group")
+
+
+def _live_platform_implemented_2(env: Mapping[str, str],
+                                 transport: Transport
+                                 ) -> tuple[dict, str]:
+    url, bearer = ("LIVE_PROOF_PLATFORM_PROBE_URL",
+                   "LIVE_PROOF_PLATFORM_BEARER")
+    discord, raw1, lat1 = _probe_post(
+        env, url, bearer,
+        {"probe": "platform-implemented-2", "phase": "discord"},
+        transport, "platform-implemented-2")
+    legs = ("stickers_emoji", "onboarding_welcome", "discovery",
+            "boosts_read", "history_search",
+            "markdown_spoiler_silent", "forward", "presence",
+            "member_welcome")
+    missing = [leg for leg in legs if discord.get(leg) is not True]
+    if missing:
+        raise ProbeFailure(
+            f"discord legs not proven: {', '.join(missing)} -- "
+            "those rows stay code-complete, live-owed")
+    tg, raw2, lat2 = _probe_post(
+        env, url, bearer,
+        {"probe": "platform-implemented-2", "phase": "telegram"},
+        transport, "platform-implemented-2")
+    tg_legs = ("checklist", "gift", "boosts_read",
+               "business_connection", "paid_media", "game",
+               "message_effect", "protected_content",
+               "link_preview", "deep_link")
+    missing = [leg for leg in tg_legs if tg.get(leg) is not True]
+    if missing:
+        raise ProbeFailure(
+            f"telegram legs not proven: {', '.join(missing)} -- "
+            "those rows stay code-complete, live-owed")
+    record = make_probe_record(
+        "surface", evidence=raw1 + raw2,
+        latency_ms=round(lat1 + lat2, 1),
+        surface="discord",
+        account_label=(
+            env.get("LIVE_PROOF_PLATFORM_ACCOUNT_LABEL")
+            or "devon-platform-test"),
+        probe="platform-implemented-2",
+        round_trip_command="discord + telegram wave-41 lifecycles",
+        round_trip_target="test guild + test chat")
+    return record, ("discord and telegram wave-41 lifecycle "
+                    "legs acked; corroborate in the guild and "
+                    "chat on the phone")
+
 _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
     "provider": _live_provider,
     "deployment": _live_deployment,
@@ -1399,6 +1602,8 @@ _LIVE_RUNNERS: dict[str, Callable[..., tuple[dict, str]]] = {
     "whatsapp-poll-hd": _live_whatsapp_poll_hd,
     "arena-claim-payout": _live_arena_claim_payout,
     "platform-implemented": _live_platform_implemented,
+    "arena-snapshot": _live_arena_snapshot,
+    "platform-implemented-2": _live_platform_implemented_2,
 }
 
 

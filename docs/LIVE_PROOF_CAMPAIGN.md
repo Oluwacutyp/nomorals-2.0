@@ -39,12 +39,12 @@ fresh together.
 Where: any checkout. Who: whoever is about to run the campaign.
 
 ```bash
-for p in provider deployment surface telegram-roster whatsapp-selfchat sparks-exactly-once whatsapp-buttons sparks-start-bot arena-living-day whatsapp-poll-hd arena-claim-payout platform-implemented goldenswing-doctor; do
+for p in provider deployment surface telegram-roster whatsapp-selfchat sparks-exactly-once whatsapp-buttons sparks-start-bot arena-living-day whatsapp-poll-hd arena-claim-payout platform-implemented arena-snapshot platform-implemented-2 goldenswing-doctor; do
   python scripts/probe_live_proof.py $p
 done
 ```
 
-Expected: thirteen `DRY-RUN plan:` blocks naming where each runs, its steps,
+Expected: fifteen `DRY-RUN plan:` blocks naming where each runs, its steps,
 traffic, required env var *names*, claim tier unlocked, and remedy.
 No network, no credential reads. If a plan surprises you, stop here —
 that is what this step is for.
@@ -149,6 +149,17 @@ leg). Full contracts: `docs/WAVE40_LIVE_PROOF.md`. Deployment
 probe endpoints owed before either can run live; preparation
 is not proof and no claim ceiling moves until Stephanie
 corroborates on her phone.
+
+### Steps 3i–3j — Arena snapshot, platform implemented 2 (wave 41)
+
+`arena-snapshot` (festival/chronicle/living-day/poster
+recorded first-write-wins, replayed with identical hashes,
+audit clean — drift/tamper named, never overwritten) and
+`platform-implemented-2` (the 19 wave-41 Discord/Telegram
+lifecycle legs acked per leg; spend legs only on real
+owner-approved sends). Full contracts:
+`docs/WAVE41_LIVE_PROOF.md`. Deployment probe endpoints
+owed before either can run live; preparation is not proof.
 
 ### Step 4 — Provider proof, last (deployment host)
 

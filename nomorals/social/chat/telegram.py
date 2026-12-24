@@ -11655,6 +11655,442 @@ class TelegramBotAdapter(ChatAdapter):
             "is_first_recurring": bool(
                 payment.get("is_first_recurring"))}
 
+    # -- wave 41: checklists/gifts/boosts/business/paid/games/
+    #    effects/protected/preview/deep-links lifecycles --
+    def _verdict(self, method: str, **params: Any) -> dict[str, Any]:
+        try:
+            return {"ok": True, "result": self._api(method, **params)}
+        except Exception as exc:  # noqa: BLE001 - honest error
+            return {"ok": False, "error": str(exc)[:300]}
+
+    @staticmethod
+    def _chat_id(chat: Any) -> Any:
+        raw = getattr(chat, "chat_id", getattr(chat, "id", chat))
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return str(raw)
+
+    def send_checklist(self, chat: Any, title: str, tasks: list,
+                       *, business_connection_id: str = "",
+                       others_can_add: bool = False,
+                       others_can_mark: bool = False
+                       ) -> dict[str, Any]:
+        """sendChecklist (Bot API): checklists ride a business
+        connection; without one Telegram refuses, so we refuse
+        first by name instead of faking a text list."""
+        if not business_connection_id:
+            return {"ok": False, "error": (
+                "sendChecklist requires a business_connection_id "
+                "(Bot API checklists are a business-account "
+                "surface)")}
+        title = str(title or "").strip()
+        if not title or len(title) > 255:
+            return {"ok": False, "error": "checklist title 1..255"}
+        rows = []
+        for i, task in enumerate(tasks or []):
+            text = str(task.get("text") if isinstance(task, dict)
+                       else task or "").strip()
+            if not text or len(text) > 100:
+                return {"ok": False,
+                        "error": "checklist task text 1..100"}
+            rows.append({"id": i + 1, "text": text})
+        if not 1 <= len(rows) <= 30:
+            return {"ok": False, "error": "checklist tasks 1..30"}
+        return self._verdict(
+            "sendChecklist", business_connection_id=
+            business_connection_id, chat_id=self._chat_id(chat),
+            checklist={"title": title, "tasks": rows,
+                       "others_can_add_tasks": bool(others_can_add),
+                       "others_can_mark_tasks_as_done":
+                       bool(others_can_mark)})
+
+    def edit_checklist(self, chat: Any, message_id: int,
+                       title: str, tasks: list, *,
+                       business_connection_id: str = ""
+                       ) -> dict[str, Any]:
+        """editMessageChecklist: full replacement incl. done ids."""
+        if not business_connection_id:
+            return {"ok": False, "error": (
+                "editMessageChecklist requires a "
+                "business_connection_id")}
+        rows = []
+        for i, task in enumerate(tasks or []):
+            if isinstance(task, dict):
+                rows.append({
+                    "id": int(task.get("id") or i + 1),
+                    "text": str(task.get("text") or "")[:100],
+                    **({"completed_by": task["completed_by"]}
+                       if task.get("completed_by") else {})})
+            else:
+                rows.append({"id": i + 1,
+                             "text": str(task)[:100]})
+        if not rows:
+            return {"ok": False, "error": "checklist needs tasks"}
+        return self._verdict(
+            "editMessageChecklist", business_connection_id=
+            business_connection_id, chat_id=self._chat_id(chat),
+            message_id=int(message_id),
+            checklist={"title": str(title)[:255], "tasks": rows})
+
+    @staticmethod
+    def parse_checklist(msg: dict[str, Any]) -> dict[str, Any] | None:
+        cl = (msg or {}).get("checklist")
+        if not isinstance(cl, dict):
+            return None
+        tasks = [{"id": t.get("id"), "text": str(t.get("text") or ""),
+                  "done": bool(t.get("completed_by")
+                               or t.get("completion_date"))}
+                 for t in cl.get("tasks") or []
+                 if isinstance(t, dict)]
+        return {"title": str(cl.get("title") or ""), "tasks": tasks,
+                "done": sum(1 for t in tasks if t["done"]),
+                "total": len(tasks)}
+
+    def available_gifts(self) -> dict[str, Any]:
+        return self._verdict("getAvailableGifts")
+
+    def send_gift(self, user_id: int, gift_id: str, *,
+                  chat_id: Any = None, text: str = "",
+                  pay_for_upgrade: bool = False,
+                  owner_approved: bool = False) -> dict[str, Any]:
+        """sendGift spends the bot's Stars: owner approval is a
+        hard gate, never inferred."""
+        if not owner_approved:
+            return {"ok": False, "error": (
+                "sendGift spends Stars; owner_approved=True "
+                "required")}
+        if not str(gift_id or "").strip():
+            return {"ok": False, "error": "gift_id required"}
+        params: dict[str, Any] = {"gift_id": str(gift_id),
+                                  "pay_for_upgrade":
+                                  bool(pay_for_upgrade)}
+        if chat_id is not None:
+            params["chat_id"] = self._chat_id(chat_id)
+        else:
+            params["user_id"] = int(user_id)
+        if text:
+            params["text"] = str(text)[:128]
+        return self._verdict("sendGift", **params)
+
+    @staticmethod
+    def parse_received_gift(msg: dict[str, Any]
+                            ) -> dict[str, Any] | None:
+        gift = (msg or {}).get("gift")
+        if not isinstance(gift, dict):
+            return None
+        inner = gift.get("gift") or {}
+        return {"gift_id": str(inner.get("id") or ""),
+                "star_count": inner.get("star_count"),
+                "convert_star_count": gift.get(
+                    "convert_star_count"),
+                "is_private": bool(gift.get("is_private")),
+                "text": str(gift.get("text") or "")}
+
+    def user_chat_boosts(self, chat: Any, user_id: int
+                         ) -> dict[str, Any]:
+        out = self._verdict("getUserChatBoosts",
+                            chat_id=self._chat_id(chat),
+                            user_id=int(user_id))
+        if out["ok"] and isinstance(out["result"], dict):
+            boosts = out["result"].get("boosts") or []
+            out["boost_count"] = len(boosts)
+            out["sources"] = sorted({
+                str((b.get("source") or {}).get("source") or "")
+                for b in boosts if isinstance(b, dict)})
+        return out
+
+    @staticmethod
+    def boost_perk_gate(boost_count: int, *,
+                        required: int = 1) -> dict[str, Any]:
+        return {"allowed": int(boost_count) >= int(required),
+                "boost_count": int(boost_count),
+                "required": int(required),
+                "giving": "userbot-only; bot reads + gates"}
+
+    def get_business_connection(self, connection_id: str
+                                ) -> dict[str, Any]:
+        out = self._verdict("getBusinessConnection",
+                            business_connection_id=
+                            str(connection_id))
+        if out["ok"] and isinstance(out["result"], dict):
+            self._note_business_connection(out["result"])
+            out["rights"] = dict(
+                out["result"].get("rights") or {})
+        return out
+
+    def _business_right(self, connection_id: str,
+                        right: str) -> bool | None:
+        row = self._business_connections.get(str(connection_id))
+        if row is None:
+            return None
+        if right in row:
+            return bool(row[right])
+        return None
+
+    def send_as_business(self, chat: Any, text: str, *,
+                         business_connection_id: str,
+                         reply_to: int = 0) -> dict[str, Any]:
+        if not business_connection_id:
+            return {"ok": False, "error":
+                    "business_connection_id required"}
+        if not str(text or "").strip():
+            return {"ok": False, "error": "text required"}
+        params: dict[str, Any] = {
+            "business_connection_id": str(business_connection_id),
+            "chat_id": self._chat_id(chat),
+            "text": str(text)[:4096]}
+        if reply_to:
+            params["reply_parameters"] = {
+                "message_id": int(reply_to)}
+        return self._verdict("sendMessage", **params)
+
+    def read_business_message(self, business_connection_id: str,
+                              chat: Any, message_id: int
+                              ) -> dict[str, Any]:
+        return self._verdict(
+            "readBusinessMessage",
+            business_connection_id=str(business_connection_id),
+            chat_id=self._chat_id(chat),
+            message_id=int(message_id))
+
+    def delete_business_messages(self, business_connection_id: str,
+                                 message_ids: list
+                                 ) -> dict[str, Any]:
+        ids = [int(m) for m in message_ids or []]
+        if not 1 <= len(ids) <= 100:
+            return {"ok": False,
+                    "error": "message_ids 1..100"}
+        return self._verdict(
+            "deleteBusinessMessages",
+            business_connection_id=str(business_connection_id),
+            message_ids=ids)
+
+    def send_paid_media(self, chat: Any, star_count: int,
+                        media: list, *, payload: str = "",
+                        caption: str = "",
+                        owner_approved: bool = False
+                        ) -> dict[str, Any]:
+        if not owner_approved:
+            return {"ok": False, "error": (
+                "sendPaidMedia monetizes; owner_approved=True "
+                "required")}
+        if not 1 <= int(star_count) <= 25000:
+            return {"ok": False,
+                    "error": "star_count must be 1..25000"}
+        rows = []
+        for item in media or []:
+            kind = str((item or {}).get("type") or "")
+            ref = str((item or {}).get("media") or "")
+            if kind not in ("photo", "video") or not ref:
+                return {"ok": False, "error": (
+                    "paid media items need type photo|video "
+                    "and a media file_id")}
+            rows.append({"type": kind, "media": ref})
+        if not 1 <= len(rows) <= 10:
+            return {"ok": False, "error": "paid media 1..10 items"}
+        params: dict[str, Any] = {
+            "chat_id": self._chat_id(chat),
+            "star_count": int(star_count), "media": rows}
+        if payload:
+            params["payload"] = str(payload)[:128]
+        if caption:
+            params["caption"] = str(caption)[:1024]
+        return self._verdict("sendPaidMedia", **params)
+
+    @staticmethod
+    def parse_paid_media(msg: dict[str, Any]
+                         ) -> dict[str, Any] | None:
+        paid = (msg or {}).get("paid_media")
+        if not isinstance(paid, dict):
+            return None
+        return {"star_count": paid.get("star_count"),
+                "media_count": len(paid.get("paid_media") or [])}
+
+    @staticmethod
+    def parse_paid_media_purchased(update: dict[str, Any]
+                                   ) -> dict[str, Any] | None:
+        row = (update or {}).get("purchased_paid_media")
+        if not isinstance(row, dict):
+            return None
+        return {"user_id": str((row.get("from") or {}).get("id")
+                               or ""),
+                "payload": str(row.get("paid_media_payload") or "")}
+
+    @staticmethod
+    def parse_paid_reaction(update: dict[str, Any]
+                            ) -> dict[str, Any] | None:
+        row = (update or {}).get("message_reaction_count") or {}
+        paid = [r for r in row.get("reactions") or []
+                if isinstance(r, dict)
+                and (r.get("type") or {}).get("type") == "paid"]
+        if not paid:
+            return None
+        return {"chat_id": str((row.get("chat") or {}).get("id")
+                               or ""),
+                "message_id": row.get("message_id"),
+                "paid_count": sum(int(r.get("total_count") or 0)
+                                  for r in paid)}
+
+    def send_game(self, chat: Any, game_short_name: str
+                  ) -> dict[str, Any]:
+        name = str(game_short_name or "").strip()
+        if not name:
+            return {"ok": False, "error": (
+                "game_short_name required (BotFather-registered)")}
+        return self._verdict("sendGame",
+                             chat_id=self._chat_id(chat),
+                             game_short_name=name)
+
+    def set_game_score(self, user_id: int, score: int, *,
+                       chat: Any = None, message_id: int = 0,
+                       inline_message_id: str = "",
+                       force: bool = False,
+                       disable_edit_message: bool = False
+                       ) -> dict[str, Any]:
+        if int(score) < 0:
+            return {"ok": False, "error": "score must be >= 0"}
+        params: dict[str, Any] = {
+            "user_id": int(user_id), "score": int(score),
+            "force": bool(force),
+            "disable_edit_message": bool(disable_edit_message)}
+        if inline_message_id:
+            params["inline_message_id"] = str(inline_message_id)
+        elif chat is not None and message_id:
+            params["chat_id"] = self._chat_id(chat)
+            params["message_id"] = int(message_id)
+        else:
+            return {"ok": False, "error": (
+                "setGameScore needs chat+message_id or "
+                "inline_message_id")}
+        return self._verdict("setGameScore", **params)
+
+    def game_high_scores(self, user_id: int, *, chat: Any = None,
+                         message_id: int = 0,
+                         inline_message_id: str = ""
+                         ) -> dict[str, Any]:
+        params: dict[str, Any] = {"user_id": int(user_id)}
+        if inline_message_id:
+            params["inline_message_id"] = str(inline_message_id)
+        elif chat is not None and message_id:
+            params["chat_id"] = self._chat_id(chat)
+            params["message_id"] = int(message_id)
+        else:
+            return {"ok": False, "error": (
+                "getGameHighScores needs chat+message_id or "
+                "inline_message_id")}
+        return self._verdict("getGameHighScores", **params)
+
+    @staticmethod
+    def parse_game_callback(update: dict[str, Any]
+                            ) -> dict[str, Any] | None:
+        cb = (update or {}).get("callback_query") or {}
+        name = cb.get("game_short_name")
+        if not name:
+            return None
+        return {"game_short_name": str(name),
+                "user_id": str((cb.get("from") or {}).get("id")
+                               or ""),
+                "callback_query_id": str(cb.get("id") or "")}
+
+    def send_with_effect(self, chat: Any, text: str, *,
+                         message_effect_id: str) -> dict[str, Any]:
+        if not str(message_effect_id or "").strip():
+            return {"ok": False, "error": (
+                "message_effect_id required (a real platform "
+                "effect id, never invented)")}
+        return self._verdict(
+            "sendMessage", chat_id=self._chat_id(chat),
+            text=str(text)[:4096],
+            message_effect_id=str(message_effect_id))
+
+    @staticmethod
+    def parse_message_effect(msg: dict[str, Any]
+                             ) -> dict[str, Any] | None:
+        effect = (msg or {}).get("effect_id")
+        if not effect:
+            return None
+        return {"effect_id": str(effect)}
+
+    def send_protected(self, chat: Any, text: str
+                       ) -> dict[str, Any]:
+        return self._verdict(
+            "sendMessage", chat_id=self._chat_id(chat),
+            text=str(text)[:4096], protect_content=True)
+
+    @staticmethod
+    def may_forward(msg: dict[str, Any]) -> dict[str, Any]:
+        protected = bool((msg or {}).get("has_protected_content"))
+        return {"allowed": not protected, "protected": protected,
+                "reason": ("has_protected_content: forward/save "
+                           "refused" if protected else "ok")}
+
+    def send_with_link_preview(self, chat: Any, text: str, *,
+                               is_disabled: bool = False,
+                               url: str = "",
+                               prefer_small_media: bool = False,
+                               prefer_large_media: bool = False,
+                               show_above_text: bool = False
+                               ) -> dict[str, Any]:
+        if prefer_small_media and prefer_large_media:
+            return {"ok": False, "error": (
+                "prefer_small_media and prefer_large_media "
+                "conflict")}
+        options: dict[str, Any] = {"is_disabled": bool(is_disabled)}
+        if url:
+            options["url"] = str(url)
+        if prefer_small_media:
+            options["prefer_small_media"] = True
+        if prefer_large_media:
+            options["prefer_large_media"] = True
+        if show_above_text:
+            options["show_above_text"] = True
+        return self._verdict(
+            "sendMessage", chat_id=self._chat_id(chat),
+            text=str(text)[:4096], link_preview_options=options)
+
+    def build_deep_link(self, payload: str = "", *,
+                        startapp: bool = False) -> dict[str, Any]:
+        username = str(getattr(self, "_bot_username", "") or "")
+        if not username:
+            return {"ok": False, "error": (
+                "bot username unknown yet (getMe first); a deep "
+                "link is never guessed")}
+        clean = str(payload or "")
+        if clean and not all(c.isalnum() or c in "_-" for c in clean):
+            return {"ok": False, "error": (
+                "start payload charset is [A-Za-z0-9_-]")}
+        if len(clean) > 64:
+            return {"ok": False,
+                    "error": "start payload caps at 64 chars"}
+        key = "startapp" if startapp else "start"
+        link = f"https://t.me/{username}"
+        if clean:
+            link += f"?{key}={clean}"
+        return {"ok": True, "link": link, "payload": clean}
+
+    @staticmethod
+    def parse_deep_link(text: str) -> dict[str, Any] | None:
+        body = str(text or "").strip()
+        if not body.startswith("/start"):
+            return None
+        parts = body.split(maxsplit=1)
+        payload = parts[1].strip() if len(parts) > 1 else ""
+        if payload and (len(payload) > 64 or not all(
+                c.isalnum() or c in "_-" for c in payload)):
+            return {"payload": payload, "valid": False}
+        return {"payload": payload, "valid": True}
+
+    @staticmethod
+    def route_start_payload(payload: str,
+                            routes: dict[str, str]) -> dict[str, Any]:
+        head = str(payload or "").split("_", 1)[0]
+        target = (routes or {}).get(head) or (routes or {}).get(
+            str(payload or ""))
+        return {"payload": str(payload or ""), "route": target,
+                "matched": target is not None}
+
+
     def health(self) -> dict[str, Any]:
         info = super().health()
         info["bot_username"] = self._bot_username

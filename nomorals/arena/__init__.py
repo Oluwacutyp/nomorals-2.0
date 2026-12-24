@@ -69,6 +69,8 @@ from .festival import (FESTIVAL_COMMAND_INTENTS, design_audit,
 from .today import (LIVING_DAY_COMMAND_INTENTS, ClaimLedger,
                     contrast_ratio, generate_journey,
                     living_day_packet, poster_packet)
+from .snapshots import (SnapshotCorrupt, SnapshotStore,
+                        regenerate_packet, snapshot_world)
 from .scheduling import (ARENA_TICK_BACKSTOP_JOB, ARENA_TICK_JOB,
                          ARENA_TICK_TOOL, catch_up_plan,
                          dry_run_plan, ensure_arena_tick_jobs,
@@ -153,4 +155,7 @@ __all__ = [
     "contrast_ratio",
     # wave 40: claim payout binding
     "claim_and_pay",
+    # wave 41: world snapshot persistence
+    "SnapshotStore", "SnapshotCorrupt", "snapshot_world",
+    "regenerate_packet",
 ]

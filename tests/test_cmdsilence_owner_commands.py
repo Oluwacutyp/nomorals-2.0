@@ -19,6 +19,7 @@ import random
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -54,6 +55,7 @@ class RecordingAdapter(ChatAdapter):
         super().__init__(media_dir="/tmp/nm-test-media")
         self.name = name
         self.sent: list = []
+        self.sent_chats: list = []
 
     def run(self, handler) -> None:
         pass
@@ -62,11 +64,14 @@ class RecordingAdapter(ChatAdapter):
              buttons=None, reply_keyboard=None,
              parse_mode: str = "") -> SendResult:
         self.sent.append((text, buttons))
+        self.sent_chats.append(str(getattr(chat, "chat_id", "")))
         return SendResult(ok=True, platform=self.name,
                           message_id=f"m{len(self.sent)}")
 
     def reply(self, message, text: str, **kwargs) -> SendResult:
         self.sent.append((text, kwargs.get("buttons")))
+        self.sent_chats.append(str(getattr(
+            getattr(message, "chat", None), "chat_id", "")))
         return SendResult(ok=True, platform=self.name,
                           message_id=f"m{len(self.sent)}")
 
@@ -182,6 +187,9 @@ def shared_claims_file(monkeypatch, tmp_path):
 @pytest.fixture
 def split_homes(monkeypatch):
     clear_failures()
+    # Wave 41: the verify dir is scratch, not a fixture that
+    # must pre-exist on the box (campaign snapshot lacked it).
+    Path(_TEST_TMPDIR).mkdir(parents=True, exist_ok=True)
     home_tmp = tempfile.TemporaryDirectory(prefix="nm-cs-home-",
                                            dir=_TEST_TMPDIR)
     monkeypatch.setenv("HOME", home_tmp.name)
@@ -265,9 +273,16 @@ def test_group_command_addressed_to_absent_bot_fails_over(
         # — sweeping at base+9.0 is only a hair past the deadline
         # and slips under load. +12.0 is safely past it.
         rt._sweep_peer_deferrals(now=base + 12.0)
-        texts = _texts(ad["telegram"])
-        assert len(texts) == 1, f"the sweep must answer the update: {texts}"
-        assert "update ran (stub)" in texts[0]
+        # /update is personal-scope: the full answer lands in
+        # the private lane (owner DM), the group sees only the
+        # pointer -- exactly once each, never both in the room.
+        sent = list(zip(ad["telegram"].sent_chats,
+                        _texts(ad["telegram"])))
+        group = [t for c, t in sent if c == GROUP_ID]
+        private = [t for c, t in sent if c != GROUP_ID]
+        assert len(group) == 1 and "private lane" in group[0], sent
+        assert len(private) == 1, sent
+        assert "update ran (stub)" in private[0]
         assert _pending(rt) == 0
     finally:
         _stop(rt)
@@ -418,6 +433,14 @@ def test_dead_sweeper_thread_cycle_sweep_fails_over(split_homes):
         # No sweeper thread, ever.
         rt._start_peer_deferral_sweeper = lambda: None
         rt._peer_answer_window_s = 0.3
+        # The proven-down gate (double-send-still) is not S6's
+        # subject: establish its positive evidence explicitly, so
+        # the cycle sweep is the only clock under test. Without
+        # this, a merely-unproven bot correctly re-arms instead
+        # of failing over onto possibly-live work.
+        rt.gateway.bot_down = SimpleNamespace(
+            has_bots=lambda: True, bots_down=lambda: True,
+            probe_interval_s=0.0)
         rt._process_inner(_echo_copy("/ping", "s6-1"))
         assert _pending(rt) == 1
         assert getattr(rt, "_peer_deferral_thread", None) is None

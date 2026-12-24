@@ -54,10 +54,26 @@ def _scan_ledgers():
         t = f.read_text(errors="replace")
         if "def record_failure" not in t:
             continue
+        if "record_failure as _core_record_failure" in t:
+            # Delegating seam (maps/failures, wave 13): journals
+            # into the core ledger, binds no Store of its own --
+            # not a 59th ledger.
+            continue
         m = re.search(r"Store\(['\"]([^'\"]+)['\"]", t)
         assert m, f"{f} defines record_failure but binds no Store"
         mod = str(f.relative_to(ROOT).with_suffix("")).replace("/", ".")
         out.append((m.group(1), mod))
+    # Package ledgers (museum_failures/ledger.py): the ledger
+    # lives in a department package, not a *failures*.py file;
+    # namespace is the package stem, module the package.
+    for f in sorted(ROOT.joinpath("nomorals").rglob(
+            "*_failures/ledger.py")):
+        t = f.read_text(errors="replace")
+        if "def record_failure" not in t:
+            continue
+        pkg = f.parent.name
+        mod = str(f.parent.relative_to(ROOT)).replace("/", ".")
+        out.append((pkg.removesuffix("_failures"), mod))
     return out
 
 
@@ -70,7 +86,9 @@ def test_known_ledgers_match_source():
     namespaces = [ns for ns, _ in scanned]
     assert len(set(namespaces)) == len(namespaces)  # one ledger per domain
     for _ns, mod in scanned:
-        assert (ROOT / (mod.replace(".", "/") + ".py")).is_file()
+        base = ROOT / mod.replace(".", "/")
+        assert base.with_suffix(".py").is_file() or \
+            (base / "__init__.py").is_file()
 
 
 def test_no_hard_cap_left_in_any_ledger():
@@ -78,6 +96,8 @@ def test_no_hard_cap_left_in_any_ledger():
         t = f.read_text(errors="replace")
         if "def record_failure" not in t:
             continue
+        if "record_failure as _core_record_failure" in t:
+            continue  # delegating seam; core ledger honours knob
         assert not re.search(r"_MAX_FAILURES\s*=\s*[1-9]", t), \
             f"{f} still hard-caps its ring"
         assert "env_limit" in t, f"{f} does not honour the cap knob"

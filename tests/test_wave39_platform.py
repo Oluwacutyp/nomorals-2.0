@@ -21,8 +21,8 @@ CHAT = "12345@g.us"
 def test_unverified_is_zero_and_wiring_104():
     c = counts()
     assert c["by_status"]["unverified"] == 0
-    assert c["by_status"]["partial"] == 81
-    assert c["by_status"]["implemented"] == 96
+    assert c["by_status"]["partial"] == 62
+    assert c["by_status"]["implemented"] == 115
     assert len(GAP_WIRING) == 104
     assert len(UNVERIFIED_WIRING) == 8
     assert set(UNVERIFIED_FEATURES) == {

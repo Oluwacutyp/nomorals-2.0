@@ -909,6 +909,428 @@ class DiscordBotRoute:
         return self.transport.request(
             f"PATCH /channels/{channel_id}", payload)
 
+    # wave 41: stickers/emoji, onboarding, discovery, boosts,
+    # history/search, markdown/silent, forward, presence, welcome.
+    def _list(self, path, key):
+        resp = self.transport.request(path, {})
+        rows = resp.get(key) or resp.get("result") or []
+        return rows if isinstance(rows, list) else []
+
+    def list_guild_emojis(self, guild_id):
+        return self._list(f"GET /guilds/{guild_id}/emojis", "emojis")
+
+    def get_guild_emoji(self, guild_id, emoji_id):
+        return self.transport.request(
+            f"GET /guilds/{guild_id}/emojis/{emoji_id}", {})
+
+    def create_guild_emoji(self, guild_id, name, *,
+                           image_data_uri, role_ids=None):
+        if not re.match(r"^[A-Za-z0-9_]{2,32}$", name or ""):
+            raise GapError("emoji name must be 2-32 word chars")
+        if not str(image_data_uri).startswith("data:image/"):
+            raise GapError("emoji image must be a data:image URI")
+        payload = {"name": name, "image": image_data_uri}
+        if role_ids:
+            payload["roles"] = [require_id(r, "role_id")
+                                 for r in role_ids]
+        return self.transport.request(
+            f"POST /guilds/{guild_id}/emojis", payload)
+
+    def modify_guild_emoji(self, guild_id, emoji_id, *, name="",
+                           role_ids=None):
+        payload = {}
+        if name:
+            if not re.match(r"^[A-Za-z0-9_]{2,32}$", name):
+                raise GapError("emoji name must be 2-32 word chars")
+            payload["name"] = name
+        if role_ids is not None:
+            payload["roles"] = [require_id(r, "role_id")
+                                 for r in role_ids]
+        if not payload:
+            raise GapError("modify_guild_emoji needs a change")
+        return self.transport.request(
+            f"PATCH /guilds/{guild_id}/emojis/{emoji_id}", payload)
+
+    def delete_guild_emoji(self, guild_id, emoji_id):
+        return self.transport.request(
+            f"DELETE /guilds/{guild_id}/emojis/{emoji_id}", {})
+
+    @staticmethod
+    def custom_emoji_markup(name, emoji_id, *, animated=False):
+        return f"<{'a' if animated else ''}:{name}:{emoji_id}>"
+
+    @staticmethod
+    def parse_custom_emoji(text):
+        return [{"name": m.group(2), "id": m.group(3),
+                 "animated": bool(m.group(1))}
+                for m in re.finditer(
+                    r"<(a)?:([A-Za-z0-9_]{2,32}):(\d+)>",
+                    str(text or ""))]
+
+    def list_guild_stickers(self, guild_id):
+        return self._list(f"GET /guilds/{guild_id}/stickers",
+                          "stickers")
+
+    def get_guild_sticker(self, guild_id, sticker_id):
+        return self.transport.request(
+            f"GET /guilds/{guild_id}/stickers/{sticker_id}", {})
+
+    def create_guild_sticker(self, guild_id, name, *, description,
+                             tags, file_ref):
+        payload = {"name": require_text(name, "name", max_len=30),
+                   "description": require_text(
+                       description, "description", max_len=100),
+                   "tags": require_text(tags, "tags", max_len=200),
+                   "file": require_text(file_ref, "file_ref")}
+        return self.transport.request(
+            f"POST /guilds/{guild_id}/stickers", payload)
+
+    def modify_guild_sticker(self, guild_id, sticker_id, *,
+                             name="", description="", tags=""):
+        payload = {k: v for k, v in (
+            ("name", name[:30]), ("description", description[:100]),
+            ("tags", tags[:200])) if v}
+        if not payload:
+            raise GapError("modify_guild_sticker needs a change")
+        return self.transport.request(
+            f"PATCH /guilds/{guild_id}/stickers/{sticker_id}",
+            payload)
+
+    def delete_guild_sticker(self, guild_id, sticker_id):
+        return self.transport.request(
+            f"DELETE /guilds/{guild_id}/stickers/{sticker_id}", {})
+
+    def send_sticker_message(self, channel_id, sticker_ids, *,
+                             content=""):
+        ids = [require_id(s, "sticker_id") for s in sticker_ids]
+        if not 1 <= len(ids) <= 3:
+            raise GapError("a message carries 1-3 stickers")
+        payload = {"sticker_ids": ids}
+        if content:
+            payload["content"] = content[:2000]
+        resp = self.transport.request(
+            f"POST /channels/{channel_id}/messages", payload)
+        return {"message_id": response_id(resp), "sticker_ids": ids}
+
+    @staticmethod
+    def parse_sticker_message(message):
+        return [{"id": str(s.get("id") or ""),
+                 "name": str(s.get("name") or ""),
+                 "format_type": s.get("format_type")}
+                for s in (message or {}).get("sticker_items") or []
+                if isinstance(s, dict)]
+
+    def get_onboarding(self, guild_id):
+        return self.transport.request(
+            f"GET /guilds/{guild_id}/onboarding", {})
+
+    def modify_onboarding(self, guild_id, *, prompts=None,
+                          default_channel_ids=None, enabled=None,
+                          mode=None):
+        payload = {}
+        if prompts is not None:
+            if len(prompts) > 25:
+                raise GapError("onboarding caps at 25 prompts")
+            for prompt in prompts:
+                if not prompt.get("title"):
+                    raise GapError("onboarding prompt needs a title")
+                if len(prompt.get("options") or []) > 50:
+                    raise GapError(
+                        "onboarding prompt caps at 50 options")
+            payload["prompts"] = prompts
+        if default_channel_ids is not None:
+            payload["default_channel_ids"] = [
+                require_id(c, "channel_id")
+                for c in default_channel_ids]
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        if mode is not None:
+            if mode not in (0, 1):
+                raise GapError("onboarding mode must be 0 or 1")
+            payload["mode"] = int(mode)
+        if not payload:
+            raise GapError("modify_onboarding needs a change")
+        return self.transport.request(
+            f"PUT /guilds/{guild_id}/onboarding", payload)
+
+    def get_welcome_screen(self, guild_id):
+        return self.transport.request(
+            f"GET /guilds/{guild_id}/welcome-screen", {})
+
+    def modify_welcome_screen(self, guild_id, *, description="",
+                              welcome_channels=None, enabled=None):
+        payload = {}
+        if description:
+            payload["description"] = description[:140]
+        if welcome_channels is not None:
+            if len(welcome_channels) > 5:
+                raise GapError("welcome screen caps at 5 channels")
+            for row in welcome_channels:
+                require_id(row.get("channel_id"), "channel_id")
+                require_text(row.get("description"), "description",
+                             max_len=50)
+            payload["welcome_channels"] = welcome_channels
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        if not payload:
+            raise GapError("modify_welcome_screen needs a change")
+        return self.transport.request(
+            f"PATCH /guilds/{guild_id}/welcome-screen", payload)
+
+    def get_discovery_metadata(self, guild_id):
+        return self.transport.request(
+            f"GET /guilds/{guild_id}/discovery-metadata", {})
+
+    def modify_discovery_metadata(
+            self, guild_id, *, primary_category_id=None,
+            keywords=None, emoji_discoverability_enabled=None):
+        payload = {}
+        if primary_category_id is not None:
+            payload["primary_category_id"] = int(primary_category_id)
+        if keywords is not None:
+            if len(keywords) > 10 or any(
+                    len(k) > 30 for k in keywords):
+                raise GapError("discovery keywords: at most 10, "
+                               "30 chars each")
+            payload["keywords"] = list(keywords)
+        if emoji_discoverability_enabled is not None:
+            payload["emoji_discoverability_enabled"] = bool(
+                emoji_discoverability_enabled)
+        if not payload:
+            raise GapError("modify_discovery_metadata needs a change")
+        return self.transport.request(
+            f"PATCH /guilds/{guild_id}/discovery-metadata", payload)
+
+    @staticmethod
+    def discovery_health(guild):
+        features = set((guild or {}).get("features") or [])
+        return {"discoverable": "DISCOVERABLE" in features,
+                "partnered": "PARTNERED" in features,
+                "verified": "VERIFIED" in features,
+                "member_count": (guild or {}).get(
+                    "approximate_member_count"),
+                "features": sorted(features)}
+
+    BOOST_PERKS = {
+        0: (), 1: ("custom_invite_splash", "sticker_slots"),
+        2: ("custom_invite_splash", "sticker_slots",
+            "animated_icon", "banner"),
+        3: ("custom_invite_splash", "sticker_slots",
+            "animated_icon", "banner", "vanity_url",
+            "animated_banner")}
+
+    def guild_boost_state(self, guild_id):
+        guild = self.transport.request(f"GET /guilds/{guild_id}", {})
+        return self.parse_boost_state(guild)
+
+    @classmethod
+    def parse_boost_state(cls, guild):
+        tier = int((guild or {}).get("premium_tier") or 0)
+        return {"premium_tier": tier,
+                "boost_count": int((guild or {}).get(
+                    "premium_subscription_count") or 0),
+                "perks": list(cls.BOOST_PERKS.get(tier, ())),
+                "grants_boosts": False}
+
+    @classmethod
+    def can_use_perk(cls, guild, perk):
+        return perk in cls.parse_boost_state(guild)["perks"]
+
+    def channel_history(self, channel_id, *, limit=50, before="",
+                        after="", around=""):
+        if not 1 <= int(limit) <= 100:
+            raise GapError("history limit must be 1..100")
+        if len([c for c in (before, after, around) if c]) > 1:
+            raise GapError("history takes one of before/after/around")
+        payload = {"limit": int(limit)}
+        for name, value in (("before", before), ("after", after),
+                            ("around", around)):
+            if value:
+                payload[name] = require_id(value, name)
+        resp = self.transport.request(
+            f"GET /channels/{channel_id}/messages", payload)
+        rows = resp.get("messages") or resp.get("result") or []
+        return rows if isinstance(rows, list) else []
+
+    def guild_search(self, guild_id, *, content="", author_id="",
+                     channel_id="", has="", limit=25, offset=0):
+        if not 1 <= int(limit) <= 25:
+            raise GapError("search limit must be 1..25")
+        if not 0 <= int(offset) <= 9975:
+            raise GapError("search offset must be 0..9975")
+        payload = {"limit": int(limit), "offset": int(offset)}
+        if content:
+            payload["content"] = content[:1024]
+        if author_id:
+            payload["author_id"] = require_id(author_id, "author_id")
+        if channel_id:
+            payload["channel_id"] = require_id(channel_id,
+                                               "channel_id")
+        if has:
+            if has not in ("image", "video", "file", "link",
+                           "embed", "sound", "sticker", "poll",
+                           "snapshot"):
+                raise GapError(f"unknown search has= {has!r}")
+            payload["has"] = has
+        if not (content or author_id or channel_id or has):
+            raise GapError("guild_search needs a filter")
+        resp = self.transport.request(
+            f"GET /guilds/{guild_id}/messages/search", payload)
+        return self.parse_search_results(resp)
+
+    @staticmethod
+    def parse_search_results(resp):
+        resp = resp or {}
+        groups = resp.get("messages") or []
+        hits = [m for group in groups if isinstance(group, list)
+                for m in group if isinstance(m, dict)
+                and m.get("hit")]
+        return {"total_results": resp.get("total_results"),
+                "hits": hits,
+                "indexing": bool(
+                    resp.get("documents_indexed") is not None
+                    and resp.get("total_results") is None),
+                "retry_after": resp.get("retry_after")}
+
+    SUPPRESS_NOTIFICATIONS = 1 << 12
+
+    @staticmethod
+    def compose_markdown(text, *, spoiler=False, bold=False,
+                         italic=False, underline=False,
+                         strikethrough=False, code=False):
+        body = require_text(text, "text", max_len=2000)
+        if code:
+            body = f"`{body}`"
+        if bold:
+            body = f"**{body}**"
+        if italic:
+            body = f"*{body}*"
+        if underline:
+            body = f"__{body}__"
+        if strikethrough:
+            body = f"~~{body}~~"
+        if spoiler:
+            body = f"||{body}||"
+        if len(body) > 2000:
+            raise GapError("formatted message exceeds 2000 chars")
+        return body
+
+    def send_formatted(self, channel_id, text, *, silent=False,
+                       spoiler=False, suppress_embeds=False,
+                       allowed_mentions=None, **style):
+        payload = {"content": self.compose_markdown(
+            text, spoiler=spoiler, **style)}
+        flags = 0
+        if silent:
+            flags |= self.SUPPRESS_NOTIFICATIONS
+        if suppress_embeds:
+            flags |= 1 << 2
+        if flags:
+            payload["flags"] = flags
+        payload["allowed_mentions"] = allowed_mentions or {
+            "parse": []}
+        resp = self.transport.request(
+            f"POST /channels/{channel_id}/messages", payload)
+        return {"message_id": response_id(resp), "flags": flags,
+                "silent": bool(silent), "spoiler": bool(spoiler)}
+
+    def forward_message(self, channel_id, *, source_channel_id,
+                        message_id, guild_id=""):
+        reference = {"type": 1,
+                     "channel_id": require_id(
+                         source_channel_id, "source_channel_id"),
+                     "message_id": require_id(message_id,
+                                              "message_id")}
+        if guild_id:
+            reference["guild_id"] = require_id(guild_id, "guild_id")
+        resp = self.transport.request(
+            f"POST /channels/{channel_id}/messages",
+            {"message_reference": reference})
+        return {"message_id": response_id(resp),
+                "forwarded_from": reference, "native": True}
+
+    @staticmethod
+    def parse_forward_snapshot(message):
+        snapshots = (message or {}).get("message_snapshots") or []
+        if not snapshots:
+            return None
+        snap = (snapshots[0] or {}).get("message") or {}
+        return {"content": str(snap.get("content") or ""),
+                "author_id": str(
+                    (snap.get("author") or {}).get("id") or ""),
+                "timestamp": snap.get("timestamp"),
+                "attachment_count": len(
+                    snap.get("attachments") or [])}
+
+    @staticmethod
+    def presence_payload(*, status="online", activity_name="",
+                         activity_type=4, afk=False):
+        if status not in ("online", "idle", "dnd", "invisible"):
+            raise GapError(f"unknown presence status {status!r}")
+        if activity_type not in (0, 1, 2, 3, 4, 5):
+            raise GapError("activity_type must be 0..5 "
+                           "(4 = custom status)")
+        activities = []
+        if activity_name:
+            activities.append({
+                "name": activity_name[:128],
+                "type": int(activity_type),
+                **({"state": activity_name[:128]}
+                   if activity_type == 4 else {})})
+        return {"op": 3, "d": {"since": None,
+                               "activities": activities,
+                               "status": status, "afk": bool(afk)}}
+
+    @staticmethod
+    def parse_presence_update(event):
+        event = event or {}
+        user = event.get("user") or {}
+        if not user.get("id"):
+            return None
+        return {"user_id": str(user["id"]),
+                "status": str(event.get("status") or "offline"),
+                "activities": [
+                    {"name": str(a.get("name") or ""),
+                     "type": a.get("type"),
+                     "state": str(a.get("state") or "")}
+                    for a in event.get("activities") or []
+                    if isinstance(a, dict)],
+                "guild_id": str(event.get("guild_id") or "")}
+
+    @staticmethod
+    def parse_member_join(event):
+        event = event or {}
+        user = event.get("user") or {}
+        if not user.get("id"):
+            return None
+        return {"user_id": str(user["id"]),
+                "username": str(user.get("username") or ""),
+                "guild_id": str(event.get("guild_id") or ""),
+                "joined_at": event.get("joined_at"),
+                "is_bot": bool(user.get("bot"))}
+
+    def welcome_member(self, channel_id, join, *,
+                       template="Welcome, {mention}!", rows=None):
+        parsed = self.parse_member_join(join or {})
+        if parsed is None and join and join.get("user_id"):
+            parsed = {"user_id": str(join["user_id"]),
+                      "username": str(join.get("username") or "")}
+        if parsed is None:
+            raise GapError(
+                "welcome_member needs a member-join event")
+        content = template.replace(
+            "{mention}", f"<@{parsed['user_id']}>").replace(
+            "{username}", parsed["username"] or "friend")[:2000]
+        payload = {"content": content,
+                   "allowed_mentions": {
+                       "users": [parsed["user_id"]]}}
+        if rows:
+            payload["components"] = components_payload(rows)
+        resp = self.transport.request(
+            f"POST /channels/{channel_id}/messages", payload)
+        return {"message_id": response_id(resp),
+                "welcomed_user_id": parsed["user_id"]}
+
 
 def entity_select_menu(custom_id: str, kind: str, *,
                        placeholder: str = "",
