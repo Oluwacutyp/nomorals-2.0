@@ -1185,7 +1185,7 @@ _HELP = ("/miniapp — group mini-apps (polls, quizzes, shared expenses, RSVPs)\
          "/miniapp edit|del <id> <exp_id> …   •   /miniapp summary <id>\n"
          "/miniapp settle <id> <from> <to> <amount>\n"
          "/miniapp rsvp <id> yes|no|maybe [+N]   •   /miniapp nudge <id>   •   /miniapp capacity <id> <n>\n"
-         "Wave 2 — /miniapp carpool … · /miniapp rota … · /miniapp market … · "
+         "More — /miniapp carpool … · /miniapp rota … · /miniapp market … · "
          "/miniapp league … · /miniapp split … (type the family name alone for its help)")
 
 

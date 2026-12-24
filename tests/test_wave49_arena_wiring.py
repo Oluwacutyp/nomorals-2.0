@@ -422,11 +422,11 @@ class NamingLegacyAliasTests(_ArenaCase):
 
     def test_old_command_names_resolve_same_leaf(self):
         from nomorals.social.chat.control import (
-            ARENA_EMPIRE_COMMANDS, LEGACY_COMMAND_ALIASES,
-            command_scope, parse_control)
-        self.assertEqual(len(LEGACY_COMMAND_ALIASES), 19)
+            ARENA_ALL_COMMANDS, ARENA_EMPIRE_COMMANDS,
+            LEGACY_COMMAND_ALIASES, command_scope, parse_control)
+        self.assertEqual(len(LEGACY_COMMAND_ALIASES), 24)  # +5 wave-50
         for old, new in LEGACY_COMMAND_ALIASES.items():
-            self.assertIn(new, ARENA_EMPIRE_COMMANDS)
+            self.assertIn(new, ARENA_ALL_COMMANDS)
             self.assertNotIn(old, ARENA_EMPIRE_COMMANDS)
             parsed = parse_control("/" + old)
             self.assertIsNotNone(parsed, old)

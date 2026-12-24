@@ -1,4 +1,4 @@
-"""Wave 48 latency department: 31ms-class ping, never a timeout weakness.
+"""Latency department: 31ms-class ping, never a timeout weakness.
 
 Stephanie's bar, in one department: Devon answers ``/ping`` in the
 31ms class — and a timeout is never where a request goes to die.
@@ -70,7 +70,7 @@ Layering: core (L1), stdlib only, imports nothing from ``nomorals``
 cycle.  Transports and clocks are injected; no network, no state on
 disk, nothing sent from here.
 
-Standalone: ``python -m nomorals.core.wave48_latency`` runs the
+Standalone: ``python -m nomorals.core.latency`` runs the
 self-proof (synthetic stamps labelled synthetic, a real hedge race
 against sleeping fake routes, a planted unbounded-wait audit, the
 profile invariant table).
@@ -1465,7 +1465,7 @@ def profile_latency_tuning(kind: str, *,
 
 
 def health() -> dict[str, Any]:
-    return {"department": "wave48_latency",
+    return {"department": "latency",
             "ping_target_ms": PING_TARGET_MS,
             "capability": dict(CAPABILITY_INVARIANTS),
             "profiles": list(KNOWN_PROFILES), "lanes": list(LANES),
@@ -1529,7 +1529,7 @@ def qa_self_check() -> dict[str, Any]:
 
 
 def main() -> int:
-    print("wave48 latency self-proof "
+    print("latency self-proof "
           "(synthetic stamps + fake routes, no network)")
     base = 1_700_000_000.0
     print(ping_breakdown(
@@ -1551,3 +1551,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

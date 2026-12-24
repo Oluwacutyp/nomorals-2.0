@@ -631,59 +631,59 @@ def test_tick_closes_and_auto_opens_elections(arena):
     assert offices["elections"]
 
 
-# ── monopoly ─────────────────────────────────────────────────────
+# ── board ─────────────────────────────────────────────────────
 
-def test_monopoly_game_flow(arena):
+def test_board_game_flow(arena):
     fund(arena, T, "ada", 1000)
     fund(arena, T, "bola", 1000)
-    game = arena.monopoly_create(T, "ada", now=NIGHT,
+    game = arena.board_create(T, "ada", now=NIGHT,
                                  op_id="mono-1")
     gid = game["game_id"]
-    arena.monopoly_join(T, "bola", gid, now=NIGHT, op_id="mono-2")
-    started = arena.monopoly_start(T, "ada", gid, now=NIGHT,
+    arena.board_join(T, "bola", gid, now=NIGHT, op_id="mono-2")
+    started = arena.board_start(T, "ada", gid, now=NIGHT,
                                    op_id="mono-3")
     assert started["ok"] and started["turn"] == "ada"
     # ada rolls 1+2 -> Whitechapel (buyable)
-    roll = arena.monopoly_roll(T, "ada", gid,
+    roll = arena.board_roll(T, "ada", gid,
                                rng=StubRng(dice=[1, 2]), now=NIGHT,
                                op_id="mono-roll-1")
     assert roll["ok"] and roll["pending_buy"] == 3
-    assert arena.monopoly_roll(T, "bola", gid,
+    assert arena.board_roll(T, "bola", gid,
                                rng=StubRng(dice=[1, 1]),
                                now=NIGHT)["reason"] == \
         "not_your_turn"
-    buy = arena.monopoly_buy(T, "ada", gid, now=NIGHT,
+    buy = arena.board_buy(T, "ada", gid, now=NIGHT,
                              op_id="mono-buy-1")
     assert buy["bought"] and buy["player"]["cash"] == 1440
     # bola rolls onto ada's tile -> rent
-    roll2 = arena.monopoly_roll(T, "bola", gid,
+    roll2 = arena.board_roll(T, "bola", gid,
                                 rng=StubRng(dice=[1, 2]),
                                 now=NIGHT, op_id="mono-roll-2")
     assert any("rent" in e for e in roll2["events"])
-    state = arena.monopoly_state(T, gid, now=NIGHT)
-    assert "Monopoly" in state["board_text"]
+    state = arena.board_state(T, gid, now=NIGHT)
+    assert "Board" in state["board_text"]
     # build refused without full set
-    build = arena.monopoly_build(T, "ada", gid, 3, now=NIGHT)
+    build = arena.board_build(T, "ada", gid, 3, now=NIGHT)
     assert build["reason"] == "set_incomplete"
 
 
-def test_monopoly_bankruptcy_prize(arena, tmp_path):
+def test_board_bankruptcy_prize(arena, tmp_path):
     fund(arena, T, "ada", 1000)
     fund(arena, T, "bola", 1000)
-    gid = arena.monopoly_create(T, "ada", now=DAY,
+    gid = arena.board_create(T, "ada", now=DAY,
                                 op_id="mb-1")["game_id"]
-    arena.monopoly_join(T, "bola", gid, now=DAY, op_id="mb-2")
-    arena.monopoly_start(T, "ada", gid, now=DAY, op_id="mb-3")
+    arena.board_join(T, "bola", gid, now=DAY, op_id="mb-2")
+    arena.board_start(T, "ada", gid, now=DAY, op_id="mb-3")
     # white-box: drain ada's game cash, then land on income tax
     import json
     from nomorals.community.department import safe_group_stem
     path = tmp_path / "arena" / safe_group_stem(T) / "arena.json"
     state = json.loads(path.read_text())
-    state["monopoly_games"][gid]["players"]["ada"]["cash"] = 50
-    state["monopoly_games"][gid]["players"]["ada"]["pos"] = 2
+    state["board_games"][gid]["players"]["ada"]["cash"] = 50
+    state["board_games"][gid]["players"]["ada"]["pos"] = 2
     path.write_text(json.dumps(state))
     ada_before = arena.wallet(T, "bola", now=DAY)["wallet"]
-    roll = arena.monopoly_roll(T, "ada", gid,
+    roll = arena.board_roll(T, "ada", gid,
                                rng=StubRng(dice=[1, 1]), now=DAY,
                                op_id="mb-roll")
     assert roll["outcome"]["winner"] == "bola"
@@ -731,7 +731,7 @@ def test_button_menus_wa_tg_numbered(arena):
     assert len(commands) >= 40
     assert {c["name"] for c in commands} >= {
         "arena_checkin", "arena_work", "arena_club",
-        "arena_heist_go", "arena_monopoly", "arena_referendum",
+        "arena_heist_go", "arena_board", "arena_referendum",
         "arena_passport", "arena_config"}
 
 

@@ -69,7 +69,7 @@ MENUS: dict[str, dict[str, Any]] = {
         _a("markets_menu", "📈 Markets 24/7", "arena_markets", "24/7"),
         _a("season", "🏆 Season & leaderboard", "arena_season"),
         _a("gov_menu", "🏛 Government", "arena_gov"),
-        _a("monopoly_menu", "🎲 Monopoly", "arena_monopoly", "24/7"),
+        _a("board_menu", "🎲 Board", "arena_board", "24/7"),
         _a("passport_menu", "🛂 {passport_name}", "arena_passport", "day"),
     ]},
     "wallet": {"title": "👛 Wallet & bank", "actions": [
@@ -126,17 +126,17 @@ MENUS: dict[str, dict[str, Any]] = {
         _a("visa", "Visa", "arena_visa", "day"),
         _a("home", "⬅ Back", "arena_home"),
     ]},
-    "monopoly_menu": {"title": "🎲 Monopoly (24/7)", "actions": [
-        _a("mono_create", "New game", "arena_monopoly", "24/7"),
-        _a("mono_join", "Join game", "arena_monopoly_join", "24/7"),
-        _a("mono_roll", "🎲 Roll dice", "arena_monopoly_roll", "24/7"),
-        _a("mono_buy", "Buy property", "arena_monopoly_buy", "24/7"),
-        # Benchmark parity (wave 48): the competitor's monopoly
+    "board_menu": {"title": "🎲 Board (24/7)", "actions": [
+        _a("board_create", "New game", "arena_board", "24/7"),
+        _a("board_join", "Join game", "arena_board_join", "24/7"),
+        _a("board_roll", "🎲 Roll dice", "arena_board_roll", "24/7"),
+        _a("board_buy", "Buy property", "arena_board_buy", "24/7"),
+        # Benchmark parity (wave 48): the competitor's board
         # surface carries landlord + rent beside roll — both
         # route to real core commands (property portfolio /
         # claim rent), never dead buttons.
-        _a("mono_landlord", "🏠 Landlord", "arena_property", "24/7"),
-        _a("mono_rent", "💰 Collect rent", "arena_rent", "24/7"),
+        _a("board_landlord", "🏠 Landlord", "arena_property", "24/7"),
+        _a("board_rent", "💰 Collect rent", "arena_rent", "24/7"),
         _a("home", "⬅ Back", "arena_home"),
     ]},
 }
@@ -260,17 +260,17 @@ COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
     {"name": "arena_visa", "aliases": ["visa"],
      "args": "<destination>", "phase": "day", "menu": "passport_menu",
      "blurb": "Visa application (daytime)"},
-    {"name": "arena_monopoly", "aliases": ["monopoly"],
-     "args": "", "phase": "24/7", "menu": "monopoly_menu",
-     "blurb": "Monopoly board game (24/7)"},
-    {"name": "arena_monopoly_join", "aliases": [],
-     "args": "<game>", "phase": "24/7", "menu": "monopoly_menu",
-     "blurb": "Join a monopoly game"},
-    {"name": "arena_monopoly_roll", "aliases": [],
-     "args": "", "phase": "24/7", "menu": "monopoly_menu",
+    {"name": "arena_board", "aliases": ["board_game", "boardgame"],
+     "args": "", "phase": "24/7", "menu": "board_menu",
+     "blurb": "Devon Board game (24/7)"},
+    {"name": "arena_board_join", "aliases": [],
+     "args": "<game>", "phase": "24/7", "menu": "board_menu",
+     "blurb": "Join a board game"},
+    {"name": "arena_board_roll", "aliases": [],
+     "args": "", "phase": "24/7", "menu": "board_menu",
      "blurb": "Roll the dice"},
-    {"name": "arena_monopoly_buy", "aliases": [],
-     "args": "", "phase": "24/7", "menu": "monopoly_menu",
+    {"name": "arena_board_buy", "aliases": [],
+     "args": "", "phase": "24/7", "menu": "board_menu",
      "blurb": "Buy the tile you landed on"},
     {"name": "arena_config", "aliases": ["arena_settings"],
      "args": "<key> <value>", "phase": "any", "menu": "home",
@@ -282,8 +282,21 @@ def declared_commands() -> list[dict[str, Any]]:
     return [dict(c) for c in COMMAND_INTENTS]
 
 
+#: Pre-rename menu/action ids on delivered buttons and live
+#: sessions (wave-50 naming): hidden aliases, never minted.
+LEGACY_MENU_IDS = {"monopoly_menu": "board_menu"}
+LEGACY_ACTION_IDS = {"mono_create": "board_create",
+                     "mono_join": "board_join",
+                     "mono_roll": "board_roll",
+                     "mono_buy": "board_buy",
+                     "mono_landlord": "board_landlord",
+                     "mono_rent": "board_rent",
+                     "monopoly_menu": "board_menu"}
+
+
 def build_menu(menu_id: str, theme: dict[str, Any] | None = None,
                body: str = "") -> Menu:
+    menu_id = LEGACY_MENU_IDS.get(menu_id, menu_id)
     spec = MENUS.get(menu_id) or MENUS["home"]
     theme = theme or {}
 
@@ -414,11 +427,14 @@ def parse_reply(text: Any, menu: Menu) -> str | None:
         # bound wire id: the registry owns resolution/binding;
         # the action tail still names the menu action
         parts = raw.split(":")
-        if len(parts) == 3 and parts[2] in menu.action_ids():
-            return parts[2]
+        if len(parts) == 3:
+            action_id = LEGACY_ACTION_IDS.get(parts[2], parts[2])
+            if action_id in menu.action_ids():
+                return action_id
         return None
     if raw.startswith("arena:"):
         action_id = raw.split(":", 1)[1].strip()
+        action_id = LEGACY_ACTION_IDS.get(action_id, action_id)
         return action_id if action_id in menu.action_ids() else None
     if raw.isdigit():
         idx = int(raw) - 1

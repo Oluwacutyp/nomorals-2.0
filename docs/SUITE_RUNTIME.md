@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-49 working tree
-- **Test files:** 2,901 (`tests/test_*.py`)
-- **Test functions:** 59,098 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-50 working tree
+- **Test files:** 2,905 (`tests/test_*.py`)
+- **Test functions:** 59,148 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,739,499 non-blank, non-comment lines across 6,951 files (1,837,912 lines in `nomorals/` across 4,007 files)
+- **Python in repo :** 2,743,438 non-blank, non-comment lines across 6,957 files (1,841,085 lines in `nomorals/` across 4,009 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -951,3 +951,7 @@ out 600s, bisects next resume. Details: `docs/WAVE48_SUITE.md`.
 ## Wave-49 — campaign resume + queue 20 root-fixed (2026-12-24)
 
 Status: **NOT GREEN — campaign INCOMPLETE.** 62/156 chunks, 903/2,279 files, executed 18,941, passed 18,438, failed 319, errors 15, skipped 169. Details: `docs/WAVE49_SUITE.md`.
+
+## Wave-50 — named owed root-fixed + campaign resume (2026-12-24)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** 63/156 chunks, 918/2,279 files, executed 19,319, passed 18,806, failed 329, errors 15, skipped 169. Named owed closed: calib uncertainty pin (evidence-shrunk scale), voice fish `[curious]` (performable beats), personal_bot arena doc drift (regenerated). New queue 12 (braindispatch3/lookup_rebuild/trial_failures). Details: `docs/WAVE50_SUITE.md`.

@@ -1,4 +1,4 @@
-"""Wave 47 Forbes card: generated SVG leaderboard (Neon/Royal/
+"""Wave 47 Rich List card: generated SVG leaderboard (Neon/Royal/
 Lagos Pop), PASS/ARCHITECT/GOV/PRES badges, land counts, FX
 conversion, rank movement, Slots/Dice/Sportsbook buttons,
 WA/TG/numbered packets with fake legs, and the privacy law —
@@ -12,14 +12,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.arena.wave47_forbes import (
-    BADGE_CODES, FORBES_ACTIONS, ForbesError, audit_forbes,
-    build_forbes_packet, catalog_entries, control_entries,
-    convert_net_worth, deliver_forbes_packet, derive_badges,
-    forbes_integrator_bundle, forbes_parity_cells,
-    handle_forbes_button, land_count_of, normalize_fx,
-    parse_forbes_reply, rank_entries, redact_phones,
-    render_forbes_svg, safe_display_name)
+from nomorals.arena.rich_list import (
+    BADGE_CODES, RICH_LIST_ACTIONS, RichListError, audit_rich_list,
+    build_rich_list_packet, catalog_entries, control_entries,
+    convert_net_worth, deliver_rich_list_packet, derive_badges,
+    rich_list_integrator_bundle, rich_list_parity_cells,
+    handle_rich_list_button, land_count_of, normalize_fx,
+    parse_rich_list_reply, rank_entries, redact_phones,
+    render_rich_list_svg, safe_display_name)
 
 NOW = 1767225600.0  # 2026-01-01 UTC
 PHONE = "2348012345678"
@@ -42,7 +42,7 @@ ENTRIES = [
 
 def _packet(**kw):
     kw.setdefault("now", NOW)
-    return build_forbes_packet(ENTRIES, tenant="whatsapp:arena-a",
+    return build_rich_list_packet(ENTRIES, tenant="whatsapp:arena-a",
                                edition=7, world_name="Empire", **kw)
 
 
@@ -96,7 +96,7 @@ def test_fx_conversion_exact_and_spellings():
     {"rate": "nan"}, {"rate": "inf"}, {"currency": "USD"},
     {"units_per_spark": 0}])
 def test_fx_bad_rates_refused_loudly(bad):
-    with pytest.raises(ForbesError):
+    with pytest.raises(RichListError):
         normalize_fx(bad)
 
 
@@ -131,17 +131,17 @@ def test_ranking_ties_movement_and_dedupe():
 
 
 def test_previous_edition_and_markets_shape():
-    previous = {"forbes": [
+    previous = {"rich_list": [
         {"member": "bola-id", "net_worth": 800_000, "rank": 1},
         {"member": f"{PHONE}@c.us", "net_worth": 700_000, "rank": 2}]}
-    rows = rank_entries({"forbes": ENTRIES}, previous=previous,
+    rows = rank_entries({"rich_list": ENTRIES}, previous=previous,
                         now=NOW)
     ada = rows[0]
     assert ada["previous_rank"] == 3  # per-row wins over edition
     bola = next(r for r in rows if r["display_name"] == "Bola")
     assert bola["previous_rank"] == 1
     markets_only = rank_entries(
-        {"forbes": [{"member": "x", "display_name": "Xena",
+        {"rich_list": [{"member": "x", "display_name": "Xena",
                      "net_worth": 10_000, "movement": 2_500,
                      "tier": "Merchant 🧾"}]}, now=NOW)
     assert markets_only[0]["net_worth_delta"] == 2_500
@@ -176,7 +176,7 @@ def test_safe_display_name_redaction():
     assert safe_display_name({"member": "queen-bee"}) == "queen-bee"
     assert PHONE not in redact_phones(f"call {PHONE} now")
     # hand-built rows cannot leak through the renderer either
-    svg = render_forbes_svg(
+    svg = render_rich_list_svg(
         [{"rank": 1, "display_name": PHONE, "net_worth": 5,
           "land_count": 0, "share_pct": 100.0, "badges": [],
           "movement_label": "NEW", "fx_label_full": "$0.01",
@@ -186,7 +186,7 @@ def test_safe_display_name_redaction():
 
 
 def test_svg_escapes_names():
-    packet = build_forbes_packet(
+    packet = build_rich_list_packet(
         [{"display_name": "<script>alert(1)</script>",
           "net_worth": 5}], now=NOW)
     assert "<script>" not in packet["svg"]
@@ -206,7 +206,7 @@ def test_card_each_theme(theme, display):
     root = ET.fromstring(svg)
     assert root.attrib["width"] == "1080"
     assert packet["theme_display"] == display
-    for needle in ("FORBES", "Adaeze", "PASS", "ARCHITECT", "GOV",
+    for needle in ("RICH LIST", "Adaeze", "PASS", "ARCHITECT", "GOV",
                    "PRES", "7 lands", "2,500,000 sparks",
                    "1 USD = 1,500 sparks", "▲2", "Slots", "Dice",
                    "Sportsbook", display):
@@ -221,7 +221,7 @@ def test_card_each_theme(theme, display):
 def test_card_deterministic_and_empty_board():
     assert _packet()["svg"] == _packet()["svg"]
     assert _packet()["packet_id"] == _packet()["packet_id"]
-    empty = build_forbes_packet([], now=NOW)
+    empty = build_rich_list_packet([], now=NOW)
     assert "No tycoons ranked yet" in empty["svg"]
     assert empty["rows"] == [] and empty["totals"]["ranked"] == 0
     ET.fromstring(empty["svg"])
@@ -241,40 +241,40 @@ def test_totals_and_caption():
 def test_buttons_slots_dice_sportsbook_all_surfaces():
     packet = _packet()
     assert [a["id"] for a in packet["actions"]] == [
-        "forbes_slots", "forbes_dice", "forbes_sportsbook"]
+        "rich_list_slots", "rich_list_dice", "rich_list_sportsbook"]
     wa = packet["whatsapp"]["buttons"]
     assert wa["kind"] == "buttons" and len(wa["buttons"]) == 3
     assert [b["id"] for b in wa["buttons"]] == [
-        "arena:forbes_slots", "arena:forbes_dice",
-        "arena:forbes_sportsbook"]
+        "arena:rich_list_slots", "arena:rich_list_dice",
+        "arena:rich_list_sportsbook"]
     keyboard = packet["telegram"]["keyboard"]["keyboard"]
     flat = [b for row in keyboard for b in row]
     assert [b["callback_data"] for b in flat] == [
-        "arena:forbes_slots", "arena:forbes_dice",
-        "arena:forbes_sportsbook"]
+        "arena:rich_list_slots", "arena:rich_list_dice",
+        "arena:rich_list_sportsbook"]
     assert all(len(b["callback_data"].encode()) <= 64 for b in flat)
     for label in ("1. 🎰 Slots", "2. 🎲 Dice", "3. 🏟 Sportsbook"):
         assert label in packet["numbered"]
 
 
 def test_button_resolution_and_dispatch_specs():
-    assert parse_forbes_reply("arena:forbes_dice") == "forbes_dice"
-    assert parse_forbes_reply("ix:tok123:forbes_slots") == \
-        "forbes_slots"
-    assert parse_forbes_reply("Sportsbook") == "forbes_sportsbook"
-    assert parse_forbes_reply("2") is None  # chat numbers not eaten
-    assert parse_forbes_reply("2", menu_open=True) == "forbes_dice"
-    assert parse_forbes_reply("hello") is None
-    slots = handle_forbes_button("arena:forbes_slots")
+    assert parse_rich_list_reply("arena:rich_list_dice") == "rich_list_dice"
+    assert parse_rich_list_reply("ix:tok123:rich_list_slots") == \
+        "rich_list_slots"
+    assert parse_rich_list_reply("Sportsbook") == "rich_list_sportsbook"
+    assert parse_rich_list_reply("2") is None  # chat numbers not eaten
+    assert parse_rich_list_reply("2", menu_open=True) == "rich_list_dice"
+    assert parse_rich_list_reply("hello") is None
+    slots = handle_rich_list_button("arena:rich_list_slots")
     assert slots["dispatch"] == {"command": "arena_casino",
                                  "args": ["slots"]}
-    book = handle_forbes_button("arena:forbes_sportsbook")
+    book = handle_rich_list_button("arena:rich_list_sportsbook")
     assert book["dispatch"] == {"command": "arena_odds",
                                 "args": ["books"]}
-    dice = handle_forbes_button("arena:forbes_dice")
+    dice = handle_rich_list_button("arena:rich_list_dice")
     assert dice["dispatch"]["command"] == "arena_dice"
     assert dice["target_status"] == "declared_new_intent"
-    assert handle_forbes_button("arena:checkin")["ok"] is False
+    assert handle_rich_list_button("arena:checkin")["ok"] is False
 
 
 class FakeLedger:
@@ -292,11 +292,11 @@ class FakeLedger:
 
 def test_delivery_fake_legs_pending_failed_exactly_once():
     packet = _packet()
-    pending = deliver_forbes_packet(packet, surface="whatsapp")
+    pending = deliver_rich_list_packet(packet, surface="whatsapp")
     assert pending["status"] == "pending" and not pending["ok"]
 
     sent = []
-    ok = deliver_forbes_packet(
+    ok = deliver_rich_list_packet(
         packet, surface="telegram",
         transport=lambda surface, leg: sent.append((surface, leg))
         or "msg-1")
@@ -307,48 +307,48 @@ def test_delivery_fake_legs_pending_failed_exactly_once():
     def boom(surface, leg):
         raise RuntimeError("bridge down")
 
-    failed = deliver_forbes_packet(packet, transport=boom)
+    failed = deliver_rich_list_packet(packet, transport=boom)
     assert failed["status"] == "failed" and failed["retryable"]
 
     ledger, calls = FakeLedger(), []
     transport = lambda s, leg: calls.append(s) or "m"
-    first = deliver_forbes_packet(packet, transport=transport,
+    first = deliver_rich_list_packet(packet, transport=transport,
                                   ledger=ledger)
-    second = deliver_forbes_packet(packet, transport=transport,
+    second = deliver_rich_list_packet(packet, transport=transport,
                                    ledger=ledger)
     assert first["status"] == "sent"
     assert second["status"] == "duplicate"
     assert calls == ["whatsapp"]  # exactly once
-    assert deliver_forbes_packet(packet, surface="sms")["ok"] is False
+    assert deliver_rich_list_packet(packet, surface="sms")["ok"] is False
 
 
 # ── integrator surface / audit ───────────────────────────────────
 
 def test_catalog_control_parity_audit():
     catalog = catalog_entries()
-    assert [e["name"] for e in catalog] == ["arena_forbes",
+    assert [e["name"] for e in catalog] == ["arena_rich_list",
                                             "arena_dice"]
     assert catalog[0]["mutating"] is False
     assert [c["kind"] for c in control_entries()] == [
-        "arena_forbes", "arena_dice"]
-    cells = forbes_parity_cells()
+        "arena_rich_list", "arena_dice"]
+    cells = rich_list_parity_cells()
     assert {c["surface"]: c["status"] for c in cells} == {
         "whatsapp": "degraded", "telegram": "degraded",
         "numbered": "works"}
-    bundle = forbes_integrator_bundle()
+    bundle = rich_list_integrator_bundle()
     assert bundle["shared_registries_edited"] is False
-    audit = audit_forbes()
+    audit = audit_rich_list()
     assert audit["badges"] == list(BADGE_CODES)
     assert audit["phone_never_rendered"] is True
-    assert audit["button_targets"]["forbes_dice"] == \
+    assert audit["button_targets"]["rich_list_dice"] == \
         "declared_new_intent"
     assert "owed" in audit["live_proof"]
-    assert [a["id"] for a in FORBES_ACTIONS] == [
-        "forbes_slots", "forbes_dice", "forbes_sportsbook"]
+    assert [a["id"] for a in RICH_LIST_ACTIONS] == [
+        "rich_list_slots", "rich_list_dice", "rich_list_sportsbook"]
 
 
 def test_negative_net_worth_and_phone_like_edition():
-    packet = build_forbes_packet(
+    packet = build_rich_list_packet(
         [{"display_name": "Debtor", "net_worth": -5000,
           "previous_rank": -2}],
         edition=PHONE, now=NOW)

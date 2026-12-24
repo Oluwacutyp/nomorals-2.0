@@ -1,8 +1,8 @@
-"""Monopoly board data + pure helpers (24/7 board game).
+"""Devon Board: board data + pure helpers (24/7 board game).
 
-Wave 26 (builder F).  A complete compact board: 24 tiles, colour
+A complete compact board: 24 tiles, colour
 sets, stations, utilities, tax, jail, chance.  Tile names are
-themeable per tenant (``monopoly.streets`` config replaces street
+themeable per tenant (``board.streets`` config replaces street
 names); the economics (price/rent/house cost) are data here.
 Game cash is in-game only; the entry-fee prize pool is real arena
 sparks settled by the engine.  This module is pure: no I/O, no
@@ -107,7 +107,9 @@ JAIL_INDEX = 10
 def board_for(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     """Board with tenant street-name overrides applied."""
     board = [dict(tile) for tile in BOARD]
-    names = ((cfg.get("monopoly") or {}).get("streets") or [])
+    # pre-rename tenant config key "monopoly" still reads
+    names = (((cfg.get("board") or cfg.get("monopoly") or {})
+              .get("streets")) or [])
     streets = [t for t in board if t["kind"] == "street"]
     for tile, name in zip(streets, names):
         if isinstance(name, str) and name.strip():
@@ -158,7 +160,7 @@ def render_board(board: list[dict[str, Any]],
     """Compact text board for chat surfaces."""
     owners = {int(k): v for k, v in
               (game.get("owners") or {}).items()}
-    lines = [f"🎲 Monopoly — turn: {game.get('turn', '?')}"]
+    lines = [f"🎲 Devon Board — turn: {game.get('turn', '?')}"]
     for member, p in (game.get("players") or {}).items():
         tile = board[int(p.get("pos") or 0)]
         props = [board[i]["name"] for i, o in owners.items()
@@ -170,3 +172,10 @@ def render_board(board: list[dict[str, Any]],
             + (f" | jail({p.get('jail_turns')})"
                if p.get("jail_turns") else ""))
     return "\n".join(lines)
+
+
+# -- wave-50 naming: legacy import alias (hidden) -----------------
+import sys as _sys
+
+_sys.modules.setdefault(__package__ + ".monopoly",
+                        _sys.modules[__name__])

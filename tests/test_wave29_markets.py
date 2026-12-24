@@ -282,9 +282,9 @@ def test_state_export_import_round_trip():
         clone.import_state(T2, snapshot)       # tenant stamp guard
 
 
-# ── Forbes / Kingmakers / elections ──────────────────────────────────
+# ── Rich List / Kingmakers / elections ──────────────────────────────────
 
-def test_forbes_and_kingmakers_are_different_lists():
+def test_rich_list_and_kingmakers_are_different_lists():
     engine = markets()
     engine.back_candidate(T, "222", "cand-a", 20_000, now=NOW,
                           op_id="back-1")
@@ -292,9 +292,9 @@ def test_forbes_and_kingmakers_are_different_lists():
         T, externals={"111": {"bank": 500_000},
                       "222": {"endorsements": 5}},
         now=NOW, op_id="pub-1")
-    assert published["forbes"][0]["member"] == "111"
-    assert published["forbes"][0]["main_source"] == "bank"
-    assert published["forbes"][0]["tier"]
+    assert published["rich_list"][0]["member"] == "111"
+    assert published["rich_list"][0]["main_source"] == "bank"
+    assert published["rich_list"][0]["tier"]
     king = {r["member"]: r for r in published["kingmakers"]}
     assert king["222"]["components"]["backing"] > 0
     assert king["222"]["backing_total"] == 20_000
@@ -303,7 +303,7 @@ def test_forbes_and_kingmakers_are_different_lists():
     second = engine.publish_lists(
         T, externals={"111": {"bank": 500_000}}, now=NOW,
         op_id="pub-2")
-    row = next(r for r in second["forbes"] if r["member"] == "222")
+    row = next(r for r in second["rich_list"] if r["member"] == "222")
     assert row["movement"] == 10_000
     assert second["edition"] == 2
 

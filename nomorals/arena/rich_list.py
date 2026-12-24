@@ -1,21 +1,21 @@
-"""Empire Forbes screenshot benchmark: generated leaderboard card.
+"""Devon Rich List: generated leaderboard card.
 
-Wave 47 (builder F).  The benchmark surface is a *generated image
+The surface is a *generated image
 card* — not a text list wearing a crown: ranked tycoons with
 PASS / ARCHITECT / GOV / PRES badges, land counts, net worth in
 sparks *and* converted at a stated FX rate, rank movement against
 the previous edition, and Slots / Dice / Sportsbook buttons under
 the card.  This module is that department, standalone:
 
-* **Card** — :func:`render_forbes_svg` generates a real leaderboard
+* **Card** — :func:`render_rich_list_svg` generates a real leaderboard
   SVG (1080 wide, height by rows) in the three rotating identities
   Stephanie picked — Neon Empire / Royal Ledger / Lagos Pop —
-  using the wave-33 theme families (palettes, motifs, patterns),
+  using the arena theme families (palettes, motifs, patterns),
   never a fourth house look.  Podium medallions, badge pills,
   movement arrows, share-of-wealth bars, land counts, FX line.
   Deterministic: same edition + same clock = same bytes = same
   sha256, so a re-render is provably the same card.
-* **Badges** — exactly the benchmark four, derived, never merely
+* **Badges** — exactly four, derived, never merely
   asserted: ``PASS`` (an active non-free pass tier), ``ARCHITECT``
   (explicit flag/title, or a builder with >= 3 buildings standing),
   ``GOV`` (governor/minister/council/mayor office), ``PRES``
@@ -46,10 +46,10 @@ the card.  This module is that department, standalone:
   Sportsbook -> ``arena_odds books`` (the existing odds books),
   Dice -> ``arena_dice`` (declared here for the integrator; no
   dice command exists yet and this module does not pretend
-  otherwise — see :func:`audit_forbes`).
-* **Packets + fake legs** — :func:`build_forbes_packet` returns the
+  otherwise — see :func:`audit_rich_list`).
+* **Packets + fake legs** — :func:`build_rich_list_packet` returns the
   whole surface (rows, SVG + fingerprint, caption, WA/TG/numbered
-  legs).  :func:`deliver_forbes_packet` sends through an injected
+  legs).  :func:`deliver_rich_list_packet` sends through an injected
   transport only; no transport = ``pending`` labelled, a raising
   transport = ``failed`` labelled, an optional ledger claim makes
   redelivery exactly-once.  Nothing is ever faked sent.  The SVG
@@ -61,11 +61,11 @@ the card.  This module is that department, standalone:
   dropped: they never reach the SVG, caption, packets or rows.
   A display name that *is* a phone/JID, or merely contains one,
   is redacted; a member with no safe name is ``Anonymous Tycoon``,
-  never a digit-derived label.  This is the wave-29 sparks lesson
-  (a phone number exposed in a quote) applied at the card layer.
+  never a digit-derived label (a phone number exposed in a
+  quote is the failure this guards).
 
 No shared registries are edited and nothing is pushed from here;
-the integrator plugs :func:`forbes_integrator_bundle` in.
+the integrator plugs :func:`rich_list_integrator_bundle` in.
 """
 from __future__ import annotations
 
@@ -85,19 +85,19 @@ from .menus import Menu, MenuAction, render_numbered, render_telegram, \
 
 __all__ = [
     "BADGE_CODES", "BADGE_META", "ARCHITECT_BUILDINGS",
-    "DEFAULT_FX", "FORBES_ACTIONS", "ForbesError",
+    "DEFAULT_FX", "RICH_LIST_ACTIONS", "RichListError",
     "redact_phones", "safe_display_name", "derive_badges",
     "normalize_fx", "convert_net_worth", "format_money",
     "format_sparks", "land_count_of", "normalize_entries",
-    "rank_entries", "render_forbes_svg", "forbes_caption",
-    "forbes_menu", "forbes_menu_payloads", "parse_forbes_reply",
-    "handle_forbes_button", "build_forbes_packet",
-    "deliver_forbes_packet", "catalog_entries", "control_entries",
-    "forbes_parity_cells", "forbes_integrator_bundle",
-    "audit_forbes",
+    "rank_entries", "render_rich_list_svg", "rich_list_caption",
+    "rich_list_menu", "rich_list_menu_payloads", "parse_rich_list_reply",
+    "handle_rich_list_button", "build_rich_list_packet",
+    "deliver_rich_list_packet", "catalog_entries", "control_entries",
+    "rich_list_parity_cells", "rich_list_integrator_bundle",
+    "audit_rich_list",
 ]
 
-#: The benchmark four, in card order.
+#: The four badges, in card order.
 BADGE_CODES: tuple[str, ...] = ("PASS", "ARCHITECT", "GOV", "PRES")
 BADGE_META: dict[str, dict[str, str]] = {
     "PASS": {"label": "PASS", "icon": "🎟",
@@ -125,8 +125,8 @@ _TIERS = ((1_000_000, "Tycoon 👑"), (250_000, "Magnate 💎"),
           (1_000, "Trader 📈"), (0, "Hustler 🌱"))
 
 
-class ForbesError(ValueError):
-    """Malformed Forbes call (bad FX rate, bad entry shape)."""
+class RichListError(ValueError):
+    """Malformed Rich List call (bad FX rate, bad entry shape)."""
 
 
 # ── privacy: display names only, phones never rendered ───────────
@@ -266,9 +266,9 @@ def _decimal(value: Any, what: str) -> Decimal:
     try:
         out = Decimal(str(value))
     except (InvalidOperation, ValueError):
-        raise ForbesError(f"{what} is not a number: {value!r}")
+        raise RichListError(f"{what} is not a number: {value!r}")
     if not out.is_finite() or out <= 0:
-        raise ForbesError(f"{what} must be positive and finite, "
+        raise RichListError(f"{what} must be positive and finite, "
                           f"got {value!r}")
     return out
 
@@ -289,7 +289,7 @@ def normalize_fx(fx: dict[str, Any] | None = None, *,
         rate = Decimal(1) / _decimal(raw["units_per_spark"],
                                       "units_per_spark")
     else:
-        raise ForbesError("fx needs sparks_per_unit, rate or "
+        raise RichListError("fx needs sparks_per_unit, rate or "
                           "units_per_spark")
     currency = redact_phones(raw.get("currency") or "USD")[:8] or "USD"
     symbol = str(raw.get("symbol") or "$")[:3]
@@ -401,7 +401,9 @@ def _rows_of(source: Any) -> list[dict[str, Any]]:
     if source is None:
         return []
     if isinstance(source, dict):
-        for field in ("forbes", "rows", "entries", "leaderboard"):
+        # "forbes" is the pre-rename payload key (hidden compat)
+        for field in ("rich_list", "forbes", "rows", "entries",
+                      "leaderboard"):
             if isinstance(source.get(field), list):
                 return [dict(r) for r in source[field]
                         if isinstance(r, dict)]
@@ -544,7 +546,7 @@ def _badge_pills(badges: list[dict[str, str]], x: float, y: float,
     return "".join(parts)
 
 
-def render_forbes_svg(rows: list[dict[str, Any]], *,
+def render_rich_list_svg(rows: list[dict[str, Any]], *,
                       theme: str = "neon", fx: dict[str, Any],
                       edition: int | str = 1,
                       world_name: str = "Arena",
@@ -574,7 +576,7 @@ def render_forbes_svg(rows: list[dict[str, Any]], *,
         f'height="{height}" viewBox="0 0 {_CARD_W} {height}" '
         f'role="img" data-theme="{fam.name}" '
         f'data-edition="{_esc(edition)}">',
-        f"<title>{_esc(world)} Forbes leaderboard, edition "
+        f"<title>{_esc(world)} Rich List leaderboard, edition "
         f"{_esc(edition)}, {fam.display}</title>",
         f"<desc>Generated net-worth leaderboard. Display names "
         f"only; { _esc(fx['label'])}.</desc>",
@@ -599,7 +601,7 @@ def render_forbes_svg(rows: list[dict[str, Any]], *,
         f'stroke="{pal.accent}" stroke-width="3"/>',
         f'<text x="56" y="86" font-family="Georgia,serif" '
         f'font-size="58" font-weight="800" fill="{pal.ink}">'
-        f'💰 FORBES</text>',
+        f'💰 RICH LIST</text>',
         f'<text x="58" y="128" font-size="27" fill="{pal.muted}">'
         f'{_esc(world)} · Edition {_esc(edition)} · '
         f'{_esc(fam.display)}</text>',
@@ -686,12 +688,12 @@ def render_forbes_svg(rows: list[dict[str, Any]], *,
     return "".join(parts)
 
 
-def forbes_caption(rows: list[dict[str, Any]], *,
+def rich_list_caption(rows: list[dict[str, Any]], *,
                    fx: dict[str, Any], edition: int | str = 1,
                    world_name: str = "Arena") -> str:
     world = redact_phones(world_name) or "Arena"
     edition = redact_phones(edition) or "1"
-    lines = [f"💰 *{world} Forbes — Edition {edition}*",
+    lines = [f"💰 *{world} Rich List — Edition {edition}*",
              f"FX: {fx['label']}"]
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
     for row in rows:
@@ -711,38 +713,38 @@ def forbes_caption(rows: list[dict[str, Any]], *,
 
 #: Declared dispatch specs.  Dice is a new intent this department
 #: declares; slots/sportsbook land on existing casino surfaces.
-FORBES_ACTIONS: tuple[dict[str, Any], ...] = (
-    {"id": "forbes_slots", "label": "🎰 Slots",
+RICH_LIST_ACTIONS: tuple[dict[str, Any], ...] = (
+    {"id": "rich_list_slots", "label": "🎰 Slots",
      "command": "arena_casino", "args": ["slots"],
      "hint": "Slots floor", "target_status": "existing"},
-    {"id": "forbes_dice", "label": "🎲 Dice",
+    {"id": "rich_list_dice", "label": "🎲 Dice",
      "command": "arena_dice", "args": [],
      "hint": "Dice game", "target_status": "declared_new_intent"},
-    {"id": "forbes_sportsbook", "label": "🏟 Sportsbook",
+    {"id": "rich_list_sportsbook", "label": "🏟 Sportsbook",
      "command": "arena_odds", "args": ["books"],
      "hint": "Odds books", "target_status": "existing"},
 )
 
 
-def forbes_menu(caption: str = "") -> Menu:
-    return Menu(id="forbes", title="💰 Forbes",
+def rich_list_menu(caption: str = "") -> Menu:
+    return Menu(id="rich_list", title="💰 Rich List",
                 body=caption,
                 actions=[MenuAction(a["id"], a["label"],
                                     a["command"], "24/7", a["hint"])
-                         for a in FORBES_ACTIONS])
+                         for a in RICH_LIST_ACTIONS])
 
 
-def forbes_menu_payloads(caption: str = "") -> dict[str, Any]:
-    menu = forbes_menu(caption)
+def rich_list_menu_payloads(caption: str = "") -> dict[str, Any]:
+    menu = rich_list_menu(caption)
     return {"menu": menu.id, "numbered": render_numbered(menu),
             "whatsapp": render_whatsapp(menu),
             "telegram": render_telegram(menu),
-            "actions": [dict(a) for a in FORBES_ACTIONS]}
+            "actions": [dict(a) for a in RICH_LIST_ACTIONS]}
 
 
-def parse_forbes_reply(text: Any, *, menu_open: bool = False
+def parse_rich_list_reply(text: Any, *, menu_open: bool = False
                        ) -> str | None:
-    """Resolve a tap/reply to a Forbes action id.  Bare numbers
+    """Resolve a tap/reply to a Rich List action id.  Bare numbers
     resolve only when the caller knows this menu is the live one —
     ordinary chat numbers are never eaten.  ``None`` = not ours."""
     raw = str(text or "").strip()
@@ -751,12 +753,16 @@ def parse_forbes_reply(text: Any, *, menu_open: bool = False
         raw = parts[2] if len(parts) == 3 else ""
     elif raw.startswith("arena:"):
         raw = raw.split(":", 1)[1]
-    ids = [a["id"] for a in FORBES_ACTIONS]
+    ids = [a["id"] for a in RICH_LIST_ACTIONS]
+    # Wave-50 naming: pre-rename button ids on delivered cards
+    raw = {"forbes_slots": "rich_list_slots",
+           "forbes_dice": "rich_list_dice",
+           "forbes_sportsbook": "rich_list_sportsbook"}.get(raw, raw)
     if raw in ids:
         return raw
-    labels = {a["label"].lower(): a["id"] for a in FORBES_ACTIONS}
+    labels = {a["label"].lower(): a["id"] for a in RICH_LIST_ACTIONS}
     labels.update({a["label"].split(" ", 1)[-1].lower(): a["id"]
-                   for a in FORBES_ACTIONS})
+                   for a in RICH_LIST_ACTIONS})
     if raw.lower() in labels:
         return labels[raw.lower()]
     if menu_open and raw.isdigit() and 1 <= int(raw) <= len(ids):
@@ -764,14 +770,14 @@ def parse_forbes_reply(text: Any, *, menu_open: bool = False
     return None
 
 
-def handle_forbes_button(payload: Any, *,
+def handle_rich_list_button(payload: Any, *,
                          menu_open: bool = False) -> dict[str, Any]:
     """A tap becomes a declared dispatch spec for the integrator;
     this department moves no money and rolls no dice itself."""
-    action_id = parse_forbes_reply(payload, menu_open=menu_open)
+    action_id = parse_rich_list_reply(payload, menu_open=menu_open)
     if action_id is None:
-        return {"ok": False, "reason": "not_forbes_button"}
-    action = next(a for a in FORBES_ACTIONS if a["id"] == action_id)
+        return {"ok": False, "reason": "not_rich_list_button"}
+    action = next(a for a in RICH_LIST_ACTIONS if a["id"] == action_id)
     return {"ok": True, "action": action_id,
             "dispatch": {"command": action["command"],
                          "args": list(action["args"])},
@@ -780,7 +786,7 @@ def handle_forbes_button(payload: Any, *,
 
 # ── packet + delivery (fake legs only) ───────────────────────────
 
-def build_forbes_packet(source: Any, *, tenant: str = "",
+def build_rich_list_packet(source: Any, *, tenant: str = "",
                         theme: str = "neon",
                         fx: dict[str, Any] | None = None,
                         previous_fx: dict[str, Any] | None = None,
@@ -790,7 +796,7 @@ def build_forbes_packet(source: Any, *, tenant: str = "",
                         now: float | None = None,
                         include_data_uri: bool = True
                         ) -> dict[str, Any]:
-    """The complete Forbes surface as one packet: ranked public
+    """The complete Rich List surface as one packet: ranked public
     rows, generated SVG card + fingerprint, caption, and the
     WA / TG / numbered legs with Slots/Dice/Sportsbook buttons."""
     moment = float(now if now is not None else time.time())
@@ -799,17 +805,17 @@ def build_forbes_packet(source: Any, *, tenant: str = "",
     fx_norm = normalize_fx(fx, previous=previous_fx)
     rows = rank_entries(source, fx=fx_norm, previous=previous,
                         limit=limit, now=moment)
-    svg = render_forbes_svg(rows, theme=fam.name, fx=fx_norm,
+    svg = render_rich_list_svg(rows, theme=fam.name, fx=fx_norm,
                             edition=edition, world_name=world_name,
                             now=moment)
     digest = hashlib.sha256(svg.encode()).hexdigest()
     height = int(re.search(r'height="(\d+)"', svg).group(1))
-    caption = forbes_caption(rows, fx=fx_norm, edition=edition,
+    caption = rich_list_caption(rows, fx=fx_norm, edition=edition,
                              world_name=world_name)
-    payloads = forbes_menu_payloads(caption)
+    payloads = rich_list_menu_payloads(caption)
     image = {"kind": "image", "format": "svg",
              "mime": "image/svg+xml",
-             "filename": f"forbes-{fam.name}-edition-{edition}.svg",
+             "filename": f"rich_list-{fam.name}-edition-{edition}.svg",
              "width": _CARD_W, "height": height,
              "sha256": digest, "bytes": len(svg.encode()),
              "rasterization_required_for_live": True}
@@ -819,7 +825,7 @@ def build_forbes_packet(source: Any, *, tenant: str = "",
     packet_id = hashlib.sha256(
         f"{tenant}|{edition}|{digest}".encode()).hexdigest()[:24]
     return {
-        "ok": True, "kind": "arena_forbes_card",
+        "ok": True, "kind": "arena_rich_list_card",
         "packet_id": packet_id, "tenant": tenant,
         "edition": edition, "theme": fam.name,
         "theme_display": fam.display, "fx": fx_norm,
@@ -848,7 +854,7 @@ def build_forbes_packet(source: Any, *, tenant: str = "",
     }
 
 
-def deliver_forbes_packet(packet: dict[str, Any], *,
+def deliver_rich_list_packet(packet: dict[str, Any], *,
                           surface: str = "whatsapp",
                           transport: Callable | None = None,
                           ledger: Any = None,
@@ -867,8 +873,8 @@ def deliver_forbes_packet(packet: dict[str, Any], *,
     if ledger is not None:
         claim = ledger.claim(
             person=packet.get("tenant") or surface,
-            event_key=f"forbes:{packet['packet_id']}:{surface}",
-            notification_class="arena_forbes", surface=surface,
+            event_key=f"rich_list:{packet['packet_id']}:{surface}",
+            notification_class="arena_rich_list", surface=surface,
             now=now)
         if not getattr(claim, "claimed", False):
             return {**base, "ok": True, "status": "duplicate",
@@ -886,19 +892,19 @@ def deliver_forbes_packet(packet: dict[str, Any], *,
 # ── integrator surface ───────────────────────────────────────────
 
 def catalog_entries() -> list[dict[str, Any]]:
-    """Declared intents: the enriched Forbes card plus the dice
+    """Declared intents: the enriched Rich List card plus the dice
     target its button needs.  Shared registries stay untouched."""
     return [
-        {"name": "arena_forbes", "aliases": ["forbes"],
+        {"name": "arena_rich_list", "aliases": ["rich_list"],
          "args": "[neon|royal|lagos_pop]", "phase": "24/7",
-         "menu": "forbes", "mutating": False,
-         "blurb": "Forbes generated leaderboard card (badges, "
+         "menu": "rich_list", "mutating": False,
+         "blurb": "Rich List generated leaderboard card (badges, "
                   "land, FX, movement) + Slots/Dice/Sportsbook",
-         "department": "arena-forbes", "handler": "wave47_forbes"},
+         "department": "arena-rich-list", "handler": "rich_list"},
         {"name": "arena_dice", "aliases": ["dice"],
          "args": "[stake]", "phase": "24/7", "menu": "casino_home",
          "mutating": True,
-         "blurb": "Dice game (declared by the Forbes card; "
+         "blurb": "Dice game (declared by the Rich List card; "
                   "integrator routes to the casino dice leg)",
          "department": "arena-casino", "handler": "declared",
          "target_status": "declared_new_intent"},
@@ -911,19 +917,19 @@ def control_entries() -> list[dict[str, Any]]:
         "help": {
             "what": e["blurb"], "usage": f"/{e['name']} {e['args']}",
             "example": f"/{e['name']}",
-            "related": "/arena_forbes · /arena_casino · /arena_odds"},
+            "related": "/arena_rich_list · /arena_casino · /arena_odds"},
         "short": f"{e['blurb']} — /{e['name']}"}
         for e in catalog_entries()]
 
 
-def forbes_parity_cells() -> list[dict[str, Any]]:
+def rich_list_parity_cells() -> list[dict[str, Any]]:
     """Kind x surface, no live-proof claims: buttons/card are
     code-rendered (``degraded``) until a real tap/photo is probed,
     numbered text works everywhere."""
     cells = []
     for surface in ("whatsapp", "telegram", "numbered"):
         cells.append({
-            "kind": "arena_forbes", "surface": surface,
+            "kind": "arena_rich_list", "surface": surface,
             "status": "works" if surface == "numbered" else "degraded",
             "note": ("numbered leaderboard + picks"
                      if surface == "numbered" else
@@ -932,19 +938,19 @@ def forbes_parity_cells() -> list[dict[str, Any]]:
     return cells
 
 
-def forbes_integrator_bundle() -> dict[str, Any]:
+def rich_list_integrator_bundle() -> dict[str, Any]:
     return {"catalog": catalog_entries(),
             "control": control_entries(),
-            "parity": forbes_parity_cells(),
-            "actions": [dict(a) for a in FORBES_ACTIONS],
-            "build_packet": "build_forbes_packet",
-            "handle_button": "handle_forbes_button",
+            "parity": rich_list_parity_cells(),
+            "actions": [dict(a) for a in RICH_LIST_ACTIONS],
+            "build_packet": "build_rich_list_packet",
+            "handle_button": "handle_rich_list_button",
             "shared_registries_edited": False}
 
 
-def audit_forbes() -> dict[str, Any]:
-    """Self-audit against the screenshot benchmark, honestly."""
-    packet = build_forbes_packet(
+def audit_rich_list() -> dict[str, Any]:
+    """Self-audit of the card surface, honestly."""
+    packet = build_rich_list_packet(
         [{"display_name": "Audit Tycoon", "member": "10000000000",
           "net_worth": 1_000_000, "land_count": 3, "buildings": 3,
           "office": "president", "pass_tier": "executive"}],
@@ -953,9 +959,9 @@ def audit_forbes() -> dict[str, Any]:
     return {
         "themes": ["neon", "royal", "lagos_pop"],
         "badges": list(BADGE_CODES),
-        "buttons": [a["id"] for a in FORBES_ACTIONS],
+        "buttons": [a["id"] for a in RICH_LIST_ACTIONS],
         "button_targets": {a["id"]: a["target_status"]
-                           for a in FORBES_ACTIONS},
+                           for a in RICH_LIST_ACTIONS},
         "fx_default_labelled": packet["fx"]["source"] == "default",
         "phone_never_rendered": "10000000000" not in blob,
         "rasterization_required_for_live": True,
@@ -963,3 +969,33 @@ def audit_forbes() -> dict[str, Any]:
                       "on WA/TG with Stephanie",
         "shared_registries_edited": False,
     }
+
+
+# -- wave-50 naming: legacy aliases (hidden, not catalogued) ------
+# Old import/name spellings resolve to the same objects; nothing
+# here is user-facing or in any catalog (docs/WAVE50_NAMING.md).
+import sys as _sys
+
+_sys.modules.setdefault(__package__ + ".wave47_forbes",
+                        _sys.modules[__name__])
+_LEGACY_NAMES = {"ForbesError": RichListError,
+                 "FORBES_ACTIONS": RICH_LIST_ACTIONS,
+                 "render_forbes_svg": render_rich_list_svg,
+                 "forbes_caption": rich_list_caption,
+                 "forbes_menu": rich_list_menu,
+                 "forbes_menu_payloads": rich_list_menu_payloads,
+                 "parse_forbes_reply": parse_rich_list_reply,
+                 "handle_forbes_button": handle_rich_list_button,
+                 "build_forbes_packet": build_rich_list_packet,
+                 "deliver_forbes_packet": deliver_rich_list_packet,
+                 "forbes_parity_cells": rich_list_parity_cells,
+                 "forbes_integrator_bundle":
+                     rich_list_integrator_bundle,
+                 "audit_forbes": audit_rich_list}
+
+
+def __getattr__(name: str):  # PEP 562 legacy name aliases
+    if name in _LEGACY_NAMES:
+        return _LEGACY_NAMES[name]
+    raise AttributeError(
+        f"module {__name__!r} has no attribute {name!r}")

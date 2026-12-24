@@ -4,7 +4,7 @@ Wave 26 (builder F) — benchmarked against the living-world-class
 WhatsApp arena bot (button menus, Season 3, daily streak, office
 hours, nightlife, wallet/deposit; amendment: dirty/clean money,
 enforcement heat, laundering, snitching/raids, daily caps,
-real-time active windows, 24/7 crypto/forex/stocks/rent/monopoly,
+real-time active windows, 24/7 crypto/forex/stocks/rent/board,
 daytime passport/visa, president/governors, referendum laws, tax
 holidays, citizens voting with council barred) and built to
 surpass it on Devon's terms:
@@ -55,7 +55,7 @@ from .config import (
     validate_patch)
 from .menus import build_menu, parse_reply, render_numbered, \
     render_telegram, render_whatsapp
-from .monopoly import JAIL_INDEX, CHANCE_CARDS, board_for, \
+from .board import JAIL_INDEX, CHANCE_CARDS, board_for, \
     owns_set, rent_for, render_board
 
 __all__ = ["Arena", "ArenaError", "CORE_QUEST_EVENTS",
@@ -112,7 +112,7 @@ def _member_record() -> dict[str, Any]:
 def _empty_state() -> dict[str, Any]:
     return {
         "config_overrides": {}, "members": {}, "parties": {},
-        "heists": {}, "monopoly_games": {}, "markets": {},
+        "heists": {}, "board_games": {}, "markets": {},
         "season": None, "season_archive": [], "season_counter": 0,
         "governance": {"offices": {}, "office_history": [],
                        "elections": [], "referendums": [],
@@ -192,10 +192,10 @@ CORE_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     "arena_passport": (("passport", "passport", True),),
     "arena_visa": (("visa", "passport", True),
                    ("passport", "passport", True)),
-    "arena_monopoly": (("monopoly", "monopoly", True),),
-    "arena_monopoly_join": (("monopoly", "monopoly", True),),
-    "arena_monopoly_roll": (("monopoly", "monopoly", True),),
-    "arena_monopoly_buy": (("monopoly", "monopoly", True),),
+    "arena_board": (("board", "board", True),),
+    "arena_board_join": (("board", "board", True),),
+    "arena_board_roll": (("board", "board", True),),
+    "arena_board_buy": (("board", "board", True),),
     # arena_config: tenant administration, never quest progress
 }
 
@@ -225,6 +225,11 @@ def quest_events_for(command: str, member: str,
     name = str(command or "").strip().lower().lstrip("/")
     if name and not name.startswith("arena_"):
         name = f"arena_{name}"
+    # Wave-50 naming: pre-rename board kinds prove the same events
+    name = {"arena_monopoly": "arena_board",
+            "arena_monopoly_join": "arena_board_join",
+            "arena_monopoly_roll": "arena_board_roll",
+            "arena_monopoly_buy": "arena_board_buy"}.get(name, name)
     if not isinstance(result, dict):
         return []
     argv = [str(a).lower() for a in (args or ())]
@@ -249,7 +254,7 @@ def quest_events_for(command: str, member: str,
     elif name == "arena_referendum" and not (
             argv and argv[0] in ("propose", "vote", "close")):
         read_only = True
-    elif name == "arena_monopoly" and (
+    elif name == "arena_board" and (
             (argv and argv[0] in ("state", "board"))
             or result.get("game")):
         read_only = True
@@ -300,6 +305,13 @@ class Arena:
         state = _empty_state()
         if isinstance(data, dict):
             state.update(data)
+        # Wave-50 naming: pre-rename board games bucket migrates
+        # on load; the next save persists only the new key.
+        if "monopoly_games" in state:
+            legacy = state.pop("monopoly_games") or {}
+            merged = dict(legacy)
+            merged.update(state.get("board_games") or {})
+            state["board_games"] = merged
         return state
 
     def _save(self, tenant: str, state: dict[str, Any]) -> None:
@@ -2731,13 +2743,13 @@ class Arena:
                         "cleared.", f"arena:pardon:{base_op}")]}
         return self._run(tenant, op_id, now, fn)
 
-    # ── monopoly (24/7) ──────────────────────────────────────────
-    def monopoly_create(self, tenant: str, member: str, *,
+    # ── board (24/7) ──────────────────────────────────────────
+    def board_create(self, tenant: str, member: str, *,
                         now: float | None = None,
                         op_id: str = "") -> dict[str, Any]:
         def fn(state, cfg, moment, base_op):
             key, record = self._member(state, member)
-            fee = int(cfg["monopoly"]["entry_fee"])
+            fee = int(cfg["board"]["entry_fee"])
             self._debit_house(tenant, key, record, fee, moment,
                               base_op + ":mono_entry",
                               dirty_first=False, clean_only=True)
@@ -2746,29 +2758,29 @@ class Arena:
                 "id": game_id, "status": "lobby", "host": key,
                 "order": [key],
                 "players": {key: {"cash": int(
-                    cfg["monopoly"]["starting_cash"]), "pos": 0,
+                    cfg["board"]["starting_cash"]), "pos": 0,
                     "jail_turns": 0, "bankrupt": False}},
                 "owners": {}, "houses": {}, "turn_idx": 0,
                 "pending_buy": None, "doubles": 0,
                 "prize_pool": fee, "created_at": moment,
                 "winner": None, "log": []}
-            state["monopoly_games"][game_id] = game
+            state["board_games"][game_id] = game
             return {"ok": True, "game_id": game_id,
                     "entry_fee": fee, "prize_pool": fee,
                     "notify": [self._notify(
-                        "group", "arena_monopoly",
-                        f"🎲 {key} opened a Monopoly game: "
+                        "group", "arena_board",
+                        f"🎲 {key} opened a Board game: "
                         f"{game_id}", f"arena:mono:{game_id}")]}
         return self._run(tenant, op_id, now, fn)
 
     def _game(self, state: dict[str, Any],
               game_id: str) -> dict[str, Any]:
-        game = state["monopoly_games"].get(game_id)
+        game = state["board_games"].get(game_id)
         if not game:
             raise _Refuse("unknown_game", game=game_id)
         return game
 
-    def monopoly_join(self, tenant: str, member: str,
+    def board_join(self, tenant: str, member: str,
                       game_id: str, *,
                       now: float | None = None,
                       op_id: str = "") -> dict[str, Any]:
@@ -2781,15 +2793,15 @@ class Arena:
                 return {"ok": True, "already": True,
                         "players": list(game["order"])}
             if len(game["order"]) >= int(
-                    cfg["monopoly"]["max_players"]):
+                    cfg["board"]["max_players"]):
                 raise _Refuse("game_full")
-            fee = int(cfg["monopoly"]["entry_fee"])
+            fee = int(cfg["board"]["entry_fee"])
             self._debit_house(tenant, key, record, fee, moment,
                               base_op + ":mono_entry",
                               dirty_first=False, clean_only=True)
             game["order"].append(key)
             game["players"][key] = {
-                "cash": int(cfg["monopoly"]["starting_cash"]),
+                "cash": int(cfg["board"]["starting_cash"]),
                 "pos": 0, "jail_turns": 0, "bankrupt": False}
             game["prize_pool"] = int(game["prize_pool"]) + fee
             return {"ok": True, "game_id": game_id,
@@ -2797,7 +2809,7 @@ class Arena:
                     "prize_pool": game["prize_pool"]}
         return self._run(tenant, op_id, now, fn)
 
-    def monopoly_start(self, tenant: str, member: str,
+    def board_start(self, tenant: str, member: str,
                        game_id: str, *,
                        now: float | None = None,
                        op_id: str = "") -> dict[str, Any]:
@@ -2809,7 +2821,7 @@ class Arena:
             if game["status"] != "lobby":
                 raise _Refuse("game_started")
             if len(game["order"]) < int(
-                    cfg["monopoly"]["min_players"]):
+                    cfg["board"]["min_players"]):
                 raise _Refuse("not_enough_players",
                               players=len(game["order"]))
             game["status"] = "active"
@@ -2820,19 +2832,19 @@ class Arena:
                                            game["order"][0]})}
         return self._run(tenant, op_id, now, fn)
 
-    def _mono_turn(self, game: dict[str, Any]) -> str:
+    def _board_turn(self, game: dict[str, Any]) -> str:
         return game["order"][int(game["turn_idx"])
                              % len(game["order"])]
 
-    def _mono_advance(self, game: dict[str, Any]) -> None:
+    def _board_advance(self, game: dict[str, Any]) -> None:
         for _ in range(len(game["order"])):
             game["turn_idx"] = (int(game["turn_idx"]) + 1) \
                 % len(game["order"])
-            if not game["players"][self._mono_turn(game)] \
+            if not game["players"][self._board_turn(game)] \
                     .get("bankrupt"):
                 return
 
-    def _mono_bankrupt_check(self, tenant: str,
+    def _board_bankrupt_check(self, tenant: str,
                              state: dict[str, Any],
                              cfg: dict[str, Any],
                              game: dict[str, Any], key: str,
@@ -2854,19 +2866,19 @@ class Arena:
             prize = int(game["prize_pool"])
             if prize > 0:
                 self._credit_payout(tenant, winner, prize,
-                                    "monopoly prize pool",
+                                    "board prize pool",
                                     "arena:monopoly", now,
                                     base_op + ":mono_prize")
             _, wrec = self._member(state, winner)
             self._score(state, winner, wrec, 50)
             return {"winner": winner, "prize": prize,
                     "notify": [self._notify(
-                        "group", "arena_monopoly_win",
-                        f"🎲 {winner} wins Monopoly and takes "
+                        "group", "arena_board_win",
+                        f"🎲 {winner} wins Board and takes "
                         f"{prize}!", f"arena:mono_win:{game['id']}")]}
         return {"bankrupt": key}
 
-    def monopoly_roll(self, tenant: str, member: str,
+    def board_roll(self, tenant: str, member: str,
                       game_id: str, *, rng: Any = None,
                       now: float | None = None,
                       op_id: str = "") -> dict[str, Any]:
@@ -2877,9 +2889,9 @@ class Arena:
             if game["status"] != "active":
                 raise _Refuse("game_not_active",
                               status=game["status"])
-            if self._mono_turn(game) != key:
+            if self._board_turn(game) != key:
                 raise _Refuse("not_your_turn",
-                              turn=self._mono_turn(game))
+                              turn=self._board_turn(game))
             if game.get("pending_buy") is not None:
                 raise _Refuse("pending_buy",
                               tile=game["pending_buy"],
@@ -2897,14 +2909,14 @@ class Arena:
                     player["jail_turns"] = int(
                         player["jail_turns"]) - 1
                     events.append("still in jail")
-                    self._mono_advance(game)
+                    self._board_advance(game)
                     return {"ok": True, "dice": [d1, d2],
                             "events": events, "player": dict(player),
-                            "turn": self._mono_turn(game)}
+                            "turn": self._board_turn(game)}
             old_pos = int(player["pos"])
             pos = (old_pos + total) % len(board)
             if old_pos + total >= len(board):
-                salary = int(cfg["monopoly"]["pass_go"])
+                salary = int(cfg["board"]["pass_go"])
                 player["cash"] = int(player["cash"]) + salary
                 events.append(f"passed GO +{salary}")
             player["pos"] = pos
@@ -2928,7 +2940,7 @@ class Arena:
                 elif card.get("move_to") is not None:
                     if int(card["move_to"]) < pos:
                         player["cash"] = int(player["cash"]) + int(
-                            cfg["monopoly"]["pass_go"])
+                            cfg["board"]["pass_go"])
                     player["pos"] = int(card["move_to"])
             elif tile["kind"] == "goto_jail":
                 player["pos"] = JAIL_INDEX
@@ -2946,12 +2958,12 @@ class Arena:
                     game["players"][owner]["cash"] = int(
                         game["players"][owner]["cash"]) + rent
                     events.append(f"rent {rent} to {owner}")
-            outcome = self._mono_bankrupt_check(
+            outcome = self._board_bankrupt_check(
                 tenant, state, cfg, game, key, moment, base_op)
             doubles = d1 == d2 and not player.get("jail_turns")
             if game["status"] == "active" and \
                     game.get("pending_buy") is None and not doubles:
-                self._mono_advance(game)
+                self._board_advance(game)
             elif doubles:
                 events.append("doubles — roll again")
             game["log"] = (game.get("log") or [])[-49:] + [
@@ -2961,15 +2973,15 @@ class Arena:
                     "tile": board[int(player["pos"])]["name"],
                     "events": events, "player": dict(player),
                     "pending_buy": game.get("pending_buy"),
-                    "turn": self._mono_turn(game)
+                    "turn": self._board_turn(game)
                     if game["status"] == "active" else None,
                     "outcome": outcome,
                     "board": render_board(
                         board, {**game,
-                                "turn": self._mono_turn(game)})}
+                                "turn": self._board_turn(game)})}
         return self._run(tenant, op_id, now, fn)
 
-    def monopoly_buy(self, tenant: str, member: str,
+    def board_buy(self, tenant: str, member: str,
                      game_id: str, *, decline: bool = False,
                      now: float | None = None,
                      op_id: str = "") -> dict[str, Any]:
@@ -2977,9 +2989,9 @@ class Arena:
             key, _record = self._member(state, member)
             game = self._game(state, game_id)
             if game["status"] != "active" or \
-                    self._mono_turn(game) != key:
+                    self._board_turn(game) != key:
                 raise _Refuse("not_your_turn",
-                              turn=self._mono_turn(game)
+                              turn=self._board_turn(game)
                               if game["order"] else None)
             pos = game.get("pending_buy")
             if pos is None:
@@ -2997,13 +3009,13 @@ class Arena:
                 game["owners"][str(pos)] = key
                 bought = True
             game["pending_buy"] = None
-            self._mono_advance(game)
+            self._board_advance(game)
             return {"ok": True, "bought": bought,
                     "tile": tile["name"], "player": dict(player),
-                    "turn": self._mono_turn(game)}
+                    "turn": self._board_turn(game)}
         return self._run(tenant, op_id, now, fn)
 
-    def monopoly_build(self, tenant: str, member: str,
+    def board_build(self, tenant: str, member: str,
                        game_id: str, tile_index: int, *,
                        now: float | None = None,
                        op_id: str = "") -> dict[str, Any]:
@@ -3035,23 +3047,32 @@ class Arena:
                     "cash": player["cash"]}
         return self._run(tenant, op_id, now, fn)
 
-    def monopoly_state(self, tenant: str, game_id: str, *,
+    def board_state(self, tenant: str, game_id: str, *,
                        now: float | None = None) -> dict[str, Any]:
         def fn(state, cfg, moment):
             game = self._game(state, game_id)
             board = board_for(cfg)
             return {"ok": True, "game": copy.deepcopy(game),
-                    "turn": self._mono_turn(game)
+                    "turn": self._board_turn(game)
                     if game["order"] else None,
                     "board_text": render_board(
                         board, {**game,
-                                "turn": self._mono_turn(game)
+                                "turn": self._board_turn(game)
                                 if game["order"] else "?"})}
         try:
             return self._read(tenant, now, fn)
         except _Refuse as refuse:
             return {"ok": False, "reason": refuse.reason,
                     **refuse.extra}
+
+    # Wave-50 naming: pre-rename method spellings (hidden).
+    monopoly_create = board_create
+    monopoly_join = board_join
+    monopoly_start = board_start
+    monopoly_roll = board_roll
+    monopoly_buy = board_buy
+    monopoly_build = board_build
+    monopoly_state = board_state
 
     # ── menu sessions ────────────────────────────────────────────
     def open_menu(self, tenant: str, member: str,
@@ -3101,7 +3122,7 @@ class Arena:
                 raise _Refuse("menu_expired",
                               detail="open the menu again")
             menu = build_menu(str(session.get("id") or "home"),
-                              cfg["theme"])
+                              cfg["theme"])  # legacy id resolves
             action_id = parse_reply(text, menu)
             if action_id is None:
                 raise _Refuse("not_a_menu_reply", text=str(text)[:40])
@@ -3444,7 +3465,7 @@ class Arena:
     def open_lobbies(self, tenant: str, member: str = "", *,
                      now: float | None = None) -> dict[str, Any]:
         """Resolve implicit ids for command dispatch: the open
-        heist lobby, live party, member's monopoly game, and
+        heist lobby, live party, member's board game, and
         latest voting referendum — so ``arena_heist_join <role>``
         needs no id the member was never shown."""
         def fn(state, cfg, moment):
@@ -3456,7 +3477,7 @@ class Arena:
                 h.get("created_at") or 0), reverse=True)
             parties = [p for p in state["parties"].values()
                        if float(p.get("ends_at") or 0) > moment]
-            games = [g for g in state["monopoly_games"].values()
+            games = [g for g in state["board_games"].values()
                      if g.get("status") in ("lobby", "active")
                      and (not key or key in g.get("players", {}))]
             games.sort(key=lambda g: float(

@@ -332,7 +332,7 @@ def test_decree_kinds_pardon_exile_ban(world):
 
 # ── kingmakers / season ──────────────────────────────────────────
 
-def test_kingmaker_graduation_and_forbes(world):
+def test_kingmaker_graduation_and_rich_list(world):
     reg(world, "111", "lagos")
     reg(world, "222", "abuja")
     below = world.record_net_worth(T, "111", 1000, now=NOW,
@@ -346,7 +346,7 @@ def test_kingmaker_graduation_and_forbes(world):
     assert again["graduated"] is False  # graduates once
     world.record_net_worth(T, "222", 9000000, now=NOW, op_id="w4")
     board = world.kingmakers(T, now=NOW)
-    assert [r["member"] for r in board["forbes"]] == ["222", "111"]
+    assert [r["member"] for r in board["rich_list"]] == ["222", "111"]
     assert len(board["kingmakers"]) == 2
     titles = world.status(T, "111", now=NOW)["titles"]
     assert any(t["id"] == "kingmaker" for t in titles)
@@ -502,4 +502,4 @@ def test_infra_audit_rows_complete():
     assert all(row["evidence"] for row in INFRA_AUDIT)
     systems = {row["system"] for row in INFRA_AUDIT}
     assert {"Pass tiers", "Council/Flames/Elders",
-            "Kingmakers/Forbes/titles", "Land/plots/build"} <= systems
+            "Kingmakers/Rich List/titles", "Land/plots/build"} <= systems

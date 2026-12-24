@@ -208,8 +208,8 @@ _MARKET_INTENTS = (
             "[open|bet <stake> [auto]|cashout|settle]",
             "Crash rounds: committed point, auto-cashout",
             "arena-casino", menu="casino_home"),
-    _intent("arena_forbes", ["forbes"], "",
-            "Forbes wealth ranking (published edition)",
+    _intent("arena_rich_list", ["rich_list", "richlist"], "",
+            "Rich List wealth ranking (published edition)",
             "arena-markets", menu="markets_home",
             mutating=False),
     _intent("arena_news", ["marketnews"], "[limit]",
@@ -217,7 +217,7 @@ _MARKET_INTENTS = (
             "arena-markets", menu="markets_home",
             mutating=False),
     _intent("arena_kingmakers", ["kingmakers"], "",
-            "Kingmakers + Forbes: graduates and influence",
+            "Kingmakers + Rich List: graduates and influence",
             "arena-markets", menu="markets_home",
             mutating=False),
 )
@@ -495,6 +495,9 @@ for _e in EMPIRE_INTENTS:
     _BY_TOKEN.setdefault(
         _e["verb"].replace("empire", "septorch"), _e["name"])
 _BY_TOKEN.setdefault("lagoslife", "arena_life")
+# Wave-50 naming: pre-rename rich-list names, hidden aliases.
+_BY_TOKEN.setdefault("arena_forbes", "arena_rich_list")
+_BY_TOKEN.setdefault("forbes", "arena_rich_list")
 _BY_NAME = {e["name"]: e
             for e in DEPARTMENT_INTENTS + LIFE_INTENTS
             + EMPIRE_INTENTS}
@@ -545,13 +548,13 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("slots", "🎰 Slots", "arena_slots", ""),
         ("odds", "📊 Odds books", "arena_odds", ""),
         ("crash", "📈 Crash", "arena_crash", ""),
-        ("forbes", "💰 Forbes", "arena_forbes", ""),
+        ("rich_list", "💰 Rich List", "arena_rich_list", ""),
         ("kingmakers", "👑 Kingmakers", "arena_kingmakers", ""),
         ("marketnews", "📰 Market news", "arena_news", ""),
         ("dept_home", "⬅ Arena home", "arena_home", ""),
     )),
     "markets_home": ("📈 Markets+", (
-        ("forbes", "💰 Forbes", "arena_forbes", ""),
+        ("rich_list", "💰 Rich List", "arena_rich_list", ""),
         ("kingmakers", "👑 Kingmakers", "arena_kingmakers", ""),
         ("marketnews", "📰 Market news", "arena_news", ""),
         ("casino", "🎰 Casino", "arena_casino", ""),
@@ -617,7 +620,7 @@ _MENU_FOR = {
     "arena_offshore": "vault_home", "arena_wire": "vault_home",
     "arena_casino": "casino_home", "arena_slots": "casino_home",
     "arena_odds": "casino_home", "arena_crash": "casino_home",
-    "arena_forbes": "markets_home", "arena_news": "markets_home",
+    "arena_rich_list": "markets_home", "arena_news": "markets_home",
     "arena_kingmakers": "markets_home",
     "arena_world": "world_home",
     "arena_register_world": "world_home",
@@ -635,6 +638,10 @@ for _menu_id, (_title, _actions) in _MENUS.items():
 # Pre-rename empire action ids (w48_*) on already-delivered
 # buttons/sessions resolve to the same leaf; new menus mint
 # empire_* only.
+# Wave-50 naming: pre-rename rich-list action id on delivered
+# buttons/sessions resolves to the same leaf.
+DEPARTMENT_ACTIONS.setdefault(
+    "forbes", DEPARTMENT_ACTIONS["rich_list"])
 for _aid, _target in list(DEPARTMENT_ACTIONS.items()):
     if _aid.startswith("empire_"):
         DEPARTMENT_ACTIONS.setdefault(
@@ -789,7 +796,7 @@ _DEPT_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     "arena_odds": (("explore", "casino", False),),
     "arena_crash": (("casino", "casino", True),
                     ("explore", "casino", True)),
-    "arena_forbes": (("markets", "markets", False),),
+    "arena_rich_list": (("markets", "markets", False),),
     "arena_news": (("markets", "markets", False),),
     "arena_kingmakers": (("markets", "markets", False),),
     "arena_world": (("explore", "world", False),),
@@ -3112,10 +3119,10 @@ class DepartmentHub:
                           member=member, now=now,
                           menu_id="casino_home")
 
-    def _cmd_forbes(self, tenant, member, argv, *, role, op_id,
+    def _cmd_rich_list(self, tenant, member, argv, *, role, op_id,
                     now):
         result = self.markets.lists(tenant, now=now)
-        return self._wrap("💰 Forbes", result, tenant=tenant,
+        return self._wrap("💰 Rich List", result, tenant=tenant,
                           member=member, now=now,
                           menu_id="markets_home")
 
@@ -3447,6 +3454,8 @@ class DepartmentHub:
         if command.startswith("arena_septorch"):
             # pre-rename session action: same leaf, new name
             command = "arena_empire" + command[len("arena_septorch"):]
+        elif command == "arena_forbes":
+            command = "arena_rich_list"
         args = str(action.get("args") or "").split()
         if command in DEPARTMENT_KINDS or command in LIFE_KINDS \
                 or command in EMPIRE_KINDS:

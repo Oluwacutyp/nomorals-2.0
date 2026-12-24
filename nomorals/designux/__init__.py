@@ -33,6 +33,15 @@ from .motion import AnimationSpec, Keyframe, ease, preset, ticker_frames
 from .typography import (FONTS, apply_font, coverage, display_width,
                          font_names, plain, readability, style_text,
                          wrap_display)
+from .card_atelier import (CARD_KINDS, CardArtError, CardArtSpec,
+                            FakeCardArtTransport,
+                            atelier_integrator_bundle,
+                            audit_card_art, build_card_packet,
+                            cache_stats, card_art_for_day,
+                            clear_cache, deliver_card_art,
+                            land_card_art, pillow_status, render_png,
+                            render_svg, rich_list_card_art,
+                            scrub_name, tournament_card_art)
 from .wave46_design import (ARENA_EVENTS, PURPOSES,
                             AnimatedCardSpec, ArenaDelightEngine,
                             DelightMoment, EvolvedIdentity,
@@ -79,4 +88,11 @@ __all__ = [
     "DelightMoment", "delight_moment", "ArenaDelightEngine",
     "PreviewPacket", "preview_packet", "preview_all_themes",
     "critique_design", "FakeDesignTransport",
+    # Card Atelier (generated card art -> PNG)
+    "CARD_KINDS", "CardArtError", "CardArtSpec", "scrub_name",
+    "land_card_art", "rich_list_card_art", "tournament_card_art",
+    "card_art_for_day", "render_svg", "render_png", "pillow_status",
+    "build_card_packet", "FakeCardArtTransport", "deliver_card_art",
+    "audit_card_art", "cache_stats", "clear_cache",
+    "atelier_integrator_bundle",
 ]

@@ -427,21 +427,21 @@ def test_dispatch_governance(arena):
     assert listing["ok"] and listing["result"]["referendum_id"]
 
 
-def test_dispatch_monopoly_implicit_game(arena):
+def test_dispatch_board_implicit_game(arena):
     fund(arena, T, "ada", 5000)
     fund(arena, T, "bola", 5000)
-    create = dispatch(arena, T, "ada", "arena_monopoly", now=DAY)
+    create = dispatch(arena, T, "ada", "arena_board", now=DAY)
     assert create["ok"], create
-    join = dispatch(arena, T, "bola", "arena_monopoly_join",
+    join = dispatch(arena, T, "bola", "arena_board_join",
                     now=DAY)
     assert join["ok"], join  # implicit lobby
-    start = dispatch(arena, T, "ada", "arena_monopoly",
+    start = dispatch(arena, T, "ada", "arena_board",
                      ["start"], now=DAY)
     assert start["ok"], start
-    roll = dispatch(arena, T, "ada", "arena_monopoly_roll",
+    roll = dispatch(arena, T, "ada", "arena_board_roll",
                     now=DAY, rng=StubRng(dice=(3, 4)))
     assert roll["ok"], roll
-    buy = dispatch(arena, T, "ada", "arena_monopoly_buy",
+    buy = dispatch(arena, T, "ada", "arena_board_buy",
                    now=DAY)
     assert "ok" in buy["result"]
 

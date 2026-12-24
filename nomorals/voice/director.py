@@ -441,7 +441,10 @@ def detect_intent(sentence: str) -> VocalIntent:
         kind = "whisper"
     elif _STORY_RE.search(bare):
         kind = "story"
-    elif _COMMAND_RE.search(bare):
+    elif _COMMAND_RE.search(bare) and kind != "question":
+        # A terminal "?" is explicit: "Wait, what?" / "Tell me,
+        # are you ready?" perform as questions (curious), not as
+        # commands — the opener must not swallow the punctuation.
         kind = "command"
     if laugh and kind == "statement":
         kind = "laugh"
@@ -540,6 +543,40 @@ _MOOD_PROFILES = {
 }
 _MOOD_PROFILES["annoyed"] = _MOOD_PROFILES["angry"]
 
+_ELLIPSIS_BEAT_RE = re.compile(r"(?:\.\.\.|…)\s+")
+
+
+def _performable_beats(sentence: str) -> list[str]:
+    """Split one grammatical sentence into performable beats.
+
+    The sentence organ (correctly, for prose) keeps
+    ``"Wait... what?"`` whole: an ellipsis before a lowercase word
+    is a trailing-off continuation.  A performer reads it as two
+    beats with two intents — the command ``Wait...`` (confident)
+    and the question ``what?`` (curious) — and a single segment
+    can only carry one direction, so the question's tag was lost.
+    Split after an ellipsis only when the following clause carries
+    its own terminal ``?``/``!``; a plain continuation
+    (``"He trailed off... and then left."``) stays one beat.
+    """
+    beats: list[str] = []
+    rest = sentence.strip()
+    while True:
+        split_at: int | None = None
+        for m in _ELLIPSIS_BEAT_RE.finditer(rest):
+            clause = _ELLIPSIS_BEAT_RE.split(rest[m.end():], maxsplit=1)[0]
+            clause = _TAG_RE.sub("", clause).strip()
+            if clause.endswith(("?", "!")):
+                split_at = m.end()
+                break
+        if split_at is None:
+            break
+        beats.append(rest[:split_at].strip())
+        rest = rest[split_at:].strip()
+    if rest:
+        beats.append(rest)
+    return beats or [sentence]
+
 
 # ---------------------------------------------------------------------------
 # The PerformanceTuner — fine-tunes text before it reaches any model
@@ -590,7 +627,10 @@ class PerformanceTuner:
         # module loads on many paths.
         from ..media.sentence import segment_text
 
-        return segment_text(text)
+        beats: list[str] = []
+        for sentence in segment_text(text):
+            beats.extend(_performable_beats(sentence))
+        return beats
 
     def detect(self, sentence: str) -> VocalIntent:
         return detect_intent(sentence)

@@ -188,7 +188,18 @@ def test_learning_targets_ranked_from_real_rows(tmp_path):
     assert targets, "the drift slice must be a learning target"
     top = targets[0]
     assert top["task"] == "chat" and top["model"] == "model-a"
-    assert top["uncertainty"] > 0.5
+    # Uncertainty is evidence-shrunk (Wilson lower bound on the
+    # failure rate + n/(n+10)-scaled gap), not the raw
+    # 0.5 failure + 0.3228 gap = 0.8228 this pin once assumed:
+    # at n=10 the honest reading is 0.398, below the 0.5 distill
+    # threshold, so the action is threshold recalibration. The
+    # clean slice reads exactly 0 and never outranks it.
+    assert top["uncertainty"] == pytest.approx(0.398, abs=0.001)
+    assert top["empirical_rate"] == pytest.approx(0.5)
+    assert top["calibration_gap"] == pytest.approx(0.3228, abs=0.001)
+    assert "recalibrate abstention" in top["suggested_action"]
+    assert targets[1]["model"] == "model-good"
+    assert targets[1]["uncertainty"] == 0.0
     assert top["n_samples"] == 10
 
 

@@ -165,7 +165,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "governor_tax_band_pct": 3,
         "president_tax_holiday_max_days": 7,
     },
-    "monopoly": {"entry_fee": 100, "starting_cash": 1500,
+    "board": {"entry_fee": 100, "starting_cash": 1500,
                  "pass_go": 200, "min_players": 2, "max_players": 6},
     # Daily anti-farm caps per category; None = unlimited (default).
     "daily_caps": {"work": None, "hustle": None, "heist": None,
@@ -362,6 +362,9 @@ def resolve_config(overrides: dict[str, Any] | None) -> dict[str, Any]:
     if "lagos_life" in ov:  # pre-rename stored tenant config
         ov.setdefault("life_sim", ov.pop("lagos_life"))
         ov.pop("lagos_life", None)
+    if "monopoly" in ov:  # pre-rename board config (wave 50)
+        ov.setdefault("board", ov.pop("monopoly"))
+        ov.pop("monopoly", None)
     preset = str(ov.get("preset") or "")
     if preset == "septorch_wat":  # pre-rename preset key
         preset = "empire_wat"
@@ -397,6 +400,9 @@ def validate_patch(patch: Any) -> dict[str, Any]:
     if "lagos_life" in patch:
         patch.setdefault("life_sim", patch.pop("lagos_life"))
         patch.pop("lagos_life", None)
+    if "monopoly" in patch:  # pre-rename board config (wave 50)
+        patch.setdefault("board", patch.pop("monopoly"))
+        patch.pop("monopoly", None)
     if str(patch.get("preset") or "") == "septorch_wat":
         patch["preset"] = "empire_wat"
     unknown = set(patch) - set(DEFAULT_CONFIG)

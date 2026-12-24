@@ -6,7 +6,7 @@ v1-v7) shows systems waves 26-28 named but never built: citizens
 of Six Flames whose elders survive the season restart and issue
 executive jail decrees under a quota (Ascended Sovereign =
 unlimited) recorded in a public council ledger with bail and
-governor pardon, Kingmakers/Forbes wealth graduation with singular
+governor pardon, Kingmakers/Rich List wealth graduation with singular
 titles (The Warden of Eko, The Herald, The Broker, The Architect),
 and a pass economy (free tier = 35 shifts/day + level cap 10;
 ``.pass buy`` = 700 shifts, +50 per extra pass, executive jobs).
@@ -40,7 +40,7 @@ This module is that department, standalone and global:
   pardon/amnesty/title) applied to real member state, bail paid
   by self or ally in flames or sparks, governor/council pardon,
   public council ledger.  Kingmaker graduation at a configurable
-  net-worth threshold + Forbes ranking.  Season reset that keeps
+  net-worth threshold + Rich List ranking.  Season reset that keeps
   elders/flames/kingmakers active (frame rule) and re-registers
   everyone else.
 * **Multi-tenant buttons, exactly once.**  Menu sessions are bound
@@ -406,7 +406,7 @@ WORLD_COMMANDS: tuple[dict[str, Any], ...] = tuple(
         ("council", "ledger|seats", "Council of Six Flames"),
         ("decree", "<kind> <member> [value]", "Council decree"),
         ("bail", "[member]", "Pay bail (self or ally)"),
-        ("kingmakers", "", "Kingmakers + Forbes ranking"),
+        ("kingmakers", "", "Kingmakers + Rich List ranking"),
         ("titles", "[member]", "Titles + hierarchy"),
     ))
 
@@ -437,9 +437,9 @@ INFRA_AUDIT: tuple[dict[str, str], ...] = tuple(
         ("Council/Flames/Elders", "Six Flames, quotas, ledger",
          "president/governors/referendum; council = office holders",
          "behind->rebuilt", "grep kingmaker|flame|decree arena=0"),
-        ("Kingmakers/Forbes/titles", "56+ graduates, singular titles",
+        ("Kingmakers/Rich List/titles", "56+ graduates, singular titles",
          "leaderboard scores only",
-         "missing->rebuilt", "grep kingmaker|forbes all=0 files"),
+         "missing->rebuilt", "grep kingmaker|rich_list all=0 files"),
         ("Season restart", "fresh restart, elders exempt",
          "season archive/rewards; no re-registration/exemption",
          "behind->rebuilt", "engine.py _close_season"),
@@ -469,9 +469,9 @@ INFRA_AUDIT: tuple[dict[str, str], ...] = tuple(
         ("Markets/forex/stocks", "TORCH/BTCX/GOLD/NGFX cycles",
          "6 assets, seeded prices, passport forex gate",
          "existing", "engine.py markets; config ASSETS"),
-        ("Monopoly/heist/hustle/club", "roll, heists, bottles, spray",
+        ("Board/heist/hustle/club", "roll, heists, bottles, spray",
          "full arena implementations waves 26-28",
-         "existing", "engine.py + monopoly.py"),
+         "existing", "engine.py + board.py"),
         ("Living world", "traffic/boss/news events",
          "generative events + NPC factions (wave 27)",
          "existing", "arena/living.py, events.py"),
@@ -1378,7 +1378,7 @@ class World:
                     "flames": record["flames"]}
         return self._run(tenant, op_id, now, fn)
 
-    # ── kingmakers / forbes / season ─────────────────────────────
+    # ── kingmakers / rich_list / season ─────────────────────────────
     def record_net_worth(self, tenant, member, net_worth, *,
                          now=None, op_id=""):
         """Feed a member's net worth (integrator sums wallet+bank+
@@ -1414,7 +1414,7 @@ class World:
             rows.sort(key=lambda r: -r["net_worth"])
             return {"ok": True,
                     "threshold": int(cfg["kingmaker_threshold"]),
-                    "forbes": rows[:max(1, limit)],
+                    "rich_list": rows[:max(1, limit)],
                     "kingmakers": [r for r in rows
                                    if r["kingmaker_since"]][:limit]}
         return self._read(tenant, now, fn)

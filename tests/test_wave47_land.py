@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from nomorals.arena.land import LandOffice
-from nomorals.arena.wave47_land_card import (
+from nomorals.arena.land_card import (
     DEFAULT_POLICY, FakeLandCardTransport, StampDutyPolicy,
     audit_land_card, deliver_land_card, district_header_svg,
     duty_pct_for_share, land_card_quote, parse_land_card_reply,

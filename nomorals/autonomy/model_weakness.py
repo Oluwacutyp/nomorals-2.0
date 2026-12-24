@@ -6,8 +6,13 @@ the brain: where the model's stated confidence diverges from its real
 success rate, that (task, model) slice is a learning target — collect
 data there, distill there, train there.
 
-Uncertainty for a slice = ``1 - empirical_rate`` (how often it actually
-fails) plus the calibration gap (how overconfident it is about failing).
+Uncertainty for a slice is evidence-shrunk, not the raw
+``(1 - empirical_rate) + calibration_gap``: the failure term is the
+Wilson lower bound on the failure rate and the overconfidence gap is
+scaled by ``n / (n + 10)`` (see :func:`rank_uncertainty`).  A slice
+that failed 3/3 therefore does not outrank one that failed 60/100 —
+self-improvement effort follows measured evidence, and a thin slice
+reads honestly below the action thresholds until its record grows.
 Slices are ranked by uncertainty, so the scarcest learning effort goes
 where the model is both wrong and sure — the most expensive failure
 mode.  Findings are recorded through ``weakness.report_weakness`` so
@@ -65,7 +70,7 @@ def _suggested_action(uncertainty: float, gap: float | None) -> str:
         return "distill judged pairs for this slice; add to replay buffer"
     if (gap or 0.0) > 0.2:
         return ("recalibrate abstention threshold for this slice "
-                "(overconfident, rarely wrong)")
+                "(overconfident — stated confidence outruns the record)")
     return "monitor — low uncertainty, keep the slice in the eval harness"
 
 

@@ -254,9 +254,9 @@ def test_safe_billions_exact(world):
     assert world.audit_conservation()["ok"]
 
 
-def test_rentinfo_monopoly_pass_daytime(world):
+def test_rentinfo_district_hold_pass_daytime(world):
     world.grant(T, "ada", 20_000_000, op_id="gx2", now=DAY)
-    # Monopoly: own >= 1/3 of surulere (16 plots -> 5).
+    # District hold: own >= 1/3 of surulere (16 plots -> 5).
     world.land_buy(T, "ada", "surulere", qty=5, bulk=True,
                    op_id="lb9", now=DAY)
     co = world.pass_checkout(T, "ada", "diamond", op_id="pc9",
@@ -265,10 +265,10 @@ def test_rentinfo_monopoly_pass_daytime(world):
     info = world.rentinfo(T, "ada", now=DAY + 2 * 86400)
     assert info["rows"] and info["total_net"] > 0
     row = info["rows"][0]
-    assert row["monopoly"] is True and row["monopoly_bonus"] > 0
+    assert row["district_hold"] is True and row["district_hold_bonus"] > 0
     assert row["pass_bonus"] > 0 and row["tax"] > 0
     assert row["net"] == row["gross"] - row["tax"] - row["upkeep"]
-    assert "monopoly" in info["reply"]
+    assert "district hold" in info["reply"]
     night = world.rentinfo(T, "ada", now=NIGHT + 2 * 86400)
     assert night["phase"] == "night"
     c = world.collect(T, "ada", op_id="rc1", now=DAY + 2 * 86400)
@@ -305,5 +305,5 @@ def test_integrator_surface(world):
     audit = audit_empire(world)
     assert audit["conservation"]["ok"] and audit["fake_payment"]
     for surface in ("land", "auction", "hidden", "bunker",
-                    "council", "rentinfo", "monopoly", "daytime"):
+                    "council", "rentinfo", "district_hold", "daytime"):
         assert surface in audit["surfaces"]

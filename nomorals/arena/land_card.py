@@ -1,10 +1,10 @@
 """Empire land card: header imagery, personalized price, scarcity,
 auto bank fallback — the screenshot surface, as a department.
 
-Wave 47 (builder E).  The benchmark screenshot sells land with four
-things Devon did not have on one surface: an image header card, a
+Land sells on four things on one surface: an image header card, a
 unicode-font headline, a personalized price (``You:`` vs list, stamp
-duty escalating against monopoly), live scarcity (``Left x/y``,
+duty escalating against a
+district hold), live scarcity (``Left x/y``,
 sold out), and a wallet that quietly falls back to the bank.  This
 module is that whole card, built to Devon's terms — and the bank
 fallback is *never* quiet here: the split is printed on the card,
@@ -65,7 +65,7 @@ trust dies.
   :class:`FakeLandCardTransport` records delivery legs with
   quote-scoped dedupe for tests; real transports and the actual
   purchase (which must charge this card's duty, not land.py's flat
-  rate — see docs/WAVE47_LAND.md) are the integrator's seam.
+  rate) are the integrator's seam.
 
 No shared registry is edited and nothing here sends, persists or
 charges.  Fake legs only in tests; no network anywhere.
@@ -1238,3 +1238,10 @@ def audit_land_card(card: dict[str, Any]) -> dict[str, Any]:
     return {"ok": all(checks.values()), "checks": checks,
             "quote_id": card.get("quote_id"),
             "status": card.get("status")}
+
+
+# -- wave-50 naming: legacy import alias (hidden) -----------------
+import sys as _sys
+
+_sys.modules.setdefault(__package__ + ".wave47_land_card",
+                        _sys.modules[__name__])

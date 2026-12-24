@@ -894,7 +894,7 @@ class DesignEmissionPipeline:
                 "receipts": len(self.store.receipts)}
 
     def describe(self) -> dict:
-        return {"department": "designux emission (wave 47)",
+        return {"department": "designux emission",
                 "events": arena_event_names(),
                 "aliases": sorted(EVENT_ALIASES),
                 "themes": list(THEME_NAMES),

@@ -23,6 +23,14 @@ from .events import Event, EventBus
 from .ids import new_id, new_short_id, ulid_now
 from .result import Err, Ok, Outcome, outcome_from
 from .policy import Capability, CapabilitySet, Policy, PolicyDecision
+# Wave-50 naming: hidden pre-rename import alias for the
+# latency department (registered here so latency.py stays a
+# stdlib-only leaf with no sys import of its own).
+import sys as _sys
+
+from . import latency as _latency  # noqa: F401
+
+_sys.modules.setdefault(__name__ + ".wave48_latency", _latency)
 
 __all__ = [
     "BudgetExceeded",

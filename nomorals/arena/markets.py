@@ -1,4 +1,4 @@
-"""Wave 29 markets department: cycles, news, portfolio, Forbes /
+"""Wave 29 markets department: cycles, news, portfolio, Rich List /
 Kingmakers, election hooks, buttons.  Standalone + composable.
 
 The wave-26 engine has hourly seeded prices for six assets.  This
@@ -23,7 +23,7 @@ wires it into commands/menus; nothing here edits the engine):
   units, limit + stop orders with escrow/reservation, dividends /
   carry / staking yield paid exactly once per day, portfolio with
   realised + unrealised PnL, allocation and concentration.
-* **Forbes + Kingmakers** — published net-worth editions (cash +
+* **Rich List + Kingmakers** — published net-worth editions (cash +
   bank + portfolio + property - debt, tier, movement, main
   source) and a separate influence list (wealth percentile +
   candidate backing + endorsements + trading volume), because the
@@ -296,7 +296,7 @@ class MarketEngine:
                             for m in _ROLLED_CLASSES},
                 "shocks": [], "news": [], "orders": {},
                 "backing": {}, "campaign_funds": {},
-                "lists": {"edition": 0, "forbes": [],
+                "lists": {"edition": 0, "rich_list": [],
                           "kingmakers": [], "prev_networth": {}},
                 "receipts": {}, "audit": [], "sessions": {},
                 "pending_payouts": [], "counters": {"order": 0,
@@ -322,8 +322,14 @@ class MarketEngine:
         if not isinstance(state, dict) or \
                 state.get("tenant") not in (None, tenant):
             raise MarketError("state tenant mismatch")
+        state = copy.deepcopy(state)
+        # Wave-50 naming: pre-rename stored rich-list key
+        lists = state.get("lists")
+        if isinstance(lists, dict) and "forbes" in lists:
+            lists.setdefault("rich_list", lists.pop("forbes"))
+            lists.pop("forbes", None)
         with self._lock:
-            self._tenants[tenant] = copy.deepcopy(state)
+            self._tenants[tenant] = state
 
     def known_tenants(self) -> list[str]:
         return sorted(self._tenants)
@@ -1110,7 +1116,7 @@ class MarketEngine:
 
     def publish_lists(self, tenant, *, externals=None, limit=20,
                       now=None, op_id=""):
-        """Publish a Forbes edition + Kingmakers list.  Movement is
+        """Publish a Rich List edition + Kingmakers list.  Movement is
         measured against the previous edition, never invented."""
         externals = externals or {}
 
@@ -1126,11 +1132,11 @@ class MarketEngine:
             prev = state["lists"]["prev_networth"]
             ranked = sorted(reports,
                             key=lambda r: -r["net_worth"])
-            forbes = []
+            rich_list = []
             for i, report in enumerate(ranked[:max(1, limit)]):
                 tier = next(label for floor, label in self._TIERS
                             if report["net_worth"] >= floor)
-                forbes.append({
+                rich_list.append({
                     "rank": i + 1, "member": report["member"],
                     "net_worth": report["net_worth"], "tier": tier,
                     "parts": report["parts"],
@@ -1175,7 +1181,7 @@ class MarketEngine:
                 row["rank"] = i + 1
             state["lists"] = {
                 "edition": state["lists"]["edition"] + 1,
-                "published_at": moment, "forbes": forbes,
+                "published_at": moment, "rich_list": rich_list,
                 "kingmakers": kingmakers[:max(1, limit)],
                 "prev_networth": {r["member"]: r["net_worth"]
                                   for r in reports}}
@@ -1184,7 +1190,7 @@ class MarketEngine:
                         moment)
             result = {"ok": True,
                       "edition": state["lists"]["edition"],
-                      "forbes": forbes,
+                      "rich_list": rich_list,
                       "kingmakers": state["lists"]["kingmakers"]}
             result["hook_errors"] = self._fire(
                 {"kind": "lists_published", "tenant": tenant,
@@ -1198,7 +1204,7 @@ class MarketEngine:
             state = self._state(tenant, moment)
             return {"ok": True, **copy.deepcopy(
                 {k: state["lists"][k] for k in
-                 ("edition", "forbes", "kingmakers")})}
+                 ("edition", "rich_list", "kingmakers")})}
 
     # ── elections integration ────────────────────────────────────
     def back_candidate(self, tenant, member, candidate, amount, *,
@@ -1367,6 +1373,8 @@ class MarketEngine:
 
     def _menu_content(self, state, cfg, tenant, member, view,
                       moment):
+        if view == "forbes":  # pre-rename delivered button
+            view = "rich_list"
         cur = cfg["currency"]
         if view.startswith("trade:"):
             asset_id = view.split(":", 1)[1].upper()
@@ -1400,14 +1408,14 @@ class MarketEngine:
                       f"{r['price']:,.2f} ({r['pnl_pct']:+.1f}%)"
                       for r in pf["holdings"][:6]] or ["No holdings"]
             return ([{"id": "view:home", "label": "⬅ Markets"},
-                     {"id": "view:forbes", "label": "Forbes list"}],
+                     {"id": "view:rich_list", "label": "Rich List"}],
                     lines)
-        if view in ("forbes", "kingmakers"):
+        if view in ("rich_list", "kingmakers"):
             rows = state["lists"][view]
             lines = [f"Edition {state['lists']['edition']}"] + [
                 (f"#{r['rank']} {r['member']} {cur}"
                  f"{r['net_worth']:,} {r.get('tier', '')}"
-                 if view == "forbes" else
+                 if view == "rich_list" else
                  f"#{r['rank']} {r['member']} influence "
                  f"{r['score']}")
                 for r in rows[:8]] or ["Not published yet"]
@@ -1434,7 +1442,7 @@ class MarketEngine:
                     "label": f"Trade {a['id']}"} for a in top]
         actions += [{"id": "view:portfolio", "label": "Portfolio"},
                     {"id": "view:news", "label": "News"},
-                    {"id": "view:forbes", "label": "Forbes"},
+                    {"id": "view:rich_list", "label": "Rich List"},
                     {"id": "view:kingmakers",
                      "label": "Kingmakers"}]
         return actions[:10], lines

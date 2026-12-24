@@ -136,14 +136,15 @@ STARTER_STEPS: tuple[dict[str, Any], ...] = (
                 "See what {world} has to offer",
                 "Take the grand tour"),
      "hint": "Visit the club, markets, season, government, "
-             "passport office or monopoly."},
+             "passport office or the board game."},
 )
 
 #: Events that count as exploring for the final starter step.
 EVENT_ALIASES: dict[str, str] = {
     "club": "explore", "markets": "explore", "season": "explore",
     "gov": "explore", "government": "explore",
-    "passport": "explore", "monopoly": "explore",
+    "passport": "explore", "board": "explore",
+    "monopoly": "explore",  # pre-rename quest event (hidden)
     "nightlife": "explore", "wallet": "explore",
     "citizen": "registered", "register": "registered",
     "work": "work_shift", "shift": "work_shift",

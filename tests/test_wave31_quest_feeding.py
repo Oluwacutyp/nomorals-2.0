@@ -1,7 +1,7 @@
 """Wave 31: core-verb quest feeding, exactly once, buttons.
 
 Arena core verbs (checkin/daily, work, deposit, heist, club,
-markets, citizen, monopoly, …) and department verbs (register,
+markets, citizen, board, …) and department verbs (register,
 paycheck claim, safe deposit, mine build, slots, …) feed
 quests.record_event through the department hub: mutating verbs
 auto-start starter + daily, progress banks out of order,

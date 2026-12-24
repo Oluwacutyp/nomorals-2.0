@@ -228,8 +228,8 @@ ARENA_COMMANDS: tuple[str, ...] = (
     "arena_buy", "arena_sell", "arena_portfolio", "arena_property",
     "arena_season", "arena_gov", "arena_citizen", "arena_offices",
     "arena_nominate", "arena_vote", "arena_referendum", "arena_tax",
-    "arena_passport", "arena_visa", "arena_monopoly", "arena_monopoly_join",
-    "arena_monopoly_roll", "arena_monopoly_buy", "arena_config",
+    "arena_passport", "arena_visa", "arena_board", "arena_board_join",
+    "arena_board_roll", "arena_board_buy", "arena_config",
     # wave 37: fun (wave 36) + deeper intents, integrator-wired
     "arena_fun", "arena_minigame", "arena_minigame_answer", "arena_streak", "arena_theme", "arena_fun_event", "arena_season_arc", "arena_coop", "arena_duel", "arena_fonts",
     "arena_festival", "arena_chronicle", "arena_world_map", "arena_design_audit",
@@ -258,7 +258,7 @@ ARENA_DEPARTMENT_COMMANDS: tuple[str, ...] = (
     'arena_pardon', 'arena_council', 'arena_decree', 'arena_ticket',
     'arena_bunker', 'arena_safe', 'arena_offshore', 'arena_wire',
     'arena_casino', 'arena_slots', 'arena_odds', 'arena_crash',
-    'arena_forbes', 'arena_news', 'arena_kingmakers', 'arena_world',
+    'arena_rich_list', 'arena_news', 'arena_kingmakers', 'arena_world',
     'arena_register_world', 'arena_travel', 'arena_relocate',
     'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles'
 )
@@ -309,6 +309,14 @@ DESIGN_MENU_COMMANDS: frozenset[str] = frozenset(DESIGN_COMMANDS)
 LEGACY_COMMAND_ALIASES: dict[str, str] = {
     kind.replace("arena_empire", "arena_septorch"): kind
     for kind in ARENA_EMPIRE_COMMANDS}
+# Wave-50 naming: pre-rename rich-list/board primaries, hidden.
+LEGACY_COMMAND_ALIASES.update({
+    "arena_forbes": "arena_rich_list",
+    "arena_monopoly": "arena_board",
+    "arena_monopoly_join": "arena_board_join",
+    "arena_monopoly_roll": "arena_board_roll",
+    "arena_monopoly_buy": "arena_board_buy",
+})
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_COMMANDS + ARENA_DEPARTMENT_COMMANDS \
     + ARENA_LIFE_COMMANDS + ARENA_EMPIRE_COMMANDS
@@ -1083,10 +1091,10 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "arena_tax": (0, None),  # /arena_tax · /arena tax
     "arena_passport": (0, None),  # /arena_passport · /arena passport
     "arena_visa": (0, None),  # /arena_visa <destination> · /arena visa
-    "arena_monopoly": (0, None),  # /arena_monopoly · /arena monopoly
-    "arena_monopoly_join": (0, None),  # /arena_monopoly_join <game> · /arena monopoly_join
-    "arena_monopoly_roll": (0, None),  # /arena_monopoly_roll · /arena monopoly_roll
-    "arena_monopoly_buy": (0, None),  # /arena_monopoly_buy · /arena monopoly_buy
+    "arena_board": (0, None),  # /arena_board · /arena board
+    "arena_board_join": (0, None),  # /arena_board_join <game> · /arena board_join
+    "arena_board_roll": (0, None),  # /arena_board_roll · /arena board_roll
+    "arena_board_buy": (0, None),  # /arena_board_buy · /arena board_buy
     "arena_config": (0, None),  # /arena_config <key> <value> · /arena config
     "arena_fun": (0, None),  # /arena_fun  · /arena fun
     "arena_minigame": (0, None),  # /arena_minigame [kind] · /arena minigame [kind]
@@ -1155,7 +1163,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_slots': (0, None),  # /arena_slots <stake> · /arena slots
     'arena_odds': (0, None),  # /arena_odds [books|bet <book> <outcome> <stake>] · /arena odds
     'arena_crash': (0, None),  # /arena_crash [open|bet <stake> [auto]|cashout|settle] · /arena crash
-    'arena_forbes': (0, None),  # /arena_forbes  · /arena forbes
+    'arena_rich_list': (0, None),  # /arena_rich_list  · /arena rich_list
     'arena_news': (0, None),  # /arena_news [limit] · /arena news
     'arena_kingmakers': (0, None),  # /arena_kingmakers  · /arena kingmakers
     'arena_world': (0, None),  # /arena_world  · /arena world
@@ -3453,7 +3461,7 @@ def menu_home_text(platform: str = "telegram", *,
               "each one does")
     # Wave 28 root fix: the plain dialect reads paired
     # underscores as italic markers, so underscore commands
-    # (/arena_home, /arena_monopoly_join, /two_truths …)
+    # (/arena_home, /arena_board_join, /two_truths …)
     # rendered with the underscores eaten — names that do not
     # parse.  Command names are literal text, never prose
     # markup: shield their underscores behind a sentinel for
@@ -4239,7 +4247,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "features": {"what": "list or toggle system features: arena, group_posts, proactive_dm, vision, search.",
                  "usage": "/features [name on|off]", "example": "/features arena on",
                  "related": "/arena /power"},
-    "arena": {"what": "three arenas, one verb namespace, routed by verb: the content arena (research a topic, stream drafts, review, export, approve builds — Devon's self-improvement arena), PvP (/arena challenge @user duel, /arena raid boss, /arena accept <code>), and the living-world arena (/arena menu|checkin|wallet|clock|work|night|heist|gov|… — seasons, tenant-local day/night, streaks, jobs, nightlife, monopoly, clean/dirty money, heat, governance, generative daily/seasonal events; global presets, tenant-configurable, each group its own world). The 43 core + 58 department living-world primaries also run directly as /arena_<verb>.",
+    "arena": {"what": "three arenas, one verb namespace, routed by verb: the content arena (research a topic, stream drafts, review, export, approve builds — Devon's self-improvement arena), PvP (/arena challenge @user duel, /arena raid boss, /arena accept <code>), and the living-world arena (/arena menu|checkin|wallet|clock|work|night|heist|gov|… — seasons, tenant-local day/night, streaks, jobs, nightlife, board game, clean/dirty money, heat, governance, generative daily/seasonal events; global presets, tenant-configurable, each group its own world). The 43 core + 58 department living-world primaries also run directly as /arena_<verb>.",
               "usage": "/arena [challenge @user|raid|accept <code>] · /arena [status|run [topic]|topics|stream [n]|export [n]|approve <id>|deny <id>] · /arena [menu|checkin|wallet|clock|<living-verb> …] · /arena_<verb> …",
               "example": "/arena menu · /arena checkin · /arena challenge @user · /arena run llama fine-tuning",
               "related": "/arena_home · /features /research · /game arena · /pvp"},
@@ -4746,21 +4754,21 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_visa <destination>· /arena visa <destination>',
                 "example": "/arena visa",
                 "related": "/arena_home · /arena"},
-    "arena_monopoly": {"what": "Monopoly board game (24/7). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
-                "usage": '/arena_monopoly· /arena monopoly',
-                "example": "/arena monopoly",
+    "arena_board": {"what": "Devon Board game (24/7). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_board· /arena board',
+                "example": "/arena board",
                 "related": "/arena_home · /arena"},
-    "arena_monopoly_join": {"what": "Join a monopoly game. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
-                "usage": '/arena_monopoly_join <game>· /arena monopoly_join <game>',
-                "example": "/arena monopoly_join",
+    "arena_board_join": {"what": "Join a board game. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_board_join <game>· /arena board_join <game>',
+                "example": "/arena board_join",
                 "related": "/arena_home · /arena"},
-    "arena_monopoly_roll": {"what": "Roll the dice. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
-                "usage": '/arena_monopoly_roll· /arena monopoly_roll',
-                "example": "/arena monopoly_roll",
+    "arena_board_roll": {"what": "Roll the dice. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_board_roll· /arena board_roll',
+                "example": "/arena board_roll",
                 "related": "/arena_home · /arena"},
-    "arena_monopoly_buy": {"what": "Buy the tile you landed on. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
-                "usage": '/arena_monopoly_buy· /arena monopoly_buy',
-                "example": "/arena monopoly_buy",
+    "arena_board_buy": {"what": "Buy the tile you landed on. Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
+                "usage": '/arena_board_buy· /arena board_buy',
+                "example": "/arena board_buy",
                 "related": "/arena_home · /arena"},
     "arena_config": {"what": "Group-admin arena config (preset/tz/windows/theme). Living-world arena, per-tenant (your group's own world, clock and theme); phase/role law enforced by the engine in-room.",
                 "usage": '/arena_config <key> <value>· /arena config <key> <value>',
@@ -5026,15 +5034,15 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_crash [open|bet <stake> [auto]|cashout|settle]· /arena crash [open|bet <stake> [auto]|cashout|settle]',
                 "example": '/arena crash',
                 "related": "/arena_home · /arena"},
-    'arena_forbes': {"what": "Forbes wealth ranking (published edition). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
-                "usage": '/arena_forbes · /arena forbes',
-                "example": '/arena forbes',
+    'arena_rich_list': {"what": "Rich List wealth ranking (published edition). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_rich_list · /arena rich_list',
+                "example": '/arena rich_list',
                 "related": "/arena_home · /arena"},
     'arena_news': {"what": "Market news feed (regimes, shocks, briefings). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
                 "usage": '/arena_news [limit]· /arena news [limit]',
                 "example": '/arena news',
                 "related": "/arena_home · /arena"},
-    'arena_kingmakers': {"what": "Kingmakers + Forbes: graduates and influence. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+    'arena_kingmakers': {"what": "Kingmakers + Rich List: graduates and influence. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
                 "usage": '/arena_kingmakers · /arena kingmakers',
                 "example": '/arena kingmakers',
                 "related": "/arena_home · /arena"},
@@ -8139,8 +8147,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "arena_buy", "arena_sell", "arena_portfolio", "arena_property",
       "arena_season", "arena_gov", "arena_citizen", "arena_offices",
       "arena_nominate", "arena_vote", "arena_referendum", "arena_tax",
-      "arena_passport", "arena_visa", "arena_monopoly", "arena_monopoly_join",
-      "arena_monopoly_roll", "arena_monopoly_buy", "arena_config",
+      "arena_passport", "arena_visa", "arena_board", "arena_board_join",
+      "arena_board_roll", "arena_board_buy", "arena_config",
       "arena_fun", "arena_minigame", "arena_minigame_answer", "arena_streak", "arena_theme", "arena_fun_event", "arena_season_arc", "arena_coop", "arena_duel", "arena_fonts",
     "arena_festival", "arena_chronicle", "arena_world_map", "arena_design_audit",
     "arena_today", "arena_claim", "arena_journey", "arena_poster",
@@ -8157,7 +8165,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_pardon', 'arena_council', 'arena_decree', 'arena_ticket',
       'arena_bunker', 'arena_safe', 'arena_offshore', 'arena_wire',
       'arena_casino', 'arena_slots', 'arena_odds', 'arena_crash',
-      'arena_forbes', 'arena_news', 'arena_kingmakers', 'arena_world',
+      'arena_rich_list', 'arena_news', 'arena_kingmakers', 'arena_world',
       'arena_register_world', 'arena_travel', 'arena_relocate',
       'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles',
       'arena_life', 'arena_life_needs', 'arena_life_career',
@@ -8391,10 +8399,10 @@ LIST_ONELINERS: dict[str, str] = {
     "arena_tax": 'Current tax rate / holiday — /arena_tax',
     "arena_passport": 'Passport office (daytime) — /arena_passport',
     "arena_visa": 'Visa application (daytime) — /arena_visa',
-    "arena_monopoly": 'Monopoly board game (24/7) — /arena_monopoly',
-    "arena_monopoly_join": 'Join a monopoly game — /arena_monopoly_join',
-    "arena_monopoly_roll": 'Roll the dice — /arena_monopoly_roll',
-    "arena_monopoly_buy": 'Buy the tile you landed on — /arena_monopoly_buy',
+    "arena_board": 'Devon Board game (24/7) — /arena_board',
+    "arena_board_join": 'Join a board game — /arena_board_join',
+    "arena_board_roll": 'Roll the dice — /arena_board_roll',
+    "arena_board_buy": 'Buy the tile you landed on — /arena_board_buy',
     "arena_config": 'Group-admin arena config (preset/tz/windows/theme) — /arena_config',
     "arena_fun": "Today's fun: mini-game, event, theme, streak — /arena_fun",
     "arena_minigame": "Play today's generated mini-game — /arena_minigame",
@@ -8461,9 +8469,9 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_slots': 'Spin the slots (published RTP, progressive pool) — /arena_slots',
     'arena_odds': 'Odds books: disclosed overround, escrowed stakes — /arena_odds',
     'arena_crash': 'Crash rounds: committed point, auto-cashout — /arena_crash',
-    'arena_forbes': 'Forbes wealth ranking (published edition) — /arena_forbes',
+    'arena_rich_list': 'Rich List wealth ranking (published edition) — /arena_rich_list',
     'arena_news': 'Market news feed (regimes, shocks, briefings) — /arena_news',
-    'arena_kingmakers': 'Kingmakers + Forbes: graduates and influence — /arena_kingmakers',
+    'arena_kingmakers': 'Kingmakers + Rich List: graduates and influence — /arena_kingmakers',
     'arena_world': 'Your place, pass, titles, council rank — /arena_world',
     'arena_register_world': 'Register; assigned a state — /arena_register_world',
     'arena_travel': 'Travel between regions/countries — /arena_travel',

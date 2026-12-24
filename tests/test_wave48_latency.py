@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from nomorals.core.wave48_latency import (
+from nomorals.core.latency import (
     CAPABILITY_INVARIANTS, KNOWN_PROFILES, PING_TARGET_MS,
     AllRoutesFailed, CancellationToken, DeadlineExceeded,
     DeadlineLaneQueue, LatencyBudget, RollingLatency,
@@ -604,7 +604,7 @@ def test_unknown_profile_falls_back_disclosed():
 
 def test_module_is_stdlib_only_core_leaf():
     source = (Path(__file__).parent.parent
-              / "nomorals" / "core" / "wave48_latency.py")
+              / "nomorals" / "core" / "latency.py")
     tree = ast.parse(source.read_text(encoding="utf-8"))
     imported = set()
     for node in ast.walk(tree):

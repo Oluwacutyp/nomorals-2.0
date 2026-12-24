@@ -3,7 +3,7 @@
 Wave 48 (builder A), renamed wave 49 (docs/WAVE49_NAMING.md).
 This is Devon's own empire department, extending the arena modules that already own pieces (careers
 promotion, justice council/jail/bail/pardon/decree, vaults
-bunker/safe, land rent, life_sim transport, monopoly, quests)
+bunker/safe, land rent, life_sim transport, board, quests)
 instead of duplicating them: one tenant-isolated world state, one
 exactly-once receipt ledger, one conserved-money audit, and every
 reply carrying buttons *and* a numbered fallback from the one
@@ -47,8 +47,8 @@ table pretending to live), multi-tenant, exactly-once by ``op_id``:
 * **Safe, billions** — safe balances are exact big integers
   (billions and beyond, no float anywhere), tiered capacity,
   formatted compactly without losing the exact figure.
-* **Rentinfo breakdown / monopoly / pass / daytime** — per-plot
-  rent decomposed (base, district monopoly multiplier, pass
+* **Rentinfo breakdown / district hold / pass / daytime** —
+  per-plot rent decomposed (base, district-hold multiplier, pass
   boost, tax, upkeep, net), collectable by day.
 
 Money is conserved and auditable: ``minted - burned`` always
@@ -1096,19 +1096,19 @@ class EmpireWorld:
                             winner=winner["name"],
                             price=auc["high_bid"], world_first=wf)
 
-    # -- rentinfo / monopoly / pass / daytime ---------------------
+    # -- rentinfo / district hold / pass / daytime ------------
     def rent_breakdown(self, t: dict, m: dict, plot: dict,
                        now: float) -> dict[str, Any]:
         spec = DISTRICTS[plot["district"]]
         owned = sum(1 for p in m["plots"]
                     if p["district"] == plot["district"])
-        monopoly = owned >= max(2, spec["plots"] // 3)
+        district_hold = owned >= max(2, spec["plots"] // 3)
         days = max(0.0, (now - plot["last_rent_at"]) / 86400)
         base = int(spec["base_rent"] * days)
-        mono_bonus = base // 2 if monopoly else 0
+        hold_bonus = base // 2 if district_hold else 0
         pass_bps = PASS_TIERS[m["pass"]]["rent_boost_bps"]
-        pass_bonus = (base + mono_bonus) * pass_bps // 10_000
-        gross = base + mono_bonus + pass_bonus
+        pass_bonus = (base + hold_bonus) * pass_bps // 10_000
+        gross = base + hold_bonus + pass_bonus
         if t["rent_cap_bps"]:
             gross = min(gross, base * (10_000 + t["rent_cap_bps"])
                         // 10_000)
@@ -1116,7 +1116,8 @@ class EmpireWorld:
         upkeep = gross * 500 // 10_000
         return {"district": plot["district"], "label": spec["label"],
                 "days": round(days, 3), "base": base,
-                "monopoly": monopoly, "monopoly_bonus": mono_bonus,
+                "district_hold": district_hold,
+                "district_hold_bonus": hold_bonus,
                 "pass": m["pass"], "pass_bonus": pass_bonus,
                 "gross": gross, "tax": tax, "upkeep": upkeep,
                 "net": gross - tax - upkeep}
@@ -1129,8 +1130,9 @@ class EmpireWorld:
         rows = [self.rent_breakdown(t, m, p, now) for p in m["plots"]]
         total_net = sum(r["net"] for r in rows)
         lines = [f"{r['label']}: base {format_big(r['base'])}"
-                 + (f" +monopoly {format_big(r['monopoly_bonus'])}"
-                    if r["monopoly"] else "")
+                 + (f" +district hold "
+                       f"{format_big(r['district_hold_bonus'])}"
+                    if r["district_hold"] else "")
                  + (f" +pass {format_big(r['pass_bonus'])}"
                     if r["pass_bonus"] else "")
                  + f" -tax {format_big(r['tax'])}"
@@ -1547,7 +1549,7 @@ def audit_empire(world: EmpireWorld | None = None,
                          "hidden", "pass", "bunker", "rob", "gun",
                          "diamonds", "council", "jail", "decree",
                          "bail", "pardon", "safe", "rentinfo",
-                         "monopoly", "daytime"]}
+                         "district_hold", "daytime"]}
 
 
 # -- wave-49 naming: legacy aliases (hidden, not catalogued) -------

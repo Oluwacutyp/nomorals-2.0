@@ -69,7 +69,7 @@ Fake transports only in tests; no network in this module.
 
 Wave 31 — core-verb quest feeding.  Every successful core
 verb (checkin/daily, work, deposit, heist, club, markets,
-citizen, monopoly, …) feeds the events it proves
+citizen, board, …) feeds the events it proves
 (``engine.quest_events_for``) into the department hub's
 QuestBook exactly once: the feed op_id derives from the
 command op_id, so a redelivered message replays the quest
@@ -145,7 +145,7 @@ DEPARTMENT_KINDS: tuple[str, ...] = (
     'arena_appeal', 'arena_pardon', 'arena_council', 'arena_decree',
     'arena_ticket', 'arena_bunker', 'arena_safe', 'arena_offshore',
     'arena_wire', 'arena_casino', 'arena_slots', 'arena_odds',
-    'arena_crash', 'arena_forbes', 'arena_news', 'arena_kingmakers',
+    'arena_crash', 'arena_rich_list', 'arena_news', 'arena_kingmakers',
     'arena_world', 'arena_register_world', 'arena_travel', 'arena_relocate',
     'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles'
 )
@@ -264,7 +264,8 @@ _DEPARTMENT_VERBS: dict[str, str] = {
     'slots2': 'arena_slots',
     'odds': 'arena_odds',
     'crash': 'arena_crash',
-    'forbes': 'arena_forbes',
+    'rich_list': 'arena_rich_list',
+    'richlist': 'arena_rich_list',
     'news': 'arena_news',
     'marketnews': 'arena_news',
     'kingmakers': 'arena_kingmakers',
@@ -336,6 +337,23 @@ _EMPIRE_VERBS.update({
 LEGACY_EMPIRE_KINDS: dict[str, str] = {
     kind.replace("arena_empire", "arena_septorch"): kind
     for kind in EMPIRE_KINDS}
+#: Wave-50 naming: pre-rename rich-list/board primaries and
+#: /arena verbs, hidden aliases to the same leaves.
+LEGACY_ARENA_KINDS: dict[str, str] = {
+    **LEGACY_EMPIRE_KINDS,
+    "arena_forbes": "arena_rich_list",
+    "arena_monopoly": "arena_board",
+    "arena_monopoly_join": "arena_board_join",
+    "arena_monopoly_roll": "arena_board_roll",
+    "arena_monopoly_buy": "arena_board_buy",
+}
+_LEGACY_VERBS: dict[str, str] = {
+    "forbes": "arena_rich_list",
+    "monopoly": "arena_board",
+    "monopoly_join": "arena_board_join",
+    "monopoly_roll": "arena_board_roll",
+    "monopoly_buy": "arena_board_buy",
+}
 #: ``/arena <verb>`` forms the living world owns beyond the 43
 #: verbs: wave 26 declared ``menu``/``clock`` in the catalog
 #: section; ``home`` is the menu verb proper.
@@ -385,7 +403,7 @@ DEFAULT_TICK_BUDGET = 128
 
 def is_arena_kind(kind: str) -> bool:
     token = str(kind or "").strip().lower()
-    return token in ALL_ARENA_KINDS or token in LEGACY_EMPIRE_KINDS
+    return token in ALL_ARENA_KINDS or token in LEGACY_ARENA_KINDS
 
 
 def classify_arena_verb(verb: str) -> str | None:
@@ -403,7 +421,8 @@ def classify_arena_verb(verb: str) -> str | None:
         return entry["name"]
     return (_DEPARTMENT_VERBS.get(token)
             or _LIFE_VERBS.get(token)
-            or _EMPIRE_VERBS.get(token))
+            or _EMPIRE_VERBS.get(token)
+            or _LEGACY_VERBS.get(token))
 
 
 # ── command context / result ────────────────────────────────────
@@ -722,7 +741,7 @@ _MENU_EXPLORE_SOURCES = {
     "heist_menu": "heist", "gov_menu": "gov",
     "wallet": "wallet", "work_menu": "jobs",
     "markets_menu": "markets", "passport_menu": "passport",
-    "monopoly_menu": "monopoly",
+    "board_menu": "board",
 }
 
 
@@ -845,8 +864,8 @@ def handle_arena_command(
         if command is None:
             return None
         args = parts[1:]
-    elif token in LEGACY_EMPIRE_KINDS:
-        command = LEGACY_EMPIRE_KINDS[token]
+    elif token in LEGACY_ARENA_KINDS:
+        command = LEGACY_ARENA_KINDS[token]
         args = str(tail or "").strip().split()
     elif token in ALL_ARENA_KINDS or token in DESIGN_KINDS:
         command = token

@@ -1457,8 +1457,8 @@ ARENA_WA_COMMANDS: tuple[str, ...] = (
     "arena_season", "arena_gov", "arena_citizen",
     "arena_offices", "arena_nominate", "arena_vote",
     "arena_referendum", "arena_tax", "arena_passport",
-    "arena_visa", "arena_monopoly", "arena_monopoly_join",
-    "arena_monopoly_roll", "arena_monopoly_buy",
+    "arena_visa", "arena_board", "arena_board_join",
+    "arena_board_roll", "arena_board_buy",
     "arena_config",
     "arena_fun", "arena_minigame", "arena_minigame_answer", "arena_streak", "arena_theme", "arena_fun_event", "arena_season_arc", "arena_coop", "arena_duel", "arena_fonts",
     "arena_festival", "arena_chronicle", "arena_world_map", "arena_design_audit",
@@ -1481,7 +1481,7 @@ ARENA_WA_DEPARTMENT_COMMANDS: tuple[str, ...] = (
     'arena_pardon', 'arena_council', 'arena_decree', 'arena_ticket',
     'arena_bunker', 'arena_safe', 'arena_offshore', 'arena_wire',
     'arena_casino', 'arena_slots', 'arena_odds', 'arena_crash',
-    'arena_forbes', 'arena_news', 'arena_kingmakers', 'arena_world',
+    'arena_rich_list', 'arena_news', 'arena_kingmakers', 'arena_world',
     'arena_register_world', 'arena_travel', 'arena_relocate',
     'arena_passport2', 'arena_visa2', 'arena_pass', 'arena_titles'
 )

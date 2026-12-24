@@ -722,7 +722,7 @@ class MiniApp2Store:
 #: First words of a /miniapp tail that belong to wave 2.
 WAVE2_FAMILIES = ("carpool", "rota", "market", "league", "split")
 
-_HELP2 = ("🚗 **Mini-apps wave 2** — carpools, rotas, marketplace, leagues, bill splits\n"
+_HELP2 = ("🚗 **Mini-apps** — carpools, rotas, marketplace, leagues, bill splits\n"
           "/miniapp carpool new <from> -> <to> | <when> | <seats> · join <id> · leave <id> · list\n"
           "/miniapp rota new <title> · shift <id> <date> <slot> · assign <id> <date> <slot> [name] · swap <id> <d1> <s1> <d2> <s2> · show <id>\n"
           "/miniapp market new sell|barter <title> | <price> | <description> · offer <id> <amount> · offer <id> barter <text> · accept <id> <offer_id> · show <id>\n"

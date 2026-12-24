@@ -20,7 +20,7 @@ surface the integrator plugs in with ONE route:
 * :func:`dispatch` — execute any of the 43 against the engine
   with real argument parsing: amounts (``1.5k``, ``all``),
   fuzzy bottle/asset/property/region/destination matching,
-  implicit ids (open heist lobby, live party, member's monopoly
+  implicit ids (open heist lobby, live party, member's board
   game, latest referendum — members are never asked for an id
   they were not shown), config patch parsing, referendum law
   parsing.  Returns ``{ok, command, result, reply, notify}``;
@@ -144,6 +144,18 @@ for _entry in catalog_entries():
         # first claim wins; collisions are the integrator's to
         # adjudicate against the live catalog (documented)
         _BY_TOKEN.setdefault(_alias, _entry["name"])
+# Wave-50 naming: pre-rename board command names/verbs stay
+# resolvable as hidden aliases — never catalogued or in help.
+for _legacy, _canonical in (
+        ("arena_monopoly", "arena_board"),
+        ("arena_monopoly_join", "arena_board_join"),
+        ("arena_monopoly_roll", "arena_board_roll"),
+        ("arena_monopoly_buy", "arena_board_buy"),
+        ("monopoly", "arena_board"),
+        ("monopoly_join", "arena_board_join"),
+        ("monopoly_roll", "arena_board_roll"),
+        ("monopoly_buy", "arena_board_buy")):
+    _BY_TOKEN.setdefault(_legacy, _canonical)
 
 
 def resolve_command(token: Any) -> dict[str, Any] | None:
@@ -728,10 +740,10 @@ def _visa(arena, tenant, member, argv, **kw):
                             now=kw["now"], op_id=kw["op_id"])
 
 
-def _monopoly(arena, tenant, member, argv, **kw):
+def _board(arena, tenant, member, argv, **kw):
     verb = argv[0].lower() if argv else ""
     if verb in ("create", "new"):
-        return arena.monopoly_create(tenant, member,
+        return arena.board_create(tenant, member,
                                      now=kw["now"],
                                      op_id=kw["op_id"])
     game_id = next((t for t in argv if t.startswith("mono-")),
@@ -741,18 +753,18 @@ def _monopoly(arena, tenant, member, argv, **kw):
     if verb == "start":
         if not game_id:
             return {"ok": False, "reason": "no_game",
-                    "detail": "create one: /arena monopoly"}
-        return arena.monopoly_start(tenant, member, game_id,
+                    "detail": "create one: /arena board"}
+        return arena.board_start(tenant, member, game_id,
                                     now=kw["now"],
                                     op_id=kw["op_id"])
     if verb in ("state", "board") or (not verb and game_id):
-        return arena.monopoly_state(tenant, game_id,
+        return arena.board_state(tenant, game_id,
                                     now=kw["now"])
-    return arena.monopoly_create(tenant, member, now=kw["now"],
+    return arena.board_create(tenant, member, now=kw["now"],
                                  op_id=kw["op_id"])
 
 
-def _monopoly_join(arena, tenant, member, argv, **kw):
+def _board_join(arena, tenant, member, argv, **kw):
     game_id = next((t for t in argv if t.startswith("mono-")),
                    None)
     if not game_id:
@@ -761,24 +773,24 @@ def _monopoly_join(arena, tenant, member, argv, **kw):
         game_id = lobbies.get("game_id")
     if not game_id:
         return {"ok": False, "reason": "no_game",
-                "detail": "create one: /arena monopoly"}
-    return arena.monopoly_join(tenant, member, game_id,
+                "detail": "create one: /arena board"}
+    return arena.board_join(tenant, member, game_id,
                                now=kw["now"], op_id=kw["op_id"])
 
 
-def _monopoly_roll(arena, tenant, member, argv, **kw):
+def _board_roll(arena, tenant, member, argv, **kw):
     game_id = next((t for t in argv if t.startswith("mono-")),
                    None) or arena.open_lobbies(
                        tenant, member, now=kw["now"]
                    ).get("game_id")
     if not game_id:
         return {"ok": False, "reason": "no_game"}
-    return arena.monopoly_roll(tenant, member, game_id,
+    return arena.board_roll(tenant, member, game_id,
                                rng=kw["rng"], now=kw["now"],
                                op_id=kw["op_id"])
 
 
-def _monopoly_buy(arena, tenant, member, argv, **kw):
+def _board_buy(arena, tenant, member, argv, **kw):
     game_id = next((t for t in argv if t.startswith("mono-")),
                    None) or arena.open_lobbies(
                        tenant, member, now=kw["now"]
@@ -787,7 +799,7 @@ def _monopoly_buy(arena, tenant, member, argv, **kw):
         return {"ok": False, "reason": "no_game"}
     decline = bool(argv) and argv[0].lower() in (
         "decline", "no", "skip")
-    return arena.monopoly_buy(tenant, member, game_id,
+    return arena.board_buy(tenant, member, game_id,
                               decline=decline, now=kw["now"],
                               op_id=kw["op_id"])
 
@@ -1304,10 +1316,10 @@ HANDLERS: dict[str, Any] = {
     "arena_tax": _tax,
     "arena_passport": _passport,
     "arena_visa": _visa,
-    "arena_monopoly": _monopoly,
-    "arena_monopoly_join": _monopoly_join,
-    "arena_monopoly_roll": _monopoly_roll,
-    "arena_monopoly_buy": _monopoly_buy,
+    "arena_board": _board,
+    "arena_board_join": _board_join,
+    "arena_board_roll": _board_roll,
+    "arena_board_buy": _board_buy,
     "arena_config": _config,
     "arena_fun": _fun_home,
     "arena_minigame": _fun_minigame,
@@ -1347,7 +1359,7 @@ def help_text() -> str:
              "(/arena <verb> or /arena_<verb>)"]
     for menu in ("home", "wallet", "work_menu", "night_menu",
                  "heist_menu", "markets_menu", "gov_menu",
-                 "passport_menu", "monopoly_menu"):
+                 "passport_menu", "board_menu"):
         entries = groups.get(menu) or []
         if not entries:
             continue

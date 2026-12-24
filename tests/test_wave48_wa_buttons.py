@@ -18,7 +18,7 @@ Pins:
   buttons/tokens still never reach user text;
 * a tap proving the reprobed form heals the learned verdict;
 * legacy persisted stores (no pin source) read as learned;
-* arena monopoly menu emits roll/landlord/rent as buttons AND
+* arena board menu emits roll/landlord/rent as buttons AND
   numbered fallback (benchmark check).
 """
 
@@ -202,15 +202,15 @@ class NavTokenGuardTests(unittest.TestCase):
         self.assertFalse(is_nav_data("list search"))
 
 
-class MonopolyMenuTests(unittest.TestCase):
+class BoardMenuTests(unittest.TestCase):
     def test_roll_landlord_rent_buttons_and_numbered(self) -> None:
         from nomorals.arena.menus import (
             build_menu, parse_reply, render_numbered,
             render_whatsapp)
 
-        menu = build_menu("monopoly_menu")
+        menu = build_menu("board_menu")
         ids = menu.action_ids()
-        for wanted in ("mono_roll", "mono_landlord", "mono_rent"):
+        for wanted in ("board_roll", "board_landlord", "board_rent"):
             self.assertIn(wanted, ids)
         rendered = render_whatsapp(menu)
         self.assertIn(rendered["kind"], ("buttons", "list"))
@@ -223,7 +223,7 @@ class MonopolyMenuTests(unittest.TestCase):
         for word in ("Roll", "Landlord", "rent"):
             self.assertIn(word, numbered)
         # Bare numbers resolve roll/landlord/rent (fallback works).
-        for wanted in ("mono_roll", "mono_landlord", "mono_rent"):
+        for wanted in ("board_roll", "board_landlord", "board_rent"):
             n = ids.index(wanted) + 1
             self.assertEqual(parse_reply(str(n), menu), wanted)
 

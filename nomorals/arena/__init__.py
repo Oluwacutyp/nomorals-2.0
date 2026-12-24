@@ -3,7 +3,7 @@
 Wave 26 benchmarked living-world-class arena bots and surpassed them
 globally: tenant-configured clock/theme/currency/locale with
 world presets as seeds, seasons, check-in streaks, jobs,
-nightlife, co-op heists, monopoly, wallet/bank with clean/dirty
+nightlife, co-op heists, board, wallet/bank with clean/dirty
 money + heat/raids/snitching/laundering, 24/7 markets + rent,
 daytime passport/visa, president/governors, referendum laws +
 tax holidays, button menus for WA/TG with numbered fallback, and
@@ -105,6 +105,19 @@ from .wave46_saga import (SAGA_COMMAND_INTENTS, advance_saga,
                           reputation_view, resolve_saga_policy,
                           saga_department_brief, saga_menu_payloads,
                           saga_view, title_for)
+# Wave-50 naming: importing the canonical modules registers
+# their hidden pre-rename import aliases (rich_list/land_card/
+# board tails) so old import paths keep resolving.
+from . import board as _board  # noqa: F401
+from . import land_card as _land_card  # noqa: F401
+from . import rich_list as _rich_list  # noqa: F401
+from .tournament import (TOURNAMENT_COMMAND_INTENTS,
+                         TournamentError, TournamentHall,
+                         audit_tournament,
+                         declared_tournament_commands,
+                         generate_championship,
+                         resolve_tournament_policy,
+                         tournament_integrator_bundle)
 from .tick_hooks import (ArenaDepartments, EconomyBinding,
                          claim_and_pay,
                          build_departments, career_slice,
@@ -178,4 +191,10 @@ __all__ = [
     "choose_stance", "saga_view", "reputation_view", "title_for",
     "npc_greeting", "npc_memory_view", "saga_department_brief",
     "saga_menu_payloads", "dispatch_saga",
+    # championship: generated tournament season, bracket,
+    # parimutuel backing, titles/honours, news/saga hooks
+    "TOURNAMENT_COMMAND_INTENTS", "TournamentError",
+    "TournamentHall", "audit_tournament",
+    "declared_tournament_commands", "generate_championship",
+    "resolve_tournament_policy", "tournament_integrator_bundle",
 ]
