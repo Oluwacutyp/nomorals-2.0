@@ -1556,7 +1556,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "clonevoice": (1, 1),  # /clonevoice <name> — attach a voice note, clone it
     "voices": (0, 0),      # /voices — list every voice, cloned vs built-in
     "bet": (0, None),        # /bet analyze <home> vs <away> [odds…] | bankroll | backtest
-    "desk": (0, None),       # /desk status|study|signals|library|collect|sources|provision — the betting desk (crash lab + signal calls)
+    "desk": (0, None),       # /desk status|study|signals|library|collect|sources|provision — the betting desk (crash lab + signal calls); trading is /trade, /desk trade routes there (Focus 6)
     "markets": (0, None),    # /markets status|study|signals|library|collect|sources — the markets desk (BTC/stocks lab + signal calls)
     "pattern": (0, None),    # /pattern study <rule>|list|watch <id>|unwatch <id>|check|status [id]|remove <id> — pattern study + live watch (owner-only)
     "apk": (0, None),        # /apk add|list|status|show|dissect|teach|diff|bisect|signatures|hexpatch|artifacts|send — ApkForge: APK intake, dissection, editing/building (A2), version bisect + signature growth + native patching (A3)
@@ -1629,7 +1629,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "insights": (0, None),    # /insights [days] — native money analytics
     "subscriptions": (0, None),  # /subscriptions [list|upcoming [days]|used <merchant> [YYYY-MM-DD]|cancel <merchant>] — subscription auditor (gap 9): detected from the real Ledger, unused flags from recorded usage, draft cancel text only
     "recurring": (0, None),   # /recurring [list|upcoming|sync] — subscription intelligence: detected from the real Ledger, upcoming bills, bill-alert sync (audit gap R1-1)
-    "trade": (0, None),       # /trade stats|positions|heat|kelly|size|open|close|mode|policy|supervision — trading desk surface (audit gap R1-1); mode is the persistent demo|live state, demo by default, live behind the unlock phrase + live_enabled + --confirm per order; policy reads/sets the desk risk policy (persisted + journaled); supervision is the external GoldenSwing observer (never owned/killed)
+    "trade": (0, None),       # /trade stats|positions|heat|kelly|size|open|close|mode|live|demo|policy|supervision — Golden Swing trading desk surface (audit gap R1-1); mode is the persistent demo|live state, demo by default, live behind the unlock phrase + live_enabled + --confirm per order; policy reads/sets the desk risk policy (persisted + journaled); supervision is the external GoldenSwing observer (never owned/killed)
     "import": (0, None),      # /import <csv path> — bank-statement CSV import into the ledger (audit gap R1-1)
     "predict": (0, 3),       # /predict <stake> <over|under> <1-99> — prediction pit (progression-unlocked)
     "menu": (0, 2),          # alias of /list ([group] [page] ride the same grammar)
@@ -6751,10 +6751,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/bet analyze <home> vs <away> [home_odds draw_odds away_odds] [--league L] | /bet bankroll [set <amount>] | /bet backtest [n] [--seed S] | /bet record <home> <away> <hg-ag>",
             "example": "/bet analyze Arsenal vs Chelsea 2.10 3.40 3.60",
             "related": "/desk"},
-    "desk": {"what": "the betting desk: a standing study organ over crash games (Aviator, Stake Crash, bustabit and the likes). It collects timestamped rounds, runs a pattern lab (time-of-day, inter-round timing, autocorrelation, streaks — the time hypothesis, tested), keeps a per-game library of verdicts with evidence, and issues signal calls with at least 2 minutes of lead only off lab-confirmed time structure. Analysis only — it never places bets and never opens book accounts.",
-            "usage": "/desk status | /desk study | /desk signals | /desk library | /desk collect | /desk sources | /desk provision",
+    "desk": {"what": "the betting desk: a standing study organ over crash games (Aviator, Stake Crash, bustabit and the likes). It collects timestamped rounds, runs a pattern lab (time-of-day, inter-round timing, autocorrelation, streaks — the time hypothesis, tested), keeps a per-game library of verdicts with evidence, and issues signal calls with at least 2 minutes of lead only off lab-confirmed time structure. Analysis only — it never places bets and never opens book accounts. Golden Swing trading is not here — it lives at /trade (demo/paper by default; live is gated) and /markets (analysis); /desk trade lands on the trading desk.",
+            "usage": "/desk status | /desk study | /desk signals | /desk library | /desk collect | /desk sources | /desk provision | /desk trade …",
             "example": "/desk status",
-            "related": "/bet /markets"},
+            "related": "/bet /markets /trade"},
     "markets": {"what": "the markets desk: a standing study organ over BTCUSD and US-major stocks. It collects daily + hourly bars, runs a pattern lab (trend, momentum, volatility regime, levels, mean reversion, autocorrelation, streaks, hour-of-day effect — tested, Bonferroni-corrected, split-half confirmed), keeps a per-symbol library of verdicts with evidence, and issues signal calls with at least 2 minutes of lead only off lab-confirmed hour structure. Analysis only — it never trades; GoldenSwing / Devon trading remain the execution arms.",
                 "usage": "/markets status | /markets study | /markets signals | /markets library | /markets collect | /markets sources",
                 "example": "/markets status",
@@ -8547,7 +8547,7 @@ LIST_ONELINERS: dict[str, str] = {
     "tts": "speak text, send as a voice note",
     "speak": "neural voice note of your text",
     "bet": "sports bet analyst: ensemble ML odds analysis + Kelly stakes",
-    "desk": "betting desk: crash pattern lab, verdicts library, timed signal calls",
+    "desk": "betting desk: crash pattern lab, verdicts library, timed signal calls — trading is /trade",
     "markets": "markets desk: BTC/stocks pattern lab, verdicts library, timed signal calls",
     "pattern": "pattern study: plain-words market patterns proven against history, watched live",
     "apk": "ApkForge: land, dissect, learn from and diff APKs",
@@ -8773,7 +8773,7 @@ LIST_ONELINERS: dict[str, str] = {
     "insights": "native money analytics: /insights [days]",
     "subscriptions": "subscription auditor: /subscriptions [list | upcoming [days] | used <merchant> [YYYY-MM-DD] | cancel <merchant>]",
     "recurring": "subscription intelligence: /recurring [list | upcoming | sync]",
-    "trade": "trading desk: /trade stats | positions | heat | kelly | size | open | close | mode live|demo | policy | supervision — demo (paper sim) by default, live behind the unlock phrase + live_enabled + --confirm; policy reads/sets the desk risk policy; supervision reports the external GoldenSwing observer",
+    "trade": "Golden Swing trading desk: /trade stats | positions | heat | kelly | size | open | close | mode live|demo | policy | supervision — demo (paper sim) by default, live behind the unlock phrase + live_enabled + --confirm; policy reads/sets the desk risk policy; supervision reports the external GoldenSwing observer",
     "import": "import a bank-statement CSV: /import <csv path>",
     "caption": "burn AI subtitles into a video: /caption [style] (attach or path)",
     "checkpoint": "snapshot the coding workdir: /checkpoint [label]",

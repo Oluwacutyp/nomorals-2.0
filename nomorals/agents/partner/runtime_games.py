@@ -7673,8 +7673,52 @@ class RuntimeGamesMixin:
         /desk collect    — fetch providers + import inbox + sports feeds
         /desk sources    — the desk's sources on the shared registry
         /desk provision [service] — key state, or drive provisioning
+
+        Golden Swing (trading) is NOT this desk — it lives at /trade
+        (and /markets for analysis). The bare card says so, and the
+        trading verbs route there instead of stranding the user here
+        (Focus 6, the /desk name collision).
         """
         from ..betdesk import BettingDesk, render_collect, render_library, render_status
+
+        parts = (tail or "").strip().split(None, 1)
+        verb = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        # Golden Swing disambiguation (Focus 6): /desk is the betting
+        # desk, but the name collides with Golden Swing's trading desk.
+        # The bare/help card names both desks, and trading verbs land
+        # on the trading desk (/trade) instead of stranding the user
+        # here. Betting verbs keep their existing meaning — /desk
+        # status is still the betting desk's status, /desk signals
+        # still its signal calls; trading's are /trade status and
+        # /markets signals. The routed verbs are the ones no betting
+        # verb shares, so no betting user loses a verb.
+        _DESK_DISAMBIGUATION = (
+            "two desks live here — this one is the betting desk:\n"
+            "  /desk … — betting desk (crash games, analysis only, "
+            "never places bets)\n"
+            "  /trade … — Golden Swing, the trading desk (demo/paper "
+            "by default; live is gated)\n"
+            "  /markets … — markets desk (BTC/stocks analysis, never "
+            "trades)\n"
+            "  /desk trade … — the trading desk, from here")
+        _TRADE_VERBS = frozenset({
+            # explicit alias: /desk trade [rest] == /trade [rest]
+            "trade", "trading", "golden", "goldenswing",
+            # unambiguous /trade verbs (Focus 1–5 surface)
+            "positions", "open", "close", "stats", "heat", "kelly",
+            "size", "mode", "live", "demo", "supervision", "policy",
+            "analyze", "backtest", "signal", "indicators", "risk",
+            "lessons", "meta", "evidence",
+        })
+        if verb in _TRADE_VERBS:
+            from ...finance.commands import control_trade
+
+            routed = rest if verb in (
+                "trade", "trading", "golden", "goldenswing") else (tail or "")
+            return control_trade(
+                routed, context=getattr(self, "context", None))
 
         try:
             vault = self._provision_vault()
@@ -7682,8 +7726,6 @@ class RuntimeGamesMixin:
             record_failure("runtime_games.RuntimeGamesMixin._control_desk", e)
             vault = None  # status to env-only key state, never a crash
         desk = BettingDesk(getattr(self, "context", None), vault=vault)
-        parts = (tail or "").strip().split(None, 1)
-        verb = parts[0].lower() if parts else ""
 
         def _usage() -> str:
             return ("/desk status — rounds, verdicts, signal calibration, "
@@ -7700,7 +7742,7 @@ class RuntimeGamesMixin:
                     "analysis only — the desk never places bets")
 
         if verb in ("", "help"):
-            return _usage()
+            return _DESK_DISAMBIGUATION + "\n" + _usage()
         if verb == "status":
             return render_status(desk.status())
         if verb == "library":
@@ -7792,7 +7834,8 @@ class RuntimeGamesMixin:
                          "(owner's own account; the key is validated "
                          "live, then vaulted)")
             return "\n".join(lines)
-        return f"unknown /desk verb {verb!r}\n{_usage()}"
+        return (f"unknown /desk verb {verb!r}\n{_usage()}\n\n"
+                "trading? Golden Swing lives at /trade — or /desk trade …")
 
     # ── markets desk: /markets (BTC/stocks lab + timed signal calls) ─
     def _control_markets(self, tail: str, chat_key: str) -> str:

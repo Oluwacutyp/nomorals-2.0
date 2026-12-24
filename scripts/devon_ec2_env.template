@@ -223,7 +223,10 @@
 # Config key read by Devon code.
 # NM_VOICE_TTS_PROVIDER=
 # Config key read by Devon code.
-# Devon never trades live. Paper only, always. These stay at paper/false.
+# Trading is demo/paper by default; live exists behind explicit gates only
+# (mode + unlock phrase + live_enabled + per-order confirmation — see
+# docs/GOLDEN_SWING.md). These stay at paper/false unless the owner
+# deliberately flips them. Never flip them in this template by default.
 # NM_TRADING_ENABLED=
 # Config key read by Devon code.
 # NM_TRADING_MAX_DRAWDOWN_PCT=

@@ -17053,10 +17053,12 @@ class PartnerRuntime(
             return control_recurring(command.tail or arg,
                                      context=self.context)
         if kind == "trade":
-            # Trading desk surface (audit gap R1-1): stats, positions,
-            # heat, kelly, size, open, close + the persistent demo|live
-            # mode switch (/trade mode). Demo by default; live behind
-            # the unlock phrase + live_enabled + --confirm per order.
+            # Golden Swing trading desk surface (audit gap R1-1):
+            # stats, positions, heat, kelly, size, open, close + the
+            # persistent demo|live mode switch (/trade mode). Demo by
+            # default from the persistent trading-mode state; live only
+            # behind the unlock phrase + live_enabled + --confirm per
+            # order.
             # Owner-only.
             from ...finance.commands import control_trade
 

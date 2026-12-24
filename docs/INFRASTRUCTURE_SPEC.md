@@ -2,6 +2,19 @@
 
 **Status:** DRAFT — FOR OWNER REVIEW / APPROVAL. **Do NOT build from this spec until the owner approves it.**
 **Repo:** `Oluwacutyp/nomorals-2.0` (Devon). GoldenSwing is a separate product and is out of scope except where explicitly noted (§8.5).
+
+> **Correction (2026-12-24, Focus 6):** the sentence above is stale and was
+> wrong when written in the form it states. Golden Swing is TWO things, and
+> this spec conflated them. (1) The **external product** — the `Oluwacutyp/goldenswing`
+> repo, the MT5 terminal home — is a separate product; Devon never owns,
+> kills, or restarts its process and never merges its code in. (2) The
+> **Devon-side trading system** — `nomorals/finance/` (the trading desk),
+> `nomorals/agents/marketdesk/`, the forecast/judgment/execution pipeline,
+> the MT5 bridge, and the Wave 15 supervision that observes the external
+> product — IS part of Devon and has been since Wave 15. The separation
+> rule that survives is the precise one in §0 below: never own/kill/restart
+> the external GoldenSwing process — observation only. See §8.5 and
+> `docs/GOLDEN_SWING.md` for the true state.
 **Date:** 2026-10-17.
 
 ## 0. How to read this spec
@@ -19,7 +32,7 @@ Every section below states the **minimum** the build must meet (the floor) **and
 - Results over speed. No hypothesis presented as fact. Verify before claiming done.
 - Never delete modules/classes/tools. Check registries, dynamic/lazy imports, string loading before calling anything dead.
 - Partner (Devon, she/her, `partner/persona.py` + `partner/mood.py`) is never altered without the owner's explicit instruction. The identity in this spec (Devon Personal) is used by the reply path — it does not change Partner's persona files.
-- GoldenSwing is NOT part of Devon. Never mix them in script, env, or config.
+- GoldenSwing's external process is never owned, killed, or restarted by Devon — observation only (Wave 15 supervision; see §8.5). The Devon-side trading system (`nomorals/finance/`, `nomorals/agents/marketdesk/`, the MT5 bridge) IS part of Devon; only the external `Oluwacutyp/goldenswing` repo's process and code are separate. Never mix Devon's control of that external process into script, env, or config — Devon may read its state bundles and supervise a process it was explicitly configured to launch, and nothing more.
 - Never request tokens/credentials in chat. The owner fills `.env` keys themselves.
 - **Exclusion (owner-confirmed, not a decision for the build to revisit):** the "Florida Mom Emergency / Macro-Compliance" financial-extraction sequence that arrived alongside the Devon Personal identity document is a scam script. It is NOT part of Devon Personal's identity and is NOT to be implemented, referenced, or used anywhere in Devon. Devon Personal's identity is *who she is* (the Q&A), not a script to extract money.
 
@@ -60,7 +73,7 @@ Every section below states the **minimum** the build must meet (the floor) **and
 ### 1.3 Non-goals
 
 - No new product (no new bot, no new app, no Arena merge). This is infrastructure inside Devon.
-- No GoldenSwing changes, except the shared lesson in §8.5 (startup visibility) which GoldenSwing already applied separately.
+- No GoldenSwing changes in this spec's build scope, except the shared lesson in §8.5 (startup visibility). (Scope note from 2026-10-17, still true as scope — but the separation premise it rested on is corrected: the Devon-side trading system is part of Devon, and §8.5 now states the true relationship. See the correction note at the top of this spec.)
 - No change to the social-gating matrix (owner / outsider / DM / group) unless the owner explicitly approves it. Group controls in §7 work *inside* the matrix, not by rewriting it.
 - No migration of Partner persona files. Devon Personal identity lives in `partner/background.py` (`DEVON_PERSONAL_FACTS`) and is consumed by the reply path — it does not edit `persona.py` / `mood.py`.
 
@@ -390,9 +403,27 @@ Per chat, the owner can toggle individual features on/off. Feature set (floor �
 - **Genuine failure (MUST):** any startup exception sends an honest failure message (TG + console) naming the real cause, then raises. A startup that dies silently is a bug.
 - **God-tier target:** startup is *resumable* — a stage that already completed (e.g. stores verified) is not redone on a restart; startup time is measured and reported (`started in 42s`).
 
-### 8.5 GoldenSwing lesson (reference only — GoldenSwing is separate)
+### 8.5 GoldenSwing — the true relationship (corrected 2026-12-24, Focus 6)
 
-GoldenSwing already applied the startup-visibility fix separately (ping first, TG progress per stage, no timeout on zone building). This spec cites it as the pattern, not as Devon work. Devon must apply the same pattern to its own startup (§8.4). No GoldenSwing code changes in this spec.
+GoldenSwing is two things, and the old text here conflated them:
+
+- **The external product** (`Oluwacutyp/goldenswing` repo, the MT5 terminal
+  home) is a separate product. Its code is NOT merged into this repo, and
+  Devon never owns, kills, or restarts its process — observation only.
+  Devon consumes it via state bundles (`gs-desk-card`, `gs-evidence` /
+  `journal-state`) and, when explicitly configured with `NM_GS_*`, supervises
+  it as an external process (Wave 15: `GoldenSwingConfig` /
+  `GoldenSwingSupervisor` in `nomorals/connectors/mt5_bridge.py`).
+- **The Devon-side trading system** (`nomorals/finance/` — the trading desk
+  behind `/trade`; `nomorals/agents/marketdesk/` behind `/markets`; the
+  market-read / forecast / judgment / execution pipeline; the MT5 bridge;
+  the Wave 15 supervision above) IS part of Devon. It is the system
+  `docs/GOLDEN_SWING.md` documents.
+
+The startup-visibility lesson still stands as the pattern: GoldenSwing
+applied ping-first, per-stage TG progress, and no timeout on zone building
+in its own startup, and Devon must apply the same pattern to its own
+startup (§8.4). No GoldenSwing code changes in this spec.
 
 ### 8.6 Health — probe/status surfaces real errors (floor)
 
