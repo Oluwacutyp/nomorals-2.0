@@ -469,6 +469,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/anicraft", "devon_anicraft"),
     ("GET", "/v1/devon/vectorcraft", "devon_vectorcraft"),
     ("POST", "/v1/devon/vectorcraft", "devon_vectorcraft"),
+    ("GET", "/v1/devon/designcraft", "devon_designcraft"),
+    ("POST", "/v1/devon/designcraft", "devon_designcraft"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -610,6 +612,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/anicraft": "AniCraft create/add/tween/set/play/render/publish/preset/suggest/import/export + reads (JSON {action, path, output, title, kind, value, command, node, frame, x, y, amount, flag, params, limit, offset}; writes POST-only, paths confined to the workspace)",
     "GET /v1/devon/vectorcraft": "VectorCraft status/home/actions/kinds/ops/inspect/layers/nodes/gradients/parity/attribution paged (?action=layers&path=art.svg&limit=5&offset=5; workspace-confined .svg reads)",
     "POST /v1/devon/vectorcraft": "VectorCraft create/add/style/transform/group/boolean/render + reads (JSON {action, path, output, title, kind, op, node, nodes, a, b, text, d, fill, stroke, name, x, y, width, height, r, dx, dy, rotate, scale, stroke_width, opacity, limit, offset}; writes POST-only, paths confined to the workspace)",
+    "GET /v1/devon/designcraft": "DesignCraft status/home/actions/kinds/axes/inspect/pages/items/layers/swatches/stories/parity/attribution paged (?action=items&path=page.designcraft&limit=5&offset=5; workspace-confined .designcraft reads)",
+    "POST /v1/devon/designcraft": "DesignCraft create/add/style/move/resize/group/layout/render/guides + reads (JSON {action, path, output, page, kind, node, nodes, name, title, text, fill, stroke, axis, x, y, width, height, opacity, position, scale, limit, offset}; writes POST-only, paths confined to the workspace)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -5632,6 +5636,85 @@ class DevonEndpoints:
                                 or "vectorcraft_failed"),
                             str(out.get("error")
                                 or "vectorcraft failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_designcraft(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 166: composed designcraft query; GET reads only,
+        # writes POST-only, workspace-confined.
+        from nomorals.tools.designcraft import designcraft_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "kinds", "axes",
+                 "inspect", "pages", "items", "layers", "swatches",
+                 "stories", "parity", "attribution")
+        writes = ("create", "add", "style", "move", "resize",
+                  "group", "layout", "render", "guides")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown designcraft action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        floats = {}
+        for name_ in ("x", "y", "width", "height", "position",
+                      "scale"):
+            raw = src.get(name_)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                floats[name_] = float(raw) if raw not in (None, "") \
+                    else 0.0
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number") from None
+        raw_opacity = src.get("opacity")
+        if isinstance(raw_opacity, bool):
+            raise HttpError(400, "bad_input",
+                            "opacity must be a number")
+        try:
+            floats["opacity"] = float(raw_opacity) \
+                if raw_opacity not in (None, "") else -1.0
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "opacity must be a number") from None
+        text = {}
+        for name_ in ("path", "output", "page", "kind", "node",
+                      "nodes", "name", "title", "text", "fill",
+                      "stroke", "axis"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["axis"]:
+            text["axis"] = "vertical"
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = designcraft_query(action=action, home=home,
+                                **text, **nums, **floats)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "designcraft_failed"),
+                            str(out.get("error")
+                                or "designcraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
