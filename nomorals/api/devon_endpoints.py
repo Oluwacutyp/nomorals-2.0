@@ -445,6 +445,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/filesystem", "devon_filesystem"),
     ("GET", "/v1/devon/snapshot", "devon_snapshot"),
     ("POST", "/v1/devon/snapshot", "devon_snapshot"),
+    ("GET", "/v1/devon/giftcard", "devon_giftcard"),
+    ("POST", "/v1/devon/giftcard", "devon_giftcard"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -563,6 +565,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/filesystem": "Filesystem read/read_range/write/mkdir/copy/move + reads, delete refused naming biometric gate (JSON {action, path, source, destination, pattern, glob, content, algorithm, encoding, recursive, append, overwrite, parents, regex, case_sensitive, byte_offset, length, start_line, line_count, max_bytes, max_write_bytes, limit, offset}; content+writes POST-only)",
     "GET /v1/devon/snapshot": "Snapshot status/home/actions/sources/kinds/list/show/verify paged (?action=list&kind=capture&limit=5&offset=5 | ?action=show&ref=<id-or-url>; hashes/vantage/rendered named, reference never sole evidence)",
     "POST /v1/devon/snapshot": "Snapshot capture/seed/cite/prune/retention + reads (JSON {action, url, source, ref, kind, days, dry_run, limit, offset}; capture/seed/cite-text/prune/retention POST-only)",
+    "GET /v1/devon/giftcard": "Giftcard status/home/actions/symbologies/limits paged (?action=symbologies&limit=2&offset=2; offline barcode math, PIN never generated)",
+    "POST /v1/devon/giftcard": "Giftcard analyze/recover/scanline/verify/encode/photo_text + reads (JSON {action, data, number, known, text, alphabet, unknown_start, unknown_end, max_symbols, max_candidates, limit, offset}; card data POST-only, never in query string)",
 }
 
 
@@ -4668,6 +4672,59 @@ class DevonEndpoints:
                                 or "snapshot_failed"),
                             str(out.get("error")
                                 or "snapshot failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_giftcard(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 154: composed giftcard query; GET catalogue only,
+        # card numbers/scanlines/photo text POST-only.
+        from nomorals.tools.giftcard import giftcard_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        get_reads = ("status", "home", "actions", "symbologies",
+                     "limits")
+        post_only = ("analyze", "recover", "scanline", "verify",
+                     "encode", "photo_text", "photo")
+        if not is_post and action not in get_reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in post_only
+                else f"unknown giftcard action {action!r}")
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("unknown_start", -1),
+                              ("unknown_end", -1),
+                              ("max_symbols", 3),
+                              ("max_candidates", 5000)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        text = {}
+        for name in ("data", "number", "known", "text", "url",
+                     "alphabet"):
+            raw = src.get(name)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a string")
+            text[name] = raw or ""
+        out = giftcard_query(action=action, **text, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "giftcard_failed"),
+                            str(out.get("error")
+                                or "giftcard failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:

@@ -406,3 +406,190 @@ def register(registry: Any) -> None:
                         max_symbols=max_symbols, alphabet=alphabet,
                         max_candidates=max_candidates)
 
+
+
+# Wave 154: composed parity query over the giftcard/barcode organ.
+GIFTCARD_QUERY_ACTIONS = (
+    "status", "home", "actions", "symbologies", "limits",
+    "analyze", "recover", "scanline", "verify", "encode",
+    "photo_text", "photo")
+_GIFTCARD_CATALOGUE = (
+    ("status", "organ, symbologies and limits, no input read"),
+    ("home", "actions and provenance, no input read"),
+    ("actions", "paged action catalogue"),
+    ("symbologies", "paged supported barcode symbologies"),
+    ("limits", "scanline/candidate bounds, 0 = unlimited"),
+    ("analyze", "decode a barcode scanline to ranked candidates"),
+    ("recover", "fill ? holes via check digit/Luhn/mod-103"),
+    ("scanline", "recover a damaged scanline span"),
+    ("verify", "Luhn + EAN/UPC check digit on a full number"),
+    ("encode", "render a number/payload to barcode modules"),
+    ("photo_text", "vision/OCR text of a card -> recovery"),
+    ("photo", "card photo path/url -> vision + recovery"),
+)
+_GIFTCARD_SYMBOLOGIES = (
+    {"name": "ean13", "note": "13 digits, mod-10 check digit"},
+    {"name": "upca", "note": "12 digits, leading 0, mod-10 check"},
+    {"name": "code128", "note": "alphanumeric payload, mod-103 check"},
+    {"name": "luhn", "note": "10-19 digit PANs, Luhn check"},
+)
+
+
+def _gc_err(kind: str, msg: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": False, "error_kind": kind, "error": msg, **extra}
+
+
+def _gc_page(rows: list, limit: int, offset: int) -> dict[str, Any]:
+    page = rows[offset:offset + limit]
+    return {"count": len(page), "total": len(rows),
+            "has_more": offset + len(page) < len(rows),
+            "limit": limit, "offset": offset}
+
+
+def giftcard_query(action: str = "status", *, context: Any = None,
+                   data: str = "", number: str = "", known: str = "",
+                   text: str = "", url: str = "", alphabet: str = "",
+                   unknown_start: Any = -1, unknown_end: Any = -1,
+                   max_symbols: Any = 3, max_candidates: Any = 5000,
+                   limit: Any = 20, offset: Any = 0) -> dict[str, Any]:
+    """Composed giftcard surface: one organ, every surface.
+
+    Validation before any file/vision/network touch. Catalogue
+    actions read nothing. Card numbers/data are POST-only at the
+    endpoint so they never ride a query string. Recovery delegates
+    to the organ exactly; a scratched PIN is a server secret and
+    is never claimed recoverable offline.
+    """
+    act = str(action or "status").strip().lower().replace("-", "_")
+    if act not in GIFTCARD_QUERY_ACTIONS:
+        return _gc_err("bad_input",
+                       f"unknown giftcard action {act!r}",
+                       actions=list(GIFTCARD_QUERY_ACTIONS))
+    for name, val, lo in (("limit", limit, 1), ("offset", offset, 0),
+                          ("unknown_start", unknown_start, -1),
+                          ("unknown_end", unknown_end, -1),
+                          ("max_symbols", max_symbols, 1),
+                          ("max_candidates", max_candidates, 1)):
+        if isinstance(val, bool) or not isinstance(val, int) \
+                or val < lo:
+            return _gc_err("bad_input",
+                           f"{name} must be an int >= {lo}")
+    if max_symbols > 3:
+        return _gc_err("bad_input", "max_symbols must be <= 3")
+    for name, val in (("data", data), ("number", number),
+                      ("known", known), ("text", text),
+                      ("url", url), ("alphabet", alphabet)):
+        if not isinstance(val, str):
+            return _gc_err("bad_input", f"{name} must be a string")
+    if act in ("analyze", "scanline") and not data.strip():
+        return _gc_err("bad_input", f"{act} needs data=<scanline>")
+    if act in ("recover", "verify", "encode") \
+            and not (number.strip() or data.strip()):
+        return _gc_err("bad_input",
+                       f"{act} needs number=<card number>")
+    if act == "photo_text" and not (text.strip() or data.strip()):
+        return _gc_err("bad_input",
+                       "photo_text needs text=<vision/OCR reading>")
+    if act == "photo" and not (data.strip() or url.strip()):
+        return _gc_err("bad_input",
+                       "photo needs data=<path> or url=<image>")
+    if url and not url.startswith(("http://", "https://")):
+        return _gc_err("bad_input", "url must be http(s)")
+    if unknown_end >= 0 and unknown_start >= 0 \
+            and unknown_end <= unknown_start:
+        return _gc_err("bad_input",
+                       "unknown_end must exceed unknown_start")
+    provenance = ("giftcard organ: offline barcode/check-digit math; "
+                  "barcode encodes the number, a scratched PIN is a "
+                  "server secret never generated offline")
+    base = {"ok": True, "action": act, "provenance": provenance}
+    if act in ("status", "home", "actions", "symbologies", "limits"):
+        rows = ([{"name": n, "note": d}
+                 for n, d in _GIFTCARD_CATALOGUE]
+                if act in ("status", "home", "actions")
+                else list(_GIFTCARD_SYMBOLOGIES)
+                if act == "symbologies" else [
+                    {"name": "max_scanline_modules",
+                     "value": _MAX_SCANLINE,
+                     "note": "0 = unlimited"},
+                    {"name": "max_symbols", "value": 3,
+                     "note": "damaged-span symbols searched"},
+                    {"name": "max_candidates_default",
+                     "value": 5000,
+                     "note": "enumeration bound, caller-raisable"},
+                ])
+        return {**base, "catalogue": rows[offset:offset + limit],
+                **_gc_page(rows, limit, offset),
+                "actions": list(GIFTCARD_QUERY_ACTIONS),
+                "reads": ["status", "home", "actions",
+                          "symbologies", "limits"],
+                "post_only": ["analyze", "recover", "scanline",
+                              "verify", "encode", "photo_text",
+                              "photo"],
+                "max_scanline_modules": _MAX_SCANLINE}
+    try:
+        if act == "photo_text":
+            result = photo_recover(text or data, known=known)
+        elif act == "photo":
+            if context is None:
+                return _gc_err(
+                    "unavailable",
+                    "photo needs a live context for vision/OCR; "
+                    "use photo_text with a reading instead")
+            result = photo(context, data or "", url=url,
+                           known=known)
+            rec = result.get("recovery") or {}
+            cands = list(rec.get("candidates") or [])
+            return {**base, **result,
+                    "candidates": cands[offset:offset + limit],
+                    **_gc_page(cands, limit, offset)}
+        else:
+            result = giftcard(
+                act, data=data, number=number, known=known,
+                unknown_start=unknown_start,
+                unknown_end=unknown_end,
+                max_symbols=max_symbols, alphabet=alphabet,
+                max_candidates=max_candidates)
+    except ToolError as exc:
+        return _gc_err("bad_input", str(exc))
+    except Exception as exc:  # noqa: BLE001 - honest, never faked
+        return _gc_err("upstream", f"giftcard failed: {exc}")
+    out = {**base, **result}
+    cands = result.get("candidates")
+    if isinstance(cands, list):
+        out["candidates"] = cands[offset:offset + limit]
+        out.update(_gc_page(cands, limit, offset))
+        if not cands and act in ("analyze", "recover", "scanline",
+                                 "photo_text"):
+            out["note"] = str(result.get("note") or
+                              "no candidates — nothing invented")
+    out["summary"] = _summary(result)
+    return out
+
+
+def format_giftcard_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"Gift card: {out.get('error') or 'failed'}"
+    act = out.get("action")
+    if act in ("status", "home", "actions", "symbologies", "limits"):
+        lines = ["Gift card / barcode recovery — offline math"]
+        lines += [f"• {r['name']}: {r.get('note', '')}"
+                  for r in out.get("catalogue", [])]
+        if out.get("has_more"):
+            lines.append(
+                f"… {out['total'] - out['offset'] - out['count']} more")
+        return "\n".join(lines)
+    if out.get("summary"):
+        lines = [str(out["summary"])]
+        for c in out.get("candidates", [])[1:]:
+            lines.append(f"• {c.get('value')} "
+                         f"[{c.get('symbology', '?')}]")
+        if out.get("has_more"):
+            lines.append("… more candidates — next page")
+        return "\n".join(lines)
+    if act == "encode":
+        return (f"Encoded {out.get('digits') or 'payload'}: "
+                f"{out.get('length_modules', len(out.get('bits', '')))}"
+                " modules")
+    return "Gift card: done"
