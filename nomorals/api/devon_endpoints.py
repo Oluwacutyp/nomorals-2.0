@@ -384,8 +384,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/videos/{id}/content": "Finished video bytes (MP4)",
     "GET /v1/jobs": "List async jobs",
     "POST /v1/devon/ocr": "Read text out of an image (tesseract, local)",
-    "POST /v1/devon/qr": "Make a QR PNG from text",
-    "POST /v1/devon/qr/decode": "Decode QR codes in an image",
+    "POST /v1/devon/qr": "QR make/payload/types/status (JSON {action, kind, fields, limit, offset}; kinds text/url/wifi/vcard/email/sms/tel/geo; no action = legacy PNG from text; generated locally)",
+    "POST /v1/devon/qr/decode": "Decode QR codes in an image, paged count/total/has_more",
     "POST /v1/devon/removebg": "Remove an image background (rembg when installed)",
     "POST /v1/devon/sticker": "Photo → 512×512 WebP sticker",
     "POST /v1/devon/meme": "Make a meme from your photo (top | bottom text)",
@@ -1198,6 +1198,31 @@ class DevonEndpoints:
 
     def h_devon_qr_make(self, request: Request) -> tuple[int, str, bytes]:
         body = request.json()
+        action = str(body.get("action") or "").strip()
+        if action:
+            # Wave-98 query composition on the existing route
+            # (zero census); no action keeps the legacy PNG.
+            from nomorals.tools.qr import qr_query
+
+            out = qr_query(
+                action,
+                text=str(body.get("text") or body.get("data") or ""),
+                kind=str(body.get("kind") or "text"),
+                fields=body.get("fields") or body,
+                limit=body.get("limit", 20),
+                offset=body.get("offset", 0))
+            if not out.get("ok"):
+                if out.get("error_kind") == "unavailable":
+                    raise Unavailable(
+                        "qr_unavailable",
+                        str(out.get("error") or "")[:400],
+                        "pip install 'qrcode[pil]'") from None
+                raise HttpError(
+                    400, "bad_input",
+                    str(out.get("error") or "bad qr query")[:400])
+            if out.get("png") is not None:
+                return 200, "image/png", out["png"]
+            return 200, "application/json", _json_bytes(out)
         text = str(body.get("text") or body.get("data") or "").strip()
         if not text:
             raise HttpError(400, "bad_input", "send text: what the QR should say")
@@ -1211,13 +1236,16 @@ class DevonEndpoints:
 
     def h_devon_qr_decode(self, request: Request) -> tuple[int, str, bytes]:
         data, _src = self._input_image(request)
-        try:
-            from nomorals.social.chat.makers import read_qr_codes
-            codes = read_qr_codes(data)
-        except Exception as exc:  # noqa: BLE001 - pyzbar absence is the answer
-            raise Unavailable("qr_decode_unavailable", str(exc)[:400],
+        from nomorals.tools.qr import qr_query
+
+        out = qr_query("decode", image=data)
+        if not out.get("ok"):
+            raise Unavailable("qr_decode_unavailable",
+                              str(out.get("error") or "")[:400],
                               "decoding needs pyzbar/zbar on this box") from None
-        return 200, "application/json", _json_bytes({"codes": codes})
+        return 200, "application/json", _json_bytes(
+            {"codes": out["codes"], "count": out["count"],
+             "total": out["total"], "has_more": out["has_more"]})
 
     def h_devon_removebg(self, request: Request) -> tuple[int, str, bytes]:
         data, _src = self._input_image(request)
