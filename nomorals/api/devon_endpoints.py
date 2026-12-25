@@ -437,6 +437,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/recruitment", "devon_recruitment"),
     ("GET", "/v1/devon/backup", "devon_backup"),
     ("POST", "/v1/devon/backup", "devon_backup"),
+    ("GET", "/v1/devon/scheduling", "devon_scheduling"),
+    ("POST", "/v1/devon/scheduling", "devon_scheduling"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -547,6 +549,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/recruitment": "Recruitment add/candidate/stage/note/scrape/scrape-all/retier/remove-candidate + reads (JSON {action, vacancy, candidate, title, employer, source_url, source_kind, skills, min_years, deadline, location, name, email, phone, years, cv, stage, note, query, tier, vacancy_status, limit, offset}; writes POST-only)",
     "GET /v1/devon/backup": "Backup status/home/actions/systems/list/storage/check/verify paged, both systems labelled (?action=list&system=local&limit=5&offset=5 | ?action=verify&system=local; reads never migrate or create a database)",
     "POST /v1/devon/backup": "Backup now/drill/vacuum/prune + reads (JSON {action, system, label, backup_id, full, dry_run, limit, offset}; writes POST-only, prune dry_run by default)",
+    "GET /v1/devon/scheduling": "Scheduling status/home/actions/states/specs/list/reminders/health/explain/preview/runs paged (?action=list&state=enabled&limit=5&offset=5 | ?action=explain&ref=<job>; one schedule_jobs table every surface, reads never create the database)",
+    "POST /v1/devon/scheduling": "Scheduling add/reminder/cancel/pause/resume/run_now/update/revive/snooze + reads (JSON {action, ref, name, spec, payload_kind, text, tool, args, command, timezone, depends_on, fields, minutes, limit, offset}; writes POST-only)",
 }
 
 
@@ -4336,6 +4340,100 @@ class DevonEndpoints:
                                 or "backup_failed"),
                             str(out.get("error")
                                 or "backup failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_scheduling(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 150: composed scheduling query; GET reads, every
+        # write (add/reminder/cancel/pause/resume/run_now/update/
+        # revive/snooze) POST-only. Settings home is NM_HOME so
+        # endpoint, brain tools and /schedule share one
+        # schedule_jobs table; reads never create the database.
+        from types import SimpleNamespace
+
+        from nomorals.core.config import Settings
+        from nomorals.tools.scheduling import scheduling_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("n", 5), ("max_retries", 0)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        floats = {}
+        for name, default in (("retry_delay", 60.0),
+                              ("run_timeout_s", 0.0),
+                              ("minutes", 15.0)):
+            raw = src.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number")
+            try:
+                floats[name] = float(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number") from None
+        bools = {}
+        for name in ("heavy", "routine", "consume",
+                     "include_disabled"):
+            raw = src.get(name)
+            if raw in (None, ""):
+                bools[name] = False
+            elif isinstance(raw, bool):
+                bools[name] = raw
+            elif str(raw).strip().lower() in ("true", "1", "yes"):
+                bools[name] = True
+            elif str(raw).strip().lower() in ("false", "0", "no"):
+                bools[name] = False
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a boolean")
+        if not is_post and action in (
+                "add", "reminder", "cancel", "pause", "resume",
+                "run_now", "update", "revive", "snooze"):
+            raise HttpError(400, "bad_input",
+                            f"{action} is POST-only")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(settings=Settings(home=home))
+        text = {name: str(src.get(name) or "") for name in (
+            "ref", "filter", "name", "spec", "text", "tool",
+            "command", "timezone", "blackout_dates", "when",
+            "enable_missed")}
+        defaults = {"state": "all", "payload_kind": "message",
+                    "depends_policy": "all_ok",
+                    "backoff": "exponential",
+                    "missed_fire_policy": "fire_now",
+                    "overlap_policy": "concurrent",
+                    "alert_on": "exhaustion"}
+        for name, default in defaults.items():
+            text[name] = str(src.get(name) or default)
+        depends_on = src.get("depends_on") or ""
+        if not isinstance(depends_on, (str, list)):
+            raise HttpError(400, "bad_input",
+                            "depends_on must be a string or list")
+        out = scheduling_query(
+            action=action, context=context, depends_on=depends_on,
+            args=src.get("args"), fields=src.get("fields"),
+            **text, **bools, **nums, **floats)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "scheduling_failed"),
+                            str(out.get("error")
+                                or "scheduling failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
