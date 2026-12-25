@@ -31,6 +31,39 @@ from tests.registry_census import NEEDS_BRAIN_CENSUS, TOOL_CENSUS
 # in autonomy, and scheduling carries only a comment saying so.
 EXPECTED_DUPLICATES = set()
 
+# Measured 2026-12-24, run 51743132132 on 03e62b0. Exact pins: any
+# drift in unregistered capability extensions, deprecated tools, or
+# alias metadata fails here and must be re-argued, not silently absorbed.
+EXPECTED_UNREGISTERED_EXTENSIONS = {
+    "agent.plan": 1,
+    "agent.subagents": 4,
+    "anime.lookup": 1,
+    "builders.proxy": 1,
+    "characters.manage": 1,
+    "code.bisect": 1,
+    "community.miniapp": 11,
+    "finance": 17,
+    "location.manage": 1,
+    "media": 3,
+    "memory": 1,
+    "memory.read": 3,
+    "memory.write": 11,
+    "network": 23,
+    "publicface.manage": 1,
+    "pulses.manage": 1,
+    "shell": 1,
+    "shopping.deals": 2,
+    "shows.manage": 1,
+    "social.play": 2,
+    "stream.read": 1,
+    "training.export": 2,
+    "travel.manage": 1,
+    "travel.whitelabel": 1,
+    "verify.run": 2,
+}
+EXPECTED_DEPRECATED = []
+EXPECTED_ALIAS_LIKE_METADATA = {}
+
 
 class _DuplicateCapture(logging.Handler):
     """Collect duplicate-registration warnings during register_builtins."""
@@ -126,8 +159,9 @@ class RegistryMeasurementTests(unittest.TestCase):
         if summary_path:
             with open(summary_path, "a", encoding="utf-8") as fh:
                 fh.write("\n```\n" + block + "\n```\n")
-        # Printing is the point; the knowns test above is the gate.
-        self.assertTrue(True)
+        self.assertEqual(discovered, EXPECTED_UNREGISTERED_EXTENSIONS)
+        self.assertEqual(deprecated, EXPECTED_DEPRECATED)
+        self.assertEqual(alias_like, EXPECTED_ALIAS_LIKE_METADATA)
 
 
 if __name__ == "__main__":
