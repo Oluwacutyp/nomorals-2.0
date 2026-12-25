@@ -240,7 +240,8 @@ class ShoppingIntegration:
         return path
 
     def _load_wishlist(self) -> list[dict[str, Any]]:
-        import os, json
+        import os
+        import json
         path = self._wishlist_path()
         if not os.path.isfile(path):
             return []

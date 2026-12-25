@@ -1607,7 +1607,7 @@ class PartnerRuntime(
 
                 ws = Workspace(self.context)
                 try:
-                    setattr(self.context, "workspace", ws)
+                    self.context.workspace = ws
                 except Exception:  # noqa: BLE001 - cache is best-effort
                     pass
             from ...workspace.spawn import ConversationRouter

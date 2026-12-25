@@ -892,7 +892,7 @@ class StoryContinuer:
         # hottest thread, dialogue and rule lines verbatim).
         seed = int.from_bytes(hashlib.md5(
             f"{bible.story_slug}|{chapter_no}|{seed_salt}|{direction}"
-            .encode("utf-8")
+            .encode()
         ).digest()[:4], "little")
         rng = random.Random(seed)
         threads = sorted(bible.open_threads(),
@@ -1058,8 +1058,8 @@ class StoryContinuer:
             f"not look were usually carrying the interesting things.",
             f"{lead} counted heartbeats instead of seconds. "
             f"Heartbeats could not be argued with.",
-            f"Somewhere close, metal rang against stone, once, and "
-            f"then whoever it was thought better of it.",
+            "Somewhere close, metal rang against stone, once, and "
+            "then whoever it was thought better of it.",
             f"{lead} found the mark someone had scratched at "
             f"{scene_place} and rubbed it out with a thumb. "
             f"Let them wonder.",
@@ -1200,6 +1200,6 @@ class StoryContinuer:
             f"recognized, and wished they did not.",
             f"{p_name} smiled then, the thin dangerous smile of someone who "
             f"has just realized {goal} was never the real prize.",
-            f"The chapter of hesitation was over. What came next would not "
-            f"ask permission.",
+            "The chapter of hesitation was over. What came next would not "
+            "ask permission.",
         ])

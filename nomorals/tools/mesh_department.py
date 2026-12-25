@@ -11,8 +11,10 @@ def register(registry: Any) -> Any:
         fn = getattr(_d, "run_mesh_department", None) or getattr(_d, "run_department", None)
         if fn is None:
             table = {"health": _d.health, "status": _d.department_status, "qa": _d.qa_self_check, "speed": _d.speed_proof, "learning": _d.learning_stats, "capabilities": _d.capability_matrix}
-            if hasattr(_d, "demo"): table["demo"] = _d.demo
-            if hasattr(_d, "surface_census"): table["surface"] = _d.surface_census
+            if hasattr(_d, "demo"):
+                table["demo"] = _d.demo
+            if hasattr(_d, "surface_census"):
+                table["surface"] = _d.surface_census
             return {"department": "mesh", "action": action, "result": table.get(action, _d.health)()}
         return fn(action)
     @registry.register("mesh_shard", description="mesh shard forwarding: ownership, membership, health, QA, speed, learning. Multi-box execution with lease fencing, replication, handoff.", capability="fs.read", parameters={"action": "str — health|qa|speed|demo|learning|ownership|membership"})

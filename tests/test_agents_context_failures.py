@@ -21,7 +21,7 @@ Verdict notes (full grounds in SURVEY.md):
   chats are optional"); boot completes without it and the side_chat
   tool then fails loudly at call time ("SideChatManager not
   initialized") instead of pretending to work.
-- 650: the CARD_HINTS owner-marking rung is supplementary — 
+- 650: the CARD_HINTS owner-marking rung is supplementary —
   ModelCard.from_provider already derives owner from the model id;
   a hints failure leaves cards exactly as the primary rung made them.
   owner is a routing preference, not a capability.

@@ -62,7 +62,7 @@ def _example_source(example: Any) -> str:
 def _bucket(example: Any, seed: int) -> float:
     digest = hashlib.sha256(
         f"{seed}\x00{_example_source(example)}\x00"
-        f"{_example_text(example)}".encode("utf-8")).digest()
+        f"{_example_text(example)}".encode()).digest()
     return int.from_bytes(digest[:8], "big") / 2**64
 
 

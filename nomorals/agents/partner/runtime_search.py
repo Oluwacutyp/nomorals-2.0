@@ -1066,7 +1066,7 @@ class RuntimeSearchMixin:
                                 [_novel_btn("🏠 Home", "menu")])
                             return actionable("\n".join(lines), rows)
                         if len(parts) < 2:
-                            return (f"usage: "
+                            return ("usage: "
                                     + _copy(f"/book {verb} <slug>"))
                         slug = parts[1]
                         if verb == "fiction-write":
@@ -1230,7 +1230,7 @@ class RuntimeSearchMixin:
 
                     # next | prev
                     if len(parts) < 2:
-                        return (f"usage: "
+                        return ("usage: "
                                 + _copy(f"/book {verb} <slug>"))
                     result = (reader.next(parts[1]) if verb == "next"
                               else reader.prev(parts[1]))
@@ -1693,7 +1693,7 @@ class RuntimeSearchMixin:
             f"  ingested          │ {st.get('ingested', '?')} chapters"
             + (" — archive seed, not ingested yet"
                if st.get("seeded") else ""),
-            f"  digest coverage   │ "
+            "  digest coverage   │ "
             + (f"{(st.get('digest_coverage') or {}).get('digested', '?')} "
                f"of {(st.get('digest_coverage') or {}).get('total', '?')} "
                f"chapters "
@@ -1701,14 +1701,14 @@ class RuntimeSearchMixin:
                f" — continuation "
                + ("ready" if st.get("continuation_ready")
                   else "gated until the full digest is complete")),
-            f"  continuation head │ "
+            "  continuation head │ "
             + (f"ch {head}" if head else "none written yet")
             + f" ({st.get('continuation_count', 0)} chapter(s))"
             + (" — unofficial branch past the official end"
                if st.get("continuation_head_external") else ""),
             f"  bible canon       │ through ch "
             f"{st.get('bible_canon_chapters', '?')}",
-            f"  divergence        │ "
+            "  divergence        │ "
             + (f"from ch {divergence}" if divergence
                else "none — continuation follows the official line"),
             f"  direction         │ {st.get('direction') or 'faithful'}",
@@ -1944,7 +1944,7 @@ class RuntimeSearchMixin:
                     f"{r.get('total', '?')} chapters "
                     f"({r.get('percent', '?')}%)",
                     f"  ingested          │ {r.get('ingested', '?')}",
-                    f"  continuation ready│ "
+                    "  continuation ready│ "
                     + ("yes — the bible covers the whole story"
                        if r.get("complete")
                        else "not yet — keep digesting, no writing "
@@ -2004,7 +2004,7 @@ class RuntimeSearchMixin:
                     f"{r.get('chapter_url_pattern') or 'needs the list'}",
                     f"  official latest   │ ch {r.get('official_latest', '?')}",
                     f"  ingested          │ {r.get('ingested', 0)} chapters",
-                    f"  continuation head │ "
+                    "  continuation head │ "
                     + (f"ch {r['continuation_head']} (unofficial branch)"
                        if r.get("continuation_head") else "none"),
                     _novel_section("next"),
@@ -2285,7 +2285,7 @@ class RuntimeSearchMixin:
                     f"🔔 “{slug}” — official latest ch "
                     f"{r.get('official_latest', '?')}",
                     f"  new official chapters │ {new}",
-                    f"  divergence            │ "
+                    "  divergence            │ "
                     + (f"from ch {r['divergence_chapter']}"
                        if r.get("divergence_chapter") else "none"),
                 ]

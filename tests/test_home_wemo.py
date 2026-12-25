@@ -209,12 +209,12 @@ class TestEmulatorStrictness:
     def test_soapaction_mismatch_faults(self):
         emulator = WemoEmulator([PLUG])
         body = (
-            '<?xml version="1.0"?>'
-            '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
-            '<s:Body><u:SetBinaryState '
-            'xmlns:u="urn:Belkin:service:basicevent:1">'
-            "<BinaryState>1</BinaryState></u:SetBinaryState>"
-            "</s:Body></s:Envelope>").encode()
+            b'<?xml version="1.0"?>'
+            b'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+            b'<s:Body><u:SetBinaryState '
+            b'xmlns:u="urn:Belkin:service:basicevent:1">'
+            b"<BinaryState>1</BinaryState></u:SetBinaryState>"
+            b"</s:Body></s:Envelope>")
         status, payload = emulator.handle_http(
             "POST",
             "http://192.168.1.50:49152/upnp/control/basicevent1",
@@ -228,12 +228,12 @@ class TestEmulatorStrictness:
     def test_bad_binary_state_value_faults(self):
         emulator = WemoEmulator([PLUG])
         body = (
-            '<?xml version="1.0"?>'
-            '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
-            '<s:Body><u:SetBinaryState '
-            'xmlns:u="urn:Belkin:service:basicevent:1">'
-            "<BinaryState>7</BinaryState></u:SetBinaryState>"
-            "</s:Body></s:Envelope>").encode()
+            b'<?xml version="1.0"?>'
+            b'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+            b'<s:Body><u:SetBinaryState '
+            b'xmlns:u="urn:Belkin:service:basicevent:1">'
+            b"<BinaryState>7</BinaryState></u:SetBinaryState>"
+            b"</s:Body></s:Envelope>")
         status, payload = emulator.handle_http(
             "POST",
             "http://192.168.1.50:49152/upnp/control/basicevent1",

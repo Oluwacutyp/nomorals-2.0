@@ -131,7 +131,8 @@ def face_swap(source: Image.Image, target: Image.Image) -> tuple[Image.Image, st
     if not st["available"]:
         raise ModelUnavailable(st["reason"])
     import onnxruntime as ort
-    import tempfile, os
+    import tempfile
+    import os
     # inswapper needs its repo's swapper module; fall back to direct ONNX
     # if the repo isn't cloned — do the honest minimal path.
     repo = MODELS_DIR / "inswapper" / "repo"

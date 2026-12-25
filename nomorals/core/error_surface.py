@@ -115,7 +115,7 @@ def errors_list(es: Any = None, subsystem: str | None = None,
     if not rows:
         return "🩹 no incidents recorded" + (
             f" for {subsystem}" if subsystem else "") + "."
-    lines = [f"🩹 recent incidents"
+    lines = ["🩹 recent incidents"
              + (f" — {subsystem}" if subsystem else "") + ":"]
     for r in rows:
         lines.append(f"  #{r.get('id')} [{r.get('severity')}] "

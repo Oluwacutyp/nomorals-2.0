@@ -2132,7 +2132,7 @@ def assemble_segments(clips: list[Clip], *,
         parts.append(f"color=c=black:s={width}x{height}:r={fps}"
                      f":d={vcat_dur:.4f}[blk]")
         parts.append(f"[blk]{vfinal}overlay=0:0[compv]")
-        parts.append(f"[compv]format=yuv420p[vcomp]")
+        parts.append("[compv]format=yuv420p[vcomp]")
         vfinal = "[vcomp]"
     if keep_audio:
         # audio folds on the same boundaries as video: acrossfade at

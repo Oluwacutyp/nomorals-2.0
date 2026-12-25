@@ -138,7 +138,8 @@ class BotApiTests(unittest.TestCase):
         self.assertEqual(params["reply_parameters"], {"message_id": 7})
 
     def test_send_media_picks_photo(self) -> None:
-        import tempfile, os
+        import tempfile
+        import os
         sess = FakeSession()
         bot = _bot(session=sess)
         with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as fh:

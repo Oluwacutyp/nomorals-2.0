@@ -673,7 +673,7 @@ class SignupDriver:
                 f"no known signup URL for {service!r} — refusing to guess",
                 page_url="",
                 needed="provide the signup page URL (or confirm the "
-                       f"service name), then resume — nothing was filled yet.")
+                       "service name), then resume — nothing was filled yet.")
 
         tab = page if page is not None else self._open_page(attempt)
         if tab is None:

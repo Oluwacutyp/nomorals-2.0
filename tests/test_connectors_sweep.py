@@ -635,7 +635,8 @@ class TestTelegramSweep(unittest.TestCase):
         self.assertEqual(call["payload"]["photo"], "https://x/y.png")
 
     def test_send_photo_upload(self) -> None:
-        import tempfile, os
+        import tempfile
+        import os
         conn, http = self._tg()
         http.route("MULTIPART", "/sendPhoto",
                    FakeResponse(200, {"ok": True,

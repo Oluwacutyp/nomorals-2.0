@@ -1197,7 +1197,7 @@ def _compile_segment(seg: MotionSegment, *, grid: FrameGrid,
                 f"explainer segment ({info['kind']}): "
                 f"{info['steps']} build steps, deterministic frame "
                 f"functions; text on the deterministic text path"
-                + (f"; caption timing: " + ", ".join(
+                + ("; caption timing: " + ", ".join(
                     f"{k}×{v}" for k, v in
                     sorted(info["timing_sources"].items()))
                    if info["timing_sources"] else ""))

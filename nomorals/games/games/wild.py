@@ -1296,7 +1296,7 @@ class BullsCowsGame(MultiGame):
 
     def describe_state(self, room):
         s = room.state
-        extra = f" · your code locked" if s.get("human_code") else \
+        extra = " · your code locked" if s.get("human_code") else \
             " · no code locked"
         return f"guesses {s['guesses']}/{s['max_guesses']}{extra}"
 
@@ -1758,7 +1758,7 @@ class ConcentrationGame(MultiGame):
 
     def describe_state(self, room):
         s = room.state
-        return f"pairs: " + " · ".join(
+        return "pairs: " + " · ".join(
             f"{k} {len(v)//2}" for k, v in s["found"].items()) + \
             f" · moves {s['moves']}"
 

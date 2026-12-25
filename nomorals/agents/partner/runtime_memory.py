@@ -71,7 +71,7 @@ class RuntimeMemoryMixin:
         now = time.time()
         for r in result.records:
             days = (now - r.created_at) / 86400.0
-            age = f"today" if days < 0.05 else f"{days:.0f}d ago" if days < 60 else f"{days / 30.0:.0f}mo ago"
+            age = "today" if days < 0.05 else f"{days:.0f}d ago" if days < 60 else f"{days / 30.0:.0f}mo ago"
             score = f" {r.score:.2f}" if r.score else ""
             tags = f" #{r.tags}" if r.tags else ""
             lines.append(f"  [{r.kind}]{tags} {r.content[:130]}  ({age}, id {r.id[:6]})")

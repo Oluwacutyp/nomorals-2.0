@@ -41,7 +41,7 @@ __all__ = [
 def free_memory_mb() -> int:
     """Free (available) RAM in MB, or 0 when unreadable."""
     try:
-        with open("/proc/meminfo", "r", encoding="ascii") as fh:
+        with open("/proc/meminfo", encoding="ascii") as fh:
             avail = free = total = 0
             for line in fh:
                 if line.startswith("MemAvailable:"):

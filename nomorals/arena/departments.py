@@ -4476,7 +4476,7 @@ class DepartmentHub:
         theme = result.get("theme") or {}
         title = ("🎄 Christmas Eve Carnival"
                  if verb == "christmas_eve"
-                 else f"🎉 Living Year"
+                 else "🎉 Living Year"
                       + (f" · {theme['display']}"
                          if theme.get("display") else ""))
         return self._department_reply(

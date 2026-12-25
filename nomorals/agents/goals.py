@@ -975,9 +975,9 @@ class GoalSystem:
         remaining = [s for s in goal.steps if s.status == "pending"]
         if not remaining:
             return goal
-        context = (f"Already done: "
+        context = ("Already done: "
                    + "; ".join(s.description[:80] for s in done[-6:])
-                   + (f"\nBlocked/failed: "
+                   + ("\nBlocked/failed: "
                       + "; ".join(s.description[:80] for s in blocked[-3:])
                       if blocked else "")
                    + (f"\nReason: {reason[:200]}" if reason else ""))

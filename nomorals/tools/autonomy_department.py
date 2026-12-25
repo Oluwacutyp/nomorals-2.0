@@ -9,8 +9,10 @@ def register(registry: Any) -> Any:
         if action=="health":
             fn=getattr(_d,"health",None) or getattr(_d,"autonomy_health",None) or getattr(_d,"department_status")
             return {"ok":True,"health":fn()}
-        if action=="metrics": return {"ok":True,"metrics":_d.metrics()}
-        if action=="learning": return {"ok":True,"learning":_d.learning_stats()}
+        if action=="metrics":
+            return {"ok":True,"metrics":_d.metrics()}
+        if action=="learning":
+            return {"ok":True,"learning":_d.learning_stats()}
         if action=="qa":
             qa=_d.qa_self_check(); return {"ok":bool(qa.get("ok",True)),"qa":qa}
         return {"ok":False,"error":f"unknown action {action!r}","actions":["health","metrics","learning","qa"]}

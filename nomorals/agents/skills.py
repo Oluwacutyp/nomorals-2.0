@@ -132,7 +132,7 @@ class SkillLibrary:
         now = time.time()
         name = (name or "").strip() or "unnamed skill"
         skill_id = id or new_short_id("skill")
-        tags_csv = ",".join(dict.fromkeys((tags or [])))[:500]
+        tags_csv = ",".join(dict.fromkeys(tags or []))[:500]
         description = (description or "")[:1000]
         body = (body or "")[:60000]
         row = self.db.query_one("SELECT * FROM skills WHERE name = ?", (name,))

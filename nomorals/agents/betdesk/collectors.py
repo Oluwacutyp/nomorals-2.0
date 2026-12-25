@@ -335,7 +335,7 @@ def import_rounds_file(store: Any, path: str, provider: str,
     the desk's guaranteed data door: whatever an owner can export
     from a book or a tracker, the lab can study.
     """
-    with open(path, "r", encoding="utf-8") as fh:
+    with open(path, encoding="utf-8") as fh:
         text = fh.read()
     rounds: list[CrashRound] = []
     if path.endswith(".jsonl") or text.lstrip().startswith("{"):

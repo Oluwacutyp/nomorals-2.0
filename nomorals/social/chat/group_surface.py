@@ -891,7 +891,7 @@ class GroupStore:
                                      "cleanup", "backup",
                                      "growth", "tenancy")})
         mod = dict(merged["moderation"])
-        mod.update((stored.get("moderation") or {}))
+        mod.update(stored.get("moderation") or {})
         merged["moderation"] = mod
         merged["defense"] = _deep_merge(
             copy.deepcopy(DEFENSE_DEFAULTS),

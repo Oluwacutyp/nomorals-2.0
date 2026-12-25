@@ -421,7 +421,7 @@ def _eta_line(detail: dict[str, Any]) -> str:
     eta = detail.get("eta_seconds")
     note = str(detail.get("eta_note") or "")
     if eta is None:
-        return f"eta: unknown" + (f" — {note}" if note else "")
+        return "eta: unknown" + (f" — {note}" if note else "")
     return f"eta: ~{fmt_duration(eta)}" + (f" ({note})" if note else "")
 
 

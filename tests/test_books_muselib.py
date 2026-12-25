@@ -57,7 +57,7 @@ def _html_doc() -> bytes:
             + "The wizard counted seven bright wings. " * 20)
     return (f"<html><head><title>Web Dragons</title></head><body>"
             f"<h1>Chapter One</h1><p>{body}</p>"
-            f"<h1>Chapter Two</h1><p>{body}</p></body></html>").encode("utf-8")
+            f"<h1>Chapter Two</h1><p>{body}</p></body></html>").encode()
 
 
 def _rss(items) -> bytes:

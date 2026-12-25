@@ -613,7 +613,7 @@ class JumiaHonestyTests(unittest.TestCase):
         buyer_words = ("browse", "cart", "checkout", "place_order",
                        "search_products", "buy")
         for name in dir(JumiaConnector):
-            self.assertNotIn(name.lower().replace("_", ""), 
+            self.assertNotIn(name.lower().replace("_", ""),
                              [w.replace("_", "") for w in buyer_words],
                              f"suspicious buyer-ish method: {name}")
 

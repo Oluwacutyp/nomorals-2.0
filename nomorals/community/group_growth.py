@@ -323,7 +323,7 @@ def make_referral_code(group_id: str, member: str) -> str:
     your link never mints a second identity), short enough to ride
     an invite-link name (``ref:<code>`` ≤ 32 chars)."""
     digest = hashlib.sha256(
-        f"ref:{group_id}:{member}".encode("utf-8")).digest()
+        f"ref:{group_id}:{member}".encode()).digest()
     return base64.urlsafe_b64encode(digest[:9]).decode().rstrip("=")
 
 

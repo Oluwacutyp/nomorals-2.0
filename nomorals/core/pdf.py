@@ -569,7 +569,7 @@ def _assemble(
     font_map = " ".join(font_entries)
 
     children = " ".join(f"{pid} 0 R" for pid in page_obj_ids)
-    catalog = f"<< /Type /Catalog /Pages 2 0 R"
+    catalog = "<< /Type /Catalog /Pages 2 0 R"
     info_id = first + 2 * n_pages
     if metadata:
         catalog += f" /Info {info_id} 0 R"

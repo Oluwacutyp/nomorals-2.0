@@ -599,7 +599,7 @@ class StoreManager:
         # WooCommerce REST uses HTTP Basic with consumer key/secret.
         if not key or not secret:
             return {}
-        raw = f"{key}:{secret}".encode("utf-8")
+        raw = f"{key}:{secret}".encode()
         return {"Authorization":
                 "Basic " + base64.b64encode(raw).decode("ascii")}
 

@@ -357,7 +357,8 @@ class LeaderboardNameOverrideTests(unittest.TestCase):
     def _make_board_with(self, entries):
         """entries: list of (key, name, games_played, points)."""
         from nomorals.games.players import PlayerStore, Leaderboard
-        import tempfile, os
+        import tempfile
+        import os
         from nomorals.storage import Database
         tmp = tempfile.mkdtemp()
         db = Database(os.path.join(tmp, "t.db"))

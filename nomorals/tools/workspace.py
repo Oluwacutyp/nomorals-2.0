@@ -13,7 +13,7 @@ def _ws(context: Any) -> Workspace:
     ws = getattr(context, "workspace", None)
     if ws is None:
         ws = Workspace(context)
-        setattr(context, "workspace", ws)
+        context.workspace = ws
     return ws
 
 

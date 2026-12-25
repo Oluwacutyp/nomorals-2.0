@@ -519,7 +519,7 @@ class TestUpgradeTemplates:
                                    "evolution_proposal_id": "evo_1",
                                    "files_changed": 2})
         titles = [r["title"] for r in self._stored()]
-        assert f"upgrade approved: Tidy logs" in titles
+        assert "upgrade approved: Tidy logs" in titles
         assert f"upgrade implemented: {pid}" in titles
         body = [r["body"] for r in self._stored()
                 if r["title"].startswith("upgrade implemented")][0]

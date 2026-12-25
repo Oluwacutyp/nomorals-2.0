@@ -799,7 +799,7 @@ class WordPressClient:
 
     def _headers(self) -> dict[str, str]:
         token = base64.b64encode(
-            f"{self.user}:{self.app_password}".encode("utf-8")
+            f"{self.user}:{self.app_password}".encode()
         ).decode("ascii")
         return {"Authorization": f"Basic {token}"}
 

@@ -248,7 +248,7 @@ def inversion_moves(formulation) -> list[dict]:
         {"method": "trivial", "move": "what would make this trivial?",
          "apply": f"What would make '{goal}' trivial — unlimited budget, no regulation, a different material, someone else already solving it? Which of those is actually removable?"},
         {"method": "analogy", "move": "structural analogy",
-         "apply": f"Who else has this contradiction — not this topic, this SHAPE? Search other zones/courses for the same trade-off."},
+         "apply": "Who else has this contradiction — not this topic, this SHAPE? Search other zones/courses for the same trade-off."},
     ]
 
 

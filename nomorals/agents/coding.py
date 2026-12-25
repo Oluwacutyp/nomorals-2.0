@@ -2690,8 +2690,8 @@ class CodingAgent:
                     green = (raw["exit_code"] == 0 and not raw["timed_out"]
                              and (ran_something or made_artifact))
                     verify_out = (raw.get("stdout") or "")[-4000:]
-                    verify_err = ((raw.get("stderr") or raw.get("stdout")
-                                   or "non-zero exit"))[-4000:]
+                    verify_err = (raw.get("stderr") or raw.get("stdout")
+                                   or "non-zero exit")[-4000:]
                     if not green:
                         if raw["exit_code"] == 0 and not raw["timed_out"]:
                             verify_err = (

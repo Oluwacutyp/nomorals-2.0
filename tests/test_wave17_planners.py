@@ -29,7 +29,7 @@ VERDICT_KEYS = {"schema", "status", "steps", "deps", "criteria",
 
 
 def _assert_verdict_shape(data):
-    assert VERDICT_KEYS <= set(data), data.keys()
+    assert set(data) >= VERDICT_KEYS, data.keys()
     assert data["schema"] == "plan-verdict/1"
     for step in data["steps"]:
         assert {"id", "name", "depends_on", "criteria", "evidence",

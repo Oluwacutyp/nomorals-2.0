@@ -371,8 +371,8 @@ def render_report(spec: EditSpec, *,
     synced = False
     if cap is not None:
         estimated = bool(cap.text and not cap.words)
-        synced = bool((cap.sync == "beats" or
-                       (cap.sync == "auto" and estimated and grid)))
+        synced = bool(cap.sync == "beats" or
+                       (cap.sync == "auto" and estimated and grid))
     report["captions"] = {"layers": len(engine_spec.text_layers),
                           "synced_to_beats": synced,
                           "style": cap.style if cap else None}

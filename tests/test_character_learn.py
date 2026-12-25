@@ -70,7 +70,7 @@ class TestJournal:
         d = st.doc(c.id)
         assert len(d["entries"]) == MAX_ENTRIES
         assert d["total"] == MAX_ENTRIES + 5
-        assert d["entries"][0]["line"] == f"line 5"
+        assert d["entries"][0]["line"] == "line 5"
 
     def test_corrupt_file_recovers_to_empty_and_rewrites(self, tmp_path):
         c = make_char()

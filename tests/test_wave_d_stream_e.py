@@ -229,7 +229,7 @@ class OwnerOnlyChokeTests(unittest.TestCase):
         from nomorals.agents.arena.core import Arena
 
         gw = FakeGateway()
-        ctx, _ = make_ctx(self, 
+        ctx, _ = make_ctx(self,
             partner=make_partner(owner_chats="telegram:111"), gateway=gw)
         arena = Arena(ctx)
         wrapped = arena._choked_review_push(lambda p: None)

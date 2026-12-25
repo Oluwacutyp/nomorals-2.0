@@ -116,7 +116,7 @@ def render_dashboard(
     ``width`` overrides the responsive terminal-derived width.
     """
     snap = snap or {}
-    theme = theme or get_theme((snap.get("theme") or None))
+    theme = theme or get_theme(snap.get("theme") or None)
     w = _resolve_width(width)
     t = lambda s, role: paint(s, theme.get(role, ""), color=color)  # noqa: E731
     lines: list[str] = []
@@ -279,7 +279,7 @@ def render_games_view(
     from .widgets import barchart, sparkline
 
     snap = snap or {}
-    theme = theme or get_theme((snap.get("theme") or None))
+    theme = theme or get_theme(snap.get("theme") or None)
     t = lambda s, role: paint(s, theme.get(role, ""), color=color)  # noqa: E731
     lines: list[str] = []
     if not bare:
@@ -344,7 +344,7 @@ def render_scheduler_view(
 ) -> str:
     """Scheduler-focused watch view: every job, full detail."""
     snap = snap or {}
-    theme = theme or get_theme((snap.get("theme") or None))
+    theme = theme or get_theme(snap.get("theme") or None)
     lines: list[str] = []
     if not bare:
         lines.append("")
@@ -402,7 +402,7 @@ def render_llm_view(
     from .widgets import barchart
 
     snap = snap or {}
-    theme = theme or get_theme((snap.get("theme") or None))
+    theme = theme or get_theme(snap.get("theme") or None)
     lines: list[str] = []
     if not bare:
         lines.append("")
@@ -470,7 +470,7 @@ def render_debug_view(
     from .widgets import barchart
 
     snap = snap or {}
-    theme = theme or get_theme((snap.get("theme") or None))
+    theme = theme or get_theme(snap.get("theme") or None)
     lines: list[str] = []
     if not bare:
         lines.append("")
@@ -594,7 +594,7 @@ def render_adapters_view(
     is visible at a glance instead of read from numbers.
     """
     snap = snap or {}
-    theme = theme or get_theme((snap.get("theme") or None))
+    theme = theme or get_theme(snap.get("theme") or None)
     w = _resolve_width(width)
     lines: list[str] = []
     if not bare:
@@ -654,7 +654,7 @@ def render_health_view(
     from .widgets import barchart, columns_chart
 
     snap = snap or {}
-    theme = theme or get_theme((snap.get("theme") or None))
+    theme = theme or get_theme(snap.get("theme") or None)
     w = _resolve_width(width)
     lines: list[str] = []
     if not bare:
@@ -716,7 +716,7 @@ def render_top_view(
     from .widgets import barchart
 
     snap = snap or {}
-    theme = theme or get_theme((snap.get("theme") or None))
+    theme = theme or get_theme(snap.get("theme") or None)
     w = _resolve_width(width)
     lines: list[str] = []
     if not bare:
@@ -762,7 +762,7 @@ def render_summary(
 ) -> str:
     """Compact card for ``export``: one panel with the key numbers."""
     snap = snap or {}
-    theme = theme or get_theme((snap.get("theme") or None))
+    theme = theme or get_theme(snap.get("theme") or None)
     uptime = _fmt_uptime(float(snap.get("uptime_s", 0) or 0))
     adapters = snap.get("adapters") or {}
     up = sum(1 for a in adapters.values() if (a or {}).get("running"))

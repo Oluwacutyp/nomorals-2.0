@@ -119,7 +119,7 @@ def build_osint_hit(
     """
     url = str(url or "")
     sid = hashlib.sha1(
-        f"{adapter.name}:{url or title}".encode("utf-8"), usedforsecurity=False
+        f"{adapter.name}:{url or title}".encode(), usedforsecurity=False
     ).hexdigest()[:12]
     provenance: dict[str, Any] = {"url": url, "confidence": confidence}
     provenance.update(extra_provenance)

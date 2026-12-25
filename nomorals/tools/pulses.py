@@ -131,7 +131,7 @@ def apply_slot_times(context: Any, schedule: dict[str, str],
             setattr(pulse_ns, f"{slot}_time", str(hhmm))
             applied.append(f"{slot} {hhmm} (live settings)")
         if owner_tz:
-            setattr(pulse_ns, "timezone", owner_tz)
+            pulse_ns.timezone = owner_tz
             applied.append(f"timezone {owner_tz} (live settings)")
         return applied
     # Sidecar fallback: <workspace_dir>/pulse_prefs.json.

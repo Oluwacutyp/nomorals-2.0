@@ -2512,8 +2512,8 @@ def _harris_corners_numpy(gray_arr, n, np):
         for dj in range(3):
             if di == 1 and dj == 1:
                 continue
-            ismax &= R >= P[di:di + H, dj:dj + W]
-    ismax &= R > (R.max() * 0.01)
+            ismax &= P[di:di + H, dj:dj + W] <= R
+    ismax &= (R.max() * 0.01) < R
     ys, xs = np.nonzero(ismax)
     if len(xs) == 0:
         return []

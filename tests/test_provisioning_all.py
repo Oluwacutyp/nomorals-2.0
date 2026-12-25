@@ -52,8 +52,8 @@ def test_registry_count_and_new_entries():
     assert ALL_IDS.count("rembg") == 1
     assert len(ALL_IDS) == len(BACKENDS) + len(EXTRA_ENTRIES)
     assert len(set(ALL_IDS)) == len(ALL_IDS)
-    assert NEW_IDS <= set(ALL_IDS)
-    assert CATALOG_IDS <= set(ALL_IDS)
+    assert set(ALL_IDS) >= NEW_IDS
+    assert set(ALL_IDS) >= CATALOG_IDS
     # llm MODEL_CATALOG fully covered: 17 catalog-* + 2 embeddings.
     from nomorals.llm.registry import MODEL_CATALOG
     assert len(MODEL_CATALOG) == 19

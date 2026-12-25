@@ -6777,12 +6777,12 @@ class RuntimeMediaMixin:
             extra=(f"🎬 lyric video — {title}"
                    + (f" — {artist}" if artist else "")
                    + (f" · look: {look_label}")
-                   + (((" (Devon wrote the lyrics — original lines, not "
+                   + ((" (Devon wrote the lyrics — original lines, not "
                         "the artist's own)")
                        if record.get("written") else
                        (" (synced lyrics, lrclib)"
                         if timing == "lrclib-synced"
-                        else " (lyrics on screen, timings estimated)")))))
+                        else " (lyrics on screen, timings estimated)"))))
         # The look buttons: every preset and every grade as a tap
         # that re-renders this same song in that look.  The token
         # rides the button so the song is never re-derived.

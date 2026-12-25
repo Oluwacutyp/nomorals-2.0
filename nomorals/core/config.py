@@ -4466,7 +4466,7 @@ def _validate(settings: Settings) -> None:
         settings.concurrency.threads = max(1, os.cpu_count() or 1)
     problems: list[str] = []
     if settings.storage.synchronous not in {"OFF", "NORMAL", "FULL", "EXTRA"}:
-        problems.append(f"storage.synchronous must be OFF|NORMAL|FULL|EXTRA")
+        problems.append("storage.synchronous must be OFF|NORMAL|FULL|EXTRA")
     # keep <= 0 is unlimited (BackupManager.rotate no-ops), never delete-all.
     if settings.concurrency.threads < 1:
         problems.append("concurrency.threads must be >= 1")
@@ -4540,7 +4540,6 @@ def _validate(settings: Settings) -> None:
         "hf", "hf_serverless", "huggingface", "hf_endpoint",
         "llama_cpp", "llamacpp", "gguf",
         "ocr", "tesseract",
-        "anthropic", "claude", "deepseek", "gemini",
     }
     provider = (settings.llm.provider or "").strip().lower()
     if not provider:

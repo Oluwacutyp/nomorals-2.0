@@ -737,7 +737,7 @@ class MeshTasks:
             if expire_at and float(expire_at) <= now:
                 self.queue.fail(
                     row["id"],
-                    error=f"expired: not picked up within schedule-to-start deadline",
+                    error="expired: not picked up within schedule-to-start deadline",
                     retry=False,
                 )
                 _emit("mesh.task.expired", {"job_id": row["id"]})

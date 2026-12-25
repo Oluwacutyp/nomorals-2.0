@@ -1386,7 +1386,7 @@ def topk(matrix: Sequence[Sequence[float]] | bytes, query: Sequence[float] | byt
     if lib is not None:
         flat = array.array("f")
         for row in matrix:
-            flat.extend((float(v) for v in row))
+            flat.extend(float(v) for v in row)
         scores = (ctypes.c_float * kk)()
         indices = (ctypes.c_int32 * kk)()
         count = lib.nm_vecsim_topk(_fptr(flat), rows, dim, _fptr(q), kk,

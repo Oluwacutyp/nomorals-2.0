@@ -487,8 +487,8 @@ class Planner(Subagent):
             + (f"at most {max_files} items; " if max_files else
                "as many items as the task needs; ")
             + "every path "
-            f"must stay inside the project root (no \"..\", no absolute "
-            f"paths); keep the plan minimal.")
+            "must stay inside the project root (no \"..\", no absolute "
+            "paths); keep the plan minimal.")
         if error:
             result = self._fallback(inp, error)
             result.produce_verdict(inp.task)

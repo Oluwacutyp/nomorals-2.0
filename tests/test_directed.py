@@ -147,7 +147,8 @@ def test_lipsync_backends_report_unavailable(monkeypatch):
 
 
 def test_envelope_speech_vs_silence(tmp_path):
-    import subprocess, wave
+    import subprocess
+    import wave
     from nomorals.media.directed.lipsync import audio_envelope
     sr = 16000
     t = __import__("numpy").arange(sr * 2) / sr

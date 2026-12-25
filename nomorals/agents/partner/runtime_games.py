@@ -1803,9 +1803,9 @@ class RuntimeGamesMixin:
                                    members={name: getattr(player, "key", "")})
             save_async_game(store, obj)
             if game == "mystery":
-                text = (f"🕵️ a murder mystery is open for signups — "
-                        f"join with /game mystery join, then the group "
-                        f"begins it with /game mystery begin.")
+                text = ("🕵️ a murder mystery is open for signups — "
+                        "join with /game mystery join, then the group "
+                        "begins it with /game mystery begin.")
             elif game == "hunt":
                 items = ", ".join(obj.state.state["items"])
                 text = (f"🧭 scavenger hunt is on! Find: {items}.\n"

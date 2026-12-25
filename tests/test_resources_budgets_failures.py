@@ -413,8 +413,8 @@ def test_scan_remainder_is_8_with_no_budget_sampling_or_analysis_sites():
         assert not (fns & BUDGET_FUNCTIONS)
         assert not (fns & SAMPLING_CONVERTED_FUNCTIONS)
         assert not (fns & ANALYSIS_FUNCTIONS)
-        assert EXCLUDED_PROBE_FUNCTIONS <= fns
-        assert SAMPLING_EXCLUDED_FUNCTIONS <= fns
+        assert fns >= EXCLUDED_PROBE_FUNCTIONS
+        assert fns >= SAMPLING_EXCLUDED_FUNCTIONS
     finally:
         es._noqa_suppresses = original
 

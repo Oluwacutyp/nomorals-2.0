@@ -296,7 +296,7 @@ def _soap_envelope(service: str, action: str, args: dict[str, Any]) -> bytes:
         's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">'
         f'<s:Body><u:{action} xmlns:u="{service}">{inner}</u:{action}>'
         "</s:Body></s:Envelope>"
-    ).encode("utf-8")
+    ).encode()
 
 
 class WemoBackend(HomeBackend):

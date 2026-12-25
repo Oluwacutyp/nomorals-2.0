@@ -59,7 +59,7 @@ class Geofence:
             if cos_lat < 0.01:
                 return None
             dlon = self.radius_m / (111_320.0 * cos_lat)
-            if dlon >= 180.0 or not (-180.0 <= self.center.lon - dlon
+            if dlon >= 180.0 or not (self.center.lon - dlon >= -180.0
                                      and self.center.lon + dlon <= 180.0):
                 return None  # antimeridian: never a wrong reject
             return (max(-90.0, self.center.lat - dlat),

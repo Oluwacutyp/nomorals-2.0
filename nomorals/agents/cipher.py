@@ -301,7 +301,7 @@ class CipherAgent(Agent):
             if wsdir and os.path.exists(os.path.join(wsdir, path)):
                 path = os.path.join(wsdir, path)
         try:
-            with open(path, "r", encoding="utf-8") as fh:
+            with open(path, encoding="utf-8") as fh:
                 bundle = json.load(fh)
         except (OSError, ValueError) as exc:
             raise ToolError(f"cannot read vault file: {exc}") from None

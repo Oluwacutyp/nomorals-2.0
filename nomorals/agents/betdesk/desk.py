@@ -91,7 +91,7 @@ class BettingDesk:
         ``provider/game``."""
         if os.path.exists(self._library_path()):
             try:
-                with open(self._library_path(), "r", encoding="utf-8") as fh:
+                with open(self._library_path(), encoding="utf-8") as fh:
                     data = json.load(fh)
                 if isinstance(data, dict):
                     return data

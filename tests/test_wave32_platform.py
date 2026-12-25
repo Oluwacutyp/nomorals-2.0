@@ -599,7 +599,7 @@ def test_upgraded_rows_partial_with_matching_probes():
 
 def test_gap_wiring_covers_wave32_rows():
     wiring = {w.feature_id: w for w in GAP_WIRING}
-    assert UPGRADED <= set(wiring)
+    assert set(wiring) >= UPGRADED
     # 24 wave-26/27 + 21 wave-32 + 11 wave-33
     assert len(GAP_WIRING) == 105  # +8 wave-39 unverified rows  # +10 wave-36 +10 wave-37 +10 wave-38  # +10 wave-35 implemented
     rows = {r.id: r for r in CATALOG}

@@ -369,7 +369,7 @@ def setup_card(store: _TenantStore, runtime: FleetRuntime, *,
             "• no secret resolver wired — accounts can browse "
             "public pages, but any secret:// fill will refuse "
             "honestly (secret_resolver_missing).")
-    head = (f"🚢 Browser fleet — setup needed"
+    head = ("🚢 Browser fleet — setup needed"
             + (f" before I can run {url}" if url else ""))
     return "\n".join([
         head,

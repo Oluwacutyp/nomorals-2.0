@@ -323,7 +323,7 @@ class Wall:
         if not isinstance(rows, int) or rows < 1 or (
                 _max_rows and rows > _max_rows):
             raise CamWallError(
-                f"camwall rows must be >=1"
+                "camwall rows must be >=1"
                 + (f" and <={_max_rows} (NM_CAMWALL_MAX_ROWS)"
                    if _max_rows else "")
                 + f", got {rows!r}",

@@ -572,7 +572,7 @@ def _g_imp_recurrence(rng: random.Random) -> tuple:
     ans = seq[5] + seq[6]
     q = (f"Sequence: a₀ = {a0}, and aₙ₊₁ = {p}·aₙ + {q_}. "
          f"What is a₅ + a₆?")
-    steps = [f"Iterate: " + ", ".join(f"a{i} = {v}" for i, v in enumerate(seq)) + ".",
+    steps = ["Iterate: " + ", ".join(f"a{i} = {v}" for i, v in enumerate(seq)) + ".",
              f"a₅ + a₆ = {seq[5]} + {seq[6]} = {ans}."]
     return q, ans, str(ans), f"Answer: {ans}", steps, 1e-9
 

@@ -647,7 +647,7 @@ class CoinbaseConnector(Connector):
         if "PRIVATE KEY" in text:
             return text
         if os.path.isfile(text):
-            with open(text, "r", encoding="utf-8") as handle:
+            with open(text, encoding="utf-8") as handle:
                 return handle.read().strip()
         return text  # let _load_private_scalar fail with a clear message
 

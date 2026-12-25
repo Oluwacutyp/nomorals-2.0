@@ -1275,7 +1275,7 @@ def audit_land_card(card: dict[str, Any]) -> dict[str, Any]:
         not legs or (pricing and paid == pricing["you_total"]))
     checks["plain_twin_present"] = bool(card.get("plain_text"))
     checks["packets_all_surfaces"] = set(
-        (card.get("packets") or {})) == {
+        card.get("packets") or {}) == {
             "whatsapp", "telegram", "numbered"}
     # honest raster: png_ready only with a real PNG image spec,
     # otherwise the absence is labelled — never needs_rasterize

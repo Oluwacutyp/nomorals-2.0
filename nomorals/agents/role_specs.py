@@ -497,7 +497,7 @@ class RoleRegistry:
         except ImportError as exc:
             raise ToolNotFound(
                 "PyYAML is required to load role definitions") from exc
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             data = yaml.safe_load(fh) or {}
         count = 0
         for entry in data.get("roles", []) or []:

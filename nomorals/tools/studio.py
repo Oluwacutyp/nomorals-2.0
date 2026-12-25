@@ -297,7 +297,7 @@ def register(registry: Any) -> None:
                         "reason": f"bad key {k!r}; use 'time:value'"}
         return {"ok": True, "track": track.to_dict(),
                 "timeline_keyframes": [track.to_dict()],
-                "sample_filter": track_to_filter(track, f"eq=brightness={{v}}"),
+                "sample_filter": track_to_filter(track, "eq=brightness={v}"),
                 "note": "timeline_keyframes rides a Timeline/Document "
                         "into render_timeline/render_document, which "
                         "apply the track in the render; sample_filter "

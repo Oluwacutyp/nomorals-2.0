@@ -654,7 +654,7 @@ class ReasoningEngine:
             "\n".join(f"- ({h['score']:.2f}) {h['claim']} "
                       f"[refuted by: {'; '.join(h['refutes'][:2]) or 'none'}]"
                       for h in scored) +
-            f"\n\nGiven this evidence, what is the answer? Respond in "
+            "\n\nGiven this evidence, what is the answer? Respond in "
             "EXACTLY this format:\nANSWER: <final answer>\n"
             "CONFIDENCE: <0.0-1.0>")
         raw = self._llm(prompt)
@@ -1303,7 +1303,7 @@ class ReasoningAgent:
                           "(or 'proceed' if none)")
         except Exception:  # noqa: BLE001
             advice = ""
-        proceed = not any(r.startswith(("hard risk:")) for r in risks)
+        proceed = not any(r.startswith("hard risk:") for r in risks)
         out = {"action": action[:200], "risks": risks[:8],
                "advice": advice[:600], "proceed": proceed}
         if log:

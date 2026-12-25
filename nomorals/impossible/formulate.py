@@ -85,7 +85,7 @@ def formulate(problem: str) -> Formulation:
         "function_not_form": f"What must it DO: {goal} — the form (what it looks like / is made of) is negotiable.",
         "first_principles": f"Strip to physics/economics: what energy, mass, information, or money must move, and what is the cheapest way to move it for: {goal}?",
         "inversion": f"Solve the opposite: how would you guarantee {goal} FAILS? Avoid those causes.",
-        "trivial_move": f"What would make this trivial — unlimited budget, no regulation, a different material, someone else already solving it? Then ask which of those is actually removable.",
+        "trivial_move": "What would make this trivial — unlimited budget, no regulation, a different material, someone else already solving it? Then ask which of those is actually removable.",
         "analogy": f"Where is something structurally like '{goal}' already solved — in another zone, course, or industry?",
         "scale": f"Does '{goal}' work at bench scale, room scale, house scale, city scale — and where does square-cube / cost / maintenance break it?",
         "user_ache": f"The owner never wants the impossible thing itself — they want the ache underneath: what pain does '{goal}' remove, and is there a cheaper way to remove that pain?",

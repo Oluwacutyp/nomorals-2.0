@@ -892,12 +892,12 @@ class RuntimeVoiceMixin:
                 chat_key, result["path"], result["text"], "realtime",
                 message=message)
 
-        return (f"usage: /voice list | use <name> | say [voice] text | "
-                f"clone <name> [path] | match <path> | "
-                f"transcript <name> text | "
-                f"describe <name> text | backend <name> <backend> | "
-                f"design <name> <description> | morph <name> <a> <b> [ratio] | "
-                f"talk on|off | verify enroll | convert <path> | cache stats|clear | rm <name>")
+        return ("usage: /voice list | use <name> | say [voice] text | "
+                "clone <name> [path] | match <path> | "
+                "transcript <name> text | "
+                "describe <name> text | backend <name> <backend> | "
+                "design <name> <description> | morph <name> <a> <b> [ratio] | "
+                "talk on|off | verify enroll | convert <path> | cache stats|clear | rm <name>")
 
     # ── /clonevoice <name> — zero-shot voice cloning, top-level ──────────
     def _control_clonevoice(self, tail: str, chat_key: str,

@@ -30,7 +30,7 @@ def test_parse_citations_urls_and_domains():
             "example.org. Also [our docs](https://docs.example.com/x).")
     cites = parse_citations(text)
     assert any("example.com/pricing" in c for c in cites)
-    assert any("example.org" == c for c in cites)
+    assert any(c == "example.org" for c in cites)
     assert any("docs.example.com/x" in c for c in cites)
 
 

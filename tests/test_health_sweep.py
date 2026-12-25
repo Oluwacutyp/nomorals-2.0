@@ -165,7 +165,8 @@ def _coach(source, tmp_path):
     hist_db = str(tmp_path / "coach.db")
 
     def _hdb():
-        import sqlite3, os
+        import sqlite3
+        import os
         os.makedirs(os.path.dirname(hist_db), exist_ok=True)
         db = sqlite3.connect(hist_db)
         db.execute(

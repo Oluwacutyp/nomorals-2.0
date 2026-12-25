@@ -89,7 +89,7 @@ def _resource_pkg(ext_id="org.example.w6-textures"):
 @pytest.mark.parametrize("dept,name", [(studio_dept, "studio"),
                                        (legal_dept, "legal")])
 def test_specialists_registry_complete(dept, name):
-    assert dept.DEPARTMENT == name
+    assert name == dept.DEPARTMENT
     assert len(dept.SPECIALISTS) >= 10
     for spec in dept.SPECIALISTS.values():
         assert spec["module"].startswith(f"nomorals.{name}")

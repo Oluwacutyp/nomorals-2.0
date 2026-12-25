@@ -3451,8 +3451,8 @@ def verify_host_takeover(spec: Mapping[str, Any], work: Path,
                 and host(f).get("user_configuration_steps") == 0
                 and host(f).get("ready") is True
                 and host(f).get("provisioned_ok") is True
-                and _HOST_COMMON <= set(host(f).get("provisioned")
-                                        or [])
+                and set(host(f).get("provisioned")
+                                        or []) >= _HOST_COMMON
                 and _HOST_TOOLS[f] <= set(host(f).get("provisioned")
                                           or [])
                 and len(host(f).get("memorable_commands") or []) <= 4

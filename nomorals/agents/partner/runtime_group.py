@@ -16646,7 +16646,7 @@ class RuntimeGroupMixin:
                     {"kind": "acceptance_unrestrict",
                      "user_id": uid, "rule": "reputation"})
                 released += 1
-        tail_note = (f" The hold it had here is lifted too."
+        tail_note = (" The hold it had here is lifted too."
                      if released else "")
         return ("dismissed for this group — record "
                 f"[{record_id}] stands in the book and still "
@@ -24222,8 +24222,8 @@ class RuntimeGroupMixin:
                       f"**{sparks(int(out.get('take') or 0))}** "
                       "from their wallet.")
             if verb in ("kill", "assassinate"):
-                card.line(f"🏥 they're in hospital — a bill, a "
-                          f"medkit, or time gets them out.")
+                card.line("🏥 they're in hospital — a bill, a "
+                          "medkit, or time gets them out.")
             if out.get("bounty"):
                 card.line("🎯 bounty collected: "
                           f"**{sparks(int(out['bounty']))}**.")
@@ -27014,8 +27014,8 @@ class RuntimeGroupMixin:
                     else sparks(result["proceeds"]))
         card = Card("economy", title="Property sold back",
                     icon="🏘️")
-        card.line(f"the system bought it back at the "
-                  f"depreciated rate.")
+        card.line("the system bought it back at the "
+                  "depreciated rate.")
         card.stats([("Market value",
                      f"{result['value']}"
                      + (" 💎" if result["currency"] == "gems"

@@ -313,7 +313,7 @@ def test_ast_all_converted_sites_record():
             if isinstance(func, ast.Name) and func.id == "record_failure":
                 if node.args and isinstance(node.args[0], ast.Constant):
                     sites.add(node.args[0].value)
-    assert CONVERTED_SITES <= sites, CONVERTED_SITES - sites
+    assert sites >= CONVERTED_SITES, CONVERTED_SITES - sites
 
 
 def _enclosing_func(line):

@@ -152,7 +152,7 @@ def _parse_image(text: str, raw: str | None = None) -> ParsedIntent | None:
         if size:
             ops.append({"op": "resize", "width": size, "height": size,
                         "mode": "exact"})
-        hits.append((ops, f"square crop" + (f" at {size}x{size}" if size else "")))
+        hits.append((ops, "square crop" + (f" at {size}x{size}" if size else "")))
     # 2. resize: "resize to 1080", "resize to 1920x1080", "resize to 720p"
     m = re.search(r"resize to (\d+)\s*x\s*(\d+)", text)
     if m:

@@ -30,20 +30,20 @@ from nomorals.core.policy import Capability, CapabilitySet
 YEAR = time.localtime().tm_year
 
 RESULTS = [
-    {"url": f"https://a.com/guide", "title": f"Topic guide {YEAR}",
+    {"url": "https://a.com/guide", "title": f"Topic guide {YEAR}",
      "snippet": f"comprehensive topic guide from {YEAR}"},
-    {"url": f"https://a.com/blog", "title": "Topic blog",
+    {"url": "https://a.com/blog", "title": "Topic blog",
      "snippet": "an older topic post about the topic"},
-    {"url": f"https://b.com/report", "title": f"Independent report {YEAR}",
+    {"url": "https://b.com/report", "title": f"Independent report {YEAR}",
      "snippet": f"report on the topic, updated {YEAR}"},
     {"url": "https://c.com/notes", "title": "Field notes on topic",
      "snippet": "notes collected about the topic"},
-    {"url": f"https://d.com/latest", "title": f"Latest topic developments {YEAR}",
-     "snippet": f"the latest developments in the topic, announced this year"},
+    {"url": "https://d.com/latest", "title": f"Latest topic developments {YEAR}",
+     "snippet": "the latest developments in the topic, announced this year"},
 ]
 
 PAGES = {
-    f"https://a.com/guide": (
+    "https://a.com/guide": (
         f"The topic guide explains everything. First, the basics of the topic. "
         f"The topic works because of three core principles. {YEAR} saw the biggest "
         f"update to the topic in a decade. Practitioners now agree on the new standard. "
@@ -51,7 +51,7 @@ PAGES = {
         f"Common mistakes when working with the topic include ignoring the second principle. "
         f"Advanced techniques in the topic require care. The topic community meets annually."
     ),
-    f"https://b.com/report": (
+    "https://b.com/report": (
         f"Independent report on the topic. The report measured the topic across twelve "
         f"organizations in {YEAR}. Results show the topic improved by a wide margin. "
         f"The report also flags where the topic still falls short. Funding for the topic "
@@ -62,7 +62,7 @@ PAGES = {
         "the topic daily say the edge cases matter most. Notes collected over a year of "
         "working with the topic. The quiet failures are the interesting part."
     ),
-    f"https://d.com/latest": (
+    "https://d.com/latest": (
         f"Latest developments in the topic, announced in {YEAR}. A new standard for the "
         f"topic was ratified. Vendors shipped topic tooling within a month. The topic "
         f"ecosystem responded quickly and the update is already widely adopted."
@@ -143,7 +143,7 @@ class DeepResearcherTests(unittest.TestCase):
     def _per_sub(self, sub: str) -> list[str]:
         # two sub-queries share the a.com/guide + b.com/report URLs → corroboration
         if "guide" in sub.lower():
-            return [f"https://a.com/guide", f"https://b.com/report"]
+            return ["https://a.com/guide", "https://b.com/report"]
         return [r["url"] for r in RESULTS]
 
     def _unlock_power(self) -> None:
@@ -167,7 +167,7 @@ class DeepResearcherTests(unittest.TestCase):
         subs = self.researcher.expand_queries("the topic guide")
         merged = self.researcher.fan_out(subs, time.time())
         by_url = {m["url"]: m for m in merged}
-        shared = by_url.get(f"https://a.com/guide")
+        shared = by_url.get("https://a.com/guide")
         self.assertIsNotNone(shared)
         self.assertGreaterEqual(len(shared["_subs"]), 2)
 

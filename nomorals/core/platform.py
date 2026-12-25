@@ -111,7 +111,7 @@ def is_docker() -> bool:
     try:
         if os.path.exists("/.dockerenv"):
             return True
-        with open("/proc/1/cgroup", "r", errors="replace") as fh:
+        with open("/proc/1/cgroup", errors="replace") as fh:
             data = fh.read()
         return "docker" in data or "containerd" in data or "kubepods" in data
     except OSError:
@@ -121,7 +121,7 @@ def is_docker() -> bool:
 def is_wsl() -> bool:
     """Kernel release mentions microsoft (WSL1/WSL2)."""
     try:
-        with open("/proc/version", "r", errors="replace") as fh:
+        with open("/proc/version", errors="replace") as fh:
             return "microsoft" in fh.read().lower()
     except OSError:
         return "wsl" in (_stdlib_platform.release() or "").lower()

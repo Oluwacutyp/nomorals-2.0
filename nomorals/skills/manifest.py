@@ -427,7 +427,7 @@ def resolve_expression(expr: Any, *, skill_input: dict[str, Any],
     elif root == "last":
         if step_index == 0:
             raise WiringError(
-                f"$last used at step 0: there is no previous step")
+                "$last used at step 0: there is no previous step")
         base = step_outputs[step_index - 1]
     elif root.isdigit():
         ref = int(root)

@@ -727,7 +727,7 @@ def set_backup_schedule(surface: Any, group_key: str, *,
                 f"hour is 0–23 — not {hour}.")
         cfg["hour"] = int(hour)
     if keep is not None:
-        if not 1 <= int(keep) or (MAX_KEEP and int(keep) > MAX_KEEP):
+        if not int(keep) >= 1 or (MAX_KEEP and int(keep) > MAX_KEEP):
             raise GroupBackupRefused(
                 f"keep is 1–{MAX_KEEP} — not {keep}."
                 if MAX_KEEP else

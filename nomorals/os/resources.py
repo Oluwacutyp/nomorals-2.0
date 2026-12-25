@@ -148,7 +148,7 @@ _CGROUP_V1_UNLIMITED = (1 << 62)
 def _read_float(path: str) -> Optional[float]:
     """Read a number from a sysfs-ish file.  None on any failure."""
     try:
-        with open(path, "r", encoding="ascii", errors="replace") as fh:
+        with open(path, encoding="ascii", errors="replace") as fh:
             return float(fh.read().strip())
     except (OSError, ValueError, TypeError):
         return None
@@ -156,7 +156,7 @@ def _read_float(path: str) -> Optional[float]:
 
 def _read_text(path: str) -> Optional[str]:
     try:
-        with open(path, "r", encoding="ascii", errors="replace") as fh:
+        with open(path, encoding="ascii", errors="replace") as fh:
             return fh.read().strip()
     except (OSError, TypeError):
         return None
@@ -426,7 +426,7 @@ def sample_psi() -> Optional[dict[str, PressureStall]]:
 def _cgroup_mount() -> Optional[str]:
     """Cgroup filesystem mount point (v2 unified or v1)."""
     try:
-        with open("/proc/self/mountinfo", "r", encoding="ascii",
+        with open("/proc/self/mountinfo", encoding="ascii",
                   errors="replace") as fh:
             for line in fh:
                 parts = line.split()
@@ -562,7 +562,7 @@ def cgroup_cpu_quota_cores() -> Optional[float]:
 def _read_cpu_stat() -> Optional[tuple[int, int, int]]:
     """(total_jiffies, idle_jiffies, steal_jiffies) for aggregate cpu."""
     try:
-        with open("/proc/stat", "r", encoding="ascii", errors="replace") as fh:
+        with open("/proc/stat", encoding="ascii", errors="replace") as fh:
             for line in fh:
                 if line.startswith("cpu "):
                     f = line.split()
@@ -585,7 +585,7 @@ def _read_swap() -> tuple[Optional[int], Optional[int]]:
     """(SwapTotal_kb, SwapFree_kb) from /proc/meminfo."""
     total = free = None
     try:
-        with open("/proc/meminfo", "r", encoding="ascii",
+        with open("/proc/meminfo", encoding="ascii",
                   errors="replace") as fh:
             for line in fh:
                 if line.startswith("SwapTotal:"):
@@ -605,7 +605,7 @@ def _read_swap_io() -> Optional[tuple[int, int]]:
     """(pswpin, pswpout) cumulative page swap counters from /proc/vmstat."""
     pin = pout = None
     try:
-        with open("/proc/vmstat", "r", encoding="ascii",
+        with open("/proc/vmstat", encoding="ascii",
                   errors="replace") as fh:
             for line in fh:
                 if line.startswith("pswpin"):
@@ -626,7 +626,7 @@ def _read_swap_io() -> Optional[tuple[int, int]]:
 def _self_rss_mb() -> Optional[float]:
     """Our own resident set size in MB (for budget accounting)."""
     try:
-        with open("/proc/self/status", "r", encoding="ascii",
+        with open("/proc/self/status", encoding="ascii",
                   errors="replace") as fh:
             for line in fh:
                 if line.startswith("VmRSS:"):
@@ -1290,7 +1290,7 @@ class ResourceManager:
                 return hit[1]
             host_mb: Optional[float] = None
             try:
-                with open("/proc/meminfo", "r", encoding="ascii",
+                with open("/proc/meminfo", encoding="ascii",
                           errors="replace") as fh:
                     for line in fh:
                         if line.startswith("MemTotal:"):
@@ -1370,7 +1370,7 @@ class ResourceManager:
         total: Optional[int] = None
         avail: Optional[int] = None
         try:
-            with open("/proc/meminfo", "r", encoding="ascii",
+            with open("/proc/meminfo", encoding="ascii",
                       errors="replace") as fh:
                 for line in fh:
                     if line.startswith("MemTotal:"):

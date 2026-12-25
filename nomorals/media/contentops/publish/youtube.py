@@ -594,7 +594,7 @@ class YouTubePublisher(YouTubeConnector):
             raise YouTubeError("playlist_id is required")
         try:
             resp = self.http.post_json(
-                f"https://www.googleapis.com/youtube/v3/playlistItems"
+                "https://www.googleapis.com/youtube/v3/playlistItems"
                 "?part=snippet",
                 {
                     "snippet": {

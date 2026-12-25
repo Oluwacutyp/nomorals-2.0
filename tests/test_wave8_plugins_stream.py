@@ -672,7 +672,7 @@ def test_sse_client_reconnect_crlf_and_split_utf8():
     from nomorals.stream.phone_client import SSEClient, mint_stream_grant
     grant = mint_stream_grant("s", ttl_s=60)
     payload = "event: timeline\r\nid: 1\r\ndata: {\"n\": \"hé\"}\r\n\r\n" \
-              .encode("utf-8")
+              .encode()
     attempts = []
 
     class FakeResp:

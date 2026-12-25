@@ -110,7 +110,7 @@ def derive_idempotency_key(scope: str, tool: str,
     if not scope or not tool:
         return ""
     digest = hashlib.sha256(
-        f"{scope}\x00{tool}\x00{canonical_args(args)}".encode("utf-8")
+        f"{scope}\x00{tool}\x00{canonical_args(args)}".encode()
     ).hexdigest()[:32]
     kind = scope.split(":", 1)[0] or "scoped"
     return f"{kind}:{tool}:{digest}"

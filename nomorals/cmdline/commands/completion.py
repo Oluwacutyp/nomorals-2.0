@@ -186,7 +186,7 @@ def _bash(spec: dict[str, Any]) -> str:
         var = f"words_{canonical}".replace("-", "_")  # bash ids: no dashes
         lines.append(f"        {canonical})")
         lines.append(f'            local {var}="{" ".join(words)}"')
-        lines.append(f'            if [[ $COMP_CWORD -eq 2 ]]; then')
+        lines.append('            if [[ $COMP_CWORD -eq 2 ]]; then')
         lines.append(f'                COMPREPLY=( $(compgen -W "${var}" -- "$cur") )')
         if cspec["subs"]:
             lines.append("            else")
@@ -336,7 +336,7 @@ def _powershell(spec: dict[str, Any]) -> str:
         "Register-ArgumentCompleter -Native -CommandName nm -ScriptBlock {",
         "    param($wordToComplete, $commandAst, $cursorPosition)",
         f"    $cmds = @({', '.join(repr(c) for c in sorted(commands))})",
-        f"    $subs = @{{}}",
+        "    $subs = @{}",
     ]
     for canonical, words in sub_map.items():
         if words:
