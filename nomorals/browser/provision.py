@@ -248,6 +248,20 @@ def _is_pep668_refusal(cmd: list[str], tail: str) -> bool:
             and "externally-managed" in tail)
 
 
+def _proc_output(proc: Any) -> str:
+    """A provisioning step's captured output as text.
+
+    The real runner uses ``text=True``, but the injected-runner seam
+    may hand back bytes, ``None``, or a duck-typed stand-in; coercing
+    here keeps ``ensure_playwright``'s never-raises contract instead
+    of dying on a slice of a non-string.
+    """
+    out = getattr(proc, "stderr", "") or getattr(proc, "stdout", "") or ""
+    if isinstance(out, bytes):
+        return out.decode("utf-8", "replace")
+    return out if isinstance(out, str) else str(out)
+
+
 def ensure_playwright(*, runner: Callable[..., Any] | None = None,
                       profile_kind: str | None = None) -> bool:
     """Make the browser engine usable, installing it when missing.
@@ -261,9 +275,13 @@ def ensure_playwright(*, runner: Callable[..., Any] | None = None,
     Under a test runner the environment is never mutated (the
     availability state is simulated by the tests there instead).
     An explicitly injected ``runner`` is that simulation seam: it
-    replaces the real subprocess entirely, so neither the pytest
-    guard nor the profile gate applies to it — the caller has
-    taken responsibility for what runs.  (Before, the pep668
+    replaces the real subprocess entirely, so the pytest guard does
+    not apply to it — the caller has taken responsibility for what
+    runs. An explicitly named ``profile_kind`` is still honored
+    with an injected runner: naming a constrained profile is the
+    caller stating this host cannot host Chromium, and simulating
+    an install there would thrash exactly as the real one would.
+    (Before, the pep668
     retry tests had to delete ``pytest`` from ``sys.modules`` to
     reach their fake runner; under campaign parallelism another
     thread re-imported pytest first, the guard fired, and the
@@ -276,7 +294,8 @@ def ensure_playwright(*, runner: Callable[..., Any] | None = None,
     # attempt: a later call that may install still gets it.
     if runner is None and "pytest" in sys.modules:
         return False
-    if runner is None and not _profile_allows_install(profile_kind):
+    if ((runner is None or profile_kind is not None)
+            and not _profile_allows_install(profile_kind)):
         _log.info(
             "browser engine self-provision skipped: this profile "
             "cannot host a Chromium build; rendered tabs report "
@@ -305,8 +324,7 @@ def ensure_playwright(*, runner: Callable[..., Any] | None = None,
             _record("browser.provision.playwright", exc)
             return False
         if getattr(proc, "returncode", 1) != 0:
-            full = (getattr(proc, "stderr", "")
-                    or getattr(proc, "stdout", "") or "")
+            full = _proc_output(proc)
             # The marker can sit before the last 300 chars (pip prints
             # its PEP 668 hint after it), so the retry check reads the
             # full output while the log keeps the truncated tail.
@@ -325,8 +343,7 @@ def ensure_playwright(*, runner: Callable[..., Any] | None = None,
                               "to run (%s): %s", retry[2:], exc)
                     _record("browser.provision.playwright", exc)
                     return False
-                tail = (getattr(proc, "stderr", "")
-                        or getattr(proc, "stdout", "") or "")[-300:]
+                tail = _proc_output(proc)[-300:]
                 cmd = retry
             if getattr(proc, "returncode", 1) != 0:
                 _log.info("browser engine self-provision step failed "

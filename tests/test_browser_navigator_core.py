@@ -74,10 +74,16 @@ def test_ensure_playwright_already_usable_installs_nothing(monkeypatch):
 def test_ensure_playwright_never_installs_under_tests(monkeypatch):
     monkeypatch.setattr(provision, "playwright_usable", lambda: False)
     monkeypatch.setattr(provision, "_PROVISION_ATTEMPTED", False)
+    # Tripwire on the REAL runner, and call the way every production
+    # caller does (no injected runner): an injected runner is the
+    # simulation seam and deliberately bypasses the pytest guard
+    # (wave 71), so passing one here would test the seam, not the
+    # guard — and would run the mock as a fake install.
     run = mock.Mock()
+    monkeypatch.setattr(provision, "_run", run)
     # pytest is in sys.modules here: provisioning must not mutate
     # the test environment, and must report honestly.
-    assert provision.ensure_playwright(runner=run) is False
+    assert provision.ensure_playwright() is False
     run.assert_not_called()
 
 

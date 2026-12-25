@@ -11,13 +11,13 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-76 working tree
-- **Test files:** 2,950 (`tests/test_*.py`)
-- **Test functions:** 59,899 test functions (`def test_` in
+- **Test files:** 2,951 (`tests/test_*.py`)
+- **Test functions:** 59,914 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,800,063 non-blank, non-comment lines across 7,035 files (1,880,024 lines in `nomorals/` across 4,042 files)
+- **Python in repo :** 2,800,627 non-blank, non-comment lines across 7,037 files (1,880,329 lines in `nomorals/` across 4,043 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -232,7 +232,25 @@ pass isolated (67 passed, 1 skipped); in-campaign re-run of
 those chunks paused for the pivot, resume next wave. Campaign
 totals unchanged: failed 587, errors 44 — NOT GREEN.
 
-Census 59,899 test functions / 2,950 test files; commands 1015
+Wave 77: resumed the 16 paused wave-76 chunks in-campaign
+(base `3017c641` snapshot, parallel 3): 12 passed, 4 failed
+5 nodes; campaign failed 587 -> 524. Then targeted audit of
+the 98 recorded nodes in the 18 smallest-failure remaining
+chunks (4 residual + 6/7-node chunks) — 90 pass isolated,
+8 root-fixed in tree (STT host-state fake leg, Playwright
+provision guard/output contract, CDP launch-arg pin, menu
+session text-edit gate, peer-bot deferral, media-convert
+owner cap seam, observe-mode delivery identity). In-campaign
+re-run of those 18 chunks (base + wave-77 fixes snapshot,
+parallel 3): 14 passed, 4 failed 5 nodes (chunk-order
+pollution class), failure nodes 98 -> 5 in those chunks.
+Campaign totals now: executed 61,845, passed 60,303,
+failed 431, errors 44, skipped 1,067; 37 failed chunks
+remain queued. Node fake leg `TestNodeFakeLeg` (Baileys
+7.3.0 builders, offline): 2 passed. Full-suite green still
+owed, not claimed.
+
+Census 59,914 test functions / 2,951 test files; commands 1015
 (566 public), parity missing 0. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed (RDP disk verdict/
 cleanup/sparse, drill tick, WA/TG surfaces).

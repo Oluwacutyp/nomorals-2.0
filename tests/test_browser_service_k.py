@@ -486,16 +486,29 @@ class TestRenderedTabs(unittest.TestCase):
             self.assertIsInstance(tab, RenderedTab)
             # headless chromium launched lazily, exactly once, with the
             # stealth flag (AutomationControlled blink feature disabled),
-            # a fail-fast launch timeout, and the low-resource args the
-            # 2 GB live box needs (no sandbox, no /dev/shm, no GPU).
+            # a fail-fast launch timeout, the low-resource args the
+            # 2 GB live box needs (no sandbox, no /dev/shm, no GPU),
+            # and a loopback CDP port the takeover transport attaches
+            # its screencast to (dynamic free port, so pin its shape
+            # and that the tab's cdp_http_url names the same port).
+            launch = dict(chromium.launch_kwargs)
+            args = list(launch.pop("args"))
+            cdp_args = [a for a in args
+                        if a.startswith("--remote-debugging-port=")]
+            self.assertEqual(len(cdp_args), 1)
+            args.remove(cdp_args[0])
+            cdp_port = int(cdp_args[0].split("=", 1)[1])
+            self.assertGreater(cdp_port, 0)
+            self.assertEqual(tab.cdp_http_url,
+                             f"http://127.0.0.1:{cdp_port}")
             self.assertEqual(
-                chromium.launch_kwargs,
-                {"headless": True,
-                 "timeout": 60_000,
-                 "args": ["--no-sandbox",
-                          "--disable-dev-shm-usage",
-                          "--disable-gpu",
-                          "--disable-blink-features=AutomationControlled"]})
+                launch, {"headless": True, "timeout": 60_000})
+            self.assertEqual(
+                args,
+                ["--no-sandbox",
+                 "--disable-dev-shm-usage",
+                 "--disable-gpu",
+                 "--disable-blink-features=AutomationControlled"])
             self.assertTrue(instances[0].started)
             url, kwargs = page.goto_calls[0]
             self.assertEqual(url, "https://example.com/")

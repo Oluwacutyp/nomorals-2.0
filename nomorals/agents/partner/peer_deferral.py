@@ -53,7 +53,8 @@ from typing import Any
 __all__ = ["DEFAULT_PEER_ANSWER_WINDOW_S",
            "GROUP_PEER_ANSWER_WINDOW_S",
            "GROUP_PEER_ANSWER_WINDOW_FAST_S",
-           "PeerAnswerDeferral"]
+           "PeerAnswerDeferral",
+           "remaining_window_s"]
 
 #: How long a deferred command waits for the primary's answer before
 #: the deferring surface fails over and handles it itself. Long
@@ -77,6 +78,36 @@ GROUP_PEER_ANSWER_WINDOW_S = 8.0
 #: tiebreaker that makes a split-home group command land
 #: exactly once.
 GROUP_PEER_ANSWER_WINDOW_FAST_S = 3.0
+
+
+def remaining_window_s(window_s: float, message_ts: object,
+                       *, now: float | None = None) -> float:
+    """The part of the observation window still left at
+    registration, anchored to the message's arrival stamp.
+
+    The window measures how long the primary has had to answer
+    since the command was sent — not since this surface's intake
+    finished registering the deferral. Anchoring to registration
+    let a slow intake (a queued turn, a loaded host) push the
+    deadline out by the whole intake delay: the command waited
+    the queue AND the full window, and a claim that expired
+    during intake was not failed over until long after. Due is
+    not failover — the sweep's guards (proven answer, live
+    foreign claim re-arm, proven-down gate) still decide — so
+    an elapsed window only means the guards run now. A missing,
+    future, or unparseable stamp keeps the full window."""
+    window = max(0.0, float(window_s or 0.0))
+    try:
+        ts = float(message_ts or 0.0)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return window
+    if ts <= 0.0:
+        return window
+    at = time.time() if now is None else float(now)
+    elapsed = at - ts
+    if elapsed <= 0.0:
+        return window
+    return max(0.0, window - elapsed)
 
 
 class PeerAnswerDeferral:
@@ -111,8 +142,12 @@ class PeerAnswerDeferral:
             return False
         key = (chat_key, message_id)
         try:
-            window_s = float(record.get("window_s")
-                             or self._window_s)
+            # An explicit 0.0 is a real window (already elapsed at
+            # registration — due now, guards decide), not a
+            # missing one; only None/absent takes the default.
+            _raw_window = record.get("window_s")
+            window_s = (self._window_s if _raw_window is None
+                        else max(0.0, float(_raw_window)))
         except (TypeError, ValueError):
             window_s = self._window_s
         with self._lock:

@@ -222,8 +222,10 @@ def test_telegram_start_and_menu_unchanged(rig):
     # from the card header at the adapter), while /menu serves
     # the live menu session render (ActionableMessage, session
     # "menu", HTML owner menu). The MTProto "telegram" surface
-    # declares supports_buttons=False, so its menu honestly falls
-    # back to the text catalog — it cannot carry the session.
+    # declares supports_buttons=False (no native keyboard), but
+    # text edit is the session's only gate and its buttons ride
+    # as tappable command lines — it carries the session too
+    # (pinned in test_all_surfaces_buttons_entity).
     runtime, _sends = rig
     start = runtime.handle_control(
         "/start", "telegram-personal:999",

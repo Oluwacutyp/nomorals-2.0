@@ -312,6 +312,24 @@ class AlertDecision:
                 f"(subject: {self.subject})")
 
 
+def candidate_identity(candidate: Any,
+                       hints: AlertHints | None = None) -> str:
+    """The semantic dedupe identity of one candidate, with the
+    logical role the hints imply (a closure is not its opening).
+
+    The ONE derivation both decision paths use — the mandatory
+    candidate path and the hinted legacy path — so a publish's
+    exactly-once identity never depends on which path decided
+    it (toggling the candidate machinery must not re-key the
+    same event in the delivery ledger and deliver it twice)."""
+    from .report_candidate import semantic_identity
+
+    role = ("close" if hints is not None and hints.resolved
+            else "open" if hints is not None and hints.incident_key
+            else "event")
+    return semantic_identity(candidate, role=role)
+
+
 def _partner(context: Any) -> Any | None:
     return getattr(getattr(context, "settings", None), "partner", None)
 
@@ -952,13 +970,10 @@ class AlertPolicy:
         the hinted delegation journals in the legacy decision
         journal exactly as it always has (recurrence substrate).
         """
-        from .report_candidate import is_unchanged_tick, semantic_identity
+        from .report_candidate import is_unchanged_tick
 
         now = time.time() if now is None else now
-        role = ("close" if hints is not None and hints.resolved
-                else "open" if hints is not None and hints.incident_key
-                else "event")
-        identity = semantic_identity(candidate, role=role)
+        identity = candidate_identity(candidate, hints)
         dedupe_mode = "semantic" if identity else "legacy-fallback"
         subj = (candidate.subject or candidate.source_id
                 or candidate.kind)

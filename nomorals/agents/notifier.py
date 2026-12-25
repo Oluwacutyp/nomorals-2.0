@@ -868,13 +868,45 @@ class Notifier:
                 output_kind=output_kind, output_meta=output_meta)
         elif alert_hints is not None and self.db is not None:
             # Candidate machinery disabled per-instance: the
-            # historical hinted-only policy path, verbatim.
-            from .alert_policy import AlertHints, AlertPolicy
+            # historical hinted-only policy path — no candidate
+            # journal, no gate.  The semantic identity is still
+            # derived (purely, nothing journaled): it is the
+            # exactly-once ledger key, and re-keying the same
+            # event to a content fingerprint just because the
+            # machinery is toggled off would deliver it twice.
+            from .alert_policy import (
+                AlertHints,
+                AlertPolicy,
+                candidate_identity,
+            )
 
             hints = AlertHints.coerce(alert_hints)
             if hints is not None:
                 decision = AlertPolicy.from_context(self.context).decide(
                     self.db, kind=kind, subject=alert_subject, hints=hints)
+                try:
+                    from .report_candidate import (
+                        build_legacy_candidate,
+                        caller_module,
+                    )
+
+                    _candidate = build_legacy_candidate(
+                        kind=kind, title=title, body=body,
+                        force=force, critical=critical,
+                        channels=channels,
+                        alert_subject=alert_subject,
+                        alert_hints=alert_hints,
+                        output_kind=output_kind,
+                        output_meta=output_meta,
+                        producer=caller_module())
+                    decision.identity = candidate_identity(
+                        _candidate, hints)
+                    decision.dedupe_mode = (
+                        "semantic" if decision.identity
+                        else "legacy-fallback")
+                except Exception as exc:  # noqa: BLE001 - never lose it
+                    record_failure(
+                        "notifier.legacy_identity", exc)
         if decision is not None:
             from .alert_policy import TIER_DIGEST, TIER_LOG
 

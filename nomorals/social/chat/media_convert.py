@@ -77,20 +77,24 @@ class ConversionError(RuntimeError):
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
-#: Chat conversion limits are user-configurable, unlimited by
-#: default (0/unset): NM_MEDIA_CONVERT_TIMEOUT_S and
-#: NM_MEDIA_CONVERT_MAX_INPUT_BYTES. The legacy constants stay
-#: importable as the old defaults for reference; the env-reading
-#: helpers below are what the verbs enforce.
-CONVERT_TIMEOUT_S = 120.0
-MAX_INPUT_BYTES = 200 * 1024 * 1024
+#: Chat conversion limits are owner-configurable and unlimited
+#: by default: these constants are the live programmatic
+#: defaults (0 = unlimited, so no artificial cap ships), and
+#: NM_MEDIA_CONVERT_TIMEOUT_S / NM_MEDIA_CONVERT_MAX_INPUT_BYTES
+#: override them when set — including an explicit 0, which
+#: lifts a programmatic cap back to unlimited.
+CONVERT_TIMEOUT_S = 0.0
+MAX_INPUT_BYTES = 0
 
 
-def _env_limit(name: str) -> float:
+def _env_limit(name: str) -> float | None:
+    """The env-set limit, or None when unset/blank (the caller
+    then falls back to the module constant).  An explicit 0 is
+    a real setting — unlimited — not "unset"."""
     import os
     raw = (os.environ.get(name) or "").strip()
     if not raw:
-        return 0.0
+        return None
     try:
         return max(0.0, float(raw))
     except ValueError:
@@ -98,11 +102,17 @@ def _env_limit(name: str) -> float:
 
 
 def convert_timeout_s() -> float:
-    return _env_limit("NM_MEDIA_CONVERT_TIMEOUT_S")
+    env = _env_limit("NM_MEDIA_CONVERT_TIMEOUT_S")
+    if env is not None:
+        return env
+    return max(0.0, float(CONVERT_TIMEOUT_S or 0.0))
 
 
 def max_input_bytes() -> int:
-    return int(_env_limit("NM_MEDIA_CONVERT_MAX_INPUT_BYTES"))
+    env = _env_limit("NM_MEDIA_CONVERT_MAX_INPUT_BYTES")
+    if env is not None:
+        return int(env)
+    return max(0, int(MAX_INPUT_BYTES or 0))
 
 #: Animated-WebP rung bounds: a sticker is seconds long.  An
 #: "animation" past these bounds is a video wearing a sticker's
@@ -363,8 +373,8 @@ def _require_input(src: Path | str) -> Path:
     cap = max_input_bytes()
     if cap and size > cap:
         raise ConversionError(
-            f"{p.name} is {size // (1024 * 1024)} MB — over the "
-            f"{cap // (1024 * 1024)} MB chat-conversion cap "
+            f"{p.name} is {size} bytes — chat conversions cap "
+            f"inputs at {cap} bytes "
             "(NM_MEDIA_CONVERT_MAX_INPUT_BYTES, 0=unlimited)")
     return p
 

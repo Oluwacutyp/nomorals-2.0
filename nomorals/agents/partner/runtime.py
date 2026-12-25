@@ -10845,6 +10845,7 @@ class PartnerRuntime(
             from .peer_deferral import (
                 GROUP_PEER_ANSWER_WINDOW_FAST_S,
                 GROUP_PEER_ANSWER_WINDOW_S,
+                remaining_window_s,
             )
 
             platform = str(message.chat.platform or "")
@@ -10859,10 +10860,13 @@ class PartnerRuntime(
                 "message_id": str(
                     getattr(message, "message_id", "") or ""),
                 "message": message,
-                "window_s": (
+                # Anchored to arrival: intake delay already spent
+                # part of the window (remaining_window_s).
+                "window_s": remaining_window_s(
                     GROUP_PEER_ANSWER_WINDOW_FAST_S
                     if platform in BOT_PLATFORMS
-                    else GROUP_PEER_ANSWER_WINDOW_S),
+                    else GROUP_PEER_ANSWER_WINDOW_S,
+                    getattr(message, "ts", 0)),
             }
             # dupfix6: the sibling's answer may already have been
             # observed in the room before this deferral was
@@ -10943,6 +10947,8 @@ class PartnerRuntime(
             # command's sender, so it holds with no registry, no
             # probe, and no shared store; on any doubt the side
             # waits slow.
+            from .peer_deferral import remaining_window_s
+
             if message.chat.kind == ChatKind.GROUP:
                 from .peer_deferral import (
                     GROUP_PEER_ANSWER_WINDOW_FAST_S,
@@ -10954,9 +10960,20 @@ class PartnerRuntime(
                         platform, message)
                 except Exception:  # noqa: BLE001 - unknown side
                     owner_side = True
-                record["window_s"] = (
+                _window_s = (
                     GROUP_PEER_ANSWER_WINDOW_S if owner_side
                     else GROUP_PEER_ANSWER_WINDOW_FAST_S)
+            else:
+                # The DM window (registry default, or the live
+                # override _peer_deferral syncs from).
+                _window_s = float(
+                    getattr(self, "_peer_answer_window_s", None)
+                    or self._peer_deferral()._window_s)
+            # Anchored to arrival, not registration: a slow intake
+            # has already spent part of the window, and queueing
+            # must not extend the silence (remaining_window_s).
+            record["window_s"] = remaining_window_s(
+                _window_s, getattr(message, "ts", 0))
             # Keyability is decided BEFORE register(): the registry
             # refuses an unkeyable record (no chat_key or no
             # message_id) and returns False — but a duplicate
@@ -12974,8 +12991,16 @@ class PartnerRuntime(
         law can hold: a real inbound message, a DM or a group (the
         2026-11-07 paging law moved groups onto the session too —
         the catalog pages inside the one live message there as
-        well), and a platform whose limits support buttons AND
-        text edit. WhatsApp takes the session render too since
+        well), and a platform whose limits support text edit.
+        Native buttons are NOT required: supports_buttons names
+        only whether a native keyboard renders (platform_limits),
+        and authored buttons reach every adapter — on the
+        Telegram userbot, where inline keyboards are bot-only,
+        send/edit render them as tappable command lines. Gating
+        the session on native buttons exiled the userbot to the
+        multi-thousand-char catalog reader for bare /help while
+        every other surface opened the menu home (surface
+        parity). WhatsApp takes the session render too since
         the buttons completion (2026-11-08): its catalog was
         authored per-platform all along (menu_session_render
         renders the whatsapp section tree), its keyboards ride
@@ -12998,8 +13023,7 @@ class PartnerRuntime(
         from ...social.chat.control import menu_session_render
         from ...social.chat.platform_limits import for_platform
         limits = for_platform(platform)
-        if limits is None or not (limits.supports_buttons
-                                  and limits.supports_text_edit):
+        if limits is None or not limits.supports_text_edit:
             return None
         tail = str(command.tail or "").split()
         topic = (command.arg or "").strip()
@@ -15836,11 +15860,14 @@ class PartnerRuntime(
             # commands that must never be advertised to a room); the
             # owner's DM on any surface sees the full catalog.
             #
-            # Surfaces with buttons + text edit get the LIVE menu
-            # instead (2026-11-06 menufix; groups joined it under
-            # the 2026-11-07 paging law): one message, paged in
-            # place via the menu session — the catalog text below
-            # stays the path for WhatsApp and buttonless surfaces.
+            # Surfaces with text edit get the LIVE menu instead
+            # (2026-11-06 menufix; groups joined it under the
+            # 2026-11-07 paging law): one message, paged in place
+            # via the menu session, its buttons native where the
+            # platform renders keyboards and tappable command
+            # lines where it does not (Telegram userbot) — the
+            # catalog text below stays the path for editless
+            # surfaces.
             session_reply = self._menu_session_reply(
                 message, chat_key, command)
             if session_reply is not None:
@@ -15864,12 +15891,12 @@ class PartnerRuntime(
             if not (arg or command.tail) \
                     and self._group_key_or_none(message) is not None:
                 return self._control_group_help(message)
-            # A bare /help on a buttons+edit surface opens the same
+            # A bare /help on a text-edit surface opens the same
             # live menu home as /menu (2026-11-07 paging law): the
             # catalog's front door pages inside one message instead
             # of arriving as the multi-message text dump. A topic
             # keeps its full command page below; the session helper
-            # self-gates (WhatsApp, buttonless, message=None keep
+            # self-gates (editless surfaces and message=None keep
             # the paths they have always had).
             if not (arg or command.tail):
                 session_reply = self._menu_session_reply(

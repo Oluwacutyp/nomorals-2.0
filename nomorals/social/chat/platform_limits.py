@@ -88,8 +88,9 @@ _LIMITS: dict[str, PlatformLimits] = {
     # edit_progress seam (progressive display binds the Bot API
     # adapters) and edit_media — those absences are named, not
     # hidden. (Consequences checked: the /menu session render
-    # falls back to the text catalog, the reading pager falls
-    # back to the session-held full-text reader, and the
+    # still serves this surface — text edit is its only gate,
+    # and its buttons ride as action lines — the reading pager
+    # falls back to the session-held full-text reader, and the
     # funnel's button-honesty path rewrites "tap a button"
     # copy — all honest degradations, no lost content.)
     "telegram": PlatformLimits(

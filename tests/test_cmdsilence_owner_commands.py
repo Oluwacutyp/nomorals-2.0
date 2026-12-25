@@ -322,11 +322,17 @@ def test_peer_bot_dm_claim_without_answer_fails_over(
         assert _texts(ad["telegram"]) == []
         assert _texts(ad["telegram-personal"]) == []
         assert _pending(rt) == 1, "the echo must defer, not stand down"
-        # First sweep (past the 20s DM window): the holder's claim
-        # is still live — stand down, but RE-ARM, never drop.
+        # First sweep (past the 20s DM window, anchored to the
+        # command's arrival): while the holder's claim is still
+        # live it stands down but RE-ARMS, never drops. Under a
+        # slow intake the claim (expiring ~5s in) may already be
+        # dead by this sweep — then failing over right here is
+        # the same law, not a double. Either shape, exactly once.
         rt._sweep_peer_deferrals(now=base + 25.0)
-        assert _texts(ad["telegram"]) == []
-        assert _pending(rt) == 1, "the deferral must survive to claim expiry"
+        _early = _texts(ad["telegram"])
+        assert (_early == [] and _pending(rt) == 1) or (
+            len(_early) == 1 and _pending(rt) == 0), (
+            f"stand down re-armed, or fail over once: {_early}")
         # The claim expires ~5s after the test started; wait it out.
         time.sleep(6.5)
         rt._sweep_peer_deferrals(now=base + 25.0)
@@ -334,6 +340,9 @@ def test_peer_bot_dm_claim_without_answer_fails_over(
         assert len(texts) == 1, f"the failover must answer once: {texts}"
         assert "pong" in texts[0]
         assert _pending(rt) == 0
+        # No second answer, however often the sweep runs.
+        rt._sweep_peer_deferrals(now=base + 40.0)
+        assert len(_texts(ad["telegram"])) == 1
     finally:
         _stop(rt)
 
@@ -404,15 +413,22 @@ def test_claim_race_fails_over_at_expiry(split_homes,
         rt._process_inner(msg)
         assert _texts(ad["telegram-personal"]) == []
         assert _pending(rt) == 1, "the raced command must defer"
+        # As S2: stand down re-armed while the claim lives, or
+        # fail over at this sweep if a slow intake outlived it —
+        # exactly once either way.
         rt._sweep_peer_deferrals(now=base + 25.0)
-        assert _texts(ad["telegram-personal"]) == []
-        assert _pending(rt) == 1, "the deferral must survive to claim expiry"
+        _early = _texts(ad["telegram-personal"])
+        assert (_early == [] and _pending(rt) == 1) or (
+            len(_early) == 1 and _pending(rt) == 0), (
+            f"stand down re-armed, or fail over once: {_early}")
         time.sleep(6.5)
         rt._sweep_peer_deferrals(now=base + 25.0)
         texts = _texts(ad["telegram-personal"])
         assert len(texts) == 1, f"the failover must answer once: {texts}"
         assert "pong" in texts[0]
         assert _pending(rt) == 0
+        rt._sweep_peer_deferrals(now=base + 40.0)
+        assert len(_texts(ad["telegram-personal"])) == 1
     finally:
         _stop(rt)
 

@@ -265,9 +265,17 @@ def _battery(observe: bool):
         "ops", Doc(title="DocTitle", summary="a doc body")))
     def _strip(value):
         # delivery outcomes must match exactly; row ids and attempt
-        # wall-clock stamps are run-local by definition.
+        # wall-clock stamps are run-local by definition — and so
+        # is the unique id a force-resend mints into its event
+        # key (each explicit resend is its own exactly-once
+        # event, even concurrently), so only that suffix is
+        # normalized; the key's identity part must still match.
         if isinstance(value, dict):
-            return {k: _strip(v) for k, v in value.items()
+            return {k: (v.split(":force:")[0] + ":force:<id>"
+                        if k == "event_key"
+                        and isinstance(v, str) and ":force:" in v
+                        else _strip(v))
+                    for k, v in value.items()
                     if k not in ("id", "attempted_at")}
         if isinstance(value, list):
             return [_strip(v) for v in value]

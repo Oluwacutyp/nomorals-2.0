@@ -90,7 +90,11 @@ class TestUniversalSTT(unittest.TestCase):
     def test_faster_whisper_missing_package(self):
         from unittest import mock
 
-        with mock.patch.object(stt_mod, "_spec", return_value=True):
+        # None in sys.modules makes the import raise ImportError even
+        # on a host where the package IS installed (else this leg
+        # would load a real model); _spec sees it as present, so the
+        # backend's own missing-package error is what surfaces.
+        with mock.patch.dict(sys.modules, {"faster_whisper": None}):
             with self.assertRaises(RuntimeError) as ctx:
                 UniversalSTT(backend="faster-whisper").transcribe(self.audio)
         self.assertIn("pip install faster-whisper", str(ctx.exception))
@@ -121,7 +125,8 @@ class TestUniversalSTT(unittest.TestCase):
     def test_parakeet_missing_package(self):
         from unittest import mock
 
-        with mock.patch.object(stt_mod, "_spec", return_value=True):
+        # As above: force the import to fail regardless of host.
+        with mock.patch.dict(sys.modules, {"onnx_asr": None}):
             with self.assertRaises(RuntimeError) as ctx:
                 UniversalSTT(backend="parakeet").transcribe(self.audio)
         self.assertIn("pip install onnx-asr", str(ctx.exception))
@@ -205,8 +210,15 @@ class TestUniversalSTT(unittest.TestCase):
             UniversalSTT(backend="nope").transcribe(self.audio)
 
     def test_no_backends_installed(self):
-        with self.assertRaises(RuntimeError) as ctx:
-            UniversalSTT(backend="auto").transcribe(self.audio)
+        from unittest import mock
+
+        # Fake the absence: the host may legitimately have a backend
+        # package installed (huggingface_hub rides along as a
+        # transitive dep), and auto would then pick the cloud
+        # backend and make a REAL network call from this fake leg.
+        with mock.patch.object(stt_mod, "_spec", return_value=False):
+            with self.assertRaises(RuntimeError) as ctx:
+                UniversalSTT(backend="auto").transcribe(self.audio)
         self.assertIn("no STT backend installed", str(ctx.exception))
 
     def test_missing_audio_file(self):
