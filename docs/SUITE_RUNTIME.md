@@ -267,6 +267,19 @@ artifacts, registry `_failed_modules` drift; `shard1-chunk020`
 hung and was killed, needs clean re-run). Synced onto team
 main `7da24ed5` (PR #11) before push. NOT GREEN, incomplete.
 
+Wave 79 re-run: the remaining 12 chunks re-run in-campaign on
+the pushed wave-78 tree (snapshot `9bf27ce0`, parallel 3):
+1 passed (`shard4-chunk002`, 9 -> 0), 11 failed 18 nodes.
+Campaign totals now: executed 61,848, passed 60,739,
+failed 18, errors 0, skipped 1,091; coverage 2,947/2,956
+files (9 post-plan files excluded, `--extend-plan` owed).
+Residual classes: ci_contract snapshot-env (3), chunk-order
+pollution (menus/channels/download/fontstock), registry
+`_failed_modules` drift (ws3p1/i18n), vault converge (2),
+wave26 JS dedupe, codevideo typography, captcha binder,
+provider fallback, computer surface, source growth (2).
+NOT GREEN, incomplete.
+
 Census 59,992 test functions / 2,957 test files; commands 1016
 (566 public), parity missing 0. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed (RDP disk verdict/
