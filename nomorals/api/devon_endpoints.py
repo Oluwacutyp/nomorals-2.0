@@ -395,6 +395,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/music", "devon_music"),
     ("GET", "/v1/devon/board", "devon_board"),
     ("POST", "/v1/devon/board", "devon_board"),
+    ("GET", "/v1/devon/research", "devon_research"),
+    ("POST", "/v1/devon/research", "devon_research"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -463,6 +465,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/board": "Board status/themes/shapes/list/show paged shapes+bindings+provenance (?action=list&limit=5&offset=5 | ?action=show&board_id=<id> | ?action=status; Devon whiteboard organ)",
     "POST /v1/devon/board": "Board create/add/move/update/remove/bind/unbind/undo/redo/delete/render/page + reads (JSON {action, board_id, title, theme, diagram, shape, shape_id, x, y, changes, from_shape, to_shape, label, binding_id, size, out, home, limit, offset})",
     "POST /v1/devon/music": "Music song/label/draft/revise/perform/freestyle/taste/album/video/collab/dj_mix + reads (JSON {action, text, style, n, session, home, limit, offset})",
+    "GET /v1/devon/research": "Research status/watches/gaps/gap_stats/weak_sources paged (?action=watches&limit=5&offset=5 | ?action=gaps | ?action=status; autonomous research organ)",
+    "POST /v1/devon/research": "Research schedule/run/remove/gap/investigate/defaults/tick + reads (JSON {action, topic, queries, cadence_hours, goals, watch_id, question, gap_context, gap_id, home, limit, offset})",
 }
 
 
@@ -3065,6 +3069,84 @@ class DevonEndpoints:
                                 or "board_failed"),
                             str(out.get("error")
                                 or "board failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_research(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 129: composed research query over the autonomous
+        # research organ. GET serves reads; writes are POST-only.
+        # Home is the organ home (NM_HOME) so endpoint, brain
+        # tools and the scheduler tick share one organ database.
+        from nomorals.tools.research import research_query
+
+        fields = ("action", "topic", "queries", "cadence_hours",
+                  "goals", "watch_id", "question", "gap_context",
+                  "gap_id", "home", "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+        else:
+            q = {k: request.query.get(k) for k in fields}
+        action = str(q.get("action") or "status").strip().lower()
+        if not is_post and action not in (
+                "status", "home", "watches", "gaps", "gap_stats",
+                "weak_sources"):
+            raise HttpError(400, "bad_input",
+                            "research writes are POST-only")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        cadence = q.get("cadence_hours")
+        if isinstance(cadence, bool):
+            raise HttpError(400, "bad_input",
+                            "cadence_hours must be a number")
+        try:
+            cadence_hours = float(cadence) \
+                if cadence not in (None, "") else 24.0
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "cadence_hours must be a number") from None
+        gap_id = q.get("gap_id")
+        if isinstance(gap_id, bool):
+            raise HttpError(400, "bad_input",
+                            "gap_id must be an integer")
+        try:
+            gap_id = int(gap_id) if gap_id not in (None, "") else None
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "gap_id must be an integer") from None
+        home = str(q.get("home") or "") or \
+            os.environ.get("NM_HOME") or \
+            os.path.expanduser("~/.nomorals")
+        out = research_query(
+            action=action,
+            topic=str(q.get("topic") or ""),
+            queries=q.get("queries"),
+            cadence_hours=cadence_hours,
+            goals=q.get("goals"),
+            watch_id=str(q.get("watch_id") or ""),
+            question=str(q.get("question") or ""),
+            gap_context=str(q.get("gap_context") or ""),
+            gap_id=gap_id, home=home,
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "research_failed"),
+                            str(out.get("error")
+                                or "research failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
