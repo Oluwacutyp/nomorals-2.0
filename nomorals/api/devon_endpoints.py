@@ -405,6 +405,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/power", "devon_power"),
     ("GET", "/v1/devon/location", "devon_location"),
     ("POST", "/v1/devon/location", "devon_location"),
+    ("GET", "/v1/devon/smarthome", "devon_smarthome"),
+    ("POST", "/v1/devon/smarthome", "devon_smarthome"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -483,6 +485,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/power": "Power enqueue/poll/complete/fail/tick + reads (JSON {action, params, power_class, tier, task_type, job_id, worker, limit, offset})",
     "GET /v1/devon/location": "Location status/home/scopes/precisions/consent/fences/reminders/share/share_decisions paged (?action=fences&limit=5&offset=5 | ?action=status; consent-gated, owner-supplied pins, never tracking)",
     "POST /v1/devon/location": "Location grant/revoke/fence_add/fence_remove/remind/unremind/rearm/pin/share_start/share_stop + reads (JSON {action, sub, scope, shape, point, points, lat, lon, radius_m, label, ref, fence, fire_on, message, chat, minutes, precision, limit, offset}; share ceiling 0=unlimited)",
+    "GET /v1/devon/smarthome": "Smarthome status/home/actions/backends/list/gate/health/subscriptions/events/device paged (?action=list&limit=5&offset=5 | ?action=status; reads open, control owner-gated)",
+    "POST /v1/devon/smarthome": "Smarthome discover/on/off/toggle/brightness/enable/disable/subscribe + hub devices/rooms/scenes/routines/presence/energy/safety/away/control (JSON {action, op, device_id, name, room, role, principal_name, confirm_token, dry_run, value, sid, timeout_s, backend, limit, offset})",
 }
 
 
@@ -3466,6 +3470,78 @@ class DevonEndpoints:
                                 or "location_failed"),
                             str(out.get("error")
                                 or "location failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_smarthome(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 134: composed smarthome query over WeMo/Z-Wave +
+        # HomeHub organ. GET serves reads; control/discover/hub
+        # mutations are POST-only. The owner's per-device enable
+        # gate and member confirm tokens stay in the organ.
+        from nomorals.tools.smarthome import smarthome_query
+
+        fields = ("action", "op", "device_id", "device", "name",
+                  "room", "role", "principal_name", "confirm_token",
+                  "dry_run", "value", "sid", "timeout_s", "backend",
+                  "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+            params = {k: v for k, v in body.items()
+                      if k in fields}
+            q["params"] = params
+        else:
+            q = {k: request.query.get(k) for k in fields}
+            q["params"] = {}
+        action = str(q.get("action") or "status").strip().lower()
+        if not is_post and action not in (
+                "status", "home", "actions", "backends", "list",
+                "gate", "health", "subscriptions", "events",
+                "device"):
+            raise HttpError(400, "bad_input",
+                            "smarthome control is POST-only")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        value = q.get("value")
+        if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+            value = int(value)
+        timeout_s = q.get("timeout_s")
+        if isinstance(timeout_s, str) and timeout_s.strip().isdigit():
+            timeout_s = int(timeout_s)
+        out = smarthome_query(
+            action=action, params=q.get("params"),
+            op=str(q.get("op") or ""),
+            device_id=str(q.get("device_id") or q.get("device")
+                          or ""),
+            name=str(q.get("name") or ""),
+            room=str(q.get("room") or ""),
+            role=str(q.get("role") or "owner"),
+            principal_name=str(q.get("principal_name") or ""),
+            confirm_token=str(q.get("confirm_token") or ""),
+            dry_run=q.get("dry_run"), value=value,
+            sid=str(q.get("sid") or ""), timeout_s=timeout_s,
+            backend=str(q.get("backend") or ""),
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "smarthome_failed"),
+                            str(out.get("error")
+                                or "smarthome failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:

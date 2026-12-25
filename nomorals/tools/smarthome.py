@@ -26,6 +26,9 @@ already wires, now reachable from the brain, the ``nm`` CLI and chat:
   forecast``, ``routines learn|accept|reject`` (see
   ``git history``).
 
+Wave 134: ``smarthome_query`` composes the same organ into a
+paged, validated query + ``GET/POST /v1/devon/smarthome``.
+
 Usage from agent:
     smarthome(action="discover")
     smarthome(action="status", device_id="Kitchen Plug")
@@ -45,7 +48,8 @@ from ..core.policy import Capability
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["register", "init_smarthome", "init_home_hub", "smarthome",
-           "smarthome_sync"]
+           "smarthome_sync", "smarthome_query",
+           "format_smarthome_query"]
 
 _log = get_logger(__name__)
 
@@ -430,3 +434,266 @@ def register(registry: Any) -> None:
             },
         },
     )
+
+
+# ── Wave 134: composed query surface ────────────────────────────────
+# One query over the same organ path (smarthome_sync → integration /
+# HomeHub surface): paged catalogue + device/gate/subscription lists,
+# validation before any backend touch, honest error kinds, provenance
+# named.  Reads open; control stays behind the owner's per-device
+# enable gate and member confirm tokens — owner sovereignty, kept
+# exactly as the organ has it, no cap or limit added here.
+
+_QUERY_SOURCE = "smarthome organ (WeMo/Z-Wave backends + HomeHub)"
+_QUERY_READS = ("status", "home", "actions", "backends", "list",
+                "gate", "health", "subscriptions", "events",
+                "device")
+_QUERY_ACTIONS = _QUERY_READS + (
+    "discover", "on", "off", "toggle", "brightness", "enable",
+    "disable", "subscribe", "unsubscribe", *HUB_ACTIONS)
+_BACKEND_NOTES = {
+    "wemo": "WeMo over UPnP/SOAP + SSDP discovery, GENA events",
+    "zwave": "Z-Wave over RaZberry/Z-Way",
+    "homeassistant": "Home Assistant bridge when configured",
+    "hub": "composed HomeHub: rooms/scenes/routines/presence/"
+           "energy/safety/away over the same backends",
+}
+_ROLES = ("owner", "member", "guest", "tenant", "automation")
+_DEVICE_ACTIONS = ("device", "on", "off", "toggle", "brightness",
+                   "enable", "disable", "subscribe")
+_LIST_KEYS = {"list": "devices", "discover": "devices",
+              "gate": "gate", "subscriptions": "subscriptions",
+              "events": "events"}
+
+
+def _qbad(msg: str) -> dict[str, Any]:
+    return {"ok": False, "error_kind": "bad_input", "error": msg,
+            "source": _QUERY_SOURCE}
+
+
+def _qerr(kind: str, msg: str) -> dict[str, Any]:
+    return {"ok": False, "error_kind": kind, "error": msg[:400],
+            "source": _QUERY_SOURCE}
+
+
+def _qpage(rows: list, limit: int, offset: int):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def _classify(result: dict[str, Any]) -> str | None:
+    """Honest error kind for an organ result, None on success.
+    A member's risky control awaiting its confirm token is a named
+    refusal, never dressed as done."""
+    if result.get("status") == "needs_confirmation":
+        return "refused"
+    if result.get("ok"):
+        return None
+    code = str(result.get("code") or "")
+    error = str(result.get("error") or "").lower()
+    if code == "home.control_not_enabled" or \
+            "control is not enabled" in error or \
+            "not enabled for" in error:
+        return "refused"
+    if code == "dependency.failed" or "no_backend" in error or \
+            "not configured" in error:
+        return "unavailable"
+    if "unknown action" in error or "needs" in error:
+        return "bad_input"
+    if "not found" in error or "unknown device" in error or \
+            "no such" in error:
+        return "not_found"
+    return "upstream"
+
+
+def smarthome_query(action="status", *, params=None, op="",
+                    device_id="", name="", room="", role="owner",
+                    principal_name="", confirm_token="",
+                    dry_run=None, value=None, sid="",
+                    timeout_s=None, backend="",
+                    limit=20, offset=0):
+    """Composed smarthome surface: paged actions/backends catalogue,
+    device/gate/subscription/event lists, device reads, gated
+    control, and hub groups (devices/rooms/scenes/routines/
+    presence/energy/safety/away/control/sun/hub/tick/bridges/
+    security/homes) delegating to the organ exactly — no second
+    registry, gate, or store.  Validation before any backend
+    touch; provenance named; lists paged with known total."""
+    action = str(action or "status").strip().lower()
+    if params is not None and not isinstance(params, dict):
+        return _qbad("params must be an object")
+    args = dict(params or {})
+
+    def pick(key: str, explicit: Any, default: Any = "") -> Any:
+        if explicit not in (None, ""):
+            return explicit
+        return args.get(key, default)
+
+    if action not in _QUERY_ACTIONS:
+        return _qbad(f"unknown smarthome action {action!r}")
+    for key, val in (("limit", limit), ("offset", offset)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return _qbad(f"{key} must be an integer")
+    if limit < 1 or offset < 0:
+        return _qbad("limit >= 1, offset >= 0")
+    role = str(pick("role", role) or "owner").strip().lower()
+    if role not in _ROLES:
+        return _qbad(f"unknown role {role!r}")
+    dry = pick("dry_run", dry_run, None)
+    if dry is not None and not isinstance(dry, bool):
+        return _qbad("dry_run must be a boolean")
+    device_id = str(pick("device_id", device_id)
+                    or args.get("device") or "").strip()
+    if action in _DEVICE_ACTIONS and not device_id:
+        return _qbad(f"smarthome {action} needs device_id")
+    brightness = pick("value", value, None)
+    if action == "brightness":
+        if isinstance(brightness, bool) or \
+                not isinstance(brightness, int):
+            return _qbad("brightness needs an integer value")
+        if not 0 <= brightness <= 100:
+            return _qbad("brightness value must be 0-100")
+    timeout = pick("timeout_s", timeout_s, None)
+    if timeout is not None and (isinstance(timeout, bool)
+                                or not isinstance(timeout, int)
+                                or timeout < 1):
+        return _qbad("timeout_s must be a positive integer")
+    sid = str(pick("sid", sid) or "").strip()
+    if action == "unsubscribe" and not sid:
+        return _qbad("smarthome unsubscribe needs sid")
+    try:
+        if action == "home":
+            return {"ok": True, "action": action,
+                    "actions": list(_QUERY_ACTIONS),
+                    "reads": list(_QUERY_READS),
+                    "hub_actions": list(HUB_ACTIONS),
+                    "backends": list(_BACKEND_NOTES),
+                    "roles": list(_ROLES),
+                    "source": _QUERY_SOURCE,
+                    "note": "reads open; control off per device "
+                            "until the owner enables it; owner "
+                            "never confirm-gated"}
+        if action in ("actions", "backends"):
+            notes = ({a: "hub group" if a in HUB_ACTIONS else
+                      "read" if a in _QUERY_READS else "control"
+                      for a in _QUERY_ACTIONS}
+                     if action == "actions" else _BACKEND_NOTES)
+            rows = [{"name": n, "note": notes[n]} for n in notes]
+            page, meta = _qpage(rows, limit, offset)
+            return {"ok": True, "action": action, action: page,
+                    **meta, "source": _QUERY_SOURCE}
+        if action == "status":
+            result = smarthome_sync("health")
+        elif action == "device":
+            result = smarthome_sync("status", device_id=device_id)
+        elif action in HUB_ACTIONS:
+            kw: dict[str, Any] = {}
+            for key, val in (("op", pick("op", op)),
+                             ("name", pick("name", name)),
+                             ("room", pick("room", room)),
+                             ("device", device_id),
+                             ("principal_name",
+                              pick("principal_name",
+                                   principal_name)),
+                             ("confirm_token",
+                              pick("confirm_token",
+                                   confirm_token))):
+                if val not in (None, ""):
+                    kw[key] = str(val)
+            kw["role"] = role
+            if dry is not None:
+                kw["dry_run"] = dry
+            result = smarthome_sync(action, **kw)
+        elif action in ("on", "off", "toggle"):
+            result = smarthome_sync(action, device_id=device_id)
+        elif action == "brightness":
+            result = smarthome_sync(action, device_id=device_id,
+                                    value=brightness)
+        elif action in ("enable", "disable"):
+            result = smarthome_sync(
+                action, device_id=device_id,
+                backend=str(pick("backend", backend)
+                            or "wemo"))
+        elif action == "subscribe":
+            result = smarthome_sync(
+                action, device_id=device_id,
+                timeout_s=timeout if timeout is not None else 300)
+        elif action == "unsubscribe":
+            result = smarthome_sync(action, sid=sid)
+        elif action == "events":
+            result = smarthome_sync(
+                action, **({"sid": sid} if sid else {}))
+        else:  # discover / list / gate / health / subscriptions
+            result = smarthome_sync(action)
+        if not isinstance(result, dict) or not result:
+            return _qerr("upstream",
+                         f"smarthome {action} returned no result")
+        kind = _classify(result)
+        if kind:
+            detail = str(result.get("error")
+                         or result.get("status") or kind)
+            if kind == "refused" and \
+                    result.get("status") == "needs_confirmation":
+                detail = ("needs_confirmation: risky control by "
+                          f"{role} awaits its confirm token")
+            out = _qerr(kind, detail)
+            out["action"] = action
+            if result.get("confirm_token"):
+                out["confirm_token"] = result["confirm_token"]
+            return out
+        out = {"ok": True, "action": action, **result,
+               "source": _QUERY_SOURCE}
+        key = _LIST_KEYS.get(action)
+        rows = result.get(key) if key else None
+        if isinstance(rows, list):
+            page, meta = _qpage(rows, limit, offset)
+            out[key] = page
+            out.update(meta)
+        return out
+    except Exception as exc:  # noqa: BLE001 — named, never faked
+        return _qerr("upstream", f"smarthome {action} failed: {exc}")
+
+
+def format_smarthome_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"smarthome: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    if action == "home":
+        return ("Home ready — devices, rooms, scenes, routines, "
+                "presence, energy, safety and away. Say 'list my "
+                "devices' or 'turn on the kitchen plug'")
+    if action in ("actions", "backends"):
+        lines = [f"smarthome {action} ({out.get('total', 0)})"]
+        lines += [f"- {r['name']}: {r['note']}"
+                  for r in out.get(action) or []]
+        return "\n".join(lines)
+    key = _LIST_KEYS.get(str(action))
+    if key and isinstance(out.get(key), list):
+        rows = out[key]
+        if not rows and out.get("total", 0) == 0:
+            return f"no {key} yet — say 'discover devices'"
+        lines = [f"smarthome {action} ({out.get('total', 0)})"]
+        for row in rows:
+            if isinstance(row, dict):
+                label = (row.get("name") or row.get("device_id")
+                         or row.get("sid") or row)
+                extra = ""
+                if "enabled" in row:
+                    extra = (" control on" if row["enabled"]
+                             else " control off")
+                lines.append(f"- {label}{extra}")
+            else:
+                lines.append(f"- {row}")
+        return "\n".join(lines)
+    if action == "device":
+        state = "on" if out.get("is_on") else "off"
+        gate = ("control on" if out.get("control_enabled")
+                else "control off (owner enables it)")
+        return f"{out.get('device_id')}: {state}, {gate}"
+    if action in ("on", "off", "toggle", "brightness"):
+        state = "on" if out.get("is_on") else "off"
+        return f"{out.get('device_id')} is now {state}"
+    return str(out.get("text") or out.get("status")
+               or f"smarthome {action} done")
