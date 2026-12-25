@@ -171,10 +171,16 @@ NEEDS_BRAIN_CENSUS = 83
 #: undeclared ceiling unchanged (1186 - 8 - 11 = 1167).
 #: Card-arena parity: +1 declared-False (11 -> 12), undeclared
 #: ceiling unchanged (1187 - 8 - 12 = 1167).
-NEEDS_BRAIN_DECLARED_TRUE = 8
+#: Braindispatch tranche 2 (books): the 9 derived-True books tools
+#: (bible_build, bible_build_text, novel_demo, novel_rewrite_proof,
+#: story_continue, story_follow, write_describe, write_expand,
+#: write_rewrite) now declare needs_brain=True at registration.
+#: Declared-True 8 -> 17, derived-True ceiling 75 -> 66, undeclared
+#: ceiling 1167 -> 1158 (1187 - 17 - 12); census total still 83.
+NEEDS_BRAIN_DECLARED_TRUE = 17
 NEEDS_BRAIN_DECLARED_FALSE = 12
-NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
-NEEDS_BRAIN_UNDECLARED_CEILING = 1167
+NEEDS_BRAIN_DERIVED_TRUE_CEILING = 66
+NEEDS_BRAIN_UNDECLARED_CEILING = 1158
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.
