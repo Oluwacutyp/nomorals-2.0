@@ -1956,29 +1956,23 @@ class DevonEndpoints:
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
-        from nomorals.llm.base import Message, SamplingParams
-        body = request.json()
-        text = str(body.get("text") or body.get("q") or "").strip()
-        target = str(body.get("target") or body.get("to") or "en").strip()
-        source = str(body.get("source") or body.get("from") or "auto").strip()
-        if not text:
-            raise HttpError(400, "bad_input", "send text: what to translate")
-        router = self._chat_router()
-        response = router.chat([
-            Message(role="system", content=(
-                f"You are a translator. Translate the user's text from "
-                f"{source} to {target}. Reply with ONLY the translation, "
-                f"no explanation, no quotes.")),
-            Message(role="user", content=text),
-        ], SamplingParams(temperature=0.0, max_tokens=2048), task_kind="chat")
-        if getattr(response, "error", ""):
-            raise HttpError(502, "provider_error",
-                            f"translation failed: {response.error}")
-        return 200, "application/json", _json_bytes({
-            "text": text, "translation": response.text,
-            "source": source, "target": target,
-            "model": response.model or "devon"})
+        # Wave 99: compose the translation ladder organ instead of a
+        # raw chat-router bypass; legacy no-action shape kept.
+        from nomorals.tools.translate import translate_query
 
+        body = request.json()
+        out = translate_query(
+            str(body.get("action") or "translate"),
+            text=str(body.get("text") or body.get("q") or ""),
+            target=str(body.get("target") or body.get("to") or "en"),
+            source=str(body.get("source") or body.get("from") or "auto"),
+            limit=body.get("limit", 20), offset=body.get("offset", 0))
+        if not out.get("ok"):
+            raise HttpError(400, "bad_input",
+                            str(out.get("error") or "bad translate query")[:400])
+        if out.get("action") == "translate":
+            out = {**out, "model": out.get("rung") or "devon"}
+        return 200, "application/json", _json_bytes(out)
 
 def _json_bytes(payload: Any) -> bytes:
     return json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
