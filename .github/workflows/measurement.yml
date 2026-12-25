@@ -13,6 +13,7 @@ on:
       - tests/test_faith.py
       - tests/test_streaming.py
       - tests/test_card_arena.py
+      - tests/test_composition.py
       - tests/test_graph_declarations.py
       - tests/test_temp_comms.py
       - tests/test_temp_comms.py
@@ -35,6 +36,7 @@ on:
       - tests/test_faith.py
       - tests/test_streaming.py
       - tests/test_card_arena.py
+      - tests/test_composition.py
       - tests/test_graph_declarations.py
       - tests/test_temp_comms.py
       - tests/test_sports.py

@@ -367,6 +367,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/composition", "devon_composition"),
     ("POST", "/v1/devon/translate", "devon_translate"),
 ]
 
@@ -408,6 +409,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/profile (?action=search&q=Luffy | ?action=profile&player=Anu)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id})",
+    "GET /v1/devon/composition": "Deterministic composition planner over graph declarations (?action=plan&goal=media.artifact&have=text.raw | ?action=explain&tool=card_arena | ?action=graph&goal=game.card)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
 }
 
@@ -1953,6 +1955,36 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_composition(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import composition as composition_tool
+
+        raw_steps = request.query.get("max_steps")
+        try:
+            max_steps = int(raw_steps) if raw_steps else 6
+        except ValueError:
+            raise HttpError(
+                400, "bad_input",
+                f"max_steps must be an integer, got {raw_steps!r}"
+            ) from None
+        out = composition_tool.composition(
+            action=(request.query.get("action") or "plan").strip(),
+            goal=(request.query.get("goal") or "").strip(),
+            have=(request.query.get("have") or "").strip(),
+            tool=(request.query.get("tool") or "").strip(),
+            max_steps=max_steps,
+            allow_derived=(request.query.get("allow_derived")
+                           or "true").strip(),
+            allow_widening=(request.query.get("allow_widening")
+                            or "false").strip())
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404}.get(
+                str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "composition_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "composition failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
