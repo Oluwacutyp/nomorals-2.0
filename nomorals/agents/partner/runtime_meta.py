@@ -1493,6 +1493,15 @@ class RuntimeMetaMixin:
         if not card:
             return (f"no single card matches {ref!r} — /museum lists "
                     "them, use the full id")
+        if str(card.get("id") or "").startswith("artifact:"):
+            # Saved artifact: the blob behind it may be compressed
+            # under a hash name — /artifact send materializes the
+            # real bytes under the real name, so delegate there.
+            result = self._control_artifact(
+                f"send {str(card['id']).split(':', 1)[1]}",
+                chat_key=chat_key)
+            return result or (f"📎 sent {card.get('title')} "
+                              f"[{card.get('id')}]")
         if not card.get("sendable"):
             return (f"that's exhibit-only — {card.get('title')} "
                     f"[{card.get('id')}] has no file to send "
@@ -1540,6 +1549,7 @@ class RuntimeMetaMixin:
         same ``museum_library`` tool the brain uses, so chat and the
         brain answer from the same central view. Bare ``/library``
         shows the central library; ``shelf <class>`` one class shelf;
+        ``open <slug>`` (read/info) one book whole;
         ``class <slug> <class>`` puts a book on its shelf; ``search``
         is the unified museum+library search; ``send <slug>`` builds
         the book's real PDF and sends it to this chat; ``cite`` lists
@@ -1556,6 +1566,15 @@ class RuntimeMetaMixin:
             return str((outcome.value or {}).get("card_text")
                        or "library is empty")
         verb = words[0].lower()
+        if verb in ("open", "read", "info"):
+            if len(words) < 2:
+                return "usage: /library open <book slug> — one book whole"
+            outcome = self._owner_tool_call(
+                "museum_library", action="open", slug=words[1])
+            if not outcome.ok:
+                return (f"library open failed: "
+                        f"{getattr(outcome.error, 'message', outcome.error)}")
+            return str((outcome.value or {}).get("card_text") or "")
         if verb == "shelf":
             if len(words) < 2:
                 return "usage: /library shelf <class> — one class shelf"
@@ -1620,8 +1639,9 @@ class RuntimeMetaMixin:
                 return ("library cite failed: "
                         f"{getattr(outcome.error, 'message', outcome.error)}")
             return self._cite_text(words[1], outcome.value or {})
-        return ("usage: /library [shelf <class> | class <slug> <class> | "
-                "search <words> | send <slug> | cite <slug>]")
+        return ("usage: /library [shelf <class> | open <slug> | "
+                "class <slug> <class> | search <words> | send <slug> | "
+                "cite <slug>]")
 
     def _control_analytics(self, tail: str, message: Any = None) -> str:
         """The /analytics reply: analytical queries + exports over the

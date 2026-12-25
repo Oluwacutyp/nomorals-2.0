@@ -115,4 +115,17 @@ def museum_with_files(context: Any, store: FileStore | None = None,
         museum.register_exhibitor(
             "trendclip",
             lambda: trendclip_exhibitor(trendclip))
+    if db is not None:
+        # Saved artifacts — same shelf as the chat census.
+        from ..museum import artifacts_exhibitor
+        from ..storage.artifacts import ArtifactStore
+        from ..storage.blob import BlobStore
+
+        db_path = getattr(db, "path", None)
+        blob_dir = (Path(db_path).parent / "blobs" if db_path
+                    else Path("data/blobs"))
+        museum.register_exhibitor(
+            "artifacts",
+            lambda: artifacts_exhibitor(
+                ArtifactStore(db, BlobStore(db, blob_dir))))
     return museum

@@ -21,7 +21,7 @@ migrations: 97
 tables: 128 real (156 total incl. FTS shadow tables)
 tools: 1180 (83 needs-brain, 0 failed modules)
 cli commands: 254 (131 aliases)
-chat commands: 1015 (566 public, all listed)
+chat commands: 1016 (566 public, all listed)
 
 How counted: `packages` = sub-directories of `nomorals/` excluding
 `__pycache__` (130) plus 6 top-level `.py` modules = 136 entries total;

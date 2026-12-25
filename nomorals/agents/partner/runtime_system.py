@@ -2528,9 +2528,9 @@ class RuntimeSystemMixin:
                 for name, target in sorted(aliases.items()):
                     lines.append(f"  {name} → {target}")
             return "\n".join(lines)
-        if verb == "info":
+        if verb in ("info", "open"):
             if not ref:
-                return "usage: /artifact info <id|alias|artifact://uri>"
+                return "usage: /artifact info|open <id|alias|artifact://uri>"
             art = self._resolve_artifact(store, ref)
             if art is None:
                 return self._artifact_unknown(store, ref)
@@ -2710,7 +2710,7 @@ class RuntimeSystemMixin:
             # is the one exception: the reply names the conversion,
             # because the bytes delivered are NOT the stored bytes.
             return converted_note
-        return ("usage: /artifact list | info <id|alias|uri> | "
+        return ("usage: /artifact list | info|open <id|alias|uri> | "
                 "search <words> | send <id|alias|uri> [as <format>] | "
                 "export <id|alias|uri> | export type:<t> | creator:<c> | "
                 "mission:<id> | task:<id>")

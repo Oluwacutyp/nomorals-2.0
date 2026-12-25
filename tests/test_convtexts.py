@@ -17,7 +17,9 @@ Pins, by layer:
   every existing caller exactly as-is);
 * the command end-to-end over the wave-F rig: Telegram DM + group,
   WhatsApp DM from bridge history, Discord DM including own + bot
-  messages, bare /convtexts exports the chat it was typed in,
+  messages, bare /convtexts opens the channel+group picker
+  (test_convtxt_picker.py) and /convtexts this exports the
+  chat it was typed in,
   unknown/ambiguous/channel/no-adapter/empty reads answer honestly
   and never guess, media bundles ride the same ZIP path, the export
   is journaled;
@@ -706,10 +708,18 @@ def test_command_exports_discord_dm_including_own(tmp_path):
     assert "] You\n" in body
 
 
-def test_command_bare_exports_current_chat(tmp_path):
+def test_command_bare_opens_picker_this_exports_current(tmp_path):
     rt, _personal, _vault, files = _runtime(
         tmp_path, tg=_FakeTG2(_tg_rows()))
+    # bare = the channel+group picker (empty stores here, so
+    # the honest empty line; the full picker is pinned in
+    # test_convtxt_picker.py) — it pulls nothing itself
     out = _cmd(rt, "")
+    assert files == []
+    text = out if isinstance(out, str) else out.text
+    assert "no channels or groups" in text.lower()
+    # this = the chat it was typed in, as bare used to mean
+    out = _cmd(rt, "this")
     assert len(files) == 1
     assert "3 message(s)" in out
     assert "Conversation texts — Owner" in files[0]["body"]
