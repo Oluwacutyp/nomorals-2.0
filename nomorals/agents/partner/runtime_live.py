@@ -27,30 +27,59 @@ class RuntimeLiveMixin:
 
     # ── weather awareness + USA situations + timezones ───────────────────
     def _control_weather(self, tail: str) -> str:
-        """/weather [place] | usa | forecast <place> | alerts <place> — keyless live weather."""
-        from ..weather import Weather, USASituations, owner_tz, tz_note
+        """/weather [place] | now|forecast [days]|hourly [hours]|alerts|
+        places <name>|compare <a> vs <b>|usa|status|tz — keyless live
+        weather; add the plain word metric or imperial anywhere at
+        the end to pick units."""
+        from ..weather import (Weather, format_weather_query, owner_tz,
+                               tz_note, weather_query)
 
-        w = Weather()
         sub = (tail or "").strip()
-        if not sub or sub.lower() == "now":
-            return w.now()["text"]
-        low = sub.lower()
-        if low == "usa":
-            return USASituations(w).overview()["text"]
-        if low.startswith("forecast"):
-            place = sub[8:].strip() or None
-            return w.forecast(place, days=3)["text"]
-        if low.startswith("alerts"):
-            place = sub[6:].strip() or None
-            res = w.now(place)
-            alerts = res.get("alerts") or []
-            if not alerts:
-                return f"no active alerts — {res['text']}"
-            return "\n".join(f"• [{a.get('severity','?')}] {a.get('title','')}"
-                             for a in alerts[:8])
-        if low.startswith("tz"):
+        units = "imperial"
+        words = sub.split()
+        if words and words[-1].lower() in ("metric", "imperial",
+                                           "celsius", "fahrenheit"):
+            units = ("metric" if words[-1].lower()
+                     in ("metric", "celsius") else "imperial")
+            sub = " ".join(words[:-1]).strip()
+        if not sub:
+            return Weather().now(units=units)["text"]
+        verb, _, rest = sub.partition(" ")
+        verb, rest = verb.lower(), rest.strip()
+        if verb == "tz":
             return tz_note(owner_tz())
-        return w.now(sub)["text"]
+        if verb in ("usa", "status", "sources"):
+            return format_weather_query(weather_query(verb, units=units))
+        if verb == "places":
+            if not rest:
+                return "usage: /weather places <name>"
+            return format_weather_query(
+                weather_query("places", place=rest, units=units))
+        if verb == "compare":
+            names = [p.strip() for p in rest.replace(" vs ", ",")
+                     .split(",") if p.strip()]
+            if len(names) < 2:
+                return "usage: /weather compare <place> vs <place>"
+            return format_weather_query(weather_query(
+                "compare", places=names, units=units))
+        if verb in ("now", "forecast", "hourly", "alerts"):
+            # Optional leading number: forecast 5 Lagos / hourly 12 Lagos
+            number, place = None, rest
+            head, _, tail_words = rest.partition(" ")
+            if head.isdigit():
+                number, place = int(head), tail_words.strip()
+            if verb == "forecast":
+                return format_weather_query(weather_query(
+                    "forecast", place=place or "New York",
+                    days=number or 3, units=units))
+            if verb == "hourly":
+                return format_weather_query(weather_query(
+                    "hourly", place=place or "New York",
+                    hours=number or 24, units=units))
+            return format_weather_query(weather_query(
+                verb, place=place or "New York", units=units))
+        return format_weather_query(
+            weather_query("now", place=sub, units=units))
 
     def _control_tz(self, tail: str) -> str:
         """/tz [YYYY-MM-DD HH:MM [from-zone] [to-zone]] — convert time zones."""

@@ -1,6 +1,20 @@
 """Weather awareness, USA situations overview, and a timezone-aware
 knowledge feed for social chat.
 
+Wave-85 parity composition: the organ already held current/forecast/
+alerts/USA over three keyless rungs, but the surfaces were thin — the
+endpoint took only ``?place=`` and chat only now/forecast/alerts/usa,
+with no hourly, no place disambiguation, and no side-by-side compare.
+This module now also carries ``weather_query``, the query composition
+over that organ (now/forecast/hourly/alerts/places/compare/usa/status
+with the answering rung named on every row), wired to plain-word
+``/weather …`` verbs on every chat surface and to
+``GET /v1/devon/weather?action=…`` — on the existing command and the
+existing route, so the census does not move. The composition also
+normalises the fallback rungs' dict rows: wttr.in/met.no answers used
+to crash ``Weather.now``/``forecast``, which assumed Open-Meteo
+dataclasses.
+
 Keyless by design: Open-Meteo (geocoding + forecast, no key) and the US
 National Weather Service alerts API (no key, US only).  Everything is
 stdlib + urllib — no new dependencies.
@@ -173,6 +187,39 @@ def geocode(place: str, timeout: float = 20.0) -> Place | None:
             f"geocoding service unreachable for {place!r}: {exc}"
         ) from exc
     return parse_geocode(payload)
+
+
+def parse_geocode_candidates(payload: dict[str, Any]) -> list[Place]:
+    out = []
+    for r in payload.get("results") or []:
+        out.append(Place(
+            name=str(r.get("name", "?")),
+            latitude=float(r.get("latitude", 0.0)),
+            longitude=float(r.get("longitude", 0.0)),
+            timezone=str(r.get("timezone") or "UTC"),
+            country=str(r.get("country") or ""),
+            admin1=str(r.get("admin1") or ""),
+        ))
+    return out
+
+
+def geocode_candidates(place: str, count: int = 5,
+                       timeout: float = 20.0) -> list[Place]:
+    """Every place matching a name, best first — for disambiguation
+    ("Cambridge" UK vs Massachusetts). Same honesty split as
+    :func:`geocode`: [] means answered-no-match, transport failure
+    raises :class:`GeocodeUnavailable`."""
+    try:
+        payload = _get_json(GEOCODE_URL, {
+            "name": place, "count": max(1, count), "language": "en",
+            "format": "json",
+        }, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 — named, not swallowed
+        _log.debug("geocode candidates failed for %r: %s", place, exc)
+        raise GeocodeUnavailable(
+            f"geocoding service unreachable for {place!r}: {exc}"
+        ) from exc
+    return parse_geocode_candidates(payload)
 
 
 # ── forecast ─────────────────────────────────────────────────────────────
@@ -509,6 +556,171 @@ def _fetch_metno(lat: float, lon: float, days: int,
         return None
 
 
+def parse_hourly(payload: dict[str, Any],
+                 units: str = "metric") -> list[dict[str, Any]]:
+    hourly = payload.get("hourly") or {}
+    times = hourly.get("time") or []
+    temps = hourly.get("temperature_2m") or []
+    feels = hourly.get("apparent_temperature") or []
+    codes = hourly.get("weather_code") or []
+    pp = hourly.get("precipitation_probability") or []
+    wind = hourly.get("wind_speed_10m") or []
+    out = []
+    for i, when in enumerate(times):
+        code = int(codes[i]) if i < len(codes) and codes[i] is not None else -1
+        out.append({
+            "time": str(when),
+            "temp": float(temps[i]) if i < len(temps)
+                    and temps[i] is not None else None,
+            "feels_like": float(feels[i]) if i < len(feels)
+                          and feels[i] is not None else None,
+            "weather_code": code,
+            "description": WMO.get(code, ("Unknown", "🌡️"))[0],
+            "emoji": WMO.get(code, ("Unknown", "🌡️"))[1],
+            "precip_prob": int(pp[i]) if i < len(pp)
+                           and pp[i] is not None else None,
+            "wind_speed": float(wind[i]) if i < len(wind)
+                          and wind[i] is not None else None,
+            "units": units,
+        })
+    return out
+
+
+def fetch_hourly(lat: float, lon: float, hours: int = 24,
+                 units: str = "metric",
+                 timeout: float = 20.0) -> dict[str, Any] | None:
+    """Hour-by-hour rows, Open-Meteo → wttr.in. None when both fail;
+    the answering rung is named in ``source`` either way it succeeds."""
+    days = max(1, min(7, (max(1, hours) + 23) // 24))
+    params = {
+        "latitude": lat, "longitude": lon,
+        "hourly": ("temperature_2m,apparent_temperature,weather_code,"
+                   "precipitation_probability,wind_speed_10m"),
+        "timezone": "auto", "forecast_days": days,
+    }
+    if units == "imperial":
+        params["temperature_unit"] = "fahrenheit"
+        params["wind_speed_unit"] = "mph"
+    try:
+        payload = _get_json(FORECAST_URL, params, timeout=timeout)
+        rows = parse_hourly(payload, units)[:hours]
+        if rows:
+            return {"timezone": str(payload.get("timezone") or "UTC"),
+                    "hourly": rows, "source": "open-meteo"}
+    except Exception as exc:  # noqa: BLE001
+        _log.debug("hourly open-meteo failed for %s,%s: %s", lat, lon, exc)
+    try:
+        payload = _get_json(f"{WTTR_URL}/{lat},{lon}", {"format": "j1"},
+                            timeout=timeout)
+        rows = []
+        for day in payload.get("weather") or []:
+            for h in day.get("hourly") or []:
+                raw_time = str(h.get("time") or "0").zfill(4)
+                code = _wttr_to_wmo(int(h.get("weatherCode") or 0))
+                rows.append({
+                    "time": f"{day.get('date', '')}T"
+                            f"{raw_time[:2]}:{raw_time[2:]}",
+                    "temp": float(h.get("tempF" if units == "imperial"
+                                        else "tempC") or 0),
+                    "feels_like": float(
+                        h.get("FeelsLikeF" if units == "imperial"
+                              else "FeelsLikeC") or 0),
+                    "weather_code": code,
+                    "description": WMO.get(code, ("Unknown", "🌡️"))[0],
+                    "emoji": WMO.get(code, ("Unknown", "🌡️"))[1],
+                    "precip_prob": int(h.get("chanceofrain") or 0),
+                    "wind_speed": float(
+                        h.get("windspeedMiles" if units == "imperial"
+                              else "windspeedKmph") or 0),
+                    "units": units,
+                })
+        if rows:
+            tz_name = str((payload.get("nearest_area") or [{}])[0]
+                          .get("timezone") or "UTC")
+            return {"timezone": tz_name, "hourly": rows[:hours],
+                    "source": "wttr.in"}
+    except Exception as exc:  # noqa: BLE001
+        _log.debug("hourly wttr.in failed for %s,%s: %s", lat, lon, exc)
+    return None
+
+
+# ── row normalisation (every rung, one shape) ────────────────────────────
+
+def _current_row(cur: Any, units: str) -> dict[str, Any] | None:
+    """Open-Meteo dataclass or wttr/met.no dict → one row shape."""
+    if cur is None:
+        return None
+    if isinstance(cur, CurrentConditions):
+        return {"temp": cur.temp, "feels_like": cur.feels_like,
+                "humidity": cur.humidity, "weather_code": cur.weather_code,
+                "description": cur.description, "emoji": cur.emoji,
+                "wind_speed": cur.wind_speed,
+                "wind_direction": cur.wind_direction,
+                "observed_at": cur.observed_at, "units": cur.units}
+    if isinstance(cur, dict):
+        code = int(cur.get("weather_code", -1))
+        return {"temp": cur.get("temperature", cur.get("temp")),
+                "feels_like": cur.get("feels_like"),
+                "humidity": cur.get("humidity"),
+                "weather_code": code,
+                "description": cur.get("description")
+                               or WMO.get(code, ("Unknown", "🌡️"))[0],
+                "emoji": WMO.get(code, ("Unknown", "🌡️"))[1],
+                "wind_speed": cur.get("wind_speed"),
+                "wind_direction": cur.get("wind_direction"),
+                "observed_at": str(cur.get("observed_at") or ""),
+                "units": units}
+    return None
+
+
+def _day_row(day: Any, units: str) -> dict[str, Any]:
+    if isinstance(day, DayForecast):
+        return {"date": day.date, "weather_code": day.weather_code,
+                "description": day.description, "emoji": day.emoji,
+                "temp_max": day.temp_max, "temp_min": day.temp_min,
+                "precip_prob": day.precip_prob, "units": day.units}
+    code = int(day.get("weather_code", -1))
+    return {"date": str(day.get("date") or ""), "weather_code": code,
+            "description": day.get("description")
+                           or WMO.get(code, ("Unknown", "🌡️"))[0],
+            "emoji": WMO.get(code, ("Unknown", "🌡️"))[1],
+            "temp_max": day.get("temp_max"), "temp_min": day.get("temp_min"),
+            "precip_prob": day.get("precip_prob",
+                                   day.get("precipitation_probability")),
+            "units": units}
+
+
+def _temp_unit(units: str) -> str:
+    return "°F" if units == "imperial" else "°C"
+
+
+def _current_line(label: str, row: dict[str, Any]) -> str:
+    unit = _temp_unit(row.get("units") or "metric")
+    feels = (f", feels like {row['feels_like']:.0f}{unit}"
+             if row.get("feels_like") is not None else "")
+    hum = (f", humidity {row['humidity']}%"
+           if row.get("humidity") is not None else "")
+    wind_unit = "mph" if row.get("units") == "imperial" else "km/h"
+    wind = (f", wind {row['wind_speed']:.0f} {wind_unit}"
+            if row.get("wind_speed") is not None else "")
+    temp = row.get("temp")
+    temp_s = f"{temp:.0f}{unit}" if temp is not None else "?"
+    return (f"{row.get('emoji', '🌡️')} {label}: "
+            f"{row.get('description', 'Unknown')}, {temp_s}{feels}{hum}{wind}")
+
+
+def _day_line(row: dict[str, Any]) -> str:
+    unit = _temp_unit(row.get("units") or "metric")
+    pp = (f", {row['precip_prob']}% precip"
+          if row.get("precip_prob") else "")
+    hi = row.get("temp_max")
+    lo = row.get("temp_min")
+    span = (f"{hi:.0f}/{lo:.0f}{unit}"
+            if hi is not None and lo is not None else "?")
+    return (f"{row.get('emoji', '🌡️')} {row.get('date', '')}: "
+            f"{row.get('description', 'Unknown')}, {span}{pp}")
+
+
 # ── NWS alerts ───────────────────────────────────────────────────────────
 
 @dataclass
@@ -608,25 +820,20 @@ class Weather:
         if err is not None:
             return err
         fc = fetch_forecast(p.latitude, p.longitude, days=1, units=units)
-        if fc is None or fc["current"] is None:
+        cur = _current_row((fc or {}).get("current"), units)
+        if fc is None or cur is None:
             return {"ok": False, "error": "forecast unavailable",
                     "text": f"weather service unreachable for {p.label}"}
-        cur: CurrentConditions = fc["current"]
         alerts = self.alerts_for(p)
-        text = cur.one_liner(p.label)
+        text = _current_line(p.label, cur)
         if alerts:
             top = alerts[0]
             text += f"\n{top.one_liner()}"
             if len(alerts) > 1:
                 text += f" (+{len(alerts) - 1} more alerts)"
         return {"ok": True, "place": p.label,
-                "timezone": fc["timezone"],
-                "current": {"temp": cur.temp, "feels_like": cur.feels_like,
-                            "humidity": cur.humidity,
-                            "description": cur.description,
-                            "emoji": cur.emoji,
-                            "wind_speed": cur.wind_speed,
-                            "observed_at": cur.observed_at},
+                "timezone": fc["timezone"], "source": fc.get("source", ""),
+                "current": cur,
                 "alerts": [a.one_liner() for a in alerts[:5]],
                 "text": text}
 
@@ -639,13 +846,11 @@ class Weather:
         if fc is None:
             return {"ok": False, "error": "forecast unavailable",
                     "text": f"weather service unreachable for {p.label}"}
-        lines = [d.one_liner() for d in fc["daily"]]
+        rows = [_day_row(d, units) for d in fc.get("daily") or []]
         return {"ok": True, "place": p.label, "timezone": fc["timezone"],
-                "days": [{"date": d.date, "description": d.description,
-                          "temp_max": d.temp_max, "temp_min": d.temp_min,
-                          "precip_prob": d.precip_prob} for d in fc["daily"]],
-                "text": f"📅 {p.label} — {days}-day outlook:\n"
-                        + "\n".join(f"• {ln}" for ln in lines)}
+                "source": fc.get("source", ""), "days": rows,
+                "text": f"📅 {p.label} — {len(rows)}-day outlook:\n"
+                        + "\n".join(f"• {_day_line(r)}" for r in rows)}
 
     def alerts_for(self, place: Place) -> list[WeatherAlert]:
         """NWS alerts for a US place; [] for non-US or on failure."""
@@ -689,9 +894,10 @@ class USASituations:
         cities = []
         for name, lat, lon, _tz in US_CITIES:
             fc = fetch_forecast(lat, lon, days=1)
-            if fc and fc["current"]:
+            row = _current_row((fc or {}).get("current"), "imperial")
+            if row:
                 cities.append({"city": name,
-                               "line": fc["current"].one_liner(name)})
+                               "line": _current_line(name, row)})
         lines = ["🇺🇸 USA right now:"]
         if top:
             lines.append(f"• {len(alerts)} active weather alerts nationwide")
@@ -719,6 +925,264 @@ class USASituations:
     def _is_usa(item: dict[str, Any]) -> bool:
         blob = f"{item.get('title', '')} {item.get('summary', '')}".lower()
         return any(k in blob for k in USA_KEYWORDS)
+
+
+# ── wave-85 query composition ────────────────────────────────────────────
+
+WEATHER_QUERY_ACTIONS = ("now", "forecast", "hourly", "alerts",
+                         "places", "compare", "usa", "status")
+
+_WEATHER_SOURCES = [
+    {"name": "open-meteo", "role": "geocoding + current/daily/hourly",
+     "key": "none"},
+    {"name": "wttr.in", "role": "current/daily/hourly fallback",
+     "key": "none"},
+    {"name": "met.no", "role": "current/daily last rung", "key": "none"},
+    {"name": "weather.gov (NWS)", "role": "severe alerts, US only",
+     "key": "none"},
+]
+
+
+def _bad(message: str) -> dict[str, Any]:
+    return {"ok": False, "error_kind": "bad_input", "error": message}
+
+
+def _place_row(p: Place) -> dict[str, Any]:
+    return {"name": p.name, "label": p.label, "admin1": p.admin1,
+            "country": p.country, "latitude": p.latitude,
+            "longitude": p.longitude, "timezone": p.timezone}
+
+
+def _us_plausible(p: Place) -> bool:
+    if (p.country or "").lower() in (
+            "united states", "united states of america", "usa"):
+        return True
+    if p.country:
+        return False
+    return -130 <= p.longitude <= -65 and 22 <= p.latitude <= 50
+
+
+def weather_query(action: str = "now", *, place: str = "",
+                  places: list[str] | None = None,
+                  lat: float | None = None, lon: float | None = None,
+                  days: int = 3, hours: int = 24,
+                  units: str = "metric",
+                  geocoder: Any = None, candidates: Any = None,
+                  forecast_fetcher: Any = None,
+                  hourly_fetcher: Any = None,
+                  alerts_fetcher: Any = None,
+                  usa_fetcher: Any = None) -> dict[str, Any]:
+    """Weather query composition over the keyless organ.
+
+    Fetchers are injectable so the composition is provable on
+    fixtures with no network. Any place words pass through as-is.
+    Honesty contract: the answering rung is named (``source``), a
+    place the geocoder answered-no-match for is ``not_found`` while
+    an unreachable geocoder is ``upstream``, alerts outside the US
+    say the alert source does not cover there instead of claiming
+    "no alerts", and compare names each failed place instead of
+    failing the whole answer.
+    """
+    act = (action or "now").strip().lower()
+    act = {"current": "now", "today": "now", "daily": "forecast",
+           "sources": "status"}.get(act, act)
+    if act not in WEATHER_QUERY_ACTIONS:
+        return _bad(f"unknown action {action!r}; actions are "
+                    + ", ".join(WEATHER_QUERY_ACTIONS))
+    units = (units or "metric").strip().lower()
+    if units not in ("metric", "imperial"):
+        return _bad(f"units must be metric or imperial, got {units!r}")
+    try:
+        days, hours = int(days), int(hours)
+        lat = None if lat is None else float(lat)
+        lon = None if lon is None else float(lon)
+    except (TypeError, ValueError):
+        return _bad("days/hours/lat/lon must be numbers")
+    if not 1 <= days <= 7:
+        return _bad(f"days must be between 1 and 7, got {days}")
+    if not 1 <= hours <= 168:
+        return _bad(f"hours must be between 1 and 168, got {hours}")
+    if (lat is None) != (lon is None):
+        return _bad("lat and lon come together")
+    if lat is not None and not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return _bad(f"lat/lon out of range: {lat},{lon}")
+    geocoder = geocoder or geocode
+    candidates = candidates or geocode_candidates
+    forecast_fetcher = forecast_fetcher or fetch_forecast
+    hourly_fetcher = hourly_fetcher or fetch_hourly
+    alerts_fetcher = alerts_fetcher or fetch_nws_alerts
+
+    if act == "status":
+        return {"ok": True, "action": act,
+                "actions": list(WEATHER_QUERY_ACTIONS),
+                "sources": _WEATHER_SOURCES,
+                "text": "weather sources (all keyless): "
+                        + "; ".join(f"{s['name']} — {s['role']}"
+                                    for s in _WEATHER_SOURCES)}
+    if act == "usa":
+        overview = (usa_fetcher or (lambda: USASituations().overview()))()
+        return {"ok": bool(overview.get("ok", True)), "action": act,
+                **overview}
+
+    def resolve(name: str) -> tuple[Place | None, dict | None]:
+        if lat is not None and lon is not None:
+            return Place(name=name or f"{lat},{lon}", latitude=lat,
+                         longitude=lon), None
+        if not name:
+            return None, _bad("send a place (or lat and lon)")
+        try:
+            found = geocoder(name)
+        except GeocodeUnavailable as exc:
+            return None, {"ok": False, "error_kind": "upstream",
+                          "error": str(exc)}
+        if found is None:
+            return None, {"ok": False, "error_kind": "not_found",
+                          "error": f"couldn't find a place called {name!r}"}
+        return found, None
+
+    if act == "places":
+        name = (place or "").strip()
+        if not name:
+            return _bad("send a place name to look up")
+        try:
+            found = candidates(name)
+        except GeocodeUnavailable as exc:
+            return {"ok": False, "error_kind": "upstream",
+                    "error": str(exc)}
+        rows = [_place_row(p) for p in found]
+        text = (f"places matching {name!r}:\n" + "\n".join(
+            f"• {r['label']} ({r['latitude']}, {r['longitude']}) "
+            f"{r['timezone']}" for r in rows)) if rows else (
+            f"no place matching {name!r} in the geocoder")
+        return {"ok": True, "action": act, "query": name,
+                "places": rows, "count": len(rows), "text": text}
+
+    if act == "compare":
+        names = [str(p).strip() for p in (places or []) if str(p).strip()]
+        if not names and place:
+            names = [p.strip() for p in place.replace(" vs ", ",")
+                     .split(",") if p.strip()]
+        if len(names) < 2:
+            return _bad("compare needs at least two places")
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(name: str) -> dict[str, Any]:
+            p, err = resolve(name)
+            if err is not None:
+                return {"place": name, "ok": False,
+                        "error": err["error"]}
+            fc = forecast_fetcher(p.latitude, p.longitude, days=1,
+                                  units=units)
+            row = _current_row((fc or {}).get("current"), units)
+            if fc is None or row is None:
+                return {"place": p.label, "ok": False,
+                        "error": "every weather source is down "
+                                 f"for {p.label} right now"}
+            return {"place": p.label, "ok": True, "current": row,
+                    "source": fc.get("source", ""),
+                    "timezone": fc.get("timezone", "")}
+
+        with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
+            rows = list(pool.map(one, names))
+        good = [r for r in rows if r["ok"]
+                and r["current"].get("temp") is not None]
+        warmest = max(good, key=lambda r: r["current"]["temp"],
+                      default=None)
+        lines = [f"weather compare ({units}):"]
+        for r in rows:
+            lines.append("• " + (_current_line(r["place"], r["current"])
+                                 if r["ok"] else
+                                 f"{r['place']}: {r['error']}"))
+        if warmest is not None and len(good) > 1:
+            lines.append(f"warmest right now: {warmest['place']}")
+        return {"ok": bool(good), "action": act, "units": units,
+                "places": rows,
+                "warmest": warmest["place"] if warmest else None,
+                "text": "\n".join(lines)}
+
+    p, err = resolve((place or "").strip())
+    if err is not None:
+        return err
+    assert p is not None
+    base = {"ok": True, "action": act, "place": _place_row(p),
+            "units": units}
+
+    if act == "alerts":
+        if not _us_plausible(p):
+            note = (f"the alert source (weather.gov/NWS) covers the US "
+                    f"only, so there is no alert answer for {p.label} — "
+                    f"that is not the same as 'no alerts'")
+            return {**base, "alerts": [], "count": 0,
+                    "coverage": "none", "note": note, "text": note}
+        alerts = alerts_fetcher(p.latitude, p.longitude)
+        if alerts is None:
+            return {"ok": False, "error_kind": "upstream",
+                    "error": f"alert source unreachable for {p.label}"}
+        rows = [{"event": a.event, "severity": a.severity,
+                 "headline": a.headline, "areas": a.areas,
+                 "onset": a.onset, "ends": a.ends,
+                 "instruction": a.instruction, "sender": a.sender}
+                for a in alerts]
+        text = ("\n".join(f"• {a.one_liner()}" for a in alerts)
+                if alerts else f"no active alerts for {p.label}")
+        return {**base, "alerts": rows, "count": len(rows),
+                "coverage": "us-nws", "text": text}
+
+    if act == "hourly":
+        got = hourly_fetcher(p.latitude, p.longitude, hours=hours,
+                             units=units)
+        if not got or not got.get("hourly"):
+            return {"ok": False, "error_kind": "upstream",
+                    "error": "every hourly weather source is down "
+                             f"for {p.label} right now"}
+        rows = got["hourly"]
+        unit = _temp_unit(units)
+        lines = [f"🕐 {p.label} — next {len(rows)} hour(s) "
+                 f"({got.get('source', '')}):"]
+        for r in rows[:24]:
+            pp = (f", {r['precip_prob']}% precip"
+                  if r.get("precip_prob") else "")
+            temp = r.get("temp")
+            lines.append(
+                f"• {r['time']} {r.get('emoji', '')} "
+                f"{r.get('description', '')} "
+                f"{temp:.0f}{unit}{pp}" if temp is not None else
+                f"• {r['time']} {r.get('description', '')}")
+        if len(rows) > 24:
+            lines.append(f"…and {len(rows) - 24} more hour(s) held")
+        return {**base, "timezone": got.get("timezone", ""),
+                "source": got.get("source", ""), "hourly": rows,
+                "count": len(rows), "text": "\n".join(lines)}
+
+    want_days = 1 if act == "now" else days
+    fc = forecast_fetcher(p.latitude, p.longitude, days=want_days,
+                          units=units)
+    if not fc:
+        return {"ok": False, "error_kind": "upstream",
+                "error": "every weather source is down "
+                         f"for {p.label} right now"}
+    cur = _current_row(fc.get("current"), units)
+    day_rows = [_day_row(d, units) for d in fc.get("daily") or []]
+    if act == "now":
+        if cur is None:
+            return {"ok": False, "error_kind": "upstream",
+                    "error": f"no current conditions for {p.label} "
+                             "from any source right now"}
+        return {**base, "timezone": fc.get("timezone", ""),
+                "source": fc.get("source", ""), "current": cur,
+                "text": _current_line(p.label, cur)}
+    text = (f"📅 {p.label} — {len(day_rows)}-day outlook "
+            f"({fc.get('source', '')}):\n"
+            + "\n".join(f"• {_day_line(r)}" for r in day_rows))
+    return {**base, "timezone": fc.get("timezone", ""),
+            "source": fc.get("source", ""), "current": cur,
+            "days": day_rows, "count": len(day_rows), "text": text}
+
+
+def format_weather_query(report: dict[str, Any]) -> str:
+    if not report.get("ok"):
+        return f"weather: {report.get('error') or 'no answer'}"
+    return str(report.get("text") or "weather:")
 
 
 # ── timezone utilities ───────────────────────────────────────────────────

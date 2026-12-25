@@ -1893,7 +1893,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "re": (0, None),         # /re status|inspect <path>|evidence [id]|unknowns|close <id> [observed|derived] <resolution>|audit|provision|graph|mission <q> -- <targets>|missions|mstatus|mresume — the RE organ: evidence-led static inspection (Evidence records + residual unknowns; spine + provisioned deep rungs + firmware/traffic + Pass 4 missions/reconstruction)
     "pump": (0, None),       # /pump board [filters] | /pump open | /pump status|watch|study|dossier <mint>|calls|wallet <addr>|graph|attention <mint>|learn|shelf <q>|sources|watch dev|smart <wallet>|watch mint <mint>|unwatch <wallet|mint>|provision — the pump.fun intelligence desk (signals only)
     "finance": (0, None),    # /finance quote|analyze|signal|idea|backtest|strategies|compare|watch|doctor
-    "weather": (0, None),    # /weather [place] — live conditions + forecast + alerts
+    "weather": (0, None),    # /weather [place]|now|forecast [days] <place>|hourly [hours] <place>|alerts <place>|places <name>|compare <a> vs <b>|usa|status [metric|imperial] — live weather
     "tz": (0, None),         # /tz [time] — timezone conversion, labeled in owner tz
     "map": (0, None),        # /map packs | /map view <lat,lon> [zoom] | /map view <w,s,e,n> [zoom] | /map view <mark label> | /map find <name> | /map near <lat,lon> | /map route <from> to <to> | /map share <chat> <minutes> [precision] | /map share stop [chat] | /map share status | /map overlay list | /map overlay show <name> | /map overlay add <name> <lat,lon> [label] | /map overlay drop <name> | /map mark <label> | /map marks | /map unmark <label> — Devon Atlas: renders the owner's installed packs as photos; find/near answer from the local gazetteer; route runs the local road graph; share runs the consent-gated LiveLocationBroker; overlay is the owner's own saved layers; mark saves where he's standing under his own label (owner-only)
     "task": (1, None),       # /task add <instruction>|run [id]|list
@@ -7435,8 +7435,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "example": "/task add check the backups",
              "related": "/schedule /devon"},
     "weather": {"what": "live weather awareness: current conditions, forecast, severe alerts (keyless), plus a USA national situations overview.",
-                "usage": "/weather [place] | /weather forecast <place> | /weather alerts [place] | /weather usa | /weather tz",
-                "example": "/weather Lagos",
+                "usage": "/weather [place] | /weather forecast [days] <place> | /weather hourly [hours] <place> | /weather alerts <place> | /weather places <name> (which Cambridge?) | /weather compare <place> vs <place> | /weather usa | /weather status — add metric or imperial at the end for units",
+                "example": "/weather compare Lagos vs Accra metric",
                 "related": "/tz /briefing"},
     "tz": {"what": "timezone utilities: your local time labeled, and conversions between zones with DST handling.",
            "usage": "/tz | /tz 2026-10-02 14:00 [from-zone] [to-zone]",
@@ -9294,7 +9294,7 @@ LIST_ONELINERS: dict[str, str] = {
     "apk": "ApkForge: land, dissect, learn from and diff APKs",
     "re": "Reverse engineering: evidence-led static inspection of binaries",
     "pump": "pump.fun intelligence desk: dossiers, de-rug gate, graded signal calls, ranked board + open-call tracking",
-    "weather": "live weather, alerts, USA situations overview",
+    "weather": "live weather: now, forecast, hourly, alerts, places, compare, USA overview",
     "tz": "timezone conversion + your labeled local time",
     "map": "Devon Atlas: render installed map packs as photos, find places locally, route on the local road graph, share your live location under consent, draw your own saved overlays, save where you're standing as a personal mark — /map packs | /map find <name> | /map view <lat,lon> [zoom] | /map route <from> to <to> | /map share <chat> <minutes> | /map overlay show <name> | /map mark <label> | /map marks",
     "stt": "transcribe an audio file",

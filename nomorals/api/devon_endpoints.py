@@ -390,7 +390,7 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/sticker": "Photo → 512×512 WebP sticker",
     "POST /v1/devon/meme": "Make a meme from your photo (top | bottom text)",
     "POST /v1/devon/currency/convert": "Convert an amount between currencies (open.er-api chain)",
-    "GET /v1/devon/weather": "Current weather + forecast (open-meteo → wttr.in → met.no)",
+    "GET /v1/devon/weather": "Weather now/forecast/hourly/alerts/places/compare/usa/status (?place=Lagos | ?action=hourly&place=Lagos&hours=12 | ?action=compare&places=Lagos,Accra | ?action=places&q=Cambridge | ?action=alerts&place=Miami; open-meteo → wttr.in → met.no, NWS alerts)",
     "GET /v1/devon/wikipedia": "Wikipedia search + summary",
     "GET /v1/devon/lyrics": "Song lyrics (lrclib → lyrics.ovh → Genius when keyed)",
     "POST /v1/devon/download": "Download media from a URL (yt-dlp when installed), async job",
@@ -1313,6 +1313,45 @@ class DevonEndpoints:
                     "not a live-market claim"})
 
     def h_devon_weather(self, request: Request) -> tuple[int, str, bytes]:
+        action = (request.query.get("action") or "").strip()
+        if action:
+            # Wave-85 query composition on the existing route (zero
+            # census); no action keeps the legacy shape below.
+            from nomorals.agents.weather import weather_query
+
+            numbers: dict[str, float | None] = {}
+            for name, default in (("days", 3.0), ("hours", 24.0),
+                                  ("lat", None), ("lon", None)):
+                raw = request.query.get(name)
+                try:
+                    numbers[name] = float(raw) if raw else default
+                except ValueError:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name} must be a number, got {raw!r}") from None
+            places_raw = request.query.get("places") or ""
+            out = weather_query(
+                action,
+                place=(request.query.get("place")
+                       or request.query.get("q") or "").strip(),
+                places=[p.strip() for p in places_raw.split(",")
+                        if p.strip()] or None,
+                lat=numbers["lat"], lon=numbers["lon"],
+                days=int(numbers["days"] or 3),
+                hours=int(numbers["hours"] or 24),
+                units=(request.query.get("units")
+                       or "metric").strip().lower())
+            if not out.get("ok"):
+                status = {"bad_input": 400,
+                          "not_found": 404}.get(
+                              str(out.get("error_kind")), 502)
+                code = ("bad_input" if status == 400 else
+                        "place_not_found" if status == 404
+                        else "weather_failed")
+                raise HttpError(status, code,
+                                str(out.get("error")
+                                    or "weather failed")[:400])
+            return 200, "application/json", _json_bytes(out)
         place = (request.query.get("place") or request.query.get("q") or "").strip()
         if not place:
             raise HttpError(400, "bad_input",
