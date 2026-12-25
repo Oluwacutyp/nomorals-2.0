@@ -434,3 +434,66 @@ def test_wisdom_absent_message_no_owner_standing():
             message=None)
     assert out == "ok"
     assert seen == {"is_owner": False, "message": None}
+
+
+def test_restricted_read_shape_named_consistently():
+    # Successful restricted reads name own-room-only distinctly
+    # from the ok=False audience_restricted refusal.
+    tools = _tools(FakeManager(), _RESTRICTED)
+    for out in (
+            tools["memory_recall"]("fact"),
+            tools["memory_search_conversations"]("fact"),
+            tools["memory_unified_recall"]("fact")):
+        assert out["ok"] is True
+        assert out["restricted"] is True
+        assert out["audience"] == "own_room_only"
+        assert out["code"] == "audience_restricted_own_room_only"
+    tools = _tools(FakeManager(), {})
+    for out in (
+            tools["memory_search_conversations"]("fact"),
+            tools["memory_unified_recall"]("fact")):
+        assert out["ok"] is True
+        assert out["code"] == "audience_restricted_own_room_only"
+
+
+def test_restricted_recall_fetches_deeper_than_10x():
+    # Own-room hit buried past 10x foreign records must surface:
+    # fetch deepens instead of starving at the first headroom.
+    class BuriedManager(FakeManager):
+        def __init__(self):
+            super().__init__()
+            self.records = [
+                _record(f"f{i}", "chat:telegram:42", CANARY)
+                for i in range(60)] + [
+                _record("own", "chat:telegram:-100", "own room fact")]
+
+        def recall(self, query, limit=5, kind="", scope=""):
+            self.calls.append(("recall", query, limit, scope))
+            return SimpleNamespace(records=list(self.records[:limit]))
+
+    tools = _tools(BuriedManager(), _RESTRICTED)
+    out = tools["memory_recall"]("fact", limit=1)
+    assert [m["id"] for m in out["matches"]] == ["own"]
+    assert out["restricted_fetch_limit"] == 100
+    assert out["restricted_may_be_truncated"] is False
+
+
+def test_restricted_recall_cap_named_when_truncated():
+    # Past the fetch cap, a short own-room set names the limit
+    # and possible truncation instead of reading complete.
+    class FloodManager(FakeManager):
+        def __init__(self):
+            super().__init__()
+            self.records = [
+                _record(f"f{i}", "chat:telegram:42", CANARY)
+                for i in range(1500)]
+
+        def recall(self, query, limit=5, kind="", scope=""):
+            self.calls.append(("recall", query, limit, scope))
+            return SimpleNamespace(records=list(self.records[:limit]))
+
+    tools = _tools(FloodManager(), _RESTRICTED)
+    out = tools["memory_recall"]("fact", limit=5)
+    assert out["matches"] == []
+    assert out["restricted_fetch_limit"] == 1000
+    assert out["restricted_may_be_truncated"] is True

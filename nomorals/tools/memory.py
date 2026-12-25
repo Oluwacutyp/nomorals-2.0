@@ -85,11 +85,51 @@ def _filter_records(records: list, aud: dict[str, Any],
     return own[:limit] if limit else own
 
 
-def _fetch_limit(limit: int, aud: dict[str, Any]) -> int:
-    # Restricted post-filtering needs headroom so foreign records
-    # crowding the top of recall cannot starve own-room hits.
+# Restricted post-filtering fetches deeper than the requested
+# limit so foreign records crowding the top of recall cannot
+# starve own-room hits. Fetching is bounded: if the cap is hit
+# while own-room hits are still short of the limit, the result
+# names the limit and possible truncation instead of silently
+# returning a starved set as if it were complete.
+_RESTRICTED_FETCH_CAP = 1000
+
+
+def _restricted_shape() -> dict[str, Any]:
+    # Successful restricted reads are own-room-only, never a
+    # refusal: name that shape distinctly from the ok=False
+    # ``audience_restricted`` refusal used for writes/other rooms.
+    return {"restricted": True, "audience": "own_room_only",
+            "code": "audience_restricted_own_room_only"}
+
+
+def _recall_filtered(memory: Any, query: str, limit: int,
+                     aud: dict[str, Any], **kw: Any):
+    """Recall + audience filter, fetching deeper when restricted.
+
+    Returns (records, meta). Unrestricted: one fetch at ``limit``.
+    Restricted: fetch x10, x100, ... up to _RESTRICTED_FETCH_CAP
+    until own-room hits fill ``limit`` or the manager returns
+    fewer than asked (nothing deeper exists). Meta names the
+    fetch limit used and whether truncation is possible.
+    """
     n = int(limit or 5)
-    return n * 10 if aud["restricted"] and n > 0 else n
+    if not aud["restricted"] or n <= 0:
+        result = memory.recall(query, limit=n, **kw)
+        return _filter_records(
+            getattr(result, "records", []) or [], aud, n), {}
+    fetch = min(n * 10, _RESTRICTED_FETCH_CAP)
+    while True:
+        result = memory.recall(query, limit=fetch, **kw)
+        raw = getattr(result, "records", []) or []
+        own = _filter_records(raw, aud, n)
+        exhausted = len(raw) < fetch
+        if len(own) >= n or exhausted or fetch >= _RESTRICTED_FETCH_CAP:
+            meta = {**_restricted_shape(),
+                    "restricted_fetch_limit": fetch,
+                    "restricted_may_be_truncated": bool(
+                        len(own) < n and not exhausted)}
+            return own, meta
+        fetch = min(fetch * 10, _RESTRICTED_FETCH_CAP)
 
 
 def register(registry: Any) -> None:
@@ -147,14 +187,11 @@ def register(registry: Any) -> None:
                 scope: str = "") -> dict[str, Any]:
         aud = _audience(registry)
         memory = _manager(registry)
-        result = memory.recall(
-            query, limit=_fetch_limit(int(limit or 5), aud),
+        records, meta = _recall_filtered(
+            memory, query, int(limit or 5), aud,
             kind=kind or "", scope=scope or "")
-        records = _filter_records(
-            getattr(result, "records", []) or [], aud,
-            int(limit or 5))
         return {
-            "ok": True,
+            "ok": True, **meta,
             "matches": [
                 {
                     "id": r.id,
@@ -272,16 +309,12 @@ def register(registry: Any) -> None:
     def _timeline(query: str, limit: int = 10) -> dict[str, Any]:
         aud = _audience(registry)
         memory = _manager(registry)
-        result = memory.recall(
-            query, limit=_fetch_limit(int(limit or 10), aud),
-            kind="episode")
-        records = _filter_records(
-            getattr(result, "records", []) or [], aud,
-            int(limit or 10))
+        records, meta = _recall_filtered(
+            memory, query, int(limit or 10), aud, kind="episode")
         episodes = sorted(
             records, key=lambda r: getattr(r, "created_at", "") or "")
         return {
-            "ok": True,
+            "ok": True, **meta,
             "episodes": [
                 {
                     "id": r.id,
@@ -309,11 +342,8 @@ def register(registry: Any) -> None:
     def _anticipate(query: str, limit: int = 5) -> dict[str, Any]:
         aud = _audience(registry)
         memory = _manager(registry)
-        result = memory.recall(
-            query, limit=_fetch_limit(int(limit or 5), aud))
-        records = _filter_records(
-            getattr(result, "records", []) or [], aud,
-            int(limit or 5))
+        records, meta = _recall_filtered(
+            memory, query, int(limit or 5), aud)
         # Prefer commitments, decisions, and preferences for anticipation.
         ranked = sorted(
             records,
@@ -324,7 +354,7 @@ def register(registry: Any) -> None:
             reverse=True,
         )
         return {
-            "ok": True,
+            "ok": True, **meta,
             "relevant": [
                 {
                     "id": r.id,
@@ -531,7 +561,7 @@ def register(registry: Any) -> None:
         if aud["restricted"]:
             # Model-supplied widening is ignored: own room only.
             if not aud["own_key"]:
-                return {"ok": True, "code": "audience_restricted",
+                return {"ok": True, **_restricted_shape(),
                         "query": query, "messages": [], "count": 0}
             result = _manager(registry).search_conversations(
                 query, limit=int(limit), chat_key=aud["own_key"],
@@ -539,8 +569,8 @@ def register(registry: Any) -> None:
             messages = [m for m in result.get("messages", [])
                         if str(m.get("conversation_id") or "")
                         in aud["own_keys"]]
-            return {"ok": True, **result, "messages": messages,
-                    "count": len(messages)}
+            return {"ok": True, **result, **_restricted_shape(),
+                    "messages": messages, "count": len(messages)}
         return {"ok": True, **_manager(registry).search_conversations(
             query, limit=int(limit), chat_key=chat_key, person=person,
             platform=platform, kind=kind)}
@@ -566,7 +596,7 @@ def register(registry: Any) -> None:
         aud = _audience(registry)
         if aud["restricted"]:
             if not aud["own_key"]:
-                return {"ok": True, "code": "audience_restricted",
+                return {"ok": True, **_restricted_shape(),
                         "query": query, "memories": [], "messages": [],
                         "context_lines": [], "cross_chat": False}
             result = _manager(registry).unified_recall(
@@ -586,7 +616,8 @@ def register(registry: Any) -> None:
             lines += [f"{m.get('sender') or 'someone'} said: "
                       f"{m.get('content', '')}" for m in messages]
             cap = int(limit) if limit else len(lines)
-            return {"ok": True, **result, "memories": memories,
+            return {"ok": True, **result, **_restricted_shape(),
+                    "memories": memories,
                     "messages": messages,
                     "context_lines": lines[:cap],
                     "cross_chat": False}
