@@ -1,4 +1,8 @@
-"""Streaming organ (Wave-1 media/streaming parity).
+"""Streaming organ (Wave-1 media/streaming parity; wave-89 query
+composition: ``streaming_query`` adds paging/status/genres over the
+same organ, wired to plain ``/streaming …`` verbs on every chat
+surface and ``GET /v1/devon/streaming`` — existing tool, command
+and endpoint, so the census does not move).
 
 ``streaming`` — Devon's native film/show/drama discovery: search,
 details, seasons/episodes, similar, trending/home, subtitles and
@@ -28,7 +32,9 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-__all__ = ["register", "streaming", "search_titles", "title_details",
+__all__ = ["register", "streaming", "streaming_query",
+           "format_streaming_query", "STREAMING_QUERY_ACTIONS",
+           "search_titles", "title_details",
            "episodes", "sources", "subtitles", "trending"]
 
 _TVMAZE = "https://api.tvmaze.com"
@@ -584,6 +590,118 @@ def streaming(action: str = "search", query: str = "", ref: str = "",
     if action in ("trending", "home"):
         return trending(limit, fetcher)
     return similar(ref or query, limit, fetcher)
+
+
+STREAMING_QUERY_ACTIONS = _ACTIONS + ("status", "genres")
+
+_KINDS = ("all", "show", "movie", "drama")
+
+
+def _page(rows: list[Any], limit: int, offset: int) -> dict[str, Any]:
+    total = len(rows)
+    page = rows[offset:offset + limit]
+    return {"count": len(page), "total": total, "limit": limit,
+            "offset": offset, "has_more": offset + len(page) < total}
+
+
+def streaming_query(action: str = "search", *, query: str = "",
+                    ref: str = "", kind: str = "all",
+                    season: int = 0, limit: int = 8, offset: int = 0,
+                    fetcher: Any = None) -> dict[str, Any]:
+    """Query composition over the streaming organ (wave 89).
+
+    Same rungs and provenance as :func:`streaming`, plus what a
+    phone surface needs: validated paging (``limit``/``offset``
+    with ``count``/``total``/``has_more``), a no-network ``status``
+    naming the rungs and actions, and ``genres`` derived from the
+    trending shelf with its method named. Any title words pass
+    through as-is. Empty results are an honest ``ok``; a missing
+    title stays ``not_found``; bad shapes are ``bad_input`` —
+    never a silent no-reply. ``fetcher`` is injectable so the
+    composition is provable on fixtures, no network."""
+    act = (action or "search").strip().lower()
+    if act in ("list", "find"):
+        act = "search"
+    if act not in STREAMING_QUERY_ACTIONS:
+        return _err("bad_input",
+                    f"unknown action {action!r}; actions are "
+                    + ", ".join(STREAMING_QUERY_ACTIONS))
+    kind = (kind or "all").strip().lower()
+    if kind not in _KINDS:
+        return _err("bad_input",
+                    f"unknown kind {kind!r} (want {'|'.join(_KINDS)})")
+    try:
+        limit = _coerce_int(limit, "limit")
+        offset = _coerce_int(offset, "offset")
+        season = _coerce_int(season, "season")
+    except ValueError as exc:
+        return _err("bad_input", str(exc))
+    if limit < 1 or offset < 0 or season < 0:
+        return _err("bad_input", "limit >= 1, offset/season >= 0")
+    limit = min(limit, 25)
+    if act == "status":
+        return {"ok": True, "action": "status",
+                "rungs": ["TVMaze (shows)", "Internet Archive "
+                          "(movies/drama, playable files)"],
+                "actions": list(STREAMING_QUERY_ACTIONS),
+                "kinds": list(_KINDS),
+                "text": ("🎬 Streaming: search/details/episodes/"
+                         "sources/subtitles/trending/similar over "
+                         "TVMaze + Internet Archive. Try: "
+                         "/streaming trending · /streaming search "
+                         "dark · /streaming episodes tvmaze:169")}
+    if act == "genres":
+        shelf = trending(25, fetcher)
+        if not shelf.get("ok"):
+            return shelf
+        counts: dict[str, int] = {}
+        for row in shelf.get("results") or []:
+            for genre in row.get("genres") or []:
+                counts[str(genre)] = counts.get(str(genre), 0) + 1
+        rows = [{"genre": g, "titles": n} for g, n in
+                sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+        page = _page(rows, limit, offset)
+        return {"ok": True, "action": "genres",
+                "method": "genre counts over the trending shelf",
+                "genres": rows[offset:offset + limit], **page,
+                "text": "🎭 Genres on the trending shelf: "
+                        + (", ".join(f"{r['genre']} ({r['titles']})"
+                                     for r in rows[:12])
+                           or "none named")}
+    # Fetch the full shelf (organ cap 25) then page: rung merging
+    # interleaves by limit, so a smaller fetch would reshuffle
+    # pages and repeat rows across offsets.
+    fetch = 25
+    out = streaming(action=act, query=query, ref=ref, kind=kind,
+                    season=season, limit=fetch, fetcher=fetcher)
+    if not out.get("ok"):
+        return out
+    out = dict(out)
+    out["action"] = act
+    for key in ("results", "episodes", "files"):
+        rows = out.get(key)
+        if isinstance(rows, list):
+            page = _page(rows, limit, offset)
+            out[key] = rows[offset:offset + limit]
+            out.update(page)
+            if key == "results" and (offset or page["has_more"]):
+                out["text"] = _format_rows(
+                    out[key], str(out.get("query") or act))
+            break
+    return out
+
+
+def format_streaming_query(report: dict[str, Any]) -> str:
+    """Plain-words rendering for every chat surface."""
+    if not report.get("ok"):
+        return f"🎬 {report.get('error') or 'streaming failed'}"
+    text = str(report.get("text") or "").strip()
+    if text:
+        if report.get("has_more"):
+            text += ("\n…more available — ask with a higher "
+                     "offset/page.")
+        return text
+    return "🎬 Nothing came back for that."
 
 
 def register(registry: Any) -> None:

@@ -52,7 +52,10 @@ _USAGE = {
     "episodes": "usage: /episodes anime title",
     "animechars": "usage: /animechars anime title — its cast",
     "trailer": "usage: /trailer anime title",
-    "streaming": "usage: /streaming anime title — legal watch links",
+    "streaming": ("usage: /streaming title — watch links · "
+                  "/streaming trending · /streaming search words · "
+                  "/streaming episodes tvmaze:169 · "
+                  "/streaming status"),
     "animereview": "usage: /animereview title — scores + reviews",
     "nextep": "usage: /nextep anime title",
     "recommend": "usage: /recommend title — more like it",
@@ -296,6 +299,52 @@ class RuntimeAnimeMixin:
         if kind == "streaming":
             if not text:
                 return _USAGE[kind]
+            # Wave-89 media parity on the existing command (zero
+            # census): plain verbs reach the film/show organ;
+            # a bare title keeps the anime watch-links path.
+            verb = head
+            if verb in ("trending", "home", "status", "genres",
+                        "search", "show", "movie", "drama",
+                        "details", "episodes", "seasons", "sources",
+                        "subtitles", "similar", "suggest"):
+                try:
+                    from ...tools.streaming import (
+                        format_streaming_query, streaming_query)
+                    extras = getattr(self.context, "extras", {}) or {}
+                    fetcher = extras.get("streaming_fetcher")
+                    if verb in ("show", "movie", "drama"):
+                        if not rest:
+                            return f"usage: /streaming {verb} title words"
+                        report = streaming_query(
+                            "search", query=rest, kind=verb,
+                            fetcher=fetcher)
+                    elif verb in ("search", "suggest"):
+                        if not rest:
+                            return "usage: /streaming search title words"
+                        report = streaming_query(
+                            verb, query=rest, fetcher=fetcher)
+                    elif verb in ("details", "sources", "subtitles",
+                                  "similar"):
+                        if not rest:
+                            return f"usage: /streaming {verb} id-from-search"
+                        report = streaming_query(
+                            verb, ref=rest.split()[0],
+                            fetcher=fetcher)
+                    elif verb in ("episodes", "seasons"):
+                        if not rest:
+                            return ("usage: /streaming episodes "
+                                    "tvmaze:169 [season]")
+                        bits = rest.split()
+                        season = (int(bits[1]) if len(bits) > 1
+                                  and bits[1].isdigit() else 0)
+                        report = streaming_query(
+                            verb, ref=bits[0], season=season,
+                            fetcher=fetcher)
+                    else:
+                        report = streaming_query(verb, fetcher=fetcher)
+                    return format_streaming_query(report)
+                except Exception as exc:  # noqa: BLE001
+                    return f"streaming error: {exc}"
             return self._anime_reply(svc.streaming(text), chat_key)
         if kind == "animereview":
             if not text:

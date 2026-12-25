@@ -400,7 +400,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/bible": "Bible passage lookup (bible-api.com → bolls.life)",
     "GET /v1/devon/prayer": "Prayer times computed locally (?place=Lagos or ?lat=&lon=&tz=, ?method=&asr=)",
     "GET /v1/devon/quran": "Quran lookup quoted exactly (?ref=2:255 | ?surah=36 | ?search=patience, ?edition=asad)",
-    "GET /v1/devon/streaming": "Film/show/drama search, details, episodes, lawful sources (?q=dark | ?action=episodes&ref=tvmaze:169)",
+    "GET /v1/devon/streaming": "Film/show/drama search/details/episodes/sources/subtitles/trending/similar/genres/status, paged (?q=dark | ?action=episodes&ref=tvmaze:169 | ?action=trending&limit=8&offset=8)",
     "POST /v1/devon/tempmail": "Disposable receive-only inbox (JSON body action=create|inbox|message|delete|domains; password in body, never query)",
     "GET /v1/devon/tempnumber": "Public temp phone numbers + SMS inbox (?action=list&country=us | ?action=inbox&number=+1...)",
     "GET /v1/devon/sports": "Football/cricket scores, fixtures, tables (?sport=cricket&league=ipl&action=live | ?action=team&query=Arsenal, q= also accepted)",
@@ -1648,7 +1648,7 @@ class DevonEndpoints:
 
         action = (request.query.get("action") or "search").strip()
         numbers: dict[str, int] = {}
-        for name, default in (("season", 0), ("limit", 8)):
+        for name, default in (("season", 0), ("limit", 8), ("offset", 0)):
             raw = request.query.get(name)
             try:
                 numbers[name] = int(raw) if raw else default
@@ -1656,13 +1656,14 @@ class DevonEndpoints:
                 raise HttpError(
                     400, "bad_input",
                     f"{name} must be an integer, got {raw!r}") from None
-        out = streaming_tool.streaming(
+        out = streaming_tool.streaming_query(
             action=action,
             query=(request.query.get("query")
                    or request.query.get("q") or "").strip(),
             ref=(request.query.get("ref") or "").strip(),
             kind=(request.query.get("kind") or "all").strip(),
-            season=numbers["season"], limit=numbers["limit"])
+            season=numbers["season"], limit=numbers["limit"],
+            offset=numbers["offset"])
         if not out.get("ok"):
             # Client mistakes are 400, a missing title 404, a refused
             # (dark) item 403; only an upstream rung failure is 502.
