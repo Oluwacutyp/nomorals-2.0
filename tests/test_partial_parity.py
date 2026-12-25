@@ -70,11 +70,19 @@ class SurfaceUtilitiesTests(unittest.TestCase):
         self.assertIn("api.github.com", out["source_url"])
 
     def test_npm_and_pypi(self) -> None:
-        npm = surface_utilities(
-            action="npm", query="react",
-            fetcher=lambda url: {"name": "react",
-                                 "dist-tags": {"latest": "19.0.0"}})
+        seen = []
+
+        def npm_fetch(url):
+            seen.append(url)
+            return {"name": "react", "version": "19.0.0",
+                    "license": "MIT"}
+
+        npm = surface_utilities(action="npm", query="react",
+                                fetcher=npm_fetch)
         self.assertEqual(npm["latest"], "19.0.0")
+        # /latest document, not the multi-MB full packument
+        # (live proof: react packument busts the fetch cap).
+        self.assertTrue(seen[0].endswith("/react/latest"))
         pypi = surface_utilities(
             action="pypi", query="requests",
             fetcher=lambda url: {"info": {"name": "requests",
@@ -345,6 +353,21 @@ class StrikerRegressionTests(unittest.TestCase):
                 format_studio(action="fancytext", text=["hi"]),
                 format_studio(action="aivideo", text={"x": 1})):
             self.assertEqual(out["error_kind"], "bad_input", out)
+
+    def test_tts_failure_names_stderr_cause(self) -> None:
+        # Live proof: edge-tts traceback cause is its last line.
+        import unittest.mock as mock
+        proc = mock.Mock(returncode=1, stderr=(
+            "Traceback (most recent call last):\n"
+            "  File x\n"
+            "ClientConnectorSSLError: Cannot connect to host\n"))
+        with mock.patch("shutil.which",
+                        return_value="/usr/bin/edge-tts"), \
+                mock.patch("subprocess.run", return_value=proc):
+            out = format_studio(action="tts", text="hello")
+        self.assertEqual(out["error_kind"], "rung_failed")
+        self.assertIn("Cannot connect to host", out["error"])
+        self.assertNotIn("Traceback", out["error"])
 
     def test_fetch_payload_cap(self) -> None:
         out = surface_utilities(
