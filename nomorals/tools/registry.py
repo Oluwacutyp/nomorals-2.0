@@ -3170,7 +3170,7 @@ class ToolRegistry:
         self.stats = {"calls": 0, "denied": 0, "errors": 0, "seconds": 0.0}
         self._builtin_registered = False
         # Phase D: guards shared audit/stats state for parallel call_many.
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         # Per-tool stats and health (introspection + routing demotion).
         self._tool_stats: dict[str, dict[str, Any]] = {}
         self._health: dict[str, ToolHealth] = {}
@@ -3218,17 +3218,31 @@ class ToolRegistry:
         key = (kind, str(name), existing, incoming)
         with self._lock:
             if key in self._incident_keys:
+                for _i in self._incidents:
+                    if (_i["kind"], _i["name"], _i["existing"], _i["incoming"]) == key:
+                        _i["count"] += 1
+                        _i["last_seen"] = time.time()
+                        break
                 return
             self._incident_keys.add(key)
             self._incidents.append({
                 "seq": len(self._incidents) + 1, "kind": kind,
                 "name": str(name), "reason": str(reason),
                 "existing": existing, "incoming": incoming,
-                "ts": time.monotonic()})
+                "count": 1, "ts": time.time(), "mono": time.monotonic(),
+                "last_seen": time.time()})
 
-    def incidents(self) -> tuple[dict[str, Any], ...]:
+    def incidents(self, kind: str | None = None) -> tuple[dict[str, Any], ...]:
         with self._lock:
-            return tuple(dict(i) for i in self._incidents)
+            return tuple(dict(i) for i in self._incidents
+                         if kind is None or i["kind"] == kind)
+
+    def incident_counts(self) -> dict[str, int]:
+        with self._lock:
+            out: dict[str, int] = {}
+            for i in self._incidents:
+                out[i["kind"]] = out.get(i["kind"], 0) + i["count"]
+            return out
 
     def register_capability_extension(self, capability: str) -> None:
         """Register an extension capability (outside Capability.ALL).
@@ -3412,6 +3426,9 @@ class ToolRegistry:
                 effects=effects,
                 needs_brain=needs_brain,
             )
+            if name in self._tools and self._tools[name].fn is func:
+                self._tools[name] = spec
+                return func
             if name in self._tools and override_reason:
                 self.record_incident("override", name, override_reason)
                 self._tools[name] = spec
@@ -3433,7 +3450,7 @@ class ToolRegistry:
                 if self.duplicate_mode == "refuse":
                     raise ValidationError(
                         f"duplicate tool name {name!r}")
-                if self.duplicate_mode == "allow":
+                if self.duplicate_mode == "allow" and override_reason:
                     self._tools[name] = spec
                 return func
             self._tools[name] = spec
