@@ -19,6 +19,7 @@ Unknowns printed (run with ``-s`` to see them):
 from __future__ import annotations
 
 import logging
+import os
 import re
 import unittest
 from collections import Counter
@@ -91,14 +92,25 @@ class RegistryMeasurementTests(unittest.TestCase):
             if any("alias" in key.lower()
                    for key in (spec.metadata or {}))
         }
-        print("\nREGISTRY MEASUREMENT UNKNOWNS")
-        print(f"tools={len(reg._tools)}")
-        print(f"duplicate_registrations={sorted(self.capture.duplicates)}")
-        print(f"failed_modules={reg.failed_modules()}")
-        print(f"capability_validation={validation}")
-        print(f"discovered_capabilities_with_counts={discovered}")
-        print(f"deprecated={deprecated}")
-        print(f"alias_like_metadata={alias_like}")
+        lines = [
+            "REGISTRY MEASUREMENT UNKNOWNS",
+            f"tools={len(reg._tools)}",
+            f"duplicate_registrations={sorted(self.capture.duplicates)}",
+            f"failed_modules={reg.failed_modules()}",
+            f"capability_validation={validation}",
+            f"discovered_capabilities_with_counts={discovered}",
+            f"deprecated={deprecated}",
+            f"alias_like_metadata={alias_like}",
+        ]
+        block = "\n".join(lines)
+        print("\n" + block)
+        # CI shards pytest to a log and tails the summary, and pytest
+        # captures print() on passing tests. The step summary is the
+        # surface that survives both, so the unknowns land there too.
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as fh:
+                fh.write("\n```\n" + block + "\n```\n")
         # Printing is the point; the knowns test above is the gate.
         self.assertTrue(True)
 
