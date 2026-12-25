@@ -433,6 +433,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/characters", "devon_characters"),
     ("GET", "/v1/devon/software", "devon_software"),
     ("POST", "/v1/devon/software", "devon_software"),
+    ("GET", "/v1/devon/recruitment", "devon_recruitment"),
+    ("POST", "/v1/devon/recruitment", "devon_recruitment"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -539,6 +541,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/characters": "Characters talk/direct/scene/podcast/create + reads (JSON {action, target, text, n, limit, offset}; writes POST-only)",
     "GET /v1/devon/software": "Software status/home/actions/catalogue/record/alternatives/search/platforms/categories/licenses/health paged (?action=alternatives&target=Photoshop&platform=linux | ?action=catalogue&limit=5&offset=5; catalogue reads, no network, provenance named)",
     "POST /v1/devon/software": "Software refresh (live AlternativeTo fetch+merge) + reads (JSON {action, target, platform, license_tier, category, open_source, limit, offset}; refresh POST-only)",
+    "GET /v1/devon/recruitment": "Recruitment status/home/actions/list/vacancy/candidates/shortlist/funnel/tier/explain/audit/duplicates/health/doctor/integrity/learning paged (?action=list&limit=5&offset=5 | ?action=shortlist&vacancy=<ref>; one store every surface, CV text counted never echoed)",
+    "POST /v1/devon/recruitment": "Recruitment add/candidate/stage/note/scrape/scrape-all/retier/remove-candidate + reads (JSON {action, vacancy, candidate, title, employer, source_url, source_kind, skills, min_years, deadline, location, name, email, phone, years, cv, stage, note, query, tier, vacancy_status, limit, offset}; writes POST-only)",
 }
 
 
@@ -4205,6 +4209,68 @@ class DevonEndpoints:
                                 or "software_failed"),
                             str(out.get("error")
                                 or "software failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_recruitment(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 148: composed recruitment query; GET reads, every
+        # write (add/intake/stage/note/scrape/retier/remove)
+        # POST-only.  Organ home is NM_HOME so endpoint, brain tool
+        # and /recruit share one store.
+        from types import SimpleNamespace
+
+        from nomorals.tools.recruitment import recruitment_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        floats = {}
+        for name in ("min_years", "years"):
+            raw = src.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number")
+            try:
+                floats[name] = float(raw) if raw not in (None, "") \
+                    else None
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number") from None
+        if not is_post and action in (
+                "add", "candidate", "stage", "note", "scrape",
+                "scrape-all", "retier", "remove-candidate"):
+            raise HttpError(400, "bad_input",
+                            f"{action} is POST-only")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(
+            settings=SimpleNamespace(home_path=home))
+        text = {name: str(src.get(name) or "") for name in (
+            "vacancy", "candidate", "title", "employer",
+            "source_url", "source_kind", "skills", "deadline",
+            "location", "name", "email", "phone", "cv", "stage",
+            "note", "query", "tier", "vacancy_status")}
+        out = recruitment_query(action=action, context=context,
+                                **text, **floats, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "recruitment_failed"),
+                            str(out.get("error")
+                                or "recruitment failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
