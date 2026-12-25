@@ -155,3 +155,196 @@ def _catalog() -> dict[str, Any]:
             "hashes": stats.get("hashes", 0),
             "version": stats.get("version", ""),
             "reason": str(stats.get("reason") or "")}
+
+
+# --- Wave 162: composed parity query -------------------------------------
+# Same organ the brain tool / /sham chat run (local fingerprint ->
+# melodic hypotheses -> AudD -> honest ears), composed into a paged,
+# validated query + plain-words format so TG/WA/endpoint share one
+# surface. No second recognizer, no second catalog.
+
+SONGRECON_QUERY_ACTIONS = (
+    "status", "home", "actions", "stages", "catalog",
+    "identify", "match", "lineage", "enroll",
+)
+_SQ_CATALOGUE = (
+    ("status", "actions + stages named, no catalog/audio touch"),
+    ("home", "same as status"),
+    ("actions", "paged action catalogue"),
+    ("stages", "paged recognition-stage catalogue"),
+    ("catalog", "local fingerprint catalog stats"),
+    ("identify", "full pipeline for an audio file (receipt-carrying)"),
+    ("match", "local fingerprint catalog only"),
+    ("lineage", "sample/lineage scan: regions + originality band"),
+    ("enroll", "index a track into the local catalog (write)"),
+)
+_SQ_STAGES = (
+    ("local", "Devon's local fingerprint catalog (zero API)"),
+    ("melodic", "melodic hypotheses for covers/hums — ranked, "
+                "never identifications"),
+    ("audd", "AudD external catalogue, only when configured; "
+             "unavailability named, never a faked search"),
+    ("honest_ears", "tempo/key/loudness actually heard when "
+                    "nothing can name it"),
+    ("lineage", "sample/lineage regions + originality band"),
+)
+_SQ_AUDIO_ACTIONS = ("identify", "match", "lineage", "enroll")
+_SQ_PROVENANCE = ("local fingerprint catalog first, melodic "
+                  "hypotheses second, AudD external catalogue last; "
+                  "every answer from the receipt, never a guess; "
+                  "local score is an uncalibrated alignment "
+                  "fraction, not a probability")
+
+
+def _sq_err(msg, kind="bad_input", action=""):
+    return {"ok": False, "action": action, "error": msg,
+            "error_kind": kind, "provenance": _SQ_PROVENANCE}
+
+
+def _sq_page(rows, limit, offset):
+    total = len(rows)
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": total,
+                  "has_more": offset + len(page) < total,
+                  "limit": limit, "offset": offset}
+
+
+def _sq_default_runner(action, audio, title, artist):
+    if action == "identify":
+        return _identify(audio, None)
+    if action == "enroll":
+        return _enroll(audio, title, artist)
+    if action == "match":
+        return _match(audio)
+    if action == "lineage":
+        return _lineage(audio)
+    return _catalog()
+
+
+def songrecon_query(action="status", *, home="", audio="",
+                    title="", artist="", limit=20, offset=0,
+                    runner=None):
+    """Composed songrecon surface; validation before any touch.
+
+    ``home`` confines ``audio`` to that tree (endpoint passes
+    NM_HOME; relative paths resolve under ``<home>/workspace``).
+    ``runner(action, audio, title, artist)`` is injectable for
+    tests; default delegates to the exact brain-tool organ.
+    A recognition miss is an answered query (``found=False`` with
+    stage/receipt), never an invented identification.
+    """
+    if not isinstance(action, str):
+        return _sq_err("action must be a string")
+    action = (action or "status").strip().lower()
+    if action not in SONGRECON_QUERY_ACTIONS:
+        return _sq_err(
+            f"unknown songrecon action {action!r} — one of "
+            f"{', '.join(SONGRECON_QUERY_ACTIONS)}", action=action)
+    for name, val in (("limit", limit), ("offset", offset)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return _sq_err(f"{name} must be an integer",
+                           action=action)
+    if limit < 1 or offset < 0:
+        return _sq_err("limit must be >= 1 and offset >= 0",
+                       action=action)
+    for name, val in (("home", home), ("audio", audio),
+                      ("title", title), ("artist", artist)):
+        if val is not None and not isinstance(val, str):
+            return _sq_err(f"{name} must be a string", action=action)
+    home = (home or "").strip()
+    audio = (audio or "").strip()
+    title = (title or "").strip()
+    artist = (artist or "").strip()
+    if action in _SQ_AUDIO_ACTIONS and not audio:
+        return _sq_err(f"{action} needs an audio file path",
+                       action=action)
+    if action in _SQ_AUDIO_ACTIONS and home:
+        import os
+        base = os.path.realpath(os.path.join(home, "workspace"))
+        cand = audio if os.path.isabs(audio) else os.path.join(
+            base, audio)
+        cand = os.path.realpath(cand)
+        if cand != base and not cand.startswith(base + os.sep):
+            return _sq_err("audio path escapes the workspace",
+                           action=action)
+        audio = cand
+    base_out = {"ok": True, "action": action,
+                "provenance": _SQ_PROVENANCE}
+    if action in ("status", "home"):
+        return {**base_out,
+                "actions": list(SONGRECON_QUERY_ACTIONS),
+                "stages": [name for name, _ in _SQ_STAGES],
+                "note": "identify/match/lineage/enroll take an "
+                        "audio path; enroll is the only write."}
+    if action in ("actions", "stages"):
+        rows = [{"name": n, "detail": d} for n, d in (
+            _SQ_CATALOGUE if action == "actions" else _SQ_STAGES)]
+        page, meta = _sq_page(rows, limit, offset)
+        return {**base_out, "catalogue": page, **meta}
+    run = runner or _sq_default_runner
+    try:
+        res = run(action, audio, title, artist)
+    except Exception as exc:  # noqa: BLE001 - honest upstream
+        record_failure("tools.songrecon.songrecon_query", exc)
+        return _sq_err(f"songrecon {action} failed: {exc}",
+                       kind="upstream", action=action)
+    if not isinstance(res, dict):
+        return _sq_err(f"songrecon {action} returned no result",
+                       kind="upstream", action=action)
+    if action == "catalog":
+        if not res.get("ok"):
+            return _sq_err(
+                str(res.get("reason") or "catalog unavailable"),
+                kind="unavailable", action=action)
+        return {**base_out, "tracks": res.get("tracks", 0),
+                "hashes": res.get("hashes", 0),
+                "version": res.get("version", ""),
+                "text": str(res.get("text") or "")}
+    if action == "enroll":
+        if not res.get("ok"):
+            return _sq_err(
+                str(res.get("reason") or "enroll failed"),
+                kind="upstream", action=action)
+        return {**base_out, "found": True,
+                "title": str(res.get("title") or title),
+                "artist": artist or "local",
+                "hashes": res.get("hashes"),
+                "melody": res.get("melody") or {},
+                "text": str(res.get("text") or "")}
+    # identify / match / lineage: a miss is an answered query.
+    return {**base_out, "found": bool(res.get("ok")),
+            "stage": str(res.get("stage") or ""),
+            "artist": str(res.get("artist") or ""),
+            "title": str(res.get("title") or ""),
+            "score": res.get("score"),
+            "reason": str(res.get("reason") or ""),
+            "receipt": res.get("receipt") or {},
+            "lines": res.get("lines") or [],
+            "text": str(res.get("text") or "")}
+
+
+def format_songrecon_query(out):
+    """Plain-words rendering, same on Telegram and WhatsApp."""
+    if not out.get("ok"):
+        return f"SongRecon: {out.get('error', 'failed')}"
+    action = out.get("action")
+    if action in ("status", "home"):
+        return ("SongRecon: " + ", ".join(out["actions"])
+                + ". Stages: " + ", ".join(out["stages"])
+                + ". " + out["note"])
+    if action in ("actions", "stages"):
+        return "\n".join(f"{r['name']}: {r['detail']}"
+                         for r in out["catalogue"]) \
+            or "Nothing on this page."
+    if action == "catalog":
+        return out.get("text") or (
+            f"Local catalog: {out.get('tracks', 0)} track(s), "
+            f"{out.get('hashes', 0)} hashes.")
+    if action == "enroll":
+        return out.get("text") or (
+            f"Enrolled {out.get('title') or 'track'} "
+            f"({out.get('hashes')} hashes) — recognized next time.")
+    # identify / match / lineage carry the organ's receipt text.
+    return out.get("text") or (
+        f"SongRecon {action}: found={out.get('found')} "
+        f"stage={out.get('stage') or 'unknown'}")
