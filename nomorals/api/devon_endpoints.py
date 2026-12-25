@@ -473,6 +473,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/designcraft", "devon_designcraft"),
     ("GET", "/v1/devon/craftfonts", "devon_craftfonts"),
     ("POST", "/v1/devon/craftfonts", "devon_craftfonts"),
+    ("GET", "/v1/devon/gridcraft", "devon_gridcraft"),
+    ("POST", "/v1/devon/gridcraft", "devon_gridcraft"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -618,6 +620,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/designcraft": "DesignCraft create/add/style/move/resize/group/layout/render/guides + reads (JSON {action, path, output, page, kind, node, nodes, name, title, text, fill, stroke, axis, x, y, width, height, opacity, position, scale, limit, offset}; writes POST-only, paths confined to the workspace)",
     "GET /v1/devon/craftfonts": "CraftFonts status/home/actions/tables/scripts/catalog/families/faces/for_script/installed/check/load/health/parity/attribution paged (?action=for_script&script=Jpan&limit=5&offset=5; workspace-confined checkout reads)",
     "POST /v1/devon/craftfonts": "CraftFonts install/bundle/render/preview + reads (JSON {action, path, output, script, family, table, text, style, size, weight, max_width, allowlist, limit, offset}; writes POST-only, paths confined to the workspace)",
+    "GET /v1/devon/gridcraft": "GridCraft status/home/actions/inspect/sheets/cells/formulas/names/merged/values/recalc/parity/attribution paged (?action=cells&source=book.xlsx&limit=5&offset=5; workspace-confined .xlsx reads)",
+    "POST /v1/devon/gridcraft": "GridCraft create/set/formula/style/add/rename/remove/insert_rows/insert_cols/metadata + reads (JSON {action, source, output, sheet, ref, text, name, bold, italic, color, number_format, title, author, at, count, limit, offset}; writes POST-only, paths confined to the workspace)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -5778,6 +5782,75 @@ class DevonEndpoints:
                                 or "craftfonts_failed"),
                             str(out.get("error")
                                 or "craftfonts failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_gridcraft(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 168: composed gridcraft query; GET reads only,
+        # writes POST-only, workspace-confined.
+        from nomorals.tools.gridcraft import gridcraft_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "inspect", "sheets",
+                 "cells", "formulas", "names", "merged", "values",
+                 "recalc", "parity", "attribution")
+        writes = ("create", "set", "formula", "style", "add",
+                  "rename", "remove", "insert_rows", "insert_cols",
+                  "metadata")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown gridcraft action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("at", 1), ("count", 1)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        text = {}
+        for name_ in ("source", "output", "sheet", "ref", "text",
+                      "name", "color", "number_format", "title",
+                      "author"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        flags = {}
+        for name_ in ("bold", "italic"):
+            raw = src.get(name_)
+            if raw in (None, ""):
+                flags[name_] = None
+            elif isinstance(raw, bool):
+                flags[name_] = raw
+            elif isinstance(raw, str) and raw.lower() in (
+                    "true", "false"):
+                flags[name_] = raw.lower() == "true"
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be true/false")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = gridcraft_query(action=action, home=home,
+                              **text, **flags, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "gridcraft_failed"),
+                            str(out.get("error")
+                                or "gridcraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
