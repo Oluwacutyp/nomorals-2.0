@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import struct
 from dataclasses import dataclass
-from typing import Optional
 
 EXIF_TAG_WA = 0x5741
 VP8X_FLAG_EXIF = 0x08
@@ -128,7 +127,7 @@ def build_webp(chunks: list[Chunk]) -> bytes:
     return b"RIFF" + struct.pack("<I", len(body)) + body
 
 
-def canvas_size(chunks: list[Chunk]) -> Optional[tuple[int, int]]:
+def canvas_size(chunks: list[Chunk]) -> tuple[int, int] | None:
     for c in chunks:
         if c.fourcc == b"VP8X" and len(c.payload) >= 10:
             w = int.from_bytes(c.payload[4:7], "little") + 1
@@ -173,7 +172,7 @@ def write_pack_metadata(webp: bytes, meta: PackMetadata,
     return build_webp(chunks)
 
 
-def read_pack_metadata(webp: bytes) -> Optional[PackMetadata]:
+def read_pack_metadata(webp: bytes) -> PackMetadata | None:
     for c in parse_webp(webp):
         if c.fourcc == b"EXIF":
             return parse_exif_payload(c.payload)

@@ -16,12 +16,12 @@ import json
 import re
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable
 
-from ..core.http import HttpClient
-from ..core.policy import Capability
-from ..core.logging_setup import get_logger
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.http import HttpClient
+from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 
 _log = get_logger(__name__)
 __all__ = ["SOURCES", "KEYED", "harvest", "wordlist", "bin_check", "register"]
@@ -219,9 +219,9 @@ SOURCES: dict[str, Callable[..., list[Item]]] = {
 
 
 def harvest(domain: str = "", *, email: str = "", ips: Iterable[str] = (),
-            only: Optional[Iterable[str]] = None, workers: int = 6,
+            only: Iterable[str] | None = None, workers: int = 6,
             timeout: float = 25.0,
-            proxy_factory: Optional[Callable[[], Optional[str]]] = None
+            proxy_factory: Callable[[], str | None] | None = None
             ) -> dict[str, Any]:
     """Run every applicable source concurrently. Deduped, source-tagged."""
     wanted = [n for n in (only or SOURCES) if n in SOURCES]

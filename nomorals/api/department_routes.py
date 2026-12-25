@@ -31,8 +31,9 @@ import importlib
 import json
 import os
 import time
+from typing import Any, Sequence
+
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from typing import Any, Optional, Sequence
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "DEPARTMENT_ROUTES", "department_health",
@@ -75,7 +76,7 @@ _METRICS: dict[str, Any] = {
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Record one api outcome, true labels, fail-open."""
     try:
         from ..core.department_learning import record_outcome
@@ -153,8 +154,8 @@ def department_health(department: str) -> dict[str, Any]:
     return _call(department, "health")
 
 
-def health_many(departments: Optional[Sequence[str]] = None, *,
-                workers: Optional[int] = None,
+def health_many(departments: Sequence[str] | None = None, *,
+                workers: int | None = None,
                 ) -> dict[str, Any]:
     """Many departments' health on parallel lanes, order preserved.
 
@@ -299,7 +300,7 @@ def self_proof() -> dict[str, Any]:
     return proof
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.api.department_routes [action]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.api.department_routes",

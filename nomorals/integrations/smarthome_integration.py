@@ -37,7 +37,7 @@ import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from ..accounts.manager import AccountManager
 from ..accounts.sessions import SessionManager
@@ -455,7 +455,7 @@ class SmartHomeIntegration:
                          "failures": failures})
         return devices
 
-    async def get_device(self, device_id: str) -> Optional[Device]:
+    async def get_device(self, device_id: str) -> Device | None:
         """Get device details.
         
         Args:

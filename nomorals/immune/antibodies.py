@@ -49,7 +49,7 @@ import uuid
 from dataclasses import asdict, is_dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 _log = logging.getLogger(__name__)
 
@@ -367,7 +367,7 @@ class AntibodyStore:
         """Update an antibody: same as add — version bumps, history kept."""
         return self.add(antibody)
 
-    def get(self, antibody_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, antibody_id: str) -> Dict[str, Any] | None:
         found = self._store.get(str(antibody_id))
         return copy.deepcopy(found) if found is not None else None
 

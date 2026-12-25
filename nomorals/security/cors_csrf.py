@@ -10,14 +10,12 @@ module writes the HTML, it does not guess the target's token scheme.
 from __future__ import annotations
 
 import html
-import json
-import re
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..core.http import HttpClient
-from ..core.policy import Capability
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 from .scope import Governor, OutOfScope
 
 _log = get_logger(__name__)
@@ -39,7 +37,7 @@ class CorsResult:
 
 
 def cors_probe(url: str, *, governor: Governor,
-               client: Optional[HttpClient] = None,
+               client: HttpClient | None = None,
                timeout: float = 20.0) -> CorsResult:
     client = client or HttpClient(timeout=timeout)
     out = CorsResult(url=url)

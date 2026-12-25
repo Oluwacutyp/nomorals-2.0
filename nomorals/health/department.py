@@ -21,7 +21,7 @@ import json
 import os
 import threading
 import time
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 __all__ = [
     "DEPARTMENT", "PIPELINE", "SPECIALISTS", "TOOL_SPEC",
@@ -255,8 +255,8 @@ def learning_stats() -> dict[str, Any]:
     out: dict[str, Any] = {"department": DEPARTMENT,
                            "local_metrics": metrics()}
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets as _targets)
+        from ..core.department_learning import department_learning_stats
+        from ..core.department_learning import evolution_targets as _targets
         out["shared"] = department_learning_stats(DEPARTMENT)
         out["evolution_targets"] = _targets(department=DEPARTMENT)
         out["shared_available"] = True
@@ -578,7 +578,7 @@ def register_tool(registry: Any) -> Any:
     return decorator(_tool)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.health [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.health",

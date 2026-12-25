@@ -14,7 +14,7 @@ Layer 0: stdlib only. No imports from other packages.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List
 
 __all__ = ["EnrichmentResult", "EnrichmentChain"]
 
@@ -34,8 +34,8 @@ class EnrichmentResult:
     """Outcome of one resolve() call."""
 
     fingerprint: Any = None
-    acoustid_id: Optional[str] = None
-    musicbrainz_id: Optional[str] = None
+    acoustid_id: str | None = None
+    musicbrainz_id: str | None = None
     discogs: Any = None
     audiodb: Any = None
     cover_art: Any = None
@@ -52,7 +52,7 @@ def _is_empty(value: Any) -> bool:
     return False
 
 
-def _pick_id(value: Any, keys: tuple) -> Optional[str]:
+def _pick_id(value: Any, keys: tuple) -> str | None:
     """Pull an id string out of a plain string or a mapping."""
     if isinstance(value, str) and value != "":
         return value
@@ -74,13 +74,13 @@ class EnrichmentChain:
 
     def __init__(
         self,
-        fingerprint_fn: Optional[Callable[[Any], Any]] = None,
-        acoustid_fn: Optional[Callable[[Any], Any]] = None,
-        musicbrainz_fn: Optional[Callable[[Any], Any]] = None,
-        discogs_fn: Optional[Callable[[Any], Any]] = None,
-        audiodb_fn: Optional[Callable[[Any], Any]] = None,
-        coverart_fn: Optional[Callable[[Any], Any]] = None,
-        acousticbrainz_fn: Optional[Callable[[Any], Any]] = None,
+        fingerprint_fn: Callable[[Any], Any] | None = None,
+        acoustid_fn: Callable[[Any], Any] | None = None,
+        musicbrainz_fn: Callable[[Any], Any] | None = None,
+        discogs_fn: Callable[[Any], Any] | None = None,
+        audiodb_fn: Callable[[Any], Any] | None = None,
+        coverart_fn: Callable[[Any], Any] | None = None,
+        acousticbrainz_fn: Callable[[Any], Any] | None = None,
     ) -> None:
         self.fingerprint_fn = fingerprint_fn
         self.acoustid_fn = acoustid_fn
@@ -90,7 +90,7 @@ class EnrichmentChain:
         self.coverart_fn = coverart_fn
         self.acousticbrainz_fn = acousticbrainz_fn
 
-    def _run_step(self, name: str, fn: Optional[Callable[[Any], Any]],
+    def _run_step(self, name: str, fn: Callable[[Any], Any] | None,
                   arg: Any, steps: List[Dict[str, Any]],
                   missing: List[str]) -> Any:
         """Run one step, recording success / missing / error."""
@@ -231,7 +231,7 @@ class EnrichmentChain:
         return result
 
     def resolve_batch(self, items: List[Any], *,
-                      workers: Optional[int] = None,
+                      workers: int | None = None,
                       owner: bool = False) -> List[EnrichmentResult]:
         """Resolve many inputs IN PARALLEL on priority lanes.
 

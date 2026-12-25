@@ -25,7 +25,7 @@ import argparse
 import json
 import time
 from types import SimpleNamespace
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 __all__ = ["register", "run_reviews_tool", "main", "ACTIONS",
            "TOOL_SPECS"]
@@ -162,8 +162,7 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
             context=context, now=kw.get("now"),
             watermark_path=kw.get("watermark_path"))
     if action == "job_status":
-        from .jobs import (WEEKLY_REVIEW_JOB, WEEKLY_REVIEW_SPEC,
-                           WEEKLY_REVIEW_TOOL)
+        from .jobs import WEEKLY_REVIEW_JOB, WEEKLY_REVIEW_SPEC, WEEKLY_REVIEW_TOOL
 
         return {"ok": True, "job": WEEKLY_REVIEW_JOB,
                 "spec": WEEKLY_REVIEW_SPEC, "tool": WEEKLY_REVIEW_TOOL,
@@ -216,7 +215,7 @@ def register(registry: Any) -> dict[str, Any]:
     return tools
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.reviews <action> [--json '{...}']``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.reviews",

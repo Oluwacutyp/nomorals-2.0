@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Optional
+from typing import Any
 
 from ...core.limits import register_cap, take
 from . import chain
@@ -70,7 +70,7 @@ def _sol(lamports: float) -> float:
 # ── launch outcome classification ─────────────────────────────────────
 
 def classify_launch_outcome(store: Any, launch: dict[str, Any],
-                              now: Optional[float] = None) -> str:
+                              now: float | None = None) -> str:
     """Classify one launch from the desk's observation evidence.
 
     graduated — the migration/pool evidence landed;
@@ -102,7 +102,7 @@ def classify_launch_outcome(store: Any, launch: dict[str, Any],
 
 
 def build_dev_profile(store: Any, creator: str,
-                      now: Optional[float] = None) -> dict[str, Any]:
+                      now: float | None = None) -> dict[str, Any]:
     """A creator's record from the launch ledger + outcomes."""
     now = time.time() if now is None else now
     launches = store.launches_by_creator(creator)
@@ -132,7 +132,7 @@ def build_dev_profile(store: Any, creator: str,
 
 
 def refresh_dev_profiles(store: Any,
-                         now: Optional[float] = None) -> dict[str, Any]:
+                         now: float | None = None) -> dict[str, Any]:
     """Recompute every known creator's profile (the study cycle)."""
     now = time.time() if now is None else now
     creators = {l.get("creator") for l in store.launches()
@@ -324,7 +324,7 @@ def _route_of(rpc: Any, method: str) -> str:
 
 
 def _holder_picture(store: Any, rpc: Any, mint: str, supply: int,
-                    creator: str = "") -> tuple[Optional[dict], str]:
+                    creator: str = "") -> tuple[dict | None, str]:
     """(holders, gap) — holder concentration by two real routes.
 
     Route 1: ``getTokenLargestAccounts`` through the desk's routed
@@ -422,7 +422,7 @@ def _holder_picture(store: Any, rpc: Any, mint: str, supply: int,
 
 def build_dossier(store: Any, rpc: Any, mint: str,
                   http_get: Any = None,
-                  now: Optional[float] = None) -> dict[str, Any]:
+                  now: float | None = None) -> dict[str, Any]:
     """Assemble/refresh the dossier for one mint.
 
     Chain reads are the spine (curve account, mint account, largest

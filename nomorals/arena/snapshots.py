@@ -36,7 +36,7 @@ import tempfile
 import time
 from datetime import date
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 __all__ = ["SnapshotStore", "SnapshotCorrupt", "snapshot_world",
            "packet_hash", "SNAPSHOT_KINDS"]
@@ -153,7 +153,7 @@ class SnapshotStore:
                           "saw; original kept as history"}
 
     def get(self, kind: str, tenant: str,
-            key: str) -> Optional[dict[str, Any]]:
+            key: str) -> dict[str, Any] | None:
         rec = self._records.get(self._key(kind, tenant, str(key)))
         return json.loads(json.dumps(rec)) if rec else None
 
@@ -176,7 +176,7 @@ class SnapshotStore:
         return rows
 
     def audit(self, regenerate: Callable[
-            [str, str, str], Optional[dict[str, Any]]]
+            [str, str, str], dict[str, Any] | None]
             ) -> dict[str, Any]:
         """Re-derive every snapshot and compare hashes.
 
@@ -406,7 +406,8 @@ class SnapshotStore:
         remembered for, the gaps between first and last, and
         the longest consecutive streak. Gaps are named, never
         papered over with regenerated packets."""
-        from datetime import date as _date, timedelta
+        from datetime import date as _date
+        from datetime import timedelta
         days = set()
         for rec in self._records.values():
             if rec["tenant"] != _tenant(tenant):
@@ -516,7 +517,7 @@ def snapshot_world(store: SnapshotStore, tenant: str, *,
 
 
 def regenerate_packet(kind: str, tenant: str,
-                      key: str) -> Optional[dict[str, Any]]:
+                      key: str) -> dict[str, Any] | None:
     """The audit regenerator for the four snapshot kinds."""
     from .festival import generate_festival_month, world_chronicle
     from .today import living_day_packet, poster_packet

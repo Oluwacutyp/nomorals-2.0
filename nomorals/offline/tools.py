@@ -21,7 +21,7 @@ import argparse
 import json
 import time
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 __all__ = ["register", "run_offline_tool", "main", "ACTIONS", "TOOL_SPECS"]
 
@@ -174,7 +174,7 @@ def register(registry: Any) -> dict[str, Any]:
     return tools
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.offline.tools <action> [--json ...]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.offline.tools",

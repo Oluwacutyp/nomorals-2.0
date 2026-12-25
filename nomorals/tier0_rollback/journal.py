@@ -16,7 +16,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from . import state as _s
 from .state import DEPARTMENT, record_outcome
@@ -28,7 +28,7 @@ __all__ = [
 
 JOURNAL_SCHEMA = 1
 
-def _journal_path() -> Optional[Path]:
+def _journal_path() -> Path | None:
     """Journal file, or None when the owner disabled journaling."""
     override = _s._journal_override.get()
     if override is not None:
@@ -92,8 +92,8 @@ def _checksum(row: dict[str, Any]) -> str:
     ).hexdigest()
 
 
-def history(name: Optional[str] = None, *,
-            limit: Optional[int] = 100) -> list[dict[str, Any]]:
+def history(name: str | None = None, *,
+            limit: int | None = 100) -> list[dict[str, Any]]:
     """Audit events, newest first, optionally for one promotion.
 
     ``limit=None`` means every kept event (owner unlimited).
@@ -105,7 +105,7 @@ def history(name: Optional[str] = None, *,
     return rows if limit is None else rows[:max(0, int(limit))]
 
 
-def recover(path: Optional[str] = None) -> dict[str, Any]:
+def recover(path: str | None = None) -> dict[str, Any]:
     """Restart recovery: last-known journal state + orphans.
 
     An orphan is a promotion the journal last saw ``active`` (or
@@ -160,7 +160,7 @@ def recover(path: Optional[str] = None) -> dict[str, Any]:
             "orphans": orphans, "orphan_count": len(orphans)}
 
 
-def _read_events(journal: Optional[Path],
+def _read_events(journal: Path | None,
                  ) -> tuple[list[dict[str, Any]], int]:
     """Parsed journal events + corrupt-line count (never raises)."""
     rows: list[dict[str, Any]] = []
@@ -186,7 +186,7 @@ def _read_events(journal: Optional[Path],
     return rows, corrupt
 
 
-def verify_journal(path: Optional[str] = None) -> dict[str, Any]:
+def verify_journal(path: str | None = None) -> dict[str, Any]:
     """Journal integrity audit: schema, checksums, corrupt lines.
 
     Legacy events without a checksum are counted as ``unsigned``
@@ -242,7 +242,7 @@ def journal_stats() -> dict[str, Any]:
             "history_max": _history_max()}
 
 
-def compact_journal(path: Optional[str] = None, *,
+def compact_journal(path: str | None = None, *,
                     backup: bool = True) -> dict[str, Any]:
     """Compact the journal to last-known state, atomically.
 

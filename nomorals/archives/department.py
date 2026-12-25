@@ -63,7 +63,7 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 from . import bundle as _bundle
 from . import digest as _digest
@@ -463,7 +463,7 @@ def _self_proof_body(archives: int, size_kib: int, started: float,
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.archives [demo|doctor|health|json|metrics|learning|specialists]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.archives",

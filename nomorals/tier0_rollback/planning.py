@@ -13,7 +13,7 @@ store (no queue, no lock held across caller code).
 from __future__ import annotations
 
 import time
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 from . import state as _s
 from .lanes import _waves
@@ -91,7 +91,7 @@ def dependency_graph() -> dict[str, Any]:
     }
 
 
-def rollback_plan(names: Optional[Iterable[str]] = None) -> dict[str, Any]:
+def rollback_plan(names: Iterable[str] | None = None) -> dict[str, Any]:
     """Dry-run rollback plan: waves, order, cycles, blockers.
 
     ``names=None`` plans every active or previously-failed

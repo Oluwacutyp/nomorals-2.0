@@ -43,10 +43,9 @@ import hashlib
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping
 
-from .common import (FakeTransport, GapError, GapTransport,
-                     require_id, require_text)
+from .common import FakeTransport, GapError, GapTransport, require_id, require_text
 
 __all__ = [
     "DEEPER_FEATURES", "DEEPER_WIRING", "DeeperWiring",
@@ -257,8 +256,8 @@ class _OpenOnceGuard:
         self._records: dict[str, dict[str, Any]] = {}
 
     def note(self, tenant: str, message_id: str, *,
-             ttl_seconds: Optional[int] = None,
-             now: Optional[float] = None) -> dict[str, Any]:
+             ttl_seconds: int | None = None,
+             now: float | None = None) -> dict[str, Any]:
         key = _hash(tenant, message_id)
         if key in self._records:
             return {"ok": True, "state":
@@ -273,7 +272,7 @@ class _OpenOnceGuard:
                 "persisted": False}
 
     def open(self, tenant: str, message_id: str, *,
-             now: Optional[float] = None) -> dict[str, Any]:
+             now: float | None = None) -> dict[str, Any]:
         key = _hash(tenant, message_id)
         rec = self._records.get(key)
         if rec is None:
@@ -313,7 +312,7 @@ class WhatsAppDeeperService:
     """wa.sticker_maker / view_once_receive / broadcast_lists /
     voice_transcription over the bridge seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None
+    def __init__(self, transport: GapTransport | None = None
                  ) -> None:
         self.transport = transport or FakeTransport()
         self.guard = _OpenOnceGuard()
@@ -411,7 +410,7 @@ class WhatsAppDeeperService:
                 "is a labelled per-recipient fan-out")
         receipts: list[dict[str, Any]] = []
         skipped: list[str] = []
-        failed_at: Optional[str] = None
+        failed_at: str | None = None
         for jid in jids:
             if f"{tenant}\x1f{jid}" in self._opt_out:
                 skipped.append(jid)
@@ -447,8 +446,8 @@ class WhatsAppDeeperService:
     def surface_transcript(self, tenant_id: str, chat_id: str, *,
                            transcript: str,
                            language: str = "",
-                           confidence: Optional[float] = None,
-                           duration_s: Optional[float] = None,
+                           confidence: float | None = None,
+                           duration_s: float | None = None,
                            message_id: str = ""
                            ) -> dict[str, Any]:
         """Surface a Devon STT transcript inline, labelled.
@@ -504,7 +503,7 @@ class WhatsAppDeeperService:
 
 # ================================================================ Telegram
 
-def parse_available_gift(row: Any) -> Optional[dict[str, Any]]:
+def parse_available_gift(row: Any) -> dict[str, Any] | None:
     """One Bot API ``Gift`` row -> normalised dict, or None.
 
     Malformed rows are dropped, never repaired into a gift that
@@ -529,7 +528,7 @@ def parse_available_gift(row: Any) -> Optional[dict[str, Any]]:
             "is_premium": bool(row.get("is_premium"))}
 
 
-def parse_received_gift(message: Any) -> Optional[dict[str, Any]]:
+def parse_received_gift(message: Any) -> dict[str, Any] | None:
     """A ``gift`` service message -> intake dict; else None.
 
     An ordinary message is never upgraded into a gift receipt.
@@ -553,7 +552,7 @@ def parse_received_gift(message: Any) -> Optional[dict[str, Any]]:
             "text": str(gift.get("text") or "")[:255]}
 
 
-def parse_chat_boost(row: Any) -> Optional[dict[str, Any]]:
+def parse_chat_boost(row: Any) -> dict[str, Any] | None:
     """One ``ChatBoost`` row -> normalised dict, or None."""
     if not isinstance(row, Mapping) or not row.get("boost_id"):
         return None
@@ -574,7 +573,7 @@ _PROTECTED = re.compile(
 class TelegramDeeperService:
     """tg.gifts / boosts / view_once_ttl / translation."""
 
-    def __init__(self, transport: Optional[GapTransport] = None
+    def __init__(self, transport: GapTransport | None = None
                  ) -> None:
         self.transport = transport or FakeTransport()
         self.guard = _OpenOnceGuard()
@@ -598,7 +597,7 @@ class TelegramDeeperService:
     def send_gift(self, tenant_id: str, user_id: Any, gift_id: str,
                   *, star_count: int,
                   confirm_spend: bool = False,
-                  max_gift_stars: Optional[int] = None,
+                  max_gift_stars: int | None = None,
                   text: str = "", pay_for_upgrade: bool = False
                   ) -> dict[str, Any]:
         """sendGift behind the owner-spend guard (Stars are real)."""
@@ -664,7 +663,7 @@ class TelegramDeeperService:
                 "missing": max(0, req - boost_count)}
 
     @staticmethod
-    def parse_boost_update(update: Any) -> Optional[dict]:
+    def parse_boost_update(update: Any) -> dict | None:
         if not isinstance(update, Mapping):
             return None
         for key in ("chat_boost", "removed_chat_boost"):
@@ -802,7 +801,7 @@ def _snowflake(value: Any, name: str) -> str:
     return text
 
 
-def parse_voice_message(message: Any) -> Optional[dict[str, Any]]:
+def parse_voice_message(message: Any) -> dict[str, Any] | None:
     """A Discord voice message (flag 8192 / waveform attachment).
 
     An ordinary audio attachment is never upgraded to a voice
@@ -868,7 +867,7 @@ def welcome_copy(tenant_id: str, member_id: str, *,
 class DiscordDeeperService:
     """dc.voice_transcription + dc.new_member_welcome."""
 
-    def __init__(self, transport: Optional[GapTransport] = None
+    def __init__(self, transport: GapTransport | None = None
                  ) -> None:
         self.transport = transport or FakeTransport()
         self._welcomes: list[dict[str, Any]] = []
@@ -878,7 +877,7 @@ class DiscordDeeperService:
     def surface_transcript(self, tenant_id: str, channel_id: Any,
                            message: Any, *, transcript: str,
                            language: str = "",
-                           confidence: Optional[float] = None
+                           confidence: float | None = None
                            ) -> dict[str, Any]:
         tenant = _tenant(tenant_id)
         channel = _snowflake(channel_id, "channel_id")
@@ -921,7 +920,7 @@ class DiscordDeeperService:
 
     def welcome_member(self, tenant_id: str, channel_id: Any,
                        member_id: Any, *, guild_name: str = "",
-                       day: str = "", now: Optional[float] = None,
+                       day: str = "", now: float | None = None,
                        raid_burst_limit: int = 20,
                        raid_window_seconds: float = 60.0
                        ) -> dict[str, Any]:
@@ -991,9 +990,9 @@ class DiscordDeeperService:
 
 @dataclass
 class DeeperServices:
-    whatsapp: Optional[WhatsAppDeeperService] = None
-    telegram: Optional[TelegramDeeperService] = None
-    discord: Optional[DiscordDeeperService] = None
+    whatsapp: WhatsAppDeeperService | None = None
+    telegram: TelegramDeeperService | None = None
+    discord: DiscordDeeperService | None = None
     wiring: tuple[DeeperWiring, ...] = DEEPER_WIRING
     missing_platforms: tuple[str, ...] = ()
 
@@ -1012,7 +1011,7 @@ class DeeperServices:
 
 def build_deeper_services(
         pool: Any = None, *,
-        transports: Optional[Mapping[str, GapTransport]] = None,
+        transports: Mapping[str, GapTransport] | None = None,
         partial: bool = False) -> DeeperServices:
     """Construct the departments; fake by default, no traffic."""
     resolved: dict[str, GapTransport] = {}

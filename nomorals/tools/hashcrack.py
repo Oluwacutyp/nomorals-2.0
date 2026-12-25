@@ -22,7 +22,6 @@ hybrid    → wordlist → mutations → Markov → brute (recommended)
 """
 
 from __future__ import annotations
-import re
 
 import hashlib
 import itertools
@@ -30,6 +29,7 @@ import json
 import os
 import queue
 import random
+import re
 import string
 import sys
 import threading
@@ -37,10 +37,10 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Generator, List, Optional, Set
+from typing import Any, Callable, Generator, List, Set
 
-from ..core.policy import Capability
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 
 _log = get_logger(__name__)
 
@@ -132,7 +132,7 @@ ALGORITHMS: dict[str, Callable[[str], str]] = {
 _LEN_MAP: dict[int, str] = {32: "md5", 40: "sha1", 64: "sha256", 128: "sha512"}
 
 
-def auto_detect(h: str) -> Optional[str]:
+def auto_detect(h: str) -> str | None:
     """Guess algorithm from hash string length."""
     return _LEN_MAP.get(len(h.strip().lower()))
 
@@ -232,7 +232,7 @@ class MarkovChain:
                     words.append(w)
         return self.train(words)
 
-    def _gen_one(self, min_len: int, max_len: int) -> Optional[str]:
+    def _gen_one(self, min_len: int, max_len: int) -> str | None:
         start = random.choice(self.starts)
         word = start[self.order :]  # strip padding, keep first char
         state = start[1:]  # sliding window
@@ -350,7 +350,7 @@ class Engine:
         # every fresh crack is written straight back into the store.
         self.db = db
         try:
-            from ..core.corpus import BUILTIN_WORDS, base_words
+            from ..core.corpus import base_words
 
             self._corpus: List[str] = base_words(db)
         except Exception:  # noqa: BLE001 — a broken learned layer must
@@ -946,8 +946,7 @@ def register(registry: Any) -> None:
         if db is None:
             return {"ok": False, "error": "no database for the learned "
                     "corpus"}
-        from ..core.corpus import (corpus_stats, forget_word,
-                                   learn_word, learned_words)
+        from ..core.corpus import corpus_stats, forget_word, learn_word, learned_words
 
         if action == "learn":
             added = learn_word(db, word, source="manual")

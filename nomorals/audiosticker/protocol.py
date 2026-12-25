@@ -24,9 +24,10 @@ clean, standalone extension point (see ``ProtoExtensionPlan``).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field as dc_field
+from dataclasses import dataclass
+from dataclasses import field as dc_field
 from enum import Enum
-from typing import Iterable, Optional
+from typing import Iterable
 
 
 class Provenance(Enum):
@@ -187,7 +188,7 @@ def decode_fields(data: bytes) -> list[RawField]:
     return fields
 
 
-def _get(fields: Iterable[RawField], number: int) -> Optional[RawField]:
+def _get(fields: Iterable[RawField], number: int) -> RawField | None:
     for f in fields:
         if f.number == number:
             return f

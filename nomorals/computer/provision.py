@@ -43,9 +43,9 @@ import struct
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ..core.inflight import run_inflight
@@ -160,7 +160,7 @@ def _build_ldflags(src: Path) -> str:
             commit = proc.stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         pass
-    built = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    built = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return (f"-X main.bridgeCommit={commit} "
             f"-X main.bridgeBuilt={built} "
             f"-X main.bridgeSourceHash={_desktop_source_hash(src)}")

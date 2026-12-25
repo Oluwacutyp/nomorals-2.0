@@ -84,7 +84,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 __all__ = [
     "SCHEMA", "STUDIO", "TOOL_SPEC", "VERDICTS",
@@ -747,7 +747,7 @@ def _demo_proof() -> dict[str, Any]:
                          "always preserved"}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``[demo|check|health|metrics|learning|qa]``.
 
     ``check`` exit codes: 0 allowed, 2 blocked, 3 undecidable.

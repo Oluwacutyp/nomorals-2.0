@@ -41,7 +41,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
@@ -348,7 +348,7 @@ class Subgoal:
     goal_id: str
     title: str
     is_completed: bool = False
-    completed_at: Optional[float] = None
+    completed_at: float | None = None
     order: int = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -419,10 +419,10 @@ class Goal:
     status: str = "active"  # active, completed, paused, abandoned, archived
     progress: float = 0.0  # 0-100
     priority: int = 0
-    target_date: Optional[float] = None
+    target_date: float | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
-    completed_at: Optional[float] = None
+    completed_at: float | None = None
     tags: list[str] = field(default_factory=list)
     subgoals: list[Subgoal] = field(default_factory=list)
     notes: str = ""
@@ -464,18 +464,18 @@ class Idea:
     description: str = ""
     status: str = "active"  # active, dismissed, promoted_to_goal
     created_at: float = field(default_factory=time.time)
-    dismissed_at: Optional[float] = None
+    dismissed_at: float | None = None
     dismiss_reason: str = ""
     tags: list[str] = field(default_factory=list)
     source: str = ""  # Where the idea came from
     metadata: dict[str, Any] = field(default_factory=dict)
     # ICE scores (Sean Ellis): 1-10 each, or None when unscored.
-    impact: Optional[float] = None
-    confidence: Optional[float] = None
-    ease: Optional[float] = None
+    impact: float | None = None
+    confidence: float | None = None
+    ease: float | None = None
 
     @property
-    def ice_score(self) -> Optional[float]:
+    def ice_score(self) -> float | None:
         """ICE score = (Impact + Confidence + Ease) / 3, or None if unscored."""
         if self.impact is None or self.confidence is None or self.ease is None:
             return None
@@ -600,9 +600,9 @@ class Milestone:
     milestone_id: str
     goal_id: str
     title: str
-    target_date: Optional[float] = None
+    target_date: float | None = None
     is_completed: bool = False
-    completed_at: Optional[float] = None
+    completed_at: float | None = None
     order: int = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -2908,7 +2908,7 @@ class IdeaTracker:
         return True
 
     async def promote_to_goal(self, idea_id: str, goal_tracker: GoalTracker,
-                              *, goal_class: str | None = None) -> Optional[str]:
+                              *, goal_class: str | None = None) -> str | None:
         """Promote an idea to a goal.
 
         Records the created goal id back onto the idea's metadata and

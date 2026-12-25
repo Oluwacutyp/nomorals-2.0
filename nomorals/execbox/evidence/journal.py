@@ -23,7 +23,7 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 __all__ = [
     "JOURNAL_SCHEMA",
@@ -38,7 +38,7 @@ JOURNAL_SCHEMA = 1
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome
@@ -148,7 +148,7 @@ class RunJournal:
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def append_result(self, result: Mapping[str, Any], *,
-                      code: str = "", timeout: Optional[float] = None,
+                      code: str = "", timeout: float | None = None,
                       stdin: str = "",
                       args: Sequence[str] = ()) -> dict[str, Any]:
         """Journal one ``CodeRunner.run`` result dict."""
@@ -226,7 +226,7 @@ class RunJournal:
 
     def records(self, *, language: str = "",
                 only_failed: bool = False,
-                since_s: Optional[float] = None
+                since_s: float | None = None
                 ) -> Iterator[dict[str, Any]]:
         """Stream records oldest-first; corruption is reported."""
         for file_path in self._files_oldest_first():

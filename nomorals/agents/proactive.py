@@ -40,7 +40,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..memory.manager import MemoryManager
@@ -126,7 +126,7 @@ class Suggestion:
     parameters: dict[str, Any] = field(default_factory=dict)
     confidence: float = 0.0  # 0-1
     priority: int = 0  # Higher = more important
-    expires_at: Optional[float] = None
+    expires_at: float | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     
     def to_dict(self) -> dict[str, Any]:
@@ -181,7 +181,7 @@ class UserHabit:
     name: str
     description: str
     frequency: str  # daily, weekly, monthly
-    last_completed: Optional[float] = None
+    last_completed: float | None = None
     streak: int = 0
     total_completions: int = 0
     
@@ -206,7 +206,7 @@ class ProactiveEngine:
     
     def __init__(
         self,
-        memory: Optional[MemoryManager] = None,
+        memory: MemoryManager | None = None,
         calendar: Any = None,
         email: Any = None,
         shopping: Any = None,
@@ -726,7 +726,7 @@ class ProactiveEngine:
     
     # ── Helper Methods ───────────────────────────────────────────────────────
     
-    def _find_pattern(self, user_id: str, action: str) -> Optional[Pattern]:
+    def _find_pattern(self, user_id: str, action: str) -> Pattern | None:
         """Find a pattern by user and action."""
         patterns = self._patterns.get(user_id, [])
         for pattern in patterns:
@@ -1175,7 +1175,6 @@ class RelationshipCadence:
     def record_contact(self, name: str, ts: float | None = None) -> Any:
         """Update (or create) a person's page with today's last-contact line.
         Idempotent: same timestamp → byte-identical page. Returns the page path."""
-        from pathlib import Path as _Path
         ts = time.time() if ts is None else ts
         stamp = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
         self.people_dir.mkdir(parents=True, exist_ok=True)
@@ -1583,8 +1582,9 @@ def _control_memory_subcommand(sub: str, tail: str, mem: Any) -> str:
                       "╚═ home: `/memories dashboard` ═╝"]
             return "\n".join(lines)
         if sub == "backup":
-            from ..memory.backup import backup_to
             import tempfile as _tf
+
+            from ..memory.backup import backup_to
             dest = tail or _tf.mkdtemp(prefix="nm-mem-backup-")
             report = backup_to(mem, dest, label="chat")
             if not report.get("ok"):

@@ -82,7 +82,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Sequence
 
 if __package__ in (None, ""):  # standalone script: bootstrap the tree
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -171,7 +171,7 @@ def render_department(report: DepartmentReport, name: str) -> str:
     return "\n".join(lines)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``departments|weakest|department|json|health|selftest``."""
     parser = argparse.ArgumentParser(
         prog="nm godtier departments",
@@ -203,8 +203,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         live_stats = None
         if args.learning_stats:
             try:
-                from ..core.department_learning import \
-                    all_department_stats
+                from ..core.department_learning import all_department_stats
             except ImportError:  # standalone script: load by path
                 import importlib.util as _ilu2
 

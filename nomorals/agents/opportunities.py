@@ -26,9 +26,9 @@ import json
 import re
 import time
 import urllib.parse
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..core.logging_setup import get_logger
 
@@ -96,14 +96,14 @@ _NAIRA_RE = re.compile(r"₦\s?([\d,]+(?:\.\d{1,2})?)")
 _PER_HOUR_RE = re.compile(r"\$\s?([\d,]+)\s*/\s*(?:hour|hr)", re.IGNORECASE)
 
 
-def _num(text: str) -> Optional[float]:
+def _num(text: str) -> float | None:
     try:
         return float(text.replace(",", ""))
     except (ValueError, AttributeError):
         return None
 
 
-def extract_payout_usd(text: str) -> Optional[float]:
+def extract_payout_usd(text: str) -> float | None:
     """Best-effort payout extraction from free text → USD estimate.
 
     Understands ``$25``, ``earn up to $60``, ``$30/hour``, ``₦5000``.
@@ -213,7 +213,7 @@ class Opportunity:
     source: str          # finder name / site name
     url: str
     payout_text: str = ""
-    payout_usd: Optional[float] = None
+    payout_usd: float | None = None
     effort: str = "medium"          # low | medium | high
     regions: list[str] = field(default_factory=lambda: ["global"])
     skills: list[str] = field(default_factory=list)
@@ -637,7 +637,7 @@ class OpportunityHunter:
         self.settings = settings
         # search_fn(query, max_results) -> list[{"url","title","snippet"}]
         self.search_fn = search_fn
-        self._data_dir: Optional[Path] = None
+        self._data_dir: Path | None = None
 
     # -- storage ---------------------------------------------------------
     @property
@@ -686,9 +686,9 @@ class OpportunityHunter:
             json.dumps(profile.to_dict(), indent=2), encoding="utf-8")
 
     # -- scanning ---------------------------------------------------------
-    def scan(self, profile: Optional[OpportunityProfile] = None,
-             kinds: Optional[list[str]] = None,
-             max_per_query: Optional[int] = None,
+    def scan(self, profile: OpportunityProfile | None = None,
+             kinds: list[str] | None = None,
+             max_per_query: int | None = None,
              use_curated: bool = True) -> list[Opportunity]:
         """Run all (or selected) finders → ranked, deduped opportunities."""
         profile = profile or self.load_profile()
@@ -766,7 +766,7 @@ class OpportunityHunter:
             key=lambda o: o.score, reverse=True)
         return ranked
 
-    def list(self, profile: Optional[OpportunityProfile] = None,
+    def list(self, profile: OpportunityProfile | None = None,
              only_new: bool = False, limit: int = 30) -> list[Opportunity]:
         seen = self.load_seen()
         opps = sorted(seen.values(), key=lambda o: o.score, reverse=True)

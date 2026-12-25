@@ -14,7 +14,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 from . import state as _s
 from .ledger import export_failures
@@ -58,8 +58,8 @@ def acknowledged() -> dict[str, float]:
         return dict(_s._acknowledged)
 
 
-def export_bundle(path: Optional[str] = None, *,
-                  limit: Optional[int] = None) -> dict[str, Any]:
+def export_bundle(path: str | None = None, *,
+                  limit: int | None = None) -> dict[str, Any]:
     """Schema-versioned export bundle, optionally written to disk.
 
     The write is atomic (tmp + replace + fsync) and the bundle
@@ -102,7 +102,7 @@ def export_bundle(path: Optional[str] = None, *,
 
 def import_failures(rows: Iterable[dict[str, Any]], *,
                     dedup: bool = True,
-                    total_ever: Optional[int] = None,
+                    total_ever: int | None = None,
                     ) -> dict[str, Any]:
     """Import failure rows (export shape) into the ledger.
 

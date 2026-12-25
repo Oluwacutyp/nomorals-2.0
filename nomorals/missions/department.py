@@ -70,7 +70,7 @@ import time
 from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "MODULES", "CAPABILITIES", "SPECIALISTS",
@@ -200,7 +200,7 @@ def capability_matrix(profile: str = "pc") -> dict[str, Any]:
 
 # ── sizing (profile-aware scheduling, capability invariants) ─────
 
-def _env_int(name: str, env: Any = None) -> Optional[int]:
+def _env_int(name: str, env: Any = None) -> int | None:
     environ = os.environ if env is None else env
     raw = str(environ.get(name, "") or "").strip()
     if not raw:
@@ -244,7 +244,7 @@ def missions_sizing(profile: str = "", *,
 
 # ── learning (true labels, fail-open) ────────────────────────────
 
-def terminal_label(status: str) -> tuple[bool, Optional[str]]:
+def terminal_label(status: str) -> tuple[bool, str | None]:
     """(success, status-label) for a mission terminal/paused verdict.
 
     done → success; failed → failure; cancelled (owner intent) →
@@ -263,8 +263,8 @@ def terminal_label(status: str) -> tuple[bool, Optional[str]]:
 
 def record_mission_outcome(action: str, success: bool, *,
                            detail: str = "",
-                           latency_ms: Optional[float] = None,
-                           status: Optional[str] = None) -> dict[str, Any]:
+                           latency_ms: float | None = None,
+                           status: str | None = None) -> dict[str, Any]:
     """Record one missions outcome into department learning.
 
     True labels: ``errored`` exceptions/failures, ``denied``
@@ -286,8 +286,7 @@ def record_mission_outcome(action: str, success: bool, *,
 def learning_stats() -> dict[str, Any]:
     """Department-learning stats + evolution targets, consumed back."""
     try:
-        from nomorals.core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from nomorals.core.department_learning import department_learning_stats, evolution_targets
         return {"stats": department_learning_stats(DEPARTMENT),
                 "evolution_targets": evolution_targets(
                     limit=10, department=DEPARTMENT)}
@@ -308,8 +307,8 @@ class MissionPipeline:
     learning under true labels.
     """
 
-    def __init__(self, *, workers: Optional[int] = None,
-                 owner_reserve: Optional[int] = None,
+    def __init__(self, *, workers: int | None = None,
+                 owner_reserve: int | None = None,
                  profile: str = "", env: Any = None) -> None:
         from nomorals.core.lanes import PriorityLaneExecutor
         sizing = missions_sizing(profile, env=env)
@@ -474,7 +473,7 @@ class MissionPipeline:
 
 
 def run_parallel(items: Sequence[dict[str, Any]], *,
-                 workers: Optional[int] = None) -> list[dict[str, Any]]:
+                 workers: int | None = None) -> list[dict[str, Any]]:
     """One-shot parallel batch on a fresh pipeline (see run_many)."""
     with MissionPipeline(workers=workers) as pipe:
         return pipe.run_many(items)
@@ -482,9 +481,8 @@ def run_parallel(items: Sequence[dict[str, Any]], *,
 
 def resume_parallel(runner: Any, missions: Sequence[Any], *,
                     max_iterations: int = 8,
-                    workers: Optional[int] = None,
-                    on_error: Optional[Callable[[Any, BaseException],
-                                                 None]] = None
+                    workers: int | None = None,
+                    on_error: Callable[[Any, BaseException], None] | None = None
                     ) -> list[Any]:
     """Resume a whole interrupted fleet in parallel, input order kept.
 
@@ -863,7 +861,7 @@ def run_missions_department(action: str = "health", *,
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone entry: ``python -m nomorals.missions.department``."""
     parser = argparse.ArgumentParser(
         prog="missions-department",

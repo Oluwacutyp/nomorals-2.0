@@ -25,7 +25,7 @@ import random
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Iterator, Optional, Sequence
+from typing import Any, Iterator, Sequence
 
 __all__ = [
     "STRATEGIES",
@@ -43,7 +43,7 @@ class NoBackendAvailable(RuntimeError):
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open (never breaks proxying)."""
     try:
         from ..department import record_outcome
@@ -103,7 +103,7 @@ class BackendPool:
 
     def __init__(self, backends: Sequence[Backend] = (),
                  *, strategy: str = "round_robin",
-                 seed: Optional[int] = None) -> None:
+                 seed: int | None = None) -> None:
         if strategy not in STRATEGIES:
             raise ValueError(
                 f"unknown balancing strategy {strategy!r}; "
@@ -128,7 +128,7 @@ class BackendPool:
         with self._lock:
             return self._backends.pop(key, None) is not None
 
-    def get(self, key: str) -> Optional[Backend]:
+    def get(self, key: str) -> Backend | None:
         """Look up a backend by ``host:port``."""
         with self._lock:
             return self._backends.get(key)

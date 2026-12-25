@@ -45,12 +45,11 @@ import difflib
 import py_compile
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 # Deferred: CodingAgent is only a type annotation here (the file uses
 # `from __future__ import annotations`). Importing it at module top pulled
@@ -139,7 +138,7 @@ class EditResult:
     success: bool
     file_path: str
     diff: str = ""
-    test_result: Optional[TestRunResult] = None
+    test_result: TestRunResult | None = None
     iterations: int = 0
     error: str = ""
     explanation: str = ""
@@ -598,14 +597,11 @@ def apply_search_replace_blocks(
 # Re-exported here so existing ``edit_loop.DiffApplyError`` /
 # ``edit_loop.apply_unified_diff`` imports keep working.
 from ..core.diff import (
-    _DEV_NULL,
+    DiffApplyError,
     _apply_parsed_diff,
     _parse_unified_diff,
-    DiffApplyError,
     apply_unified_diff,
 )
-
-
 
 
 class EditLoop:

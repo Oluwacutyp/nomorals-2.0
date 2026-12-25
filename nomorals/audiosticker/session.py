@@ -15,14 +15,13 @@ transaction (duplicate audio deliveries cannot double-build).
 """
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass, field as dc_field
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable
 
 PENDING_AUDIO_WINDOW_S = 60.0
 ARMED_WINDOW_S = 120.0
@@ -139,7 +138,7 @@ class SessionStore:
             pack_name=row["pack_name"], pack_author=row["pack_author"],
             result_ref=row["result_ref"], error=row["error"])
 
-    def active(self, principal: Principal) -> Optional[AudioStickerSession]:
+    def active(self, principal: Principal) -> AudioStickerSession | None:
         self.expire_due()
         row = self._db.execute(
             "SELECT * FROM audiosticker_sessions WHERE tenant_id=? AND "
@@ -147,7 +146,7 @@ class SessionStore:
             "ORDER BY created_at DESC LIMIT 1", principal.key()).fetchone()
         return self._row_to_session(row) if row else None
 
-    def get(self, session_id: str) -> Optional[AudioStickerSession]:
+    def get(self, session_id: str) -> AudioStickerSession | None:
         row = self._db.execute("SELECT * FROM audiosticker_sessions WHERE id=?",
                                (session_id,)).fetchone()
         return self._row_to_session(row) if row else None
@@ -178,7 +177,7 @@ class SessionStore:
         return session
 
     def _transition(self, session_id: str, from_states: tuple[SessionState, ...],
-                    to_state: SessionState, **fields) -> Optional[AudioStickerSession]:
+                    to_state: SessionState, **fields) -> AudioStickerSession | None:
         """Compare-and-swap transition; None if someone else won the race."""
         sets = ", ".join(["state=?"] + [f"{k}=?" for k in fields])
         placeholders = ",".join("?" * len(from_states))
@@ -243,7 +242,7 @@ class SessionStore:
             raise SessionError("session is not in READY state")
         return updated
 
-    def fail(self, session_id: str, error: str) -> Optional[AudioStickerSession]:
+    def fail(self, session_id: str, error: str) -> AudioStickerSession | None:
         return self._transition(
             session_id,
             (SessionState.ARMED, SessionState.AWAITING_AUDIO, SessionState.READY),

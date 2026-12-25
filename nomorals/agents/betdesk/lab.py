@@ -46,7 +46,7 @@ import hashlib
 import hmac as _hmac
 import math
 from dataclasses import dataclass, field
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 from .crash import CrashRound
 
@@ -253,7 +253,7 @@ def _tod_table(rounds: Sequence[CrashRound], target: float):
     return hours, (suc / tot if tot else 0.0)
 
 
-def _chi2_homogeneity(hours: dict[int, list[int]]) -> Optional[tuple]:
+def _chi2_homogeneity(hours: dict[int, list[int]]) -> tuple | None:
     """Chi-square across hour bins with adequate expected counts.
 
     Returns (stat, dof, used_hours) or None when too many bins are

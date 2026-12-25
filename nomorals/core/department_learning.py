@@ -94,12 +94,11 @@ import math
 import os
 import queue
 import re
-import sys
 import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 try:  # package context (normal import)
     from .logging_setup import get_logger
@@ -1334,7 +1333,7 @@ def _demo_proof() -> dict[str, Any]:
     return proof
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``[demo|stats|weakest|targets|record|health|qa]``.
 
     No action (or ``demo``) runs the standalone proof in an

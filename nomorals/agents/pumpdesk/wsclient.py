@@ -20,7 +20,6 @@ import os
 import socket
 import ssl
 import struct
-from typing import Optional
 from urllib.parse import urlparse
 
 __all__ = ["WebSocketClient", "WSClosed", "WSHandshakeError",
@@ -62,7 +61,7 @@ class TransportDeniedError(Exception):
 _GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
-def _proxy_for(url: str) -> Optional[str]:
+def _proxy_for(url: str) -> str | None:
     """The proxy the standard env names for this URL, or None.
     no_proxy hosts connect directly (urllib's convention)."""
     u = urlparse(url)
@@ -97,10 +96,10 @@ class WebSocketClient:
             from .sources import desk_user_agent
             user_agent = desk_user_agent()
         self.user_agent = user_agent
-        self._sock: Optional[socket.socket] = None
+        self._sock: socket.socket | None = None
         self._buf = b""
         self._frag = bytearray()
-        self._frag_op: Optional[int] = None
+        self._frag_op: int | None = None
 
     # ── connection ────────────────────────────────────────────────
 
@@ -216,7 +215,7 @@ class WebSocketClient:
     def ping(self) -> None:
         self._send_frame(0x9, b"")
 
-    def _read_frame(self) -> Optional[tuple[int, bytes]]:
+    def _read_frame(self) -> tuple[int, bytes] | None:
         if len(self._buf) < 2:
             return None
         b0, b1 = self._buf[0], self._buf[1]
@@ -246,7 +245,7 @@ class WebSocketClient:
         self._buf = self._buf[off + ln:]
         return (b0 & 0x0F) | (0x80 if fin else 0), payload
 
-    def recv(self, timeout: Optional[float] = None) -> str:
+    def recv(self, timeout: float | None = None) -> str:
         if self._sock is None:
             raise WSClosed("not connected")
         self._sock.settimeout(self.timeout if timeout is None else timeout)

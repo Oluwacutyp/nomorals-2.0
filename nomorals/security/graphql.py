@@ -9,16 +9,15 @@ per-request rate limit, which is the most common GraphQL control.
 """
 from __future__ import annotations
 
-from .limits import cap_seq as _cap_seq
-
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..core.http import HttpClient
-from ..core.policy import Capability
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
+from .limits import cap_seq as _cap_seq
 from .scope import Governor, OutOfScope
 
 _log = get_logger(__name__)
@@ -55,7 +54,7 @@ class GqlResult:
 
 
 def graphql_probe(url: str, *, governor: Governor,
-                  client: Optional[HttpClient] = None,
+                  client: HttpClient | None = None,
                   timeout: float = 20.0) -> GqlResult:
     client = client or HttpClient(timeout=timeout)
     result = GqlResult(url=url)
@@ -98,7 +97,7 @@ def graphql_probe(url: str, *, governor: Governor,
 
 def amplify(url: str, query_type: str = "query", field_name: str = "__typename",
             count: int = 50, *, governor: Governor,
-            client: Optional[HttpClient] = None,
+            client: HttpClient | None = None,
             timeout: float = 30.0) -> dict[str, Any]:
     """One document, `count` aliases. Proves per-request limits only."""
     client = client or HttpClient(timeout=timeout)

@@ -72,15 +72,20 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable
 
 from .browser_host import FakeBrowserHostDriver
-from .devices import (CAPABILITIES, Device, DeviceKind, DeviceRegistry,
-                      OSKind, sizing_for)
+from .devices import CAPABILITIES, Device, DeviceKind, DeviceRegistry, OSKind, sizing_for
 from .drivers import FakeDeviceDriver, make_fake_device
 from .errors import SovereigntyError, TakeoverError
-from .play_browse import (DeepTakeover, FakeDeepGameWorld, FakePageLeg,
-                          GameSpec, SkillBook, parse_say)
+from .play_browse import (
+    DeepTakeover,
+    FakeDeepGameWorld,
+    FakePageLeg,
+    GameSpec,
+    SkillBook,
+    parse_say,
+)
 from .sovereignty import AuditLedger, OwnerGate
 
 __all__ = [
@@ -106,7 +111,7 @@ class DeviceTenantError(TakeoverError):
     code = "device_tenant_failed"
 
     def __init__(self, message: str, *, remedy: str = "",
-                 candidates: Optional[list] = None) -> None:
+                 candidates: list | None = None) -> None:
         super().__init__(message, remedy=remedy)
         self.candidates = list(candidates or [])
 
@@ -214,13 +219,13 @@ class DeviceTenantRegistry:
     # ---------------------------------------------------------- audit
     def _audit(self, tenant: _Tenant, event: str, *, actor: str = "",
                device_id: str = "",
-               detail: Optional[dict] = None) -> None:
+               detail: dict | None = None) -> None:
         with tenant.audit_lock:
             tenant.audit.append(event, device_id=device_id,
                                 actor=actor, detail=detail or {},
                                 now=self.clock())
 
-    def _refuse(self, tenant: Optional[_Tenant], event: str, *,
+    def _refuse(self, tenant: _Tenant | None, event: str, *,
                 actor: str, message: str, remedy: str = "",
                 device_id: str = "",
                 exc: type = SovereigntyError) -> Any:
@@ -372,7 +377,7 @@ class DeviceTenantRegistry:
     def enroll_device(self, tenant_id: str, device: Device,
                       driver: Any, *, actor: str,
                       page_leg: Any = None,
-                      browser_driver_factory: Optional[Callable] = None,
+                      browser_driver_factory: Callable | None = None,
                       env_profile: str = "",
                       host_fingerprint: str = "",
                       register_games: bool = True) -> dict[str, Any]:
@@ -461,7 +466,7 @@ class DeviceTenantRegistry:
             self, tenant_id: str, *, actor: str,
             kind: DeviceKind = DeviceKind.LAPTOP,
             device_id: str = "host-1", name: str = "",
-            os_kind: Optional[OSKind] = None,
+            os_kind: OSKind | None = None,
             env_profile: str = "", host_fingerprint: str = "",
             tags: Iterable[str] = ()) -> dict[str, Any]:
         tenant = self._get(tenant_id)
@@ -986,8 +991,8 @@ class DeviceTenantRegistry:
 
     def say(self, tenant_id: str, text: str, *, actor: str,
             device_id: str = "", claim_key: str = "",
-            on_step: Optional[Callable] = None,
-            on_clause: Optional[Callable] = None) -> dict[str, Any]:
+            on_step: Callable | None = None,
+            on_clause: Callable | None = None) -> dict[str, Any]:
         """The chat surface, per tenant. Sentences in, results
         out; refusals are named dicts, never exceptions, and
         never leak another tenant's devices/profiles/games."""
@@ -1027,7 +1032,7 @@ class DeviceTenantRegistry:
 
     def _claim_lookup(self, tenant: _Tenant, claim_key: str, *,
                       actor: str, text: str,
-                      device_id: str) -> Optional[dict[str, Any]]:
+                      device_id: str) -> dict[str, Any] | None:
         entry = tenant.claims.get(claim_key)
         if entry is None:
             return None
@@ -1063,8 +1068,8 @@ class DeviceTenantRegistry:
 
     def _say_inner(self, tenant: _Tenant, text: str, *,
                    actor: str, role: str, device_id: str,
-                   on_step: Optional[Callable],
-                   on_clause: Optional[Callable]) -> dict[str, Any]:
+                   on_step: Callable | None,
+                   on_clause: Callable | None) -> dict[str, Any]:
         action, hint, cleaned = self._route(tenant, text)
         intent = parse_say(cleaned)
         if intent.kind == "help" and action == "say":
@@ -1146,7 +1151,7 @@ class DeviceTenantRegistry:
                 "queued": len(tenant.queue),
                 "device_id": rec.device.id, "owner_lane": lane}
 
-    def _next_queued(self, tenant: _Tenant) -> Optional[dict]:
+    def _next_queued(self, tenant: _Tenant) -> dict | None:
         if not tenant.queue:
             return None
         for item in tenant.queue:      # owner lane first, FIFO

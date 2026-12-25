@@ -35,7 +35,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from .failures import record_failure
 
@@ -73,7 +73,7 @@ class ModelEntry:
     last_used: float = 0.0         # clock() at last acquire/peek-hit
     loaded_at: float = 0.0
     last_error: str = ""           # most recent load failure, named
-    _release: Optional[Callable[[Any], None]] = field(
+    _release: Callable[[Any], None] | None = field(
         default=None, repr=False)
 
 
@@ -90,7 +90,7 @@ class ModelLifecycleManager:
     # -- core ------------------------------------------------------
 
     def acquire(self, key: str, loader: Callable[[], Any], *,
-                release: Optional[Callable[[Any], None]] = None,
+                release: Callable[[Any], None] | None = None,
                 size_bytes: int = 0) -> Any:
         """Return the loaded handle for ``key``, loading on need.
 

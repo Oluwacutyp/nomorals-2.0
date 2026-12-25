@@ -48,9 +48,10 @@ import os
 import tempfile
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
@@ -485,7 +486,7 @@ def self_proof(*, files: int = 24, size_kib: int = 2048) -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.files [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.files",

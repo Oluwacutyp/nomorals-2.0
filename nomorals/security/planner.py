@@ -19,10 +19,10 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any
 
-from ..core.policy import Capability
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 
 _log = get_logger(__name__)
 __all__ = ["Hypothesis", "Ledger", "CLASS_COST", "CLASS_WEIGHT", "register"]
@@ -106,7 +106,7 @@ class Ledger:
         return open_items[:limit]
 
     def resolve(self, hid: str, *, confirmed: bool,
-                note: str = "") -> Optional[Hypothesis]:
+                note: str = "") -> Hypothesis | None:
         item = self._items.get(hid)
         if item is None:
             return None

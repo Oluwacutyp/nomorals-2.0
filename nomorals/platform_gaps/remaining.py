@@ -53,11 +53,10 @@ import hashlib
 import json
 import re
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 from urllib.parse import quote, urlencode
 
-from .common import (FakeTransport, GapError, GapTransport, require_id,
-                     require_text, response_id)
+from .common import FakeTransport, GapError, GapTransport, require_id, require_text, response_id
 
 __all__ = [
     "RADAR_WATCH", "REMAINING_FEATURES",
@@ -199,7 +198,7 @@ PASSKEY_GUIDANCE: tuple[str, ...] = (
 
 
 def parse_avatar_message(message: dict[str, Any]
-                         ) -> Optional[dict[str, Any]]:
+                         ) -> dict[str, Any] | None:
     """Recognize avatar / Meta-AI character shapes on a message.
 
     Shape-tolerant: bridges do not expose a verified avatar verb
@@ -235,7 +234,7 @@ def parse_avatar_message(message: dict[str, Any]
 class WhatsAppRemainingGapService:
     """Wave-33 WhatsApp rows: passkeys + avatar (guidance/equivalent)."""
 
-    def __init__(self, transport: Optional[GapTransport] = None, *,
+    def __init__(self, transport: GapTransport | None = None, *,
                  clock: Callable[[], float] = time.time) -> None:
         self.transport = transport or FakeTransport()
         self.clock = clock
@@ -299,8 +298,8 @@ class WhatsAppRemainingGapService:
 
     # --------------------------------------------------------- avatar
     def register_persona(self, name: str, *, description: str = "",
-                         traits: Optional[list[str]] = None,
-                         stickers: Optional[dict[str, str]] = None
+                         traits: list[str] | None = None,
+                         stickers: dict[str, str] | None = None
                          ) -> dict[str, Any]:
         """Devon persona card — the labelled avatar equivalent."""
         key = require_text(name, "persona name", max_len=64)
@@ -321,7 +320,7 @@ class WhatsAppRemainingGapService:
         return dict(card)
 
     def record_avatar_message(self, message: dict[str, Any]
-                              ) -> Optional[dict[str, Any]]:
+                              ) -> dict[str, Any] | None:
         parsed = parse_avatar_message(message)
         if parsed is None:
             return None
@@ -367,7 +366,7 @@ class WhatsAppRemainingGapService:
 
 # ------------------------------------------------------------ Telegram
 
-def parse_live_story(payload: dict[str, Any]) -> Optional[dict[str, Any]]:
+def parse_live_story(payload: dict[str, Any]) -> dict[str, Any] | None:
     """Recognize a live-story shape; a normal story returns None.
 
     The MTProto live-story constructors are not probed yet, so
@@ -395,7 +394,7 @@ def parse_live_story(payload: dict[str, Any]) -> Optional[dict[str, Any]]:
             "native_live_story": True, "shape_unverified": True}
 
 
-def parse_monoforum_chat(chat: dict[str, Any]) -> Optional[dict[str, Any]]:
+def parse_monoforum_chat(chat: dict[str, Any]) -> dict[str, Any] | None:
     """Recognize a direct-messages channel (monoforum) chat shape."""
     if not isinstance(chat, dict):
         return None
@@ -421,7 +420,7 @@ PASSPORT_SCOPES: frozenset[str] = frozenset({
 
 
 def parse_passport_data(message: dict[str, Any]
-                        ) -> Optional[dict[str, Any]]:
+                        ) -> dict[str, Any] | None:
     """Recognize ``passport_data`` intake without storing secrets.
 
     Only element types and a SHA-256 fingerprint of the encrypted
@@ -454,7 +453,7 @@ _VOICE_CHAT_FIELDS = {
 
 
 def parse_voice_chat_event(message: dict[str, Any]
-                           ) -> Optional[dict[str, Any]]:
+                           ) -> dict[str, Any] | None:
     """Recognize Bot API video/voice-chat service messages."""
     if not isinstance(message, dict):
         return None
@@ -476,7 +475,7 @@ def parse_voice_chat_event(message: dict[str, Any]
 class TelegramRemainingGapService:
     """Wave-33 Telegram rows over the Bot API transport seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None, *,
+    def __init__(self, transport: GapTransport | None = None, *,
                  bot_username: str = "",
                  passport_enabled: bool = False,
                  clock: Callable[[], float] = time.time) -> None:
@@ -507,7 +506,7 @@ class TelegramRemainingGapService:
 
     # --------------------------------------------------- live stories
     def record_live_story(self, payload: dict[str, Any]
-                          ) -> Optional[dict[str, Any]]:
+                          ) -> dict[str, Any] | None:
         parsed = parse_live_story(payload)
         if parsed is None:
             return None
@@ -660,7 +659,7 @@ class TelegramRemainingGapService:
                 "label": "authorization link shape; live proof owed"}
 
     def record_passport_data(self, message: dict[str, Any]
-                             ) -> Optional[dict[str, Any]]:
+                             ) -> dict[str, Any] | None:
         parsed = parse_passport_data(message)
         if parsed is None:
             return None
@@ -683,7 +682,7 @@ class TelegramRemainingGapService:
 
     # ----------------------------------------------------- voice chats
     def record_voice_chat_event(self, message: dict[str, Any]
-                                ) -> Optional[dict[str, Any]]:
+                                ) -> dict[str, Any] | None:
         parsed = parse_voice_chat_event(message)
         if parsed is None:
             return None
@@ -751,7 +750,7 @@ _CHANNEL_KINDS = {2: "voice", 13: "stage"}
 
 
 def parse_voice_stage_channel(channel: dict[str, Any]
-                              ) -> Optional[dict[str, Any]]:
+                              ) -> dict[str, Any] | None:
     """Recognize voice (type 2) / stage (type 13) channels."""
     if not isinstance(channel, dict):
         return None
@@ -767,7 +766,7 @@ def parse_voice_stage_channel(channel: dict[str, Any]
 
 
 def parse_message_effect(message: dict[str, Any]
-                         ) -> Optional[dict[str, Any]]:
+                         ) -> dict[str, Any] | None:
     """Recognize a message/emoji effect shape on a message.
 
     The native send shape is unprobed (radar watch), so
@@ -793,7 +792,7 @@ def parse_message_effect(message: dict[str, Any]
 
 
 def parse_quest_payload(payload: dict[str, Any]
-                        ) -> Optional[dict[str, Any]]:
+                        ) -> dict[str, Any] | None:
     """Recognize an owner-provided Discord quest/orbs payload."""
     if not isinstance(payload, dict):
         return None
@@ -832,7 +831,7 @@ FAMILY_CENTER_GUIDANCE: tuple[str, ...] = (
 
 
 def parse_clyde_message(message: dict[str, Any]
-                        ) -> Optional[dict[str, Any]]:
+                        ) -> dict[str, Any] | None:
     """Recognize a Clyde (native AI) authored message.
 
     Name/flag-based only — no Clyde user id is invented here.
@@ -855,7 +854,7 @@ def parse_clyde_message(message: dict[str, Any]
 class DiscordRemainingGapService:
     """Wave-33 Discord rows over the bot-route transport seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None, *,
+    def __init__(self, transport: GapTransport | None = None, *,
                  application_id: str = "", bot_token_ref: str = "",
                  clock: Callable[[], float] = time.time) -> None:
         self.transport = transport or FakeTransport()
@@ -899,7 +898,7 @@ class DiscordRemainingGapService:
         return self._call(f"GET /stage-instances/{channel}", {})
 
     def modify_stage_instance(self, channel_id: Any, *, topic: str,
-                              privacy_level: Optional[int] = None
+                              privacy_level: int | None = None
                               ) -> dict[str, Any]:
         channel = _snowflake(channel_id, "channel_id")
         body: dict[str, Any] = {
@@ -971,7 +970,7 @@ class DiscordRemainingGapService:
 
     # ------------------------------------------------- message effects
     def record_message_effect(self, message: dict[str, Any]
-                              ) -> Optional[dict[str, Any]]:
+                              ) -> dict[str, Any] | None:
         parsed = parse_message_effect(message)
         if parsed is None:
             return None
@@ -1003,7 +1002,7 @@ class DiscordRemainingGapService:
     # --------------------------------------------------- quests / orbs
     def record_quest_payload(self, payload: dict[str, Any], *,
                              reported_by: str
-                             ) -> Optional[dict[str, Any]]:
+                             ) -> dict[str, Any] | None:
         """Owner-reported quest sighting; Devon never claims."""
         parsed = parse_quest_payload(payload)
         if parsed is None:
@@ -1082,7 +1081,7 @@ class DiscordRemainingGapService:
 
     # ------------------------------------------------------------ clyde
     def record_clyde_message(self, message: dict[str, Any]
-                             ) -> Optional[dict[str, Any]]:
+                             ) -> dict[str, Any] | None:
         parsed = parse_clyde_message(message)
         if parsed is None:
             return None

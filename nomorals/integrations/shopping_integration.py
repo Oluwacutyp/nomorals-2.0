@@ -28,7 +28,7 @@ import re
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..accounts.manager import AccountManager
 from ..accounts.sessions import SessionManager
@@ -107,7 +107,7 @@ class PriceComparison:
     
     query: str
     products: list[Product] = field(default_factory=list)
-    best_price: Optional[Product] = None
+    best_price: Product | None = None
     
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dict."""
@@ -240,8 +240,8 @@ class ShoppingIntegration:
         return path
 
     def _load_wishlist(self) -> list[dict[str, Any]]:
-        import os
         import json
+        import os
         path = self._wishlist_path()
         if not os.path.isfile(path):
             return []

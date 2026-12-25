@@ -46,7 +46,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "MODULES", "CAPABILITIES", "SPECIALISTS",
@@ -303,8 +303,7 @@ def learning_stats() -> dict[str, Any]:
     out: dict[str, Any] = {"department": DEPARTMENT,
                            "local_metrics": metrics()}
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
         out["shared"] = department_learning_stats(DEPARTMENT)
         out["evolution_targets"] = evolution_targets(department=DEPARTMENT)
         out["shared_available"] = True
@@ -447,11 +446,16 @@ def self_test() -> dict[str, Any]:
     def check(name, ok, detail=""):
         checks.append({"name": name, "ok": bool(ok), "detail": str(detail)})
 
-    from .evaluate import (build_gate_scores, contamination_report,
-                           default_golden_cases, grade_battery,
-                           grade_golden_set, judge_golden_set)
-    from .preprocess import check_leakage, dedupe, group_split
     from .dataset import Example, Turn
+    from .evaluate import (
+        build_gate_scores,
+        contamination_report,
+        default_golden_cases,
+        grade_battery,
+        grade_golden_set,
+        judge_golden_set,
+    )
+    from .preprocess import check_leakage, dedupe, group_split
     def ex(t):
         return Example(turns=[Turn("user", t),
                               Turn("assistant", t + " answer words here")])
@@ -566,7 +570,7 @@ def run_training_department(action: str, args: str = "",
                 "error": f"{type(exc).__name__}: {exc}"}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     action = args[0] if args else "self-test"
     out = run_training_department(action)

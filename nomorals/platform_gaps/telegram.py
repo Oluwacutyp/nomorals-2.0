@@ -15,11 +15,10 @@ import hmac
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urlparse
 
-from .common import (FakeTransport, GapError, GapTransport, require_id,
-                     require_text, response_id)
+from .common import FakeTransport, GapError, GapTransport, require_id, require_text, response_id
 
 __all__ = ["TelegramGapService", "Checklist", "ChecklistTask",
            "LinkPreviewOptions", "DeepLink", "build_deep_link",
@@ -38,7 +37,7 @@ class ChecklistTask:
     task_id: int
     text: str
     completed: bool = False
-    completed_by: Optional[str] = None
+    completed_by: str | None = None
 
 
 @dataclass
@@ -79,7 +78,7 @@ def build_checklist(title: str, task_texts: list[str], **kwargs: Any
 class LinkPreviewOptions:
     """Bot API link_preview_options (disable / prefer size / above)."""
     is_disabled: bool = False
-    url: Optional[str] = None
+    url: str | None = None
     prefer_small_media: bool = False
     prefer_large_media: bool = False
     show_above_text: bool = False
@@ -115,7 +114,7 @@ class DeepLink:
     attribution: dict[str, str] = field(default_factory=dict)
 
     @property
-    def referral(self) -> Optional[str]:
+    def referral(self) -> str | None:
         return self.attribution.get("ref")
 
 
@@ -177,7 +176,7 @@ def parse_deep_link(url: str) -> DeepLink:
     return DeepLink("start", _check_bot(parts[0]))
 
 
-def parse_start_payload(text: str) -> Optional[DeepLink]:
+def parse_start_payload(text: str) -> DeepLink | None:
     """``/start ref_alice`` (optionally ``/start@Bot ref_alice``)."""
     match = re.match(r"^/start(?:@(\S+))?(?:\s+(\S+))?\s*$", text.strip())
     if not match:
@@ -191,7 +190,7 @@ def parse_start_payload(text: str) -> Optional[DeepLink]:
 
 def verify_login_widget(data: dict[str, Any], bot_token: str, *,
                         max_age_s: float = 86400,
-                        now: Optional[float] = None) -> bool:
+                        now: float | None = None) -> bool:
     """Telegram Login widget verification (exact platform algorithm):
     secret = SHA256(bot_token); HMAC-SHA256 over the sorted
     ``key=value`` data-check-string; auth_date freshness window.
@@ -216,7 +215,7 @@ def verify_login_widget(data: dict[str, Any], bot_token: str, *,
 # ------------------------------------------------------------------ service
 
 class TelegramGapService:
-    def __init__(self, transport: Optional[GapTransport] = None, *,
+    def __init__(self, transport: GapTransport | None = None, *,
                  bot_username: str = "") -> None:
         self.transport = transport or FakeTransport()
         self.bot_username = _check_bot(bot_username) if bot_username else ""
@@ -283,7 +282,7 @@ class TelegramGapService:
 
     # link preview + protected content --------------------------------
     def send_text(self, chat_id: Any, text: str, *,
-                  link_preview: Optional[LinkPreviewOptions] = None,
+                  link_preview: LinkPreviewOptions | None = None,
                   protect_content: bool = False,
                   disable_web_page_preview: bool = False
                   ) -> dict[str, Any]:
@@ -321,7 +320,7 @@ class TelegramGapService:
                  handler: Callable[[DeepLink], Any]) -> None:
         self._start_handlers[prefix] = handler
 
-    def route_start(self, text: str) -> Optional[Any]:
+    def route_start(self, text: str) -> Any | None:
         """Dispatch ``/start <payload>`` to the longest-prefix handler,
         with attribution intact; unhandled payloads return None."""
         link = parse_start_payload(text)
@@ -335,7 +334,7 @@ class TelegramGapService:
 
     # suggested posts ------------------------------------------------------
     def approve_suggested_post(self, chat_id: Any, message_id: Any, *,
-                               send_date: Optional[int] = None
+                               send_date: int | None = None
                                ) -> dict[str, Any]:
         params: dict[str, Any] = {"chat_id": require_id(chat_id, "chat_id"),
                                   "message_id": require_id(message_id,

@@ -74,12 +74,14 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from ..core.department_learning import (
     department_learning_stats,
-    evolution_targets as _shared_evolution_targets,
     record_outcome,
+)
+from ..core.department_learning import (
+    evolution_targets as _shared_evolution_targets,
 )
 from ..core.lanes import (
     BACKGROUND,
@@ -797,8 +799,7 @@ def qa_self_check() -> dict[str, Any]:
           == sizing("server")["specialists"]
           and sizing("embedded")["capability_invariant"])
 
-    from .expose import (convert_document, document_capabilities,
-                         read_document, summarize_document)
+    from .expose import convert_document, document_capabilities, read_document, summarize_document
     from .model import full_text
     card = document_capabilities()
     check("format-card", card["format_count"] >= 16
@@ -1066,7 +1067,7 @@ def register_tool(registry: Any) -> Any:
     return decorator(documents_department)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.documents [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.documents",

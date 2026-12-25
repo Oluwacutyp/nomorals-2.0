@@ -28,11 +28,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from nomorals.social.chat.base import (
-    ChatAdapter, ChatKind, ChatMessage, ChatRef, SendResult)
+from nomorals.social.chat.base import ChatAdapter, ChatKind, ChatMessage, ChatRef, SendResult
 from nomorals.social.chat.button_pagination import parse_plain_nav
-from nomorals.social.chat.notification_ledger import (
-    STATE_UNKNOWN, NotificationLedger)
+from nomorals.social.chat.notification_ledger import STATE_UNKNOWN, NotificationLedger
 from nomorals.social.chat.whatsapp import Outbox, WhatsAppAdapter
 
 GROUP = "120363@g.us"

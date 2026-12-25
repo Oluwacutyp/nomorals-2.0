@@ -23,7 +23,7 @@ import hashlib
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 from .devices import Device, Display, Sizing
 from .errors import AmbiguousGroundingError, GroundingError
@@ -137,7 +137,7 @@ class Frame:
             parts.append(f"text:{tb.text}")
         return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
 
-    def element(self, element_id: str) -> Optional[Element]:
+    def element(self, element_id: str) -> Element | None:
         for el in self.elements:
             if el.id == element_id:
                 return el
@@ -226,8 +226,7 @@ def find_elements(frame: Frame, *, role: str = "", name: str = "",
 
 
 def ground(frame: Frame, description: str, *,
-           detector: Optional[Callable[[Frame, str],
-                                       Optional[tuple[int, int]]]] = None,
+           detector: Callable[[Frame, str], tuple[int, int] | None] | None = None,
            ) -> dict[str, Any]:
     """Ground a human description ("the Save button") to a target.
 
@@ -387,9 +386,8 @@ class VisionPipeline:
     routes, and grounding falls to the routes that exist.
     """
 
-    def __init__(self, *, ocr: Optional[Callable[[Frame],
-                                                  Sequence[TextBlock]]] = None,
-                 detector: Optional[Callable] = None) -> None:
+    def __init__(self, *, ocr: Callable[[Frame], Sequence[TextBlock]] | None = None,
+                 detector: Callable | None = None) -> None:
         self.ocr = ocr
         self.detector = detector
         self._sequence = 0

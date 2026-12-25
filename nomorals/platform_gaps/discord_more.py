@@ -25,11 +25,10 @@ catalog rows stay ``partial``.
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import quote
 
-from .common import (FakeTransport, GapError, GapTransport, require_id,
-                     require_text, response_id)
+from .common import FakeTransport, GapError, GapTransport, require_id, require_text, response_id
 
 __all__ = ["DiscordExtendedGapService", "BOOST_PERKS",
            "parse_boost_state", "parse_super_reaction",
@@ -79,7 +78,7 @@ def parse_boost_state(guild: dict[str, Any]) -> dict[str, Any]:
             "features": list(guild.get("features") or [])}
 
 
-def parse_super_reaction(event: dict[str, Any]) -> Optional[dict[str, Any]]:
+def parse_super_reaction(event: dict[str, Any]) -> dict[str, Any] | None:
     """Recognize a burst (super) reaction gateway event.
 
     ``MESSAGE_REACTION_ADD`` carries ``burst`` + ``burst_colors``
@@ -124,7 +123,7 @@ def parse_profile_decorations(user: dict[str, Any]) -> dict[str, Any]:
         "purchase_surface": "owner-only; Devon never buys decorations"}
 
 
-def parse_clip(message: dict[str, Any]) -> Optional[dict[str, Any]]:
+def parse_clip(message: dict[str, Any]) -> dict[str, Any] | None:
     """Recognize clip/remix media on a message, if present."""
     if not isinstance(message, dict):
         return None
@@ -148,7 +147,7 @@ def parse_clip(message: dict[str, Any]) -> Optional[dict[str, Any]]:
 class DiscordExtendedGapService:
     """Wave-32 Discord rows over the bot-route transport seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None, *,
+    def __init__(self, transport: GapTransport | None = None, *,
                  application_id: str = "",
                  bot_token_ref: str = "") -> None:
         self.transport = transport or FakeTransport()
@@ -162,7 +161,7 @@ class DiscordExtendedGapService:
 
     # -------------------------------------------------- super reactions
     def record_super_reaction(self, event: dict[str, Any]
-                              ) -> Optional[dict[str, Any]]:
+                              ) -> dict[str, Any] | None:
         parsed = parse_super_reaction(event)
         if parsed is None:
             return None

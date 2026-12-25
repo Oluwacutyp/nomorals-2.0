@@ -27,7 +27,7 @@ import ipaddress
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Sequence
 
 __all__ = [
     "PolicyVerdict",
@@ -42,7 +42,7 @@ __all__ = [
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open."""
     try:
         from ..department import record_outcome
@@ -79,7 +79,7 @@ class RateLimiter:
     """
 
     def __init__(self, rate_per_s: float = 0.0, *,
-                 burst: Optional[float] = None,
+                 burst: float | None = None,
                  max_keys: int = 10000) -> None:
         self.rate_per_s = float(rate_per_s)
         self.burst = (float(burst) if burst is not None
@@ -91,7 +91,7 @@ class RateLimiter:
         self.denied_count = 0
 
     def allow(self, key: str, *, cost: float = 1.0,
-              now: Optional[float] = None) -> bool:
+              now: float | None = None) -> bool:
         """Consume ``cost`` tokens for ``key`` if available."""
         if self.rate_per_s <= 0:
             with self._lock:
@@ -119,7 +119,7 @@ class RateLimiter:
             return verdict
 
     def retry_after_s(self, key: str, *,
-                      now: Optional[float] = None) -> float:
+                      now: float | None = None) -> float:
         """Seconds until ``key`` has a token again (0 if ready)."""
         if self.rate_per_s <= 0:
             return 0.0
@@ -176,7 +176,7 @@ def ip_allowed(client_ip: str, *, allow: Sequence[str] = (),
 
 
 def check_auth(headers: Mapping[str, str], *,
-               basic_users: Optional[Mapping[str, str]] = None,
+               basic_users: Mapping[str, str] | None = None,
                bearer_tokens: Sequence[str] = ()) -> bool:
     """Basic/bearer auth check; no credentials configured = open.
 
@@ -237,7 +237,7 @@ def cors_headers(origin: str, *,
 
 
 def apply_header_rules(headers: Mapping[str, str], *,
-                       set_headers: Optional[Mapping[str, str]] = None,
+                       set_headers: Mapping[str, str] | None = None,
                        remove_headers: Sequence[str] = (),
                        ) -> dict[str, str]:
     """Header rewrite: removals (case-insensitive) then sets."""
@@ -261,7 +261,7 @@ class RedirectRule:
     status: int = 308
     preserve_remainder: bool = True
 
-    def match(self, path: str) -> Optional[str]:
+    def match(self, path: str) -> str | None:
         """Redirect URL for ``path``, or None when no match."""
         prefix = "/" + self.from_prefix.strip("/")
         clean = path.split("?", 1)[0]
@@ -277,10 +277,10 @@ class RedirectRule:
 class TrafficPolicy:
     """Composable per-route policy; defaults allow everything."""
 
-    rate_limiter: Optional[RateLimiter] = None
+    rate_limiter: RateLimiter | None = None
     allow_ips: tuple[str, ...] = ()
     deny_ips: tuple[str, ...] = ()
-    basic_users: Optional[dict[str, str]] = None
+    basic_users: dict[str, str] | None = None
     bearer_tokens: tuple[str, ...] = ()
     cors_origins: tuple[str, ...] = ()
     set_headers: dict[str, str] = field(default_factory=dict)
@@ -290,7 +290,7 @@ class TrafficPolicy:
 
     def evaluate(self, *, path: str = "/", method: str = "GET",
                  client_ip: str = "",
-                 headers: Optional[Mapping[str, str]] = None,
+                 headers: Mapping[str, str] | None = None,
                  rate_key: str = "") -> PolicyVerdict:
         """Full verdict for one request description.
 
@@ -330,7 +330,7 @@ class TrafficPolicy:
         return PolicyVerdict(True, reason="allowed", headers=extra)
 
     def _deny(self, status: int, reason: str,
-              headers: Optional[dict[str, str]] = None
+              headers: dict[str, str] | None = None
               ) -> PolicyVerdict:
         _record("policy_evaluate", False,
                 detail=f"{status} {reason}", status="denied")

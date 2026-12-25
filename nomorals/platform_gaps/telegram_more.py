@@ -31,11 +31,10 @@ import hashlib
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urlparse
 
-from .common import (FakeTransport, GapError, GapTransport, require_id,
-                     require_text, response_id)
+from .common import FakeTransport, GapError, GapTransport, require_id, require_text, response_id
 
 __all__ = ["TelegramExtendedGapService", "ProxyLink",
            "build_proxy_link", "parse_proxy_link",
@@ -157,7 +156,7 @@ def parse_collectible_gift(gift: dict[str, Any]) -> dict[str, Any]:
 
 # ------------------------------------------------------------ fact-check
 
-def parse_fact_check(message: dict[str, Any]) -> Optional[dict[str, Any]]:
+def parse_fact_check(message: dict[str, Any]) -> dict[str, Any] | None:
     """Read a fact-check annotation off a channel post, if present.
 
     Recognition only (fact_check row): the label is surfaced with
@@ -193,10 +192,10 @@ class _Affiliate:
 class TelegramExtendedGapService:
     """Wave-32 Telegram rows over one transport seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None, *,
+    def __init__(self, transport: GapTransport | None = None, *,
                  bot_username: str = "",
                  paid_media_enabled: bool = False,
-                 llm: Optional[Callable[[str], str]] = None) -> None:
+                 llm: Callable[[str], str] | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.bot_username = bot_username.lstrip("@")
         if self.bot_username and not _BOT_USERNAME.match(
@@ -310,7 +309,7 @@ class TelegramExtendedGapService:
 
     # ------------------------------------------------------------ games
     def send_game(self, chat_id: Any, game_short_name: str, *,
-                  message_thread_id: Optional[int] = None
+                  message_thread_id: int | None = None
                   ) -> dict[str, Any]:
         if not _GAME_SHORT_NAME.match(game_short_name or ""):
             raise GapError("game_short_name must be [A-Za-z0-9_]{3,64} "
@@ -392,7 +391,7 @@ class TelegramExtendedGapService:
                     [:limit])]
 
     @staticmethod
-    def parse_game_callback(update: dict[str, Any]) -> Optional[str]:
+    def parse_game_callback(update: dict[str, Any]) -> str | None:
         callback = (update or {}).get("callback_query") or {}
         name = callback.get("game_short_name")
         return str(name) if name else None
@@ -461,7 +460,7 @@ class TelegramExtendedGapService:
 
     # --------------------------------------------------------- fact-check
     def record_fact_check(self, message: dict[str, Any]
-                          ) -> Optional[dict[str, Any]]:
+                          ) -> dict[str, Any] | None:
         label = parse_fact_check(message)
         if label is None:
             return None

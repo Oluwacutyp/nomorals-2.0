@@ -44,17 +44,16 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
 from enum import Enum
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
-from ..core.error_intelligence import ErrorIntelligence, catch_and_analyze
+from ..core.error_intelligence import ErrorIntelligence
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
-from ..search.adaptive import adaptive_result_limit
 from ..integrations.calendar_integration import CalendarIntegration
 from ..integrations.email_integration import EmailIntegration
 from ..integrations.shopping_integration import ShoppingIntegration
+from ..search.adaptive import adaptive_result_limit
 
 __all__ = [
     "AgentPlanner",
@@ -92,9 +91,9 @@ class PlanStep:
     depends_on: list[str] = field(default_factory=list)  # Step IDs this depends on
     status: str = "pending"
     result: Any = None
-    error: Optional[str] = None
-    started_at: Optional[float] = None
-    completed_at: Optional[float] = None
+    error: str | None = None
+    started_at: float | None = None
+    completed_at: float | None = None
     
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dict."""
@@ -122,11 +121,11 @@ class Plan:
     steps: list[PlanStep] = field(default_factory=list)
     status: PlanStatus = PlanStatus.PENDING
     created_at: float = field(default_factory=time.time)
-    started_at: Optional[float] = None
-    completed_at: Optional[float] = None
+    started_at: float | None = None
+    completed_at: float | None = None
     progress: float = 0.0  # 0-100
-    current_step: Optional[str] = None
-    error: Optional[str] = None
+    current_step: str | None = None
+    error: str | None = None
     #: WHY the plan degraded ("" when the model planned it) — the template
     #: fallback is a degradation and must never look like a clean success.
     plan_error: str = ""
@@ -209,8 +208,8 @@ class TaskExecution:
     
     task_id: str
     plan: Plan
-    on_progress: Optional[Callable[[str, float], None]] = None
-    on_step_complete: Optional[Callable[[str, Any], None]] = None
+    on_progress: Callable[[str, float], None] | None = None
+    on_step_complete: Callable[[str, Any], None] | None = None
     cancelled: bool = False
 
 
@@ -260,9 +259,9 @@ class AgentPlanner:
     
     def __init__(
         self,
-        email_integration: Optional[EmailIntegration] = None,
-        calendar_integration: Optional[CalendarIntegration] = None,
-        shopping_integration: Optional[ShoppingIntegration] = None,
+        email_integration: EmailIntegration | None = None,
+        calendar_integration: CalendarIntegration | None = None,
+        shopping_integration: ShoppingIntegration | None = None,
         llm_router: Any = None,
     ) -> None:
         self.email = email_integration
@@ -310,8 +309,8 @@ class AgentPlanner:
         goal: str,
         *,
         account: str,
-        on_progress: Optional[Callable[[str, float], None]] = None,
-        on_step_complete: Optional[Callable[[str, Any], None]] = None,
+        on_progress: Callable[[str, float], None] | None = None,
+        on_step_complete: Callable[[str, Any], None] | None = None,
         step_timeout: float = 300.0,
         max_retries: int = 2,
     ) -> PlanResult:
@@ -952,7 +951,7 @@ Generate the plan:"""
             text = f"⚠️ template plan ({plan.plan_error}). {text}"
         return text
     
-    def get_status(self, task_id: str) -> Optional[Plan]:
+    def get_status(self, task_id: str) -> Plan | None:
         """Get status of an active task.
         
         Args:
@@ -1139,7 +1138,7 @@ def diff_plans(old: Plan, new: Plan) -> dict[str, Any]:
 
 def render_plan_diff(diff: dict[str, Any]) -> str:
     """Human-readable plan diff. Never raises."""
-    from .render import ICONS, banner, bullets, truncate
+    from .render import ICONS, banner, truncate
 
     try:
         lines = [banner(f"Plan changed: {diff.get('from', '?')} → "

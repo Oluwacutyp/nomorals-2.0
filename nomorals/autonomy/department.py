@@ -69,7 +69,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 if __package__ in (None, ""):  # standalone script: find the repo root
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -340,8 +340,7 @@ def autonomy_sizing(profile_kind: str = "") -> dict[str, Any]:
     sizing: dict[str, Any] = {}
     capability: dict[str, Any] = {}
     try:
-        from ..core.profile import (ENVELOPES, EnvironmentProfile,
-                                    LiveSignals)
+        from ..core.profile import ENVELOPES, EnvironmentProfile, LiveSignals
         from ..core.runtune import build_tune
 
         if kind in PROFILE_KINDS:
@@ -531,8 +530,7 @@ def learning_stats() -> dict[str, Any]:
     out: dict[str, Any] = {"department": DEPARTMENT,
                            "local_metrics": metrics()}
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
 
         out["shared"] = department_learning_stats("autonomy")
         out["evolution_targets"] = evolution_targets(
@@ -764,10 +762,10 @@ def self_test() -> dict[str, Any]:
                        "detail": detail})
 
     try:
+        from . import weakness as weak_mod
         from .budget import BudgetGovernor
         from .rhythm import OwnerRhythm
         from .unified import UnifiedScheduler
-        from . import weakness as weak_mod
 
         with tempfile.TemporaryDirectory() as tmp:
             queue = Path(tmp) / "q.json"
@@ -1048,7 +1046,7 @@ def run_autonomy_department(action: str, args: str = "",
                                 default=str)}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone department CLI."""
     parser = argparse.ArgumentParser(
         prog="nm autonomy department",

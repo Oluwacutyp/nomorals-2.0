@@ -34,7 +34,7 @@ import json
 import os
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 __all__ = [
     "MIN_LEAD_SECONDS", "MIN_EFFECT", "SignalCall", "SignalEngine",
@@ -61,7 +61,7 @@ class SignalCall:
     expected_rate: float = 0.0   # lab's flagged-hour success rate
     base_rate: float = 0.0
     evidence: str = ""
-    scored: Optional[bool] = None   # None until its window has passed
+    scored: bool | None = None   # None until its window has passed
     call_id: str = ""
 
     @property
@@ -123,7 +123,7 @@ class SignalEngine:
 
     # ── call generation ───────────────────────────────────────────────
 
-    def evaluate(self, verdict: Any, now: Optional[float] = None) -> dict[str, Any]:
+    def evaluate(self, verdict: Any, now: float | None = None) -> dict[str, Any]:
         """Decide whether a verdict yields a call right now.
 
         Returns {"call": SignalCall|None, "reason": str}.  Pure
@@ -177,7 +177,7 @@ class SignalEngine:
         return {"call": call, "reason": "callable"}
 
     def _next_window_start(self, hours: list[int],
-                           now: float) -> Optional[float]:
+                           now: float) -> float | None:
         """Epoch of the next flagged-hour boundary >= now + lead."""
         hour_floor = int(now // 3600) * 3600
         for ahead in range(0, 26):
@@ -231,7 +231,7 @@ class SignalEngine:
 
     # ── scoring ───────────────────────────────────────────────────────
 
-    def score_due(self, store: Any, now: Optional[float] = None) -> dict[str, Any]:
+    def score_due(self, store: Any, now: float | None = None) -> dict[str, Any]:
         """Score every call whose window has fully passed.
 
         Hit = at least one round of that game landed in the window

@@ -28,9 +28,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
@@ -153,7 +153,7 @@ Reply with ONLY the python code, no markdown fences.
 """
 
 
-def generate_test(draft: Any, llm_fn: Any = None) -> Optional[str]:
+def generate_test(draft: Any, llm_fn: Any = None) -> str | None:
     """Auto-generate a proof test for a skill draft.
 
     Uses the LLM when available; falls back to a deterministic structural

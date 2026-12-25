@@ -13,13 +13,24 @@ from __future__ import annotations
 import copy
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Protocol
 
 from .devices import Device, DeviceKind, OSKind, Transport
 from .errors import ActionError, DeviceOfflineError, DriverUnboundError
 from .host import FakeHostLeg
-from .inputs import (Action, Click, Drag, GamepadInput, KeyPress,
-                     Pinch, Scroll, Swipe, TouchTap, TypeText, Wait)
+from .inputs import (
+    Action,
+    Click,
+    Drag,
+    GamepadInput,
+    KeyPress,
+    Pinch,
+    Scroll,
+    Swipe,
+    TouchTap,
+    TypeText,
+    Wait,
+)
 from .vision import Element, Frame, Rect, TextBlock
 
 __all__ = [
@@ -145,7 +156,7 @@ class FakeDeviceDriver:
         self.online = False
 
     # -------------------------------------------------------- input
-    def _element_at(self, x: int, y: int) -> Optional[Element]:
+    def _element_at(self, x: int, y: int) -> Element | None:
         app = self.apps.get(self.foreground)
         if not app:
             return None
@@ -275,7 +286,7 @@ def _el(id_: str, role: str, name: str, x: int, y: int, w: int,
 
 def make_fake_device(kind: DeviceKind = DeviceKind.LAPTOP, *,
                      device_id: str = "fake-1", owner_id: str = "owner",
-                     os: Optional[OSKind] = None) -> tuple[Device,
+                     os: OSKind | None = None) -> tuple[Device,
                                                             FakeDeviceDriver]:
     """A believable fake host per kind: browser + editor + files on
     a laptop, messaging + game on a phone, services console on a

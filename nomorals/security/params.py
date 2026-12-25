@@ -19,12 +19,12 @@ import re
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
-from ..core.http import HttpClient
-from ..core.policy import Capability
 from ..core.errors import ToolError
+from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 from . import diff
 from .scope import Governor
 
@@ -96,7 +96,7 @@ def mine(case_dir: str | Path, *, extra: Iterable[str] = (),
     return {host: sorted(names)[:limit] for host, names in found.items()}
 
 
-def _baseline(client: HttpClient, url: str, samples: int = 3) -> Optional[diff.Fingerprint]:
+def _baseline(client: HttpClient, url: str, samples: int = 3) -> diff.Fingerprint | None:
     prints = []
     for _ in range(samples):
         try:
@@ -114,7 +114,7 @@ def _baseline(client: HttpClient, url: str, samples: int = 3) -> Optional[diff.F
 
 
 def confirm(url: str, names: Iterable[str], *, governor: Governor,
-            client: Optional[HttpClient] = None, workers: int = 1,
+            client: HttpClient | None = None, workers: int = 1,
             timeout: float = 20.0) -> list[Param]:
     """Send a control value per name; keep only names the server reacts to."""
     client = client or HttpClient(timeout=timeout)

@@ -30,7 +30,7 @@ import time
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
@@ -126,7 +126,7 @@ def _record(action: str, success: bool, *, detail: str = "",
 
 class Runner:
     def __init__(self, home: Path,
-                 config: Optional[RunConfig] = None) -> None:
+                 config: RunConfig | None = None) -> None:
         self.home = Path(home)
         self.root = self.home / "data" / "webgames"
         self.root.mkdir(parents=True, exist_ok=True)
@@ -157,7 +157,7 @@ class Runner:
     def _state_path(self) -> Path:
         return self.root / "state.json"
 
-    def _load_state(self) -> Optional[RunConfig]:
+    def _load_state(self) -> RunConfig | None:
         """Restore config + counters; corrupt state is named, not fatal."""
         try:
             raw = json.loads(self._state_path.read_text(
@@ -290,8 +290,7 @@ class Runner:
                         # tools.proxy_rotation (the old import named
                         # a module that does not exist, which
                         # silently disabled every proxy).
-                        from ..tools.proxy_rotation import \
-                            pool_from_context
+                        from ..tools.proxy_rotation import pool_from_context
 
                         class _Ctx:
                             home = self.home
@@ -493,7 +492,7 @@ _RUNNERS_LOCK = threading.Lock()
 
 
 def get_runner(home: Path,
-               config: Optional[RunConfig] = None) -> Runner:
+               config: RunConfig | None = None) -> Runner:
     key = str(home)
     with _RUNNERS_LOCK:
         runner = _RUNNERS.get(key)

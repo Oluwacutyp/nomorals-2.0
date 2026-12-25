@@ -35,7 +35,8 @@ from __future__ import annotations
 
 import hashlib
 import time
-from typing import Any, Optional
+from typing import Any
+
 from .failures import record_failure
 
 __all__ = [
@@ -70,7 +71,7 @@ def _item(kind: str, ref: str, title: str, body: str,
 
 
 def _kg_upsert(context: Any, dossier: dict[str, Any],
-               verdict: Optional[dict[str, Any]]) -> bool:
+               verdict: dict[str, Any] | None) -> bool:
     """Mirror the record into the shared knowledge graph when the
     context carries a db.  Fail-soft: the shelf is the record;
     the graph is a retrieval mirror."""
@@ -135,9 +136,9 @@ def _kg_upsert_wallet(context: Any, rec: dict[str, Any]) -> bool:
 
 
 def shelve_dossier(store: Any, dossier: dict[str, Any],
-                   verdict: Optional[dict[str, Any]] = None,
+                   verdict: dict[str, Any] | None = None,
                    context: Any = None,
-                   now: Optional[float] = None) -> dict[str, Any]:
+                   now: float | None = None) -> dict[str, Any]:
     """Shelve one dossier as a knowledge item (+ KG mirror).
     Returns the item."""
     now = time.time() if now is None else now
@@ -169,7 +170,7 @@ def shelve_dossier(store: Any, dossier: dict[str, Any],
 
 def shelve_wallet(store: Any, rec: dict[str, Any],
                   context: Any = None,
-                  now: Optional[float] = None) -> dict[str, Any]:
+                  now: float | None = None) -> dict[str, Any]:
     """Shelve one graded wallet record as knowledge (+ KG mirror
     when the context carries a db)."""
     now = time.time() if now is None else now
@@ -186,7 +187,7 @@ def shelve_wallet(store: Any, rec: dict[str, Any],
 
 
 def shelve_notable(store: Any, context: Any = None,
-                   now: Optional[float] = None) -> dict[str, Any]:
+                   now: float | None = None) -> dict[str, Any]:
     """Shelve everything that earned it: called, graduated, or
     gate-candidate dossiers, and graded wallet records.  Called
     by the study cycle; idempotent by key + latest-wins reads."""

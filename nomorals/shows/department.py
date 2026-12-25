@@ -43,12 +43,11 @@ import importlib
 import json
 import logging
 import os
-import tempfile
 import threading
 import time
+from typing import Any, Callable, Iterable, Sequence
+
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
 
 __all__ = [
     "DEPARTMENT",
@@ -155,8 +154,7 @@ def learning_stats() -> dict[str, Any]:
     shared: dict[str, Any] = {}
     targets: list[dict[str, Any]] = []
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
 
         shared = department_learning_stats(DEPARTMENT)
         targets = [t for t in evolution_targets()
@@ -296,8 +294,7 @@ def health() -> dict[str, Any]:
 
 def _domain_checks(check):
     """Domain QA: schedule parse, compose episode, publish gate."""
-    from . import Show, compose_episode, parse_schedule
-    from . import publish_episode, schedule_error
+    from . import Show, compose_episode, parse_schedule, publish_episode, schedule_error
     parsed = parse_schedule("daily 07:30")
     check("schedule-parse", parsed is not None)
     check("schedule-error-honest",
@@ -387,7 +384,7 @@ def self_proof() -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.shows [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.shows",

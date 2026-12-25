@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 __all__ = [
     "TestReport",
@@ -31,7 +31,7 @@ __all__ = [
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome
@@ -50,9 +50,9 @@ class TestReport:
     failed: int = 0
     errors: int = 0
     skipped: int = 0
-    duration_s: Optional[float] = None
+    duration_s: float | None = None
     failures: list[str] = field(default_factory=list)
-    coverage_percent: Optional[float] = None
+    coverage_percent: float | None = None
     verified: bool = False
     detail: str = ""
 
@@ -265,7 +265,7 @@ _COVERAGE_GENERIC = re.compile(
     r"coverage[:\s]+(\d+(?:\.\d+)?)\s*%", re.IGNORECASE)
 
 
-def parse_coverage(output: str) -> Optional[float]:
+def parse_coverage(output: str) -> float | None:
     """Coverage percent from coverage.py / generic output, or None."""
     match = _COVERAGE_TOTAL.search(output)
     if match:

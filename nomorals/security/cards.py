@@ -12,20 +12,19 @@ Generation is Luhn-complete from a BIN prefix with brand-correct length.
 """
 from __future__ import annotations
 
-import concurrent.futures
 import json
 import random
 import re
 import time
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable
 
 from ..core.errors import ToolError
-from ..core.http import HttpClient
-from ..core.policy import Capability
-from ..core.logging_setup import get_logger
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.http import HttpClient
+from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 
 _log = get_logger(__name__)
 __all__ = ["BRANDS", "Card", "luhn_ok", "luhn_complete", "brand_of", "bin_lookup",
@@ -80,10 +79,10 @@ def luhn_complete(partial: str) -> str:
     return f"{''.join(map(str, digits))}{(10 - total % 10) % 10}"
 
 
-def brand_of(number: str) -> Optional[tuple[str, int, int]]:
+def brand_of(number: str) -> tuple[str, int, int] | None:
     """(brand, length, cvv_len) or None."""
     digits = re.sub(r"\D", "", number or "")
-    best: Optional[tuple[str, int, int]] = None
+    best: tuple[str, int, int] | None = None
     for name, prefixes, lengths, cvv in BRANDS:
         if any(digits.startswith(p) for p in prefixes):
             best = (name, lengths[0], cvv)
@@ -206,7 +205,7 @@ def check_structural(card: Card) -> Card:
 
 
 def check_gateway(card: Card, publishable_key: str, *, timeout: float = 20.0,
-                  proxy: Optional[str] = None) -> Card:
+                  proxy: str | None = None) -> Card:
     """Stripe token create — the only path that earns a LIVE verdict."""
     client = HttpClient(timeout=timeout, proxy_url=proxy or "")
     form = {"card[number]": re.sub(r"\D", "", card.number),
@@ -245,7 +244,7 @@ def check_gateway(card: Card, publishable_key: str, *, timeout: float = 20.0,
 def spam(prefix: str, count: int = 10, *, workers: int = 5,
          gateway_key: str = "", lookup_bin: bool = True,
          timeout: float = 20.0,
-         proxy_factory: Optional[Callable[[], Optional[str]]] = None,
+         proxy_factory: Callable[[], str | None] | None = None,
          progress: bool = True) -> dict[str, Any]:
     cards = generate(prefix, count)
     bin_data: dict[str, Any] = {}

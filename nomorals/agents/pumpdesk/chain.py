@@ -37,12 +37,12 @@ import struct
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from dataclasses import dataclass
+from typing import Any, Callable
 
-from .wsclient import TRANSPORT_DENIED_CLASS, TransportDeniedError
 from .failures import record_failure
 from .sources import INDEXED_RPC_METHODS, SOLANA_PUBLIC_RPC
+from .wsclient import TRANSPORT_DENIED_CLASS, TransportDeniedError
 
 __all__ = [
     "PUMP_PROGRAM", "PUMPSWAP_PROGRAM", "SOL_MINT",
@@ -231,7 +231,7 @@ class _Reader:
         return self.take(n).decode("utf-8", errors="replace")
 
 
-def decode_program_data(payload: bytes) -> Optional[dict[str, Any]]:
+def decode_program_data(payload: bytes) -> dict[str, Any] | None:
     """Decode one Anchor event payload (the bytes behind a
     ``Program data:`` log line).  Returns None for anything that is
     not one of the four pump events the desk tracks.  Prefix layouts:
@@ -340,7 +340,7 @@ class BondingCurveState:
 _CURVE_MIN_LEN = 8 + 40 + 1 + 32
 
 
-def parse_bonding_curve(data: bytes) -> Optional[BondingCurveState]:
+def parse_bonding_curve(data: bytes) -> BondingCurveState | None:
     if data is None or len(data) < _CURVE_MIN_LEN:
         return None
     vt, vs, rt, rs, supply = struct.unpack_from("<QQQQQ", data, 8)
@@ -355,20 +355,20 @@ def parse_bonding_curve(data: bytes) -> Optional[BondingCurveState]:
 
 @dataclass
 class MintInfo:
-    mint_authority: Optional[str] = None    # None = authority revoked
-    freeze_authority: Optional[str] = None
+    mint_authority: str | None = None    # None = authority revoked
+    freeze_authority: str | None = None
     supply: int = 0
     decimals: int = 0
     initialized: bool = False
 
 
-def parse_mint_account(data: bytes) -> Optional[MintInfo]:
+def parse_mint_account(data: bytes) -> MintInfo | None:
     """SPL Token mint layout (82 bytes): COption<Pubkey> mint
     authority (u32 tag + 32 bytes), u64 supply, u8 decimals,
     u8 is_initialized, COption<Pubkey> freeze authority."""
     if data is None or len(data) < 82:
         return None
-    def _copt(off: int) -> Optional[str]:
+    def _copt(off: int) -> str | None:
         tag = struct.unpack_from("<I", data, off)[0]
         if tag == 0:
             return None
@@ -429,7 +429,7 @@ class RPCError(Exception):
     pass
 
 
-def _provider_error(body: bytes) -> Optional[dict[str, Any]]:
+def _provider_error(body: bytes) -> dict[str, Any] | None:
     """The JSON-RPC error object inside an error body, if any:
     {code, message}.  Providers that reject at the HTTP layer
     still speak JSON-RPC in the body (dRPC's plan refusal is an
@@ -491,7 +491,7 @@ class SolanaRPC:
 
     def __init__(self, endpoint: str = SOLANA_PUBLIC_RPC,
                  timeout: float = 20.0,
-                 on_outcome: Optional[Callable[..., None]] = None,
+                 on_outcome: Callable[..., None] | None = None,
                  user_agent: str = "",
                  budget_s: float = 0.0,
                  indexed: bool = True):
@@ -610,7 +610,7 @@ class SolanaRPC:
 
     # ── typed helpers ─────────────────────────────────────────────
 
-    def get_account(self, pubkey: str) -> Optional[bytes]:
+    def get_account(self, pubkey: str) -> bytes | None:
         """Raw account bytes, or None when the account doesn't exist."""
         import base64
         res = self.call("getAccountInfo",
@@ -621,11 +621,11 @@ class SolanaRPC:
             return None
         return base64.b64decode(value["data"][0])
 
-    def get_curve(self, mint: str) -> Optional[BondingCurveState]:
+    def get_curve(self, mint: str) -> BondingCurveState | None:
         raw = self.get_account(bonding_curve_pda(mint))
         return parse_bonding_curve(raw) if raw else None
 
-    def get_mint_info(self, mint: str) -> Optional[MintInfo]:
+    def get_mint_info(self, mint: str) -> MintInfo | None:
         raw = self.get_account(mint)
         return parse_mint_account(raw) if raw else None
 
@@ -663,7 +663,7 @@ class SolanaRPC:
             })
         return out
 
-    def get_token_supply(self, mint: str) -> Optional[int]:
+    def get_token_supply(self, mint: str) -> int | None:
         """Total supply in raw units, or None when unreadable."""
         res = self.call("getTokenSupply",
                         [mint, {"commitment": "confirmed"}])
@@ -680,7 +680,7 @@ class SolanaRPC:
         res = self.call("getSignaturesForAddress", [address, opts])
         return list(res or [])
 
-    def get_transaction(self, signature: str) -> Optional[dict[str, Any]]:
+    def get_transaction(self, signature: str) -> dict[str, Any] | None:
         res = self.call("getTransaction",
                         [signature, {"encoding": "jsonParsed",
                                      "commitment": "confirmed",
@@ -752,7 +752,7 @@ class RoutedRPC:
                 f"configured route refuses indexed reads "
                 f"(PublicNode's free tier requires a personal "
                 f"token for them)")
-        last_exc: Optional[Exception] = None
+        last_exc: Exception | None = None
         for client in eligible:
             try:
                 out = getattr(client, method)(*args, **kwargs)
@@ -766,13 +766,13 @@ class RoutedRPC:
 
     # ── the SolanaRPC surface the desk consumes ──────────────────
 
-    def get_account(self, pubkey: str) -> Optional[bytes]:
+    def get_account(self, pubkey: str) -> bytes | None:
         return self._route("get_account", pubkey)
 
-    def get_curve(self, mint: str) -> Optional[BondingCurveState]:
+    def get_curve(self, mint: str) -> BondingCurveState | None:
         return self._route("get_curve", mint)
 
-    def get_mint_info(self, mint: str) -> Optional[MintInfo]:
+    def get_mint_info(self, mint: str) -> MintInfo | None:
         return self._route("get_mint_info", mint)
 
     def get_token_largest(self, mint: str) -> list[dict[str, Any]]:
@@ -782,14 +782,14 @@ class RoutedRPC:
                                     mint: str = "") -> list[dict[str, Any]]:
         return self._route("get_token_accounts_by_owner", owner, mint)
 
-    def get_token_supply(self, mint: str) -> Optional[int]:
+    def get_token_supply(self, mint: str) -> int | None:
         return self._route("get_token_supply", mint)
 
     def get_signatures(self, address: str, limit: int = 50,
                        before: str = "") -> list[dict[str, Any]]:
         return self._route("get_signatures", address, limit, before)
 
-    def get_transaction(self, signature: str) -> Optional[dict[str, Any]]:
+    def get_transaction(self, signature: str) -> dict[str, Any] | None:
         return self._route("get_transaction", signature)
 
     def get_slot(self) -> int:

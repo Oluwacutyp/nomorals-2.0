@@ -23,7 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 __all__ = ["register", "run_retrieval_tool", "main", "ACTIONS",
            "TOOL_SPECS"]
@@ -231,7 +231,7 @@ def register(registry: Any) -> dict[str, Any]:
     return tools
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.retrieval <action> [--json '{...}']``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.retrieval",

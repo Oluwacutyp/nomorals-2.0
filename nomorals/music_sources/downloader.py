@@ -22,7 +22,7 @@ Licence is never hidden, never dropped.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, List
 
 from .registry import MusicSource, by_id
 
@@ -38,7 +38,7 @@ class DownloadPlan:
     licence: str
     quality_ceiling: str = ""
     steps: List[str] = field(default_factory=list)
-    url: Optional[str] = None  # always None: no URL is ever fabricated
+    url: str | None = None  # always None: no URL is ever fabricated
     detail: str = ""
 
 
@@ -50,7 +50,7 @@ class DownloadResult:
     action: str
     detail: str = ""
     payload: Any = None
-    plan: Optional[DownloadPlan] = None
+    plan: DownloadPlan | None = None
     #: True when a wired fetcher actually attempted retrieval (doc 7):
     #: distinguishes "download attempted, no route delivered" from
     #: the unwired plan-only default, which attempted nothing.
@@ -105,7 +105,7 @@ def download(
     source: MusicSource,
     *,
     query: str = "",
-    fetch_fn: Optional[Callable[[MusicSource, str], Any]] = None,
+    fetch_fn: Callable[[MusicSource, str], Any] | None = None,
 ) -> DownloadResult:
     """Execute a download plan.
 
@@ -175,8 +175,8 @@ def download(
 
 def download_many(
         jobs: List[Any], *,
-        fetch_fn: Optional[Callable[[MusicSource, str], Any]] = None,
-        workers: Optional[int] = None,
+        fetch_fn: Callable[[MusicSource, str], Any] | None = None,
+        workers: int | None = None,
         owner: bool = False) -> List[DownloadResult]:
     """Download many (source, query) jobs IN PARALLEL on lanes.
 

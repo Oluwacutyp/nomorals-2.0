@@ -43,7 +43,7 @@ import os
 import struct
 import wave
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 from ..core.errors import NoMoralsError
 
@@ -73,7 +73,7 @@ class ModelFileError(NoMoralsError, ValueError):
 
     def __init__(self, reason: str, message: str, *,
                  path: str = "",
-                 details: Optional[dict[str, Any]] = None) -> None:
+                 details: dict[str, Any] | None = None) -> None:
         merged = {"reason": reason, "path": path}
         if details:
             merged.update(details)
@@ -133,7 +133,7 @@ class ModelFileInfo:
     sha256: str
     sample_rate: int = 0
     channels: int = 0
-    seconds: Optional[float] = None   # None = unmeasured for this format
+    seconds: float | None = None   # None = unmeasured for this format
 
     def to_dict(self) -> dict[str, Any]:
         return {"path": self.path, "kind": self.kind,
@@ -225,7 +225,7 @@ def _wav_structure(path: str, size: int) -> tuple[int, int, float]:
                     f"reference clip has no RIFF/WAVE header: {path!r}",
                     path=path)
             have_fmt = False
-            data_size: Optional[int] = None
+            data_size: int | None = None
             while True:
                 hdr = fh.read(8)
                 if len(hdr) < 8:
@@ -301,7 +301,7 @@ def validate_reference_audio(path: str,
             f"(sniffed: {fmt}): {path!r}",
             path=path, details={"sniffed_format": fmt})
     rate = channels = 0
-    seconds: Optional[float] = None
+    seconds: float | None = None
     if fmt == "wav":
         rate, channels, seconds = _wav_structure(path, size)
         if (policy.min_seconds > 0 and seconds < policy.min_seconds) \

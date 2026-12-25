@@ -55,8 +55,9 @@ import logging
 import os
 import threading
 import time
+from typing import Any, Callable, Iterable, Sequence
+
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from typing import Any, Callable, Iterable, Optional, Sequence
 
 __all__ = [
     "DEPARTMENT",
@@ -380,7 +381,7 @@ def self_proof() -> dict[str, Any]:
     """Standalone proof: parallel load/check/batch + specialists."""
     from .catalog import load_catalogs, load_catalogs_cached
     from .check import check_catalogs
-    from .runtime import Translator, default_translator
+    from .runtime import default_translator
 
     started = time.perf_counter()
     resolve_workers(items=16)  # warm sizing, not timed
@@ -452,7 +453,7 @@ def self_proof() -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.i18n [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.i18n",

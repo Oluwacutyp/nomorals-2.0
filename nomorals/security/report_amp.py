@@ -20,16 +20,15 @@ stops the run.
 from __future__ import annotations
 
 import json
-import re
 import time
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
-from ..core.policy import Capability
 from ..core.errors import ToolError
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 from .scope import Governor
 
 _log = get_logger(__name__)
@@ -173,7 +172,7 @@ def load_template(path: str | Path) -> Template:
 
 # ── amplify ────────────────────────────────────────────────────────────────
 def amplify(template: Template, count: int = 20, *, governor: Governor,
-            pool: Optional[Any] = None, stop_after_dupes: int = 5,
+            pool: Any | None = None, stop_after_dupes: int = 5,
             delay: float = 1.2, timeout: float = 25.0,
             progress: bool = True) -> dict[str, Any]:
     """Replay `count` times with rotated egress and minted volatility.
@@ -192,7 +191,8 @@ def amplify(template: Template, count: int = 20, *, governor: Governor,
     page URL the template does not carry — use replay() with
     signer_url for that).
     """
-    from .replay import Mutation, replay as _replay
+    from .replay import Mutation
+    from .replay import replay as _replay
 
     kinds: dict[str, str] = {}
     for name in template.volatile:

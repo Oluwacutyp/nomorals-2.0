@@ -26,7 +26,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 __all__ = [
     "REGISTRY_SCHEMA",
@@ -41,7 +41,7 @@ RUN_STATUSES = ("pending", "running", "completed", "failed",
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome
@@ -62,13 +62,13 @@ class ExperimentRun:
     metrics: dict[str, float] = field(default_factory=dict)
     dataset_id: str = ""
     dataset_hash: str = ""
-    seed: Optional[int] = None
+    seed: int | None = None
     parent_run_id: str = ""
     status: str = "pending"
     verified: bool = False
     error: str = ""
     created_at_s: float = field(default_factory=time.time)
-    finished_at_s: Optional[float] = None
+    finished_at_s: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-serialisable run record."""
@@ -185,9 +185,9 @@ class ExperimentRegistry:
             return experiment
 
     def start_run(self, experiment: str, *,
-                  params: Optional[dict[str, Any]] = None,
+                  params: dict[str, Any] | None = None,
                   dataset_id: str = "", dataset_hash: str = "",
-                  seed: Optional[int] = None,
+                  seed: int | None = None,
                   parent_run_id: str = "") -> ExperimentRun:
         """Open a run with full lineage; status ``running``."""
         self.create_experiment(experiment)
@@ -202,7 +202,7 @@ class ExperimentRegistry:
         return run
 
     def finish_run(self, run_id: str, *,
-                   metrics: Optional[dict[str, float]] = None,
+                   metrics: dict[str, float] | None = None,
                    error: str = "") -> ExperimentRun:
         """Close a run: measured metrics verify it; error fails it.
 
@@ -231,7 +231,7 @@ class ExperimentRegistry:
                 else "errored")
         return run
 
-    def get_run(self, run_id: str) -> Optional[ExperimentRun]:
+    def get_run(self, run_id: str) -> ExperimentRun | None:
         """Look up a run by id."""
         with self._lock:
             return self._runs.get(run_id)
@@ -256,7 +256,7 @@ class ExperimentRegistry:
         return list(reversed(chain))
 
     # -- champion / challenger -------------------------------------------
-    def best_run(self, experiment: str) -> Optional[ExperimentRun]:
+    def best_run(self, experiment: str) -> ExperimentRun | None:
         """Best verified completed run on the experiment metric."""
         exp = self._experiments.get(experiment)
         if exp is None:

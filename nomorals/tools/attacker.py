@@ -27,7 +27,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from ..core.errors import ToolError
 from ..core.logging_setup import get_logger
@@ -194,8 +194,8 @@ class Attacker:
         *,
         port: int = 0,
         protocol: str = "http_form",
-        usernames: Optional[list[str]] = None,
-        passwords: Optional[list[str]] = None,
+        usernames: list[str] | None = None,
+        passwords: list[str] | None = None,
         wordlist: str = "",
         path: str = "/",
         method: str = "POST",
@@ -211,13 +211,13 @@ class Attacker:
         max_attempts: int = 20_000,
         out_file: str = "",
         quiet: bool = False,
-        ssh_connect: Optional[Callable[..., tuple[bool, str]]] = None,
+        ssh_connect: Callable[..., tuple[bool, str]] | None = None,
         mangle: bool = False,
         all_hits: bool = False,
         stop_on_lockout: bool = False,
         resume_file: str = "",
-        proxy_factory: Optional[Callable[[], Optional[str]]] = None,
-        proxy_report: Optional[Callable[[str, bool, float], None]] = None,
+        proxy_factory: Callable[[], str | None] | None = None,
+        proxy_report: Callable[[str, bool, float], None] | None = None,
         baseline_tries: int = 3,
         confirm_tries: int = 2,
         governor: Governor | None = None,
@@ -296,7 +296,7 @@ class Attacker:
         self._found: list[CredentialResult] = []
         self._attempts = self._errors = self._backoffs = 0
         self._stop = threading.Event()
-        self._baseline: Optional[Fingerprint] = None
+        self._baseline: Fingerprint | None = None
         self._lockout_streak = 0
 
     # ── io helpers ─────────────────────────────────────────────────────────
@@ -350,7 +350,7 @@ class Attacker:
             _log.warning("could not save credentials file: %s", exc)
 
     # ── transport ──────────────────────────────────────────────────────────
-    def _connect(self, proxy: Optional[str]) -> http.client.HTTPConnection:
+    def _connect(self, proxy: str | None) -> http.client.HTTPConnection:
         cls = (http.client.HTTPSConnection if self.port == 443
                else http.client.HTTPConnection)
         conn = cls(self.host, self.port, timeout=self.timeout)
@@ -378,8 +378,8 @@ class Attacker:
         return conn
 
     def _http_once(self, login: str, password: str,
-                   proxy: Optional[str], conn: Optional[http.client.HTTPConnection],
-                   csrf: dict[str, str]) -> tuple[Fingerprint, dict[str, str], Optional[http.client.HTTPConnection]]:
+                   proxy: str | None, conn: http.client.HTTPConnection | None,
+                   csrf: dict[str, str]) -> tuple[Fingerprint, dict[str, str], http.client.HTTPConnection | None]:
         if conn is None:
             conn = self._connect(proxy)
         headers = {"User-Agent": "Mozilla/5.0 (security-test)",
@@ -458,8 +458,8 @@ class Attacker:
         return self._baseline
 
     def _http_check(self, login: str, password: str,
-                    proxy: Optional[str],
-                    conn: Optional[http.client.HTTPConnection]) -> tuple[bool, str]:
+                    proxy: str | None,
+                    conn: http.client.HTTPConnection | None) -> tuple[bool, str]:
         base = self._baseline_for(login, password)
         try:
             fp, csrf, conn = self._http_once(login, password, proxy, conn, {})
@@ -498,7 +498,7 @@ class Attacker:
 
     # ── worker ─────────────────────────────────────────────────────────────
     def _worker(self) -> None:
-        conn: Optional[http.client.HTTPConnection] = None
+        conn: http.client.HTTPConnection | None = None
         while not self._stop.is_set():
             item = None
             with self._lock:

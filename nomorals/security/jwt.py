@@ -11,14 +11,11 @@ import base64
 import hashlib
 import hmac
 import json
-import re
-import urllib.parse
-from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Iterable
 
 from ..core.errors import ToolError
-from ..core.policy import Capability
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 
 _log = get_logger(__name__)
 __all__ = ["WEAK_SECRETS", "decode", "encode", "alg_none", "weak_hmac",
@@ -121,7 +118,7 @@ def kid_traversal(token: str, *, path: str = "../../../dev/null",
 
 
 def jku_redirect(token: str, jku_url: str, *, kid: str = "attacker",
-                 jwk: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+                 jwk: dict[str, Any] | None = None) -> dict[str, Any]:
     """Point `jku` at a key set you host. Header becomes HS→RS confusion
     only if the server fetches blindly — this returns the RS256 shape."""
     header, payload, _ = decode(token)

@@ -46,8 +46,7 @@ import statistics
 import time
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from typing import Any, Optional
+from typing import Any
 
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
@@ -796,7 +795,7 @@ class NaijaShoppingEngine:
             median_price, savings_vs_median_pct, sites_scanned/failed.
         """
         sites = sites or list(SITES.keys())
-        per_site: dict[str, Optional[dict[str, Any]]] = {}
+        per_site: dict[str, dict[str, Any] | None] = {}
         sites_failed: list[str] = []
         all_snaps: list[PriceSnapshot] = []
 
@@ -946,7 +945,7 @@ class NaijaShoppingEngine:
 
         return _dedupe_snapshots(snapshots)
     
-    def _extract_next_page(self, html: str) -> Optional[str]:
+    def _extract_next_page(self, html: str) -> str | None:
         """Extract next page URL from pagination."""
         # Simplified - real implementation would parse pagination
         return None
@@ -964,7 +963,7 @@ class NaijaShoppingEngine:
     
     # ── Price Analysis ───────────────────────────────────────────────────────
     
-    async def compute_steal_score(self, product_url: str) -> Optional[Steal]:
+    async def compute_steal_score(self, product_url: str) -> Steal | None:
         """Compute steal score for a product based on price history.
         
         Steal score = (savings vs 30-day median) × (savings vs cross-site best) × trust
@@ -1111,7 +1110,7 @@ class NaijaShoppingEngine:
 
         Reuses the deal-hunter's word-order-invariant title matching.
         """
-        from .naija_deals import NaijaDealHunter, Deal
+        from .naija_deals import Deal, NaijaDealHunter
         deals = [Deal(deal_id=s.product_url, title=s.title, vendor=s.site,
                       current_price=s.price_ngn, original_price=s.price_ngn,
                       discount_percent=0.0, url=s.product_url,

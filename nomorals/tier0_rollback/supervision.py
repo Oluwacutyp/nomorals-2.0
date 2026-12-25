@@ -15,13 +15,14 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
-from . import journal, state as _s
+from . import journal
+from . import state as _s
 from .engine import rollback
 from .journal import _emit, history, recover
 from .planning import promotion_audit
-from .registry import _forget, promotion_status, promotions
+from .registry import _forget, promotions
 from .state import DEPARTMENT, record_outcome
 
 __all__ = [
@@ -115,7 +116,7 @@ def prune_registry(*, statuses: Sequence[str] = ("rolled_back",),
             "kept": len(promotions())}
 
 
-def export_registry(path: Optional[str] = None, *,
+def export_registry(path: str | None = None, *,
                     history_limit: int = 500) -> dict[str, Any]:
     """Durable snapshot of the department: registry + journal.
 

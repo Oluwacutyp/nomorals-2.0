@@ -48,14 +48,12 @@ Usage:
 
 from __future__ import annotations
 
-import json
 import os
 import secrets
 import string
-import time
-from dataclasses import dataclass, field, replace as _dc_replace
-from enum import StrEnum
-from typing import Any, Callable, Mapping, Optional
+from dataclasses import dataclass, field
+from dataclasses import replace as _dc_replace
+from typing import Any, Callable, Mapping
 
 from ..core.checkpoints import (
     CheckpointKind,
@@ -63,7 +61,6 @@ from ..core.checkpoints import (
     DatabaseCheckpointStore,
 )
 from ..core.errors import NoMoralsError, NotFound
-from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from ..storage.kv import KVStore
@@ -429,7 +426,7 @@ class CreatedAccount:
     password: str
     email: str
     status: str  # "created", "failed"
-    credential: Optional[Credential] = None
+    credential: Credential | None = None
     notes: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
 

@@ -30,10 +30,9 @@ directly.
 """
 from __future__ import annotations
 
-import json
 import re
 import time
-from typing import Any, Optional
+from typing import Any
 
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
@@ -94,7 +93,7 @@ class GoalReflector:
     def _key(goal_id: str) -> str:
         return f"goal.reflection.{goal_id}"
 
-    def existing(self, goal_id: str) -> Optional[dict[str, Any]]:
+    def existing(self, goal_id: str) -> dict[str, Any] | None:
         """The stored reflection record, or None."""
         try:
             data = KVStore(self.db).get(self._key(goal_id))
@@ -134,7 +133,7 @@ class GoalReflector:
             return {"ok": True, "goal_id": goal_id, "cached": True, **stored}
 
         evidence = self._evidence(gs, goal)
-        reflection: Optional[dict[str, Any]] = None
+        reflection: dict[str, Any] | None = None
         source = "heuristic"
         if getattr(self.context, "router", None) is not None:
             try:
@@ -172,7 +171,7 @@ class GoalReflector:
         return "\n".join(lines)
 
     # ── model pass ─────────────────────────────────────────────────────────
-    def _model_reflection(self, goal: Any, evidence: str) -> Optional[dict[str, Any]]:
+    def _model_reflection(self, goal: Any, evidence: str) -> dict[str, Any] | None:
         router = getattr(self.context, "router", None)
         prompt = (
             "You are reviewing a goal that an autonomous system just "
@@ -214,7 +213,7 @@ class GoalReflector:
         return result
 
     @staticmethod
-    def _normalize_skill(raw: Any) -> Optional[dict[str, str]]:
+    def _normalize_skill(raw: Any) -> dict[str, str] | None:
         if not isinstance(raw, dict):
             return None
         name = str(raw.get("name", "")).strip()[:80]
@@ -267,7 +266,7 @@ class GoalReflector:
             lessons.append(f"first-pass execution of {len(done)} step(s) "
                            "succeeded — this plan shape is reusable")
 
-        skill: Optional[dict[str, str]] = None
+        skill: dict[str, str] | None = None
         if blocked or goal.heals:
             skill = {
                 "name": f"lesson-{_slug(goal.title)}",

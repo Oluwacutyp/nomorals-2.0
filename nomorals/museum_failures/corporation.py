@@ -10,11 +10,11 @@ gate is a failure, never dressed as success first.
 
 from __future__ import annotations
 
-import json
 import time
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
-from . import analytics, interchange, state as _s, writer
+from . import analytics, interchange, writer
+from . import state as _s
 from .lanes import parallel_map, resolve_workers
 from .ledger import (
     _aggregate,
@@ -70,8 +70,7 @@ def metrics() -> dict[str, Any]:
 def learning_stats() -> dict[str, Any]:
     """Shared department-learning stats + evolution targets + local."""
     try:
-        from nomorals.core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from nomorals.core.department_learning import department_learning_stats, evolution_targets
 
         return {"department": DEPARTMENT,
                 "shared": department_learning_stats(DEPARTMENT),
@@ -237,7 +236,7 @@ def self_proof(*, burst: int = 300) -> dict[str, Any]:
                    status=None if result["ok"] else "errored")
     return result
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.museum_failures [action]``."""
     import argparse
     import json

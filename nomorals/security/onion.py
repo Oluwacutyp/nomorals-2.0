@@ -15,7 +15,7 @@ import os
 import socket
 import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 from ..core.errors import ToolError
 from ..core.logging_setup import get_logger
@@ -44,7 +44,7 @@ def validate_onion(addr: str) -> bool:
     return raw[32:34] == expect
 
 
-def _socks_addr() -> Optional[tuple[str, int]]:
+def _socks_addr() -> tuple[str, int] | None:
     env = os.environ.get("NM_TOR_SOCKS", "")
     if env:
         h, _, p = env.partition(":")
@@ -70,7 +70,7 @@ class TorControl:
     cookie: str = ""
 
     @classmethod
-    def detect(cls) -> Optional["TorControl"]:
+    def detect(cls) -> "TorControl" | None:
         for host, port in _CONTROL_CANDIDATES:
             try:
                 with socket.create_connection((host, port), timeout=1.0):

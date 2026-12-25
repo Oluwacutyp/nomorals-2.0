@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 __all__ = [
     "COMPONENT_MAX", "DISCLAIMER", "LAYERS", "MARKER_RE",
@@ -149,7 +149,7 @@ class ModuleFacts:
     public_defs: int = 0
     public_documented: int = 0
     public_names: list[str] = field(default_factory=list)
-    all_names: Optional[list[str]] = None
+    all_names: list[str] | None = None
     defined: frozenset[str] = frozenset()
     classes: int = 0
     functions: int = 0
@@ -171,14 +171,14 @@ class ModuleFacts:
         return self.kind == "trivial"
 
     @property
-    def docstring_coverage(self) -> Optional[float]:
+    def docstring_coverage(self) -> float | None:
         """Fraction of public defs/classes documented, if any exist."""
         if not self.public_defs:
             return None
         return self.public_documented / self.public_defs
 
     @property
-    def typing_coverage(self) -> Optional[float]:
+    def typing_coverage(self) -> float | None:
         """Fraction of annotation slots filled, if any exist."""
         if not self.total_slots:
             return None
@@ -215,8 +215,8 @@ class ModuleScore:
     public_names: list[str] = field(default_factory=list)
     has_all: bool = False
     has_docstring: bool = False
-    docstring_coverage: Optional[float] = None
-    typing_coverage: Optional[float] = None
+    docstring_coverage: float | None = None
+    typing_coverage: float | None = None
     error_handling_functions: int = 0
     bare_excepts: int = 0
     stub_markers: int = 0
@@ -354,7 +354,7 @@ class Scorecard:
         pool.sort(key=lambda p: (p.score, p.package))
         return pool[:max(0, limit)]
 
-    def find_module(self, name: str) -> Optional[ModuleScore]:
+    def find_module(self, name: str) -> ModuleScore | None:
         """Find a module by dotted name, path, or unique suffix."""
         for mod in self.modules:
             if name in (mod.module, mod.path):
@@ -363,7 +363,7 @@ class Scorecard:
                 if m.module.endswith("." + name) or m.path.endswith(name)]
         return hits[0] if len(hits) == 1 else None
 
-    def find_package(self, name: str) -> Optional[PackageScore]:
+    def find_package(self, name: str) -> PackageScore | None:
         """Find a package by dotted name or unique suffix."""
         for pkg in self.packages:
             if pkg.package == name:
@@ -452,7 +452,7 @@ class Scorecard:
         return out
 
 
-def _round_opt(value: Optional[float]) -> Optional[float]:
+def _round_opt(value: float | None) -> float | None:
     """Round an optional ratio for JSON output."""
     return None if value is None else round(value, 4)
 

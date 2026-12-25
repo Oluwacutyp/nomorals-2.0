@@ -33,7 +33,8 @@ from __future__ import annotations
 import json
 import os
 import time
-from typing import Any, Optional
+from typing import Any
+
 from .failures import record_failure
 
 __all__ = ["pumpdesk_dir", "PumpStore"]
@@ -155,7 +156,7 @@ class PumpStore:
     def launches(self) -> list[dict[str, Any]]:
         return list(self._index_().launches)
 
-    def launch(self, mint: str) -> Optional[dict[str, Any]]:
+    def launch(self, mint: str) -> dict[str, Any] | None:
         return self._index_().launch_by_mint.get(mint)
 
     def launches_by_creator(self, creator: str) -> list[dict[str, Any]]:
@@ -235,7 +236,7 @@ class PumpStore:
         all_d[dossier["mint"]] = dossier
         self._save_json(self._dossiers_path, all_d)
 
-    def dossier(self, mint: str) -> Optional[dict[str, Any]]:
+    def dossier(self, mint: str) -> dict[str, Any] | None:
         return self._load_json(self._dossiers_path).get(mint)
 
     def dossiers(self) -> dict[str, dict[str, Any]]:
@@ -311,7 +312,7 @@ class PumpStore:
 
     # ── scoring parameters + recalibration journal (P2) ───────────
 
-    def score_params(self) -> Optional[dict[str, Any]]:
+    def score_params(self) -> dict[str, Any] | None:
         data = self._load_json(self._params_path)
         return data or None
 

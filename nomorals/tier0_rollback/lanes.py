@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Sequence
 
 from . import state as _s
 from .engine import rollback
@@ -23,8 +23,8 @@ from .state import record_outcome
 
 __all__ = ["resolve_workers", "rollback_all", "rollback_many"]
 
-def resolve_workers(workers: Optional[int] = None, *,
-                    items: Optional[int] = None) -> int:
+def resolve_workers(workers: int | None = None, *,
+                    items: int | None = None) -> int:
     """Lane width: explicit > ``NM_TIER0_WORKERS`` > CPU-sized default.
 
     ``0``/negative from the owner means unlimited (sized to the
@@ -89,8 +89,8 @@ def _waves(names: Sequence[str]) -> list[list[str]]:
     return waves
 
 
-def rollback_many(names: Optional[Iterable[str]] = None, *,
-                  workers: Optional[int] = None,
+def rollback_many(names: Iterable[str] | None = None, *,
+                  workers: int | None = None,
                   force: bool = False) -> list[dict[str, Any]]:
     """Roll many promotions back on parallel dependency-wave lanes.
 
@@ -177,7 +177,7 @@ def rollback_many(names: Optional[Iterable[str]] = None, *,
     return ordered
 
 
-def rollback_all(*, workers: Optional[int] = None,
+def rollback_all(*, workers: int | None = None,
                  force: bool = False) -> list[dict[str, Any]]:
     """Roll every still-active (or failed) promotion back.
 

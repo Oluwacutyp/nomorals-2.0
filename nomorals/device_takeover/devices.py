@@ -22,7 +22,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 from .errors import UnknownDeviceError
 
@@ -261,8 +261,8 @@ class Device:
 
 
 def best_route(device: Device,
-               available: Optional[Iterable[Transport]] = None
-               ) -> Optional[Transport]:
+               available: Iterable[Transport] | None = None
+               ) -> Transport | None:
     """Highest-preference transport both offered and available."""
     offered = set(device.transports)
     if available is not None:
@@ -274,7 +274,7 @@ def best_route(device: Device,
 
 
 def route_failover(device: Device,
-                   available: Optional[Iterable[Transport]] = None
+                   available: Iterable[Transport] | None = None
                    ) -> list[dict[str, Any]]:
     """Ordered failover chain with planning latency per hop."""
     offered = set(device.transports)
@@ -384,7 +384,7 @@ class DeviceRegistry:
                 remedy="owner enrolls it first") from None
 
     def list(self, *, owner_id: str = "",
-             kind: Optional[DeviceKind] = None) -> list[Device]:
+             kind: DeviceKind | None = None) -> list[Device]:
         out = list(self._devices.values())
         if owner_id:
             out = [d for d in out if d.owner_id == owner_id]
@@ -393,7 +393,7 @@ class DeviceRegistry:
         return sorted(out, key=lambda d: d.id)
 
     def heartbeat(self, device_id: str, *,
-                  now: Optional[float] = None) -> Device:
+                  now: float | None = None) -> Device:
         d = self.get(device_id)
         d.last_seen = time.time() if now is None else now
         d.online = True

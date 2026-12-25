@@ -48,7 +48,7 @@ import json
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from ..core.storeguard import note_unreadable
@@ -136,7 +136,7 @@ class Application:
     payout_text: str = ""
     status: str = "drafted"
     draft_text: str = ""
-    submitted_at: Optional[float] = None
+    submitted_at: float | None = None
     drafted_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     notes: str = ""
@@ -144,7 +144,7 @@ class Application:
     #: timestamp, human-readable note.  Never carries credentials.
     submission_evidence: dict[str, Any] = field(default_factory=dict)
     #: when to nudge about this application if nothing changed.
-    follow_up_at: Optional[float] = None
+    follow_up_at: float | None = None
     #: append-only trail of status changes: {ts, from, to, note}.
     history: list[dict[str, Any]] = field(default_factory=list)
 
@@ -188,7 +188,7 @@ class ApplicationStore:
 
     def __init__(self, settings: Any = None) -> None:
         self.settings = settings
-        self._data_dir: Optional[Path] = None
+        self._data_dir: Path | None = None
         #: Raw lines the last load could not parse. save() re-appends
         #: them verbatim — a corrupt line is quarantined in place,
         #: never silently deleted by a load-then-rewrite (data-loss
@@ -254,10 +254,10 @@ class ApplicationStore:
         lines.extend(self._unparsed_lines)
         self._path().write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    def get(self, gig_id: str) -> Optional[Application]:
+    def get(self, gig_id: str) -> Application | None:
         return self.load_all().get(gig_id)
 
-    def list_by_status(self, status: Optional[str] = None,
+    def list_by_status(self, status: str | None = None,
                        limit: int = 30) -> list[Application]:
         apps = sorted(self.load_all().values(),
                       key=lambda a: a.updated_at, reverse=True)
@@ -288,7 +288,7 @@ def register_submitter(name: str,
     SUBMITTERS[key] = fn
 
 
-def _submitter_for(app: "Application") -> Optional[Callable[..., dict[str, Any]]]:
+def _submitter_for(app: "Application") -> Callable[..., dict[str, Any]] | None:
     """Find a registered submitter for this application, if any."""
     for key in ((app.source or "").lower(), (app.kind or "").lower()):
         if key and key in SUBMITTERS:
@@ -414,7 +414,7 @@ class GigApplier:
             self.store.save(app)
         return app
 
-    def review(self, gig_id: str) -> Optional[Application]:
+    def review(self, gig_id: str) -> Application | None:
         """Mark as reviewed (user has seen the draft)."""
         app = self.store.get(gig_id)
         if app is None:
@@ -534,7 +534,7 @@ class GigApplier:
             "/money applications  (and tell me the outcome so I can track it)",
         ]
 
-    def withdraw(self, gig_id: str, notes: str = "") -> Optional[Application]:
+    def withdraw(self, gig_id: str, notes: str = "") -> Application | None:
         """Withdraw an application (terminal)."""
         app = self.store.get(gig_id)
         if app is None:
@@ -569,7 +569,7 @@ class GigApplier:
         return sorted(due, key=lambda a: a.follow_up_at or 0)
 
     def snooze_follow_up(self, gig_id: str,
-                         days: float = 7) -> Optional[Application]:
+                         days: float = 7) -> Application | None:
         """Push the follow-up nudge out by ``days``."""
         app = self.store.get(gig_id)
         if app is None:
@@ -619,7 +619,7 @@ class GigApplier:
         return text
 
     def set_status(self, gig_id: str, status: str,
-                   notes: str = "") -> Optional[Application]:
+                   notes: str = "") -> Application | None:
         app = self.store.get(gig_id)
         if app is None:
             return None

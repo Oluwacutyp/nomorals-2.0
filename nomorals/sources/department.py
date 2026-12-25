@@ -24,7 +24,7 @@ import json
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 from ..core.lanes import INTERACTIVE, STANDARD
 from ..core.logging_setup import get_logger
@@ -234,7 +234,7 @@ def self_proof() -> int:
     return 0 if result["ok"] else 1
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone CLI: health / doctor / demo / self-test / json."""
     parser = argparse.ArgumentParser(
         prog="nomorals.sources.department",

@@ -28,7 +28,7 @@ import json
 import os
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ...core.progress import (
     counted,
@@ -80,7 +80,7 @@ class PumpCall:
     narrative: str = ""
     delivered: bool = False
     # scoring (None until graded)
-    scored: Optional[bool] = None      # True = win
+    scored: bool | None = None      # True = win
     outcome: str = ""                  # win|loss|miss-no-data
     peak_mc_sol: float = 0.0
     peak_at: float = 0.0
@@ -143,8 +143,8 @@ class CallEngine:
     # ── making a call ─────────────────────────────────────────────
 
     def build_call(self, dossier: dict[str, Any], verdict: Any,
-                   now: Optional[float] = None,
-                   call_class: str = "dossier") -> Optional[PumpCall]:
+                   now: float | None = None,
+                   call_class: str = "dossier") -> PumpCall | None:
         """A call exists only off a CALL_CANDIDATE verdict with a
         live curve read.  Anything else returns None — the caller
         reports the no-call reason from the verdict itself."""
@@ -240,7 +240,7 @@ class CallEngine:
     DEFAULT_MAX_SNAPSHOTS = 5
 
     def score_due(self, store: Any, snapshot_fn: Any = None,
-                  now: Optional[float] = None,
+                  now: float | None = None,
                   max_grades: int = DEFAULT_MAX_GRADES,
                   max_snapshots: int = DEFAULT_MAX_SNAPSHOTS
                   ) -> dict[str, Any]:

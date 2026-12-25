@@ -96,14 +96,13 @@ module only needs a callable ``fn(mission) -> dict``) is fed by
 
 from __future__ import annotations
 
-import math
 import os
 import shutil
 import socket
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from nomorals.os.resources_failures import record_failure
 
@@ -145,7 +144,7 @@ _CGROUP_V1_UNLIMITED = (1 << 62)
 # defensive helpers
 # ---------------------------------------------------------------------------
 
-def _read_float(path: str) -> Optional[float]:
+def _read_float(path: str) -> float | None:
     """Read a number from a sysfs-ish file.  None on any failure."""
     try:
         with open(path, encoding="ascii", errors="replace") as fh:
@@ -154,7 +153,7 @@ def _read_float(path: str) -> Optional[float]:
         return None
 
 
-def _read_text(path: str) -> Optional[str]:
+def _read_text(path: str) -> str | None:
     try:
         with open(path, encoding="ascii", errors="replace") as fh:
             return fh.read().strip()
@@ -162,7 +161,7 @@ def _read_text(path: str) -> Optional[str]:
         return None
 
 
-def _env_float(name: str) -> Optional[float]:
+def _env_float(name: str) -> float | None:
     raw = os.environ.get(name)
     if raw is None or not str(raw).strip():
         return None
@@ -172,7 +171,7 @@ def _env_float(name: str) -> Optional[float]:
         return None
 
 
-def _env_int(name: str) -> Optional[int]:
+def _env_int(name: str) -> int | None:
     raw = os.environ.get(name)
     if raw is None or not str(raw).strip():
         return None
@@ -186,7 +185,7 @@ _METERED_TRUE = {"1", "true", "yes", "on"}
 _METERED_FALSE = {"0", "false", "no", "off"}
 
 
-def _env_metered(name: str) -> Optional[bool]:
+def _env_metered(name: str) -> bool | None:
     raw = os.environ.get(name)
     if raw is None:
         return None
@@ -228,7 +227,7 @@ class EnvironmentInfo:
         }
 
 
-_cached_environment: Optional[EnvironmentInfo] = None
+_cached_environment: EnvironmentInfo | None = None
 
 
 def reset_environment_cache() -> None:
@@ -356,12 +355,12 @@ class PressureStall:
     unreadable.  CPU has no ``full`` line by definition.
     """
 
-    some_avg10: Optional[float] = None
-    some_avg60: Optional[float] = None
-    some_avg300: Optional[float] = None
-    full_avg10: Optional[float] = None
-    full_avg60: Optional[float] = None
-    full_avg300: Optional[float] = None
+    some_avg10: float | None = None
+    some_avg60: float | None = None
+    some_avg300: float | None = None
+    full_avg10: float | None = None
+    full_avg60: float | None = None
+    full_avg300: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -387,7 +386,7 @@ def _parse_psi_line(line: str) -> dict[str, float]:
     return vals
 
 
-def sample_psi() -> Optional[dict[str, PressureStall]]:
+def sample_psi() -> dict[str, PressureStall] | None:
     """Read ``/proc/pressure/{cpu,memory,io}``.  None when PSI unavailable."""
     try:
         out: dict[str, PressureStall] = {}
@@ -423,7 +422,7 @@ def sample_psi() -> Optional[dict[str, PressureStall]]:
 # cgroup-aware effective resources
 # ---------------------------------------------------------------------------
 
-def _cgroup_mount() -> Optional[str]:
+def _cgroup_mount() -> str | None:
     """Cgroup filesystem mount point (v2 unified or v1)."""
     try:
         with open("/proc/self/mountinfo", encoding="ascii",
@@ -447,7 +446,7 @@ def _cgroup_mount() -> Optional[str]:
     return None
 
 
-def _self_cgroup_relpath() -> Optional[str]:
+def _self_cgroup_relpath() -> str | None:
     """Our cgroup path relative to the mount (v2 ``0::<path>`` or v1)."""
     text = _read_text("/proc/self/cgroup")
     if not text:
@@ -478,7 +477,7 @@ def _walk_cgroup_chain(mount: str, rel: str) -> list[str]:
     return chain
 
 
-def cgroup_memory_limit_bytes() -> Optional[int]:
+def cgroup_memory_limit_bytes() -> int | None:
     """Effective cgroup memory limit in bytes.
 
     Walks our cgroup chain and takes the minimum over v2 ``memory.max``
@@ -491,7 +490,7 @@ def cgroup_memory_limit_bytes() -> Optional[int]:
         rel = _self_cgroup_relpath()
         if not mount or not rel:
             return None
-        best: Optional[int] = None
+        best: int | None = None
         for d in _walk_cgroup_chain(mount, rel):
             for fname in ("memory.max", "memory/memory.limit_in_bytes",
                           "memory.limit_in_bytes"):
@@ -515,7 +514,7 @@ def cgroup_memory_limit_bytes() -> Optional[int]:
         return None
 
 
-def cgroup_cpu_quota_cores() -> Optional[float]:
+def cgroup_cpu_quota_cores() -> float | None:
     """Effective cgroup CPU quota in cores (v2 ``cpu.max`` / v1
     ``cpu.cfs_quota_us`` ÷ ``cpu.cfs_period_us``).  None = unlimited."""
     try:
@@ -559,7 +558,7 @@ def cgroup_cpu_quota_cores() -> Optional[float]:
 # /proc/stat cpu + steal, swap, self RSS
 # ---------------------------------------------------------------------------
 
-def _read_cpu_stat() -> Optional[tuple[int, int, int]]:
+def _read_cpu_stat() -> tuple[int, int, int] | None:
     """(total_jiffies, idle_jiffies, steal_jiffies) for aggregate cpu."""
     try:
         with open("/proc/stat", encoding="ascii", errors="replace") as fh:
@@ -581,7 +580,7 @@ def _read_cpu_stat() -> Optional[tuple[int, int, int]]:
     return None
 
 
-def _read_swap() -> tuple[Optional[int], Optional[int]]:
+def _read_swap() -> tuple[int | None, int | None]:
     """(SwapTotal_kb, SwapFree_kb) from /proc/meminfo."""
     total = free = None
     try:
@@ -601,7 +600,7 @@ def _read_swap() -> tuple[Optional[int], Optional[int]]:
     return total, free
 
 
-def _read_swap_io() -> Optional[tuple[int, int]]:
+def _read_swap_io() -> tuple[int, int] | None:
     """(pswpin, pswpout) cumulative page swap counters from /proc/vmstat."""
     pin = pout = None
     try:
@@ -623,7 +622,7 @@ def _read_swap_io() -> Optional[tuple[int, int]]:
     return pin, pout
 
 
-def _self_rss_mb() -> Optional[float]:
+def _self_rss_mb() -> float | None:
     """Our own resident set size in MB (for budget accounting)."""
     try:
         with open("/proc/self/status", encoding="ascii",
@@ -751,31 +750,31 @@ def _thermal_zone_temps() -> list[float]:
 class ResourceSample:
     """One snapshot of machine resources.  ``None`` = unreadable, never fatal."""
 
-    cpu_percent: Optional[float]        # 1-min loadavg / ncpu * 100
-    mem_percent: Optional[float]        # used / total * 100 (host meminfo)
-    disk_percent: Optional[float]       # used / total * 100 (disk_path volume)
-    battery_percent: Optional[float]    # remaining charge %, None if no battery
-    thermal_state: Optional[str]        # "nominal" | "warm" | "hot" | None
+    cpu_percent: float | None        # 1-min loadavg / ncpu * 100
+    mem_percent: float | None        # used / total * 100 (host meminfo)
+    disk_percent: float | None       # used / total * 100 (disk_path volume)
+    battery_percent: float | None    # remaining charge %, None if no battery
+    thermal_state: str | None        # "nominal" | "warm" | "hot" | None
     network_online: bool
-    metered: Optional[bool]             # True/False/None(unknown)
+    metered: bool | None             # True/False/None(unknown)
     ts: float = field(default_factory=time.time)
     # -- full-signal additions (all optional; None = unreadable) ----------
-    cpu_util_percent: Optional[float] = None   # delta-sampled true CPU util %
-    steal_percent: Optional[float] = None      # delta-sampled steal % (vCPU ready, hypervisor busy)
-    mem_available_mb: Optional[float] = None
-    mem_total_mb: Optional[float] = None
-    swap_used_percent: Optional[float] = None  # None = no swap configured
-    effective_mem_mb: Optional[float] = None   # min(cgroup limit, host RAM)
-    effective_cpu_count: Optional[float] = None  # min(cgroup quota, cpu_count)
-    self_rss_mb: Optional[float] = None        # our own RSS
-    battery_status: Optional[str] = None       # Charging|Discharging|Full|...
-    battery_power_w: Optional[float] = None    # signed instantaneous W
-    energy_now_wh: Optional[float] = None
-    energy_full_wh: Optional[float] = None
-    thermal_c: Optional[float] = None          # hottest zone, Celsius
-    disk_free_mb: Optional[float] = None
-    psi: Optional[dict[str, dict[str, Any]]] = None  # cpu/memory/io -> PressureStall dict
-    environment: Optional[dict[str, Any]] = None    # EnvironmentInfo dict
+    cpu_util_percent: float | None = None   # delta-sampled true CPU util %
+    steal_percent: float | None = None      # delta-sampled steal % (vCPU ready, hypervisor busy)
+    mem_available_mb: float | None = None
+    mem_total_mb: float | None = None
+    swap_used_percent: float | None = None  # None = no swap configured
+    effective_mem_mb: float | None = None   # min(cgroup limit, host RAM)
+    effective_cpu_count: float | None = None  # min(cgroup quota, cpu_count)
+    self_rss_mb: float | None = None        # our own RSS
+    battery_status: str | None = None       # Charging|Discharging|Full|...
+    battery_power_w: float | None = None    # signed instantaneous W
+    energy_now_wh: float | None = None
+    energy_full_wh: float | None = None
+    thermal_c: float | None = None          # hottest zone, Celsius
+    disk_free_mb: float | None = None
+    psi: dict[str, dict[str, Any]] | None = None  # cpu/memory/io -> PressureStall dict
+    environment: dict[str, Any] | None = None    # EnvironmentInfo dict
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -863,7 +862,7 @@ class DegradationLadder:
         self.calm_seconds = max(0.0, float(calm_seconds))
         self.level = 0
         self._up_streak = 0
-        self._calm_since: Optional[float] = None
+        self._calm_since: float | None = None
         self._last_update = time.time()
 
     def step(self) -> DegradationStep:
@@ -878,7 +877,7 @@ class DegradationLadder:
         return str(tier).lower() in self.allowed_tiers()
 
     def update(self, target: int, *, critical: bool = False,
-               now: Optional[float] = None) -> int:
+               now: float | None = None) -> int:
         """Move toward ``target`` with damping.  Returns the new level."""
         try:
             now = time.time() if now is None else float(now)
@@ -931,9 +930,9 @@ class SubsystemBudget:
 
     name: str
     tier: str = "background"
-    max_mem_mb: Optional[float] = None
-    max_cpu_pct: Optional[float] = None
-    max_concurrent: Optional[int] = None
+    max_mem_mb: float | None = None
+    max_cpu_pct: float | None = None
+    max_concurrent: int | None = None
     used_mem_mb: float = 0.0
     used_cpu_pct: float = 0.0
     running: int = 0
@@ -962,7 +961,7 @@ class ResourceBudgets:
 
     #: default subsystems (caps are fractions of effective resources unless
     #: overridden via define())
-    _DEFAULTS: tuple[tuple[str, str, float, float, Optional[int]], ...] = (
+    _DEFAULTS: tuple[tuple[str, str, float, float, int | None], ...] = (
         # name, tier, mem_frac, cpu_frac, max_concurrent
         ("system", "critical", 0.10, 0.15, None),
         ("llm", "important", 0.70, 0.80, 2),
@@ -991,9 +990,9 @@ class ResourceBudgets:
         name: str,
         *,
         tier: str = "background",
-        max_mem_mb: Optional[float] = None,
-        max_cpu_pct: Optional[float] = None,
-        max_concurrent: Optional[int] = None,
+        max_mem_mb: float | None = None,
+        max_cpu_pct: float | None = None,
+        max_concurrent: int | None = None,
     ) -> SubsystemBudget:
         try:
             b = SubsystemBudget(
@@ -1030,7 +1029,7 @@ class ResourceBudgets:
         except Exception as e:  # noqa: BLE001 - never raises
             record_failure("ResourceBudgets.ensure_defaults", e)
 
-    def get(self, name: str) -> Optional[SubsystemBudget]:
+    def get(self, name: str) -> SubsystemBudget | None:
         self.ensure_defaults()
         return self._budgets.get(name)
 
@@ -1045,7 +1044,7 @@ class ResourceBudgets:
             record_failure("ResourceBudgets.reserve_mb", e)
             return self.reserve_min_mb
 
-    def machine_headroom_mb(self) -> Optional[float]:
+    def machine_headroom_mb(self) -> float | None:
         """Free MB beyond the reserve.  None when unreadable."""
         try:
             s = self._manager.sample()
@@ -1181,8 +1180,8 @@ class ResourceManager:
         thermal_warm_c: float = 55.0,
         thermal_hot_c: float = 70.0,
         max_pressure: float = 0.95,
-        metered: Optional[bool] = None,
-        disk_path: Optional[str] = None,
+        metered: bool | None = None,
+        disk_path: str | None = None,
         platform: Any = None,
         # -- full-signal additions --------------------------------------
         history_size: int = 120,
@@ -1247,8 +1246,8 @@ class ResourceManager:
             maxlen=None if self.history_size <= 0
             else max(2, self.history_size))
         # delta samplers
-        self._last_cpu_stat: Optional[tuple[float, tuple[int, int, int]]] = None
-        self._last_swap_io: Optional[tuple[float, tuple[int, int]]] = None
+        self._last_cpu_stat: tuple[float, tuple[int, int, int]] | None = None
+        self._last_swap_io: tuple[float, tuple[int, int]] | None = None
         # effective-resource cache (cgroup walks are cheap but not free)
         self._eff_cache: dict[str, tuple[float, Any]] = {}
         # damped degradation ladder + subsystem budgets
@@ -1281,14 +1280,14 @@ class ResourceManager:
             return False
 
     # -- effective resources (cgroup-aware) --------------------------------
-    def effective_memory_mb(self) -> Optional[float]:
+    def effective_memory_mb(self) -> float | None:
         """min(cgroup memory limit, host RAM) in MB.  Cached ~60s."""
         try:
             now = time.time()
             hit = self._eff_cache.get("mem")
             if hit and now - hit[0] < 60.0:
                 return hit[1]
-            host_mb: Optional[float] = None
+            host_mb: float | None = None
             try:
                 with open("/proc/meminfo", encoding="ascii",
                           errors="replace") as fh:
@@ -1313,7 +1312,7 @@ class ResourceManager:
             record_failure("ResourceManager.effective_memory_mb", e)
             return None
 
-    def effective_cpu_count(self) -> Optional[float]:
+    def effective_cpu_count(self) -> float | None:
         """min(cgroup CPU quota, cpu_count()).  Cached ~60s."""
         try:
             now = time.time()
@@ -1330,7 +1329,7 @@ class ResourceManager:
             return None
 
     # -- samplers (each defensive; never raises) ---------------------------
-    def _sample_cpu(self) -> Optional[float]:
+    def _sample_cpu(self) -> float | None:
         try:
             load1 = os.getloadavg()[0]
             ncpu = self.effective_cpu_count() or os.cpu_count() or 1
@@ -1339,7 +1338,7 @@ class ResourceManager:
         except (OSError, AttributeError, ValueError):
             return None
 
-    def _sample_cpu_deltas(self) -> tuple[Optional[float], Optional[float]]:
+    def _sample_cpu_deltas(self) -> tuple[float | None, float | None]:
         """(true utilization %, steal %) from /proc/stat deltas.
 
         First call primes the pump and returns (None, None) — deltas need
@@ -1364,11 +1363,11 @@ class ResourceManager:
             record_failure("ResourceManager._sample_cpu_deltas", e)
             return None, None
 
-    def _sample_mem(self) -> tuple[Optional[float], Optional[float],
-                                   Optional[float]]:
+    def _sample_mem(self) -> tuple[float | None, float | None,
+                                   float | None]:
         """(used %, available MB, total MB) from /proc/meminfo."""
-        total: Optional[int] = None
-        avail: Optional[int] = None
+        total: int | None = None
+        avail: int | None = None
         try:
             with open("/proc/meminfo", encoding="ascii",
                       errors="replace") as fh:
@@ -1387,7 +1386,7 @@ class ResourceManager:
         pct = max(0.0, min(100.0, used / total * 100.0))
         return pct, avail / 1024.0, total / 1024.0
 
-    def _sample_swap(self) -> Optional[float]:
+    def _sample_swap(self) -> float | None:
         """Swap used %.  None when no swap is configured."""
         try:
             total, free = _read_swap()
@@ -1399,7 +1398,7 @@ class ResourceManager:
             record_failure("ResourceManager._sample_swap", e)
             return None
 
-    def _sample_swap_io_rate(self) -> Optional[float]:
+    def _sample_swap_io_rate(self) -> float | None:
         """Swap pages/s (in+out) from /proc/vmstat deltas.  None on 1st call."""
         try:
             now = time.time()
@@ -1417,7 +1416,7 @@ class ResourceManager:
             record_failure("ResourceManager._sample_swap_io_rate", e)
             return None
 
-    def _sample_disk(self) -> tuple[Optional[float], Optional[float]]:
+    def _sample_disk(self) -> tuple[float | None, float | None]:
         try:
             usage = shutil.disk_usage(self.disk_path)
             if not usage.total:
@@ -1431,7 +1430,7 @@ class ResourceManager:
     def _sample_battery(self) -> dict[str, Any]:
         return _battery_detail()
 
-    def _sample_thermal(self) -> tuple[Optional[str], Optional[float]]:
+    def _sample_thermal(self) -> tuple[str | None, float | None]:
         try:
             temps = _thermal_zone_temps()
         except Exception as e:  # noqa: BLE001 - thermal probe is best-effort
@@ -1554,7 +1553,7 @@ class ResourceManager:
             return []
 
     # -- trend + forecast (predictive, not just reactive) ------------------
-    def trend(self, key: str, window_s: float = 300.0) -> Optional[float]:
+    def trend(self, key: str, window_s: float = 300.0) -> float | None:
         """Least-squares slope per *second* for ``key`` over the window.
 
         Positive = rising.  None when fewer than 2 usable points.
@@ -1582,7 +1581,7 @@ class ResourceManager:
             return None
 
     def forecast(self, horizon_s: float = 300.0,
-                 sample: Optional[ResourceSample] = None) -> dict[str, Any]:
+                 sample: ResourceSample | None = None) -> dict[str, Any]:
         """Predict pressures at ``horizon_s`` and minutes-to-critical.
 
         ``predicted`` clamps the linear extrapolation to [0, 100];
@@ -1600,7 +1599,7 @@ class ResourceManager:
             )
             # current values come from the freshest history row, or the
             # caller-supplied sample when history is empty
-            cur: dict[str, Optional[float]] = {}
+            cur: dict[str, float | None] = {}
             if self._history:
                 last = self._history[-1]
                 cur = {"cpu": last.get("cpu"), "mem": last.get("mem"),
@@ -1663,13 +1662,13 @@ class ResourceManager:
 
     # -- composite pressure -------------------------------------------------
     @staticmethod
-    def _pct_to_pressure(pct: Optional[float]) -> float:
+    def _pct_to_pressure(pct: float | None) -> float:
         if pct is None:
             return 0.0  # unknown => no pressure; consult() notes the gap
         return max(0.0, min(1.0, pct / 100.0))
 
     @staticmethod
-    def _thermal_to_pressure(state: Optional[str]) -> float:
+    def _thermal_to_pressure(state: str | None) -> float:
         return {
             None: 0.0,
             _THERMAL_NOMINAL: 0.0,
@@ -1678,7 +1677,7 @@ class ResourceManager:
         }.get(state, 0.0)
 
     def composite_pressure(
-            self, sample: Optional[ResourceSample] = None) -> float:
+            self, sample: ResourceSample | None = None) -> float:
         """Memory-domain composite score 0..1.
 
         55% PSI-memory stall (some avg10) + 20% swap saturation +
@@ -1705,7 +1704,7 @@ class ResourceManager:
             record_failure("ResourceManager.composite_pressure", e)
             return 0.0
 
-    def pressure(self, sample: Optional[ResourceSample] = None) -> dict[str, float]:
+    def pressure(self, sample: ResourceSample | None = None) -> dict[str, float]:
         """0..1 pressure per resource plus ``overall`` = max.  Never raises."""
         try:
             s = sample or self.sample()
@@ -1795,8 +1794,8 @@ class ResourceManager:
 
     def consult(
         self,
-        mission: Optional[Any] = None,
-        subsystem: Optional[str] = None,
+        mission: Any | None = None,
+        subsystem: str | None = None,
     ) -> dict[str, Any]:
         """Advisory consult.
 
@@ -1999,7 +1998,7 @@ class ResourceManager:
             }
 
     @staticmethod
-    def _mission_cap(mission: Optional[Any]) -> Optional[float]:
+    def _mission_cap(mission: Any | None) -> float | None:
         try:
             if mission is None:
                 return None
@@ -2015,7 +2014,7 @@ class ResourceManager:
             return None
 
     @staticmethod
-    def _mission_needs(mission: Optional[Any]) -> tuple[float, float]:
+    def _mission_needs(mission: Any | None) -> tuple[float, float]:
         """(mem_mb, cpu_pct) a mission says it needs.  Duck-typed."""
         try:
             if mission is None:
@@ -2087,7 +2086,7 @@ class ResourceManager:
 
     # -- presentation ------------------------------------------------------
     @staticmethod
-    def _gauge(frac: Optional[float], width: int = 16) -> str:
+    def _gauge(frac: float | None, width: int = 16) -> str:
         """Unicode pressure bar.  ``None`` renders as unknown."""
         if frac is None:
             return "░" * width + "  n/a"
@@ -2102,8 +2101,8 @@ class ResourceManager:
             mark = "  "
         return f"{bar}{mark} {frac * 100:5.1f}%"
 
-    def render(self, sample: Optional["ResourceSample"] = None,
-               pressures: Optional[dict[str, float]] = None) -> str:
+    def render(self, sample: "ResourceSample" | None = None,
+               pressures: dict[str, float] | None = None) -> str:
         """God-tier plain-text resource dashboard with pressure gauges."""
         try:
             sample = sample or self.sample()
@@ -2177,7 +2176,7 @@ class ResourceManager:
 # module-level convenience
 # ---------------------------------------------------------------------------
 
-_cached_manager: Optional[ResourceManager] = None
+_cached_manager: ResourceManager | None = None
 
 
 def default_manager() -> ResourceManager:
@@ -2195,8 +2194,8 @@ def reset_default_manager() -> None:
 
 
 def advisor_callable(
-    manager: Optional[ResourceManager] = None,
-) -> Callable[[Optional[Any]], dict[str, Any]]:
+    manager: ResourceManager | None = None,
+) -> Callable[[Any | None], dict[str, Any]]:
     """Return ``fn(mission) -> dict`` suitable for ``MissionRunner._resource_advisor``.
 
     Duck-typed: we do not import or depend on ``nomorals.missions`` here.
@@ -2206,7 +2205,7 @@ def advisor_callable(
     """
     mgr = manager if manager is not None else default_manager()
 
-    def advise(mission: Optional[Any] = None) -> dict[str, Any]:
+    def advise(mission: Any | None = None) -> dict[str, Any]:
         try:
             subsystem = None
             if isinstance(mission, dict):

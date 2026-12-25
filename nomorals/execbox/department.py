@@ -57,9 +57,10 @@ import logging
 import os
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from types import SimpleNamespace
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
@@ -393,8 +394,7 @@ def qa_self_check() -> dict[str, Any]:
         import tempfile
         from pathlib import Path as _Path
 
-        from .evidence import (ArtifactCache, RunJournal, cache_key,
-                                parse_output, replay_spec)
+        from .evidence import ArtifactCache, RunJournal, cache_key, parse_output, replay_spec
 
         report = parse_output(
             "FAILED tests/test_x.py::test_a - assert 1 == 2\n"
@@ -541,7 +541,7 @@ def self_proof(*, jobs: int = 12, sleep_s: float = 0.25) -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.execbox [demo|doctor|health|json|languages]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.execbox",

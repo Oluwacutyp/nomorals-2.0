@@ -46,9 +46,10 @@ import os
 import tempfile
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
@@ -195,8 +196,7 @@ def learning_stats() -> dict[str, Any]:
     shared: dict[str, Any] = {}
     targets: list[dict[str, Any]] = []
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
 
         shared = department_learning_stats(DEPARTMENT)
         targets = [t for t in evolution_targets()
@@ -385,10 +385,15 @@ def _domains_census() -> dict[str, Any]:
 def _domain_checks(check):
     """Domain QA: org chart, seeded rows, ledger round-trip,
     staleness, QA demotion, query/diff, compaction."""
-    from . import load_ledger, org_chart, record_verification
-    from . import seed_rows
-    from .matrix import (Row, compact_ledger, diff_matrices,
-                         ledger_history, query_rows, run_evidence_qa)
+    from . import load_ledger, org_chart, record_verification, seed_rows
+    from .matrix import (
+        Row,
+        compact_ledger,
+        diff_matrices,
+        ledger_history,
+        query_rows,
+        run_evidence_qa,
+    )
     check("org-chart", len(org_chart()) >= 3)
     rows = seed_rows()
     check("seeded-rows", len(rows) > 0)
@@ -549,7 +554,7 @@ def self_proof() -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.verification [demo|doctor|health|json|metrics|learning|specialists|gaps|ledger]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.verification",

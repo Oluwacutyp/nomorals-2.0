@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import math
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 __all__ = ["FAILURE_SCHEMA", "Failure"]
 
@@ -51,7 +51,7 @@ class Failure:
                 "fingerprint": self.fingerprint}
 
     @classmethod
-    def from_dict(cls, row: dict[str, Any]) -> Optional["Failure"]:
+    def from_dict(cls, row: dict[str, Any]) -> "Failure" | None:
         """Coerce a persisted row; None when malformed (never raises)."""
         try:
             if not isinstance(row, dict):

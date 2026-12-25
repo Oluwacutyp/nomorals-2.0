@@ -11,15 +11,14 @@ batch, and the owner lane is the caller's own thread.
 from __future__ import annotations
 
 import os
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable
 
-from .state import record_outcome
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["parallel_map", "resolve_workers"]
 
-def resolve_workers(workers: Optional[int] = None, *,
-                    items: Optional[int] = None) -> int:
+def resolve_workers(workers: int | None = None, *,
+                    items: int | None = None) -> int:
     """Lane width: explicit > ``NM_MUSEUM_FAILURES_WORKERS`` > default.
 
     ``0``/negative from the owner means unlimited (sized to the
@@ -48,7 +47,7 @@ def resolve_workers(workers: Optional[int] = None, *,
 
 
 def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
-                 workers: Optional[int] = None,
+                 workers: int | None = None,
                  capture_errors: bool = False,
                  owner: bool = False) -> list[Any]:
     """Run ``fn`` over ``items`` on parallel lanes, order preserved.

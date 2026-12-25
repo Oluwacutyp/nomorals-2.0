@@ -14,7 +14,7 @@ import os
 import time
 from collections import Counter
 from itertools import islice
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 from . import state as _s
 from .lanes import parallel_map, resolve_workers
@@ -84,7 +84,7 @@ def record_failure(site: str, exc: BaseException, *,
     return entry
 
 
-def recent_failures(limit: Optional[int] = 20) -> list[Failure]:
+def recent_failures(limit: int | None = 20) -> list[Failure]:
     """Newest-first slice; O(limit), ``limit=None`` means all kept."""
     with _s._lock:
         _ensure_loaded()
@@ -100,14 +100,14 @@ def failure_count() -> int:
         return _s._total
 
 
-def query(*, site: Optional[str] = None,
-          exc_type: Optional[str] = None,
-          since: Optional[float] = None,
-          until: Optional[float] = None,
-          contains: Optional[str] = None,
-          limit: Optional[int] = 100, offset: int = 0,
-          site_prefix: Optional[str] = None,
-          fingerprint: Optional[str] = None) -> list[Failure]:
+def query(*, site: str | None = None,
+          exc_type: str | None = None,
+          since: float | None = None,
+          until: float | None = None,
+          contains: str | None = None,
+          limit: int | None = 100, offset: int = 0,
+          site_prefix: str | None = None,
+          fingerprint: str | None = None) -> list[Failure]:
     """Filtered ledger read, newest first.  All filters optional.
 
     ``limit=0`` returns nothing (a stated bound is honoured);
@@ -150,7 +150,7 @@ def query(*, site: Optional[str] = None,
     return out
 
 
-def export_failures(limit: Optional[int] = None) -> list[dict[str, Any]]:
+def export_failures(limit: int | None = None) -> list[dict[str, Any]]:
     """JSON-ready export, newest first."""
     return [f.to_dict() for f in recent_failures(limit)]
 
@@ -205,7 +205,7 @@ def _aggregate_all(rows: list[Failure]) -> dict[str, Any]:
     return merged
 
 
-def groups(limit: Optional[int] = 20) -> list[dict[str, Any]]:
+def groups(limit: int | None = 20) -> list[dict[str, Any]]:
     """Fingerprint groups, most frequent first (then most recent).
 
     ``limit=None`` returns every group; each group carries its
@@ -223,8 +223,8 @@ def groups(limit: Optional[int] = 20) -> list[dict[str, Any]]:
     return ordered if limit is None else ordered[:max(0, int(limit))]
 
 
-def prune(*, keep_last: Optional[int] = None,
-          older_than: Optional[float] = None) -> dict[str, Any]:
+def prune(*, keep_last: int | None = None,
+          older_than: float | None = None) -> dict[str, Any]:
     """Owner retention: drop kept entries, keep the ever-count.
 
     ``keep_last`` keeps the newest N; ``older_than`` (epoch seconds)

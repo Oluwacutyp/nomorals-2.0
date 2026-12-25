@@ -53,9 +53,9 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
-from ..core.lanes import BACKGROUND, INTERACTIVE, STANDARD, PriorityLaneExecutor
+from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
 from ..core.logging_setup import get_logger
 
 __all__ = [
@@ -654,7 +654,7 @@ def self_proof() -> int:
     return 0 if result["ok"] else 1
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone CLI: health / doctor / demo / self-test / json."""
     parser = argparse.ArgumentParser(
         prog="nomorals.goals.department",

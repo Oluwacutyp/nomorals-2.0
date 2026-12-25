@@ -45,11 +45,10 @@ import hmac
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import parse_qsl, urlparse
 
-from .common import (FakeTransport, GapError, GapTransport, require_id,
-                     require_text, response_id)
+from .common import FakeTransport, GapError, GapTransport, require_id, require_text, response_id
 
 __all__ = [
     "PROMOTED_FEATURES", "WhatsAppTopService", "TelegramTopService",
@@ -117,7 +116,7 @@ def invite_link(code: str) -> str:
     return f"https://chat.whatsapp.com/{parse_invite_code(code)}"
 
 
-def parse_voice_status(message: Any) -> Optional[dict[str, Any]]:
+def parse_voice_status(message: Any) -> dict[str, Any] | None:
     """Recognize an inbound voice status; plain audio returns None.
 
     Shape-tolerant over bridge payloads: status broadcast JID plus an
@@ -146,13 +145,13 @@ def parse_voice_status(message: Any) -> Optional[dict[str, Any]]:
 class WhatsAppTopService:
     """wa.status_voice + wa.invite_links over the bridge seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None) -> None:
+    def __init__(self, transport: GapTransport | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.voice_statuses_sent = 0
 
     # ------------------------------------------------------ voice status
     def send_voice_status(self, path: str, *, duration_s: float,
-                          audience: Optional[list[str]] = None,
+                          audience: list[str] | None = None,
                           caption: str = "") -> dict[str, Any]:
         """Post a voice status via the bridges' real ``status_send``.
 
@@ -189,7 +188,7 @@ class WhatsAppTopService:
         return jid
 
     @staticmethod
-    def _invite_from(resp: Any) -> Optional[str]:
+    def _invite_from(resp: Any) -> str | None:
         data = _result(resp)
         for key in ("invite", "invite_link", "invite_code", "code",
                     "link"):
@@ -264,7 +263,7 @@ _ALLOWED_UPDATES = {
 _SECRET_TOKEN = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
 
 
-def parse_dice(message: Any) -> Optional[dict[str, Any]]:
+def parse_dice(message: Any) -> dict[str, Any] | None:
     """Read back a dice outcome; out-of-range values refuse loudly
     (a fairness proof must never record an impossible roll)."""
     if not isinstance(message, dict):
@@ -322,8 +321,8 @@ def parse_spoiler_spans(message: Any) -> list[dict[str, Any]]:
 
 
 def verify_webapp_init_data(init_data: str, bot_token: str, *,
-                            max_age_s: Optional[float] = 86400,
-                            now: Optional[float] = None) -> dict[str, Any]:
+                            max_age_s: float | None = 86400,
+                            now: float | None = None) -> dict[str, Any]:
     """Validate Mini App initData exactly as Telegram specifies:
     secret = HMAC_SHA256(key="WebAppData", msg=bot_token), hash over
     the sorted data-check-string.  Returns parsed fields; refuses
@@ -358,18 +357,18 @@ def verify_webapp_init_data(init_data: str, bot_token: str, *,
 class TelegramTopService:
     """tg.dice + tg.spoiler + tg.mini_apps + tg.webhook_polling."""
 
-    def __init__(self, transport: Optional[GapTransport] = None, *,
+    def __init__(self, transport: GapTransport | None = None, *,
                  bot_username: str = "") -> None:
         self.transport = transport or FakeTransport()
         self.bot_username = bot_username
         self.dice_rolls: list[dict[str, Any]] = []
-        self._webhook_secret: Optional[str] = None
+        self._webhook_secret: str | None = None
         self._update_watermark = 0     # drop-pending / dedupe floor
         self.updates_seen = 0
 
     # ------------------------------------------------------------ dice
     def send_dice(self, chat_id: Any, emoji: str = "\U0001f3b2", *,
-                  message_thread_id: Optional[int] = None,
+                  message_thread_id: int | None = None,
                   disable_notification: bool = False,
                   protect_content: bool = False) -> dict[str, Any]:
         if emoji not in DICE_VALUES:
@@ -404,7 +403,7 @@ class TelegramTopService:
 
     def send_spoiler_media(self, chat_id: Any, kind: str, media: str, *,
                            caption: str = "",
-                           caption_spans: Optional[list[tuple[int, int]]]
+                           caption_spans: list[tuple[int, int]] | None
                            = None) -> dict[str, Any]:
         if kind not in _SPOILER_MEDIA:
             raise GapError(f"spoiler media kind must be one of "
@@ -468,9 +467,9 @@ class TelegramTopService:
 
     # --------------------------------------------------------- webhook
     def set_webhook(self, url: str, *, secret_token: str = "",
-                    allowed_updates: Optional[list[str]] = None,
+                    allowed_updates: list[str] | None = None,
                     drop_pending_updates: bool = False,
-                    max_connections: Optional[int] = None
+                    max_connections: int | None = None
                     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"url": _https_url(url, "webhook url")}
         if secret_token:
@@ -514,7 +513,7 @@ class TelegramTopService:
                 "last_error_message": info.get("last_error_message"),
                 "allowed_updates": info.get("allowed_updates")}
 
-    def verify_webhook_secret(self, header_value: Optional[str]) -> bool:
+    def verify_webhook_secret(self, header_value: str | None) -> bool:
         """X-Telegram-Bot-Api-Secret-Token check, constant-time.  No
         secret configured = refuse, never silently accept."""
         if not self._webhook_secret or not header_value:
@@ -522,7 +521,7 @@ class TelegramTopService:
         return hmac.compare_digest(self._webhook_secret, header_value)
 
     def intake_update(self, update: Any, *,
-                      secret_header: Optional[str] = None,
+                      secret_header: str | None = None,
                       require_secret: bool = True) -> dict[str, Any]:
         """One webhook delivery: secret gate, then update_id dedupe /
         drop-pending watermark (replays and pre-watermark updates are
@@ -562,7 +561,7 @@ class Embed:
     title: str = ""
     description: str = ""
     url: str = ""
-    color: Optional[int] = None
+    color: int | None = None
     fields: list[tuple[str, str, bool]] = field(default_factory=list)
     footer_text: str = ""
     author_name: str = ""
@@ -627,7 +626,7 @@ class Embed:
         return payload
 
 
-def parse_embed(raw: Any) -> Optional[dict[str, Any]]:
+def parse_embed(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or not (
             raw.get("title") or raw.get("description")
             or raw.get("fields")):
@@ -643,7 +642,7 @@ def parse_embed(raw: Any) -> Optional[dict[str, Any]]:
             "author_name": (raw.get("author") or {}).get("name") or ""}
 
 
-def parse_poll(message: Any) -> Optional[dict[str, Any]]:
+def parse_poll(message: Any) -> dict[str, Any] | None:
     """Poll object + results from a message payload; None if no poll."""
     if not isinstance(message, dict):
         return None
@@ -678,7 +677,7 @@ _THREAD_TYPES = {"public": 11, "private": 12, "announcement": 10}
 _AUTO_ARCHIVE = (60, 1440, 4320, 10080)
 
 
-def parse_thread(raw: Any) -> Optional[dict[str, Any]]:
+def parse_thread(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or raw.get("type") not in (10, 11, 12):
         return None
     meta = raw.get("thread_metadata") or {}
@@ -696,7 +695,7 @@ VOICE_MESSAGE_FLAG = 1 << 13       # IS_VOICE_MESSAGE (8192)
 _AUDIO_EXT = (".ogg", ".mp3", ".m4a", ".wav", ".opus")
 
 
-def parse_voice_message(message: Any) -> Optional[dict[str, Any]]:
+def parse_voice_message(message: Any) -> dict[str, Any] | None:
     """Voice-message recognition: the IS_VOICE_MESSAGE flag decides;
     a plain audio attachment is never upgraded."""
     if not isinstance(message, dict):
@@ -715,7 +714,7 @@ def parse_voice_message(message: Any) -> Optional[dict[str, Any]]:
 class DiscordTopService:
     """dc.embeds + dc.polls + dc.threads + dc.voice_messages."""
 
-    def __init__(self, transport: Optional[GapTransport] = None, *,
+    def __init__(self, transport: GapTransport | None = None, *,
                  application_id: str = "",
                  bot_token_ref: str = "") -> None:
         self.transport = transport or FakeTransport()

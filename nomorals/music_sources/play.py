@@ -29,9 +29,10 @@ claimed download.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List
 
-from .downloader import DownloadResult, download as _download
+from .downloader import DownloadResult
+from .downloader import download as _download
 from .enrichment import EnrichmentChain, EnrichmentResult
 from .registry import MusicSource, by_class, by_id
 
@@ -43,23 +44,23 @@ __all__ = ["PlayResult", "play_via_registry", "registry_play_text",
 class PlayResult:
     query: str
     status: str = ""  # ready | plan_only | checkout | no_search | no_source | error
-    source_id: Optional[str] = None
+    source_id: str | None = None
     source_name: str = ""
     licence: str = ""
     quality_ceiling: str = ""
     detail: str = ""
-    download: Optional[DownloadResult] = None
-    enrichment: Optional[EnrichmentResult] = None
+    download: DownloadResult | None = None
+    enrichment: EnrichmentResult | None = None
     candidates: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def play_via_registry(
     query: str,
     *,
-    search_fn: Optional[Callable[[str], Any]] = None,
-    download_fn: Optional[Callable[[MusicSource, str], DownloadResult]] = None,
-    enrich_chain: Optional[EnrichmentChain] = None,
-    source_id: Optional[str] = None,
+    search_fn: Callable[[str], Any] | None = None,
+    download_fn: Callable[[MusicSource, str], DownloadResult] | None = None,
+    enrich_chain: EnrichmentChain | None = None,
+    source_id: str | None = None,
     registry: Any = None,
 ) -> PlayResult:
     """Registry play with true-label department learning.
@@ -94,7 +95,7 @@ def play_via_registry(
     return result
 
 
-def play_many(queries: List[str], *, workers: Optional[int] = None,
+def play_many(queries: List[str], *, workers: int | None = None,
               owner: bool = False, **kwargs: Any) -> List[PlayResult]:
     """Play-resolve many queries IN PARALLEL on priority lanes.
 
@@ -120,10 +121,10 @@ def play_many(queries: List[str], *, workers: Optional[int] = None,
 def _play_via_registry(
     query: str,
     *,
-    search_fn: Optional[Callable[[str], Any]] = None,
-    download_fn: Optional[Callable[[MusicSource, str], DownloadResult]] = None,
-    enrich_chain: Optional[EnrichmentChain] = None,
-    source_id: Optional[str] = None,
+    search_fn: Callable[[str], Any] | None = None,
+    download_fn: Callable[[MusicSource, str], DownloadResult] | None = None,
+    enrich_chain: EnrichmentChain | None = None,
+    source_id: str | None = None,
     registry: Any = None,
 ) -> PlayResult:
     """Resolve ``query`` through the registry to a playable/downloadable result.
@@ -144,7 +145,7 @@ def _play_via_registry(
         from . import registry_bridge as bridge
         bridge.ensure_music_sources(registry)
     # 1. Source selection: explicit id wins, else search, else metadata fallback.
-    source: Optional[MusicSource] = None
+    source: MusicSource | None = None
     candidates: List[Dict[str, Any]] = []
     if source_id:
         source = by_id(source_id)
@@ -238,7 +239,7 @@ def _play_via_registry(
                 registry, source.id, False,
                 error_class="download_empty")
     # 3. Enrichment (optional chain; missing chain = recorded, not fatal).
-    enrichment: Optional[EnrichmentResult] = None
+    enrichment: EnrichmentResult | None = None
     if enrich_chain is not None:
         try:
             enrichment = enrich_chain.resolve(q)

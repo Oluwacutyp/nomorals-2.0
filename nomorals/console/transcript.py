@@ -28,7 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Sequence
 
 from .palette import strip_ansi, truncate_visible
 
@@ -215,7 +215,7 @@ def doctor() -> dict[str, Any]:
             "formats": list(_FORMATS)}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone CLI: demo | doctor | json (hermetic proof)."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.console.transcript",

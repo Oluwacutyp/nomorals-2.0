@@ -29,7 +29,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 from .contracts import DISCLAIMER, information_only_check
 
@@ -381,7 +381,7 @@ class LegalResearch:
             return
         self._index = self._build_index(corpus_dir)
 
-    def _build_index(self, corpus_dir: str) -> Optional[Any]:
+    def _build_index(self, corpus_dir: str) -> Any | None:
         try:
             from ..documents.index import DocumentIndex
             from ..documents.model import Document, Section
@@ -610,7 +610,7 @@ def control_research(tail: str, context: Any = None, chat: Any = None,
         rest = (tail or "").strip()
         if not rest or rest.lower() == "help":
             return _usage()
-        researcher: Optional[LegalResearch] = None
+        researcher: LegalResearch | None = None
         if context is not None:
             researcher = getattr(context, "legal_researcher", None)
         r = LegalResearch() if researcher is None else researcher

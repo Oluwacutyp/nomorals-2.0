@@ -13,11 +13,10 @@ import json
 import threading
 import time
 from collections import Counter
-from ..core.farm_executor import FarmThreadPoolExecutor
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
-from .devices import (CAPABILITIES, DeviceKind, OSKind,
-                      capability_plan, sizing_for)
+from ..core.farm_executor import FarmThreadPoolExecutor
+from .devices import CAPABILITIES, DeviceKind, OSKind, capability_plan, sizing_for
 
 __all__ = [
     "specialist_registry", "capability_matrix", "sizing",
@@ -324,7 +323,7 @@ def run_device_takeover_department(action: str = "health", *,
                      f"example/self_proof")
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="nomorals.device_takeover",
         description="Devon host-embodiment / device-takeover "

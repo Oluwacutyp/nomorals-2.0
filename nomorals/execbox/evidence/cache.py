@@ -20,7 +20,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 __all__ = [
     "CACHE_SCHEMA",
@@ -32,7 +32,7 @@ CACHE_SCHEMA = 1
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome
@@ -112,7 +112,7 @@ class ArtifactCache:
         os.replace(tmp, self._index_path)
 
     # -- core operations --------------------------------------------------
-    def get(self, key: str) -> Optional[Path]:
+    def get(self, key: str) -> Path | None:
         """Artifact path on a fresh hit, else None (a miss)."""
         with self._lock:
             row = self._index.get(key)

@@ -23,9 +23,10 @@ import math
 import random
 import threading
 import time
-from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
+
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "ParameterSpace",
@@ -40,7 +41,7 @@ __all__ = [
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome
@@ -57,7 +58,7 @@ class Trial:
 
     index: int
     params: dict[str, Any]
-    score: Optional[float] = None
+    score: float | None = None
     ok: bool = False
     error: str = ""
     elapsed_s: float = 0.0
@@ -82,7 +83,7 @@ class SearchResult:
     elapsed_s: float = 0.0
 
     @property
-    def best(self) -> Optional[Trial]:
+    def best(self) -> Trial | None:
         """Best successful trial, or None (never invented)."""
         ok = [t for t in self.trials
               if t.ok and t.score is not None]
@@ -182,7 +183,7 @@ def grid_configs(space: ParameterSpace,
 
 
 def random_configs(space: ParameterSpace, count: int,
-                   *, seed: Optional[int] = None
+                   *, seed: int | None = None
                    ) -> list[dict[str, Any]]:
     """Seeded random configurations (reproducible search)."""
     rng = random.Random(seed)
@@ -191,7 +192,7 @@ def random_configs(space: ParameterSpace, count: int,
 
 def local_refine_configs(space: ParameterSpace,
                          incumbent: dict[str, Any], count: int,
-                         *, seed: Optional[int] = None,
+                         *, seed: int | None = None,
                          scale: float = 0.25) -> list[dict[str, Any]]:
     """Perturb the incumbent: exploit around the current best.
 
@@ -227,7 +228,7 @@ def local_refine_configs(space: ParameterSpace,
     return configs
 
 
-def _lane_width(workers: Optional[int], items: int) -> int:
+def _lane_width(workers: int | None, items: int) -> int:
     try:
         from ..department import resolve_workers
 
@@ -238,7 +239,7 @@ def _lane_width(workers: Optional[int], items: int) -> int:
 
 def _evaluate(configs: Sequence[dict[str, Any]],
               objective: Callable[[dict[str, Any], float], float],
-              *, budget: float, workers: Optional[int],
+              *, budget: float, workers: int | None,
               start_index: int = 0) -> list[Trial]:
     """Evaluate configs on parallel lanes, order preserved."""
     def run_one(index: int, params: dict[str, Any]) -> Trial:
@@ -269,10 +270,10 @@ def _evaluate(configs: Sequence[dict[str, Any]],
 def search(space: ParameterSpace,
            objective: Callable[[dict[str, Any], float], float],
            *, strategy: str = "random", max_trials: int = 16,
-           seed: Optional[int] = None, maximize: bool = True,
-           workers: Optional[int] = None,
+           seed: int | None = None, maximize: bool = True,
+           workers: int | None = None,
            budget_s: float = 0.0,
-           incumbent: Optional[dict[str, Any]] = None
+           incumbent: dict[str, Any] | None = None
            ) -> SearchResult:
     """Run a budgeted search; every trial's outcome is recorded.
 
@@ -316,8 +317,8 @@ def successive_halving(
         objective: Callable[[dict[str, Any], float], float],
         *, initial_trials: int = 16, eta: int = 2,
         min_budget: float = 1.0, max_budget: float = 16.0,
-        seed: Optional[int] = None, maximize: bool = True,
-        workers: Optional[int] = None) -> SearchResult:
+        seed: int | None = None, maximize: bool = True,
+        workers: int | None = None) -> SearchResult:
     """Successive halving: cheap rounds prune, survivors deepen.
 
     Each round evaluates survivors at ``budget``, keeps the top

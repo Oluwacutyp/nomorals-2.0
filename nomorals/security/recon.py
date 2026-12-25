@@ -14,8 +14,6 @@ Nothing is brute-forced here; that is `subbrute.py`.
 """
 from __future__ import annotations
 
-from .limits import cap_text as _cap_text
-
 import json
 import random
 import re
@@ -24,12 +22,13 @@ import string
 import struct
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..core.errors import ToolError
 from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
+from .limits import cap_text as _cap_text
 
 _log = get_logger(__name__)
 __all__ = ["recon", "crt_sh", "dns_lookup", "axfr", "takeover_check", "register"]
@@ -77,7 +76,7 @@ class Asset:
     host: str
     records: dict[str, list[str]] = field(default_factory=dict)
     cname_chain: list[str] = field(default_factory=list)
-    takeover: Optional[dict[str, Any]] = None
+    takeover: dict[str, Any] | None = None
     sources: set[str] = field(default_factory=set)
 
     def as_dict(self) -> dict[str, Any]:
@@ -137,7 +136,7 @@ def dns_lookup(name: str, rtype: str = "A", *, timeout: float = 10.0) -> list[st
     return out
 
 
-def wildcard_control(domain: str) -> Optional[str]:
+def wildcard_control(domain: str) -> str | None:
     """Resolve a random label. Any IP here is a catch-all and proves
     nothing about a real subdomain."""
     label = "".join(random.choices(string.ascii_lowercase, k=20))
@@ -241,7 +240,7 @@ def axfr(domain: str, ns: str, *, timeout: float = 20.0) -> list[dict[str, str]]
 
 
 # ── takeover ────────────────────────────────────────────────────────────────
-def takeover_check(host: str, *, timeout: float = 15.0) -> Optional[dict[str, Any]]:
+def takeover_check(host: str, *, timeout: float = 15.0) -> dict[str, Any] | None:
     chain = dns_lookup(host, "CNAME")
     if not chain:
         return None

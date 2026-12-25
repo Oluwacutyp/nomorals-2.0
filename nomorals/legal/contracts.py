@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from .failures import record_failure
 
@@ -246,7 +246,7 @@ class Rule:
     title: str
     severity: str
     types: tuple[str, ...]
-    check: Callable[[str, list[Clause]], Optional[Finding]]
+    check: Callable[[str, list[Clause]], Finding | None]
     playbook_ref: str = ""
 
 
@@ -260,7 +260,7 @@ def _mk(rule_id: str, title: str, severity: str, clause: str,
 
 # — Lagos tenancy playbook ———————————————————————————————————————————
 
-def _t_rent_increase(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _t_rent_increase(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"rent.{0,40}(increas|review|raise|adjust)",
                r"(increas|rais|review|adjust).{0,40}rent", r"rent review"):
         return None
@@ -280,7 +280,7 @@ def _t_rent_increase(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _t_service_charge(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _t_service_charge(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"service charge|estate dues|maintenance (fee|levy)"):
         return None
     if _has(text, r"service charge.{0,40}(₦|NGN|N\s?[\d,]+)",
@@ -299,7 +299,7 @@ def _t_service_charge(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _t_notice_to_quit(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _t_notice_to_quit(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"notice to quit|quit notice|vacat"):
         return None
     years = _durations_months(text)
@@ -323,7 +323,7 @@ def _t_notice_to_quit(text: str, clauses: list[Clause]) -> Optional[Finding]:
     return None
 
 
-def _t_agency_fee(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _t_agency_fee(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"agency fee|commission|agent.{0,20}fee"):
         return None
     amounts = _money(text)
@@ -350,7 +350,7 @@ def _t_agency_fee(text: str, clauses: list[Clause]) -> Optional[Finding]:
     return None
 
 
-def _t_auto_renew(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _t_auto_renew(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"automatically renew|auto.?renew|deemed to be renewed"):
         return None
     snippet = next((c.text for c in clauses if _has(c.text, r"renew")), "")[:300]
@@ -364,7 +364,7 @@ def _t_auto_renew(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _t_missing_repairs(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _t_missing_repairs(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"rent|tenancy|landlord|tenant"):
         return None
     if _has(text, r"repair|maintenance|structural|dilapidation"):
@@ -380,7 +380,7 @@ def _t_missing_repairs(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _t_statutory_waiver(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _t_statutory_waiver(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"waive.{0,30}(right|rights)|rights.{0,20}waived|contracting out"):
         return None
     snippet = next((c.text for c in clauses if _has(c.text, r"waive")), "")[:300]
@@ -395,7 +395,7 @@ def _t_statutory_waiver(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _t_unlimited_liability(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _t_unlimited_liability(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"unlimited liability|liab.{0,25}(without|no).{0,10}limit"
                       r"|without.{0,10}limit.{0,25}liab|liable for all|indemnif"):
         return None
@@ -413,7 +413,7 @@ def _t_unlimited_liability(text: str, clauses: list[Clause]) -> Optional[Finding
 
 # — Nigerian employment playbook —————————————————————————————————————
 
-def _e_probation(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _e_probation(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"probation"):
         return None
     durs = _durations_months(" ".join(c.text for c in clauses if _has(c.text, r"probation")))
@@ -434,7 +434,7 @@ def _e_probation(text: str, clauses: list[Clause]) -> Optional[Finding]:
     return None
 
 
-def _e_termination_notice(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _e_termination_notice(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"terminat"):
         return None
     if not _has(text, r"notice"):
@@ -450,7 +450,7 @@ def _e_termination_notice(text: str, clauses: list[Clause]) -> Optional[Finding]
     return None
 
 
-def _e_non_compete(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _e_non_compete(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"non.?compete|restraint of trade|not compete"):
         return None
     durs = _durations_months(" ".join(c.text for c in clauses if _has(c.text, r"non.?compete|restraint")))
@@ -478,7 +478,7 @@ def _e_non_compete(text: str, clauses: list[Clause]) -> Optional[Finding]:
     return None
 
 
-def _e_pension(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _e_pension(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"employ|salary|wage|remuneration"):
         return None
     if _has(text, r"pension|PenCom|RSA|retirement savings|contributory"):
@@ -494,7 +494,7 @@ def _e_pension(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _e_salary_deduction(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _e_salary_deduction(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"deduct"):
         return None
     if _has(text, r"deduct.{0,60}(statutory|tax|PAYE|pension|consent)"):
@@ -512,7 +512,7 @@ def _e_salary_deduction(text: str, clauses: list[Clause]) -> Optional[Finding]:
 
 # — Freelance / service playbook —————————————————————————————————————
 
-def _f_payment_terms(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _f_payment_terms(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"payment|invoice|fee|compensation"):
         return None
     if not _has(text, r"\d+\s*days?|net\s?\d+|within.{0,20}days?"):
@@ -537,7 +537,7 @@ def _f_payment_terms(text: str, clauses: list[Clause]) -> Optional[Finding]:
     return None
 
 
-def _f_ip_ownership(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _f_ip_ownership(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"intellectual property|IP\b|copyright|ownership|work product|deliverable"):
         return None
     if _has(text, r"(assign|transfer|vest).{0,40}(client|company)|ownership.{0,30}(client|company)"):
@@ -557,7 +557,7 @@ def _f_ip_ownership(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _f_termination(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _f_termination(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"terminat"):
         return None
     if not _has(text, r"either party|both parties|mutual"):
@@ -574,7 +574,7 @@ def _f_termination(text: str, clauses: list[Clause]) -> Optional[Finding]:
     return None
 
 
-def _f_late_fees(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _f_late_fees(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"payment|invoice"):
         return None
     if _has(text, r"late (fee|payment|charge)|interest.{0,20}late|penalt"):
@@ -589,7 +589,7 @@ def _f_late_fees(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _f_scope_creep(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _f_scope_creep(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"unlimited revision|any (and all )?changes|additional work.{0,20}no (extra|additional) (charge|fee|cost)|scope.{0,20}unlimited"):
         return None
     snippet = next((c.text for c in clauses if _has(c.text, r"revision|scope")), "")[:300]
@@ -606,7 +606,7 @@ def _f_scope_creep(text: str, clauses: list[Clause]) -> Optional[Finding]:
 # — new rules: CUAD-taxonomy coverage (governing law, confidentiality,
 # indemnification, assignment, dispute resolution, force majeure) ————
 
-def _t_late_rent_penalty(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _t_late_rent_penalty(text: str, clauses: list[Clause]) -> Finding | None:
     if not _has(text, r"interest.{0,40}late.{0,20}rent|penalt.{0,40}late.{0,20}rent"
                       r"|late.{0,20}rent.{0,40}(interest|penalt|surcharge)"):
         return None
@@ -623,7 +623,7 @@ def _t_late_rent_penalty(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _t_no_governing_law(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _t_no_governing_law(text: str, clauses: list[Clause]) -> Finding | None:
     if _has(text, r"governed by|governing law|jurisdiction|laws of.{0,20}(lagos|nigeria|state)"):
         return None
     if not _has(text, r"tenancy|rent|landlord|tenant|lease"):
@@ -640,7 +640,7 @@ def _t_no_governing_law(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _e_confidentiality(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _e_confidentiality(text: str, clauses: list[Clause]) -> Finding | None:
     if _has(text, r"confidential"):
         return None
     if not _has(text, r"employ"):
@@ -657,7 +657,7 @@ def _e_confidentiality(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _e_working_hours(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _e_working_hours(text: str, clauses: list[Clause]) -> Finding | None:
     if _has(text, r"working hours|work hours|overtime|resumption|8am|9am"):
         return None
     if not _has(text, r"employ|salary"):
@@ -673,7 +673,7 @@ def _e_working_hours(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _f_confidentiality(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _f_confidentiality(text: str, clauses: list[Clause]) -> Finding | None:
     if _has(text, r"confidential|non.?disclosure|NDA"):
         return None
     return _mk(
@@ -687,7 +687,7 @@ def _f_confidentiality(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _f_dispute_resolution(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _f_dispute_resolution(text: str, clauses: list[Clause]) -> Finding | None:
     if _has(text, r"arbitration|dispute.{0,30}resol|mediation"):
         return None
     has_govlaw = _has(text, r"jurisdiction|court of|governed by|governing law")
@@ -705,7 +705,7 @@ def _f_dispute_resolution(text: str, clauses: list[Clause]) -> Optional[Finding]
     )
 
 
-def _f_liability_cap_missing(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _f_liability_cap_missing(text: str, clauses: list[Clause]) -> Finding | None:
     if _has(text, r"liab.{0,30}cap|cap.{0,30}liab|liability.{0,30}limit|limit.{0,30}liability"
                   r"|unlimited liability|liab.{0,25}(without|no).{0,10}limit"):
         return None  # a cap — or unlimited liability — is stated (T-98 covers the latter)
@@ -721,7 +721,7 @@ def _f_liability_cap_missing(text: str, clauses: list[Clause]) -> Optional[Findi
     )
 
 
-def _f_kill_fee(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _f_kill_fee(text: str, clauses: list[Clause]) -> Finding | None:
     if _has(text, r"kill fee|cancellation fee|termination fee|early termination.{0,30}(fee|payment)"):
         return None
     if not _has(text, r"terminat"):
@@ -739,12 +739,12 @@ def _f_kill_fee(text: str, clauses: list[Clause]) -> Optional[Finding]:
 
 # — universal rules (all contract types) ——————————————————————————————
 
-def _u_auto_renew(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _u_auto_renew(text: str, clauses: list[Clause]) -> Finding | None:
     """Universal auto-renewal detection (T-05 is tenancy-scoped)."""
     return _t_auto_renew(text, clauses)
 
 
-def _u_foreign_governing_law(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _u_foreign_governing_law(text: str, clauses: list[Clause]) -> Finding | None:
     m = re.search(r"(?:governed by|governing law).{0,60}(england|wales|new york|delaware|"
                   r"singapore|dubai|united kingdom|laws of england)",
                   text or "", re.IGNORECASE)
@@ -765,7 +765,7 @@ def _u_foreign_governing_law(text: str, clauses: list[Clause]) -> Optional[Findi
     )
 
 
-def _u_no_force_majeure(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _u_no_force_majeure(text: str, clauses: list[Clause]) -> Finding | None:
     if _has(text, r"force majeure|act of god|unforeseen circumstances|beyond.{0,20}control"):
         return None
     if not _has(text, r"terminat|obligation|perform"):
@@ -781,7 +781,7 @@ def _u_no_force_majeure(text: str, clauses: list[Clause]) -> Optional[Finding]:
     )
 
 
-def _u_assignment(text: str, clauses: list[Clause]) -> Optional[Finding]:
+def _u_assignment(text: str, clauses: list[Clause]) -> Finding | None:
     # Only agreement-assignment counts — IP/copyright assignment is a
     # different concept and must not trip this rule.
     cands = [c.text for c in clauses

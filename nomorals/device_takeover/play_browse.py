@@ -62,17 +62,26 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Protocol
 
-from .browser_host import (BrowserHost, FakeBrowserHostDriver,
-                           HostDisplayProbe, HostedProfile,
-                           UnboundBrowserHostDriver, plan_display)
+from .browser_host import (
+    BrowserHost,
+    FakeBrowserHostDriver,
+    HostDisplayProbe,
+    HostedProfile,
+    UnboundBrowserHostDriver,
+    plan_display,
+)
 from .commands import AutoProvisioner, detect_host_profile
 from .devices import Device, DeviceKind, OSKind, sizing_for
 from .drivers import make_fake_device
-from .errors import (ActionError, DriverUnboundError,
-                     OwnerActiveError, SovereigntyError,
-                     StoppedError)
+from .errors import (
+    ActionError,
+    DriverUnboundError,
+    OwnerActiveError,
+    SovereigntyError,
+    StoppedError,
+)
 from .games import GENRE_ACTION_SPACES, SkillMemory, intent_to_action
 from .host import HostEmbodiment
 from .inputs import InputExecutor
@@ -100,7 +109,7 @@ class PlayBrowseError(ActionError):
     code = "play_browse_failed"
 
     def __init__(self, message: str, *, remedy: str = "",
-                 candidates: Optional[list] = None) -> None:
+                 candidates: list | None = None) -> None:
         super().__init__(message, remedy=remedy)
         self.candidates = list(candidates or [])
 
@@ -266,7 +275,7 @@ def parse_say(text: str) -> SayIntent:
 
 # ------------------------------------------------- zero-config planning
 def probe_for_device(device: Device,
-                     hints: Optional[dict] = None) -> HostDisplayProbe:
+                     hints: dict | None = None) -> HostDisplayProbe:
     """Display probe derived from the device Devon detected —
     never asked of the user. A real leg refines it from the OS;
     planning here is what makes headed the default everywhere."""
@@ -302,7 +311,7 @@ _INPUT_ROUTE = {
 
 
 def zero_config_plan(device: Device, env_profile: str = "pc",
-                     hints: Optional[dict] = None) -> dict[str, Any]:
+                     hints: dict | None = None) -> dict[str, Any]:
     """What Devon provisions for herself on take-control, per OS.
     Pure plan; ``DeepTakeover.take_control`` executes it over the
     provision department. Zero user steps on every host."""
@@ -419,8 +428,8 @@ class FakePageLeg:
     form typing/search, and browser-game canvases backed by
     ``FakeDeepGameWorld``. Failure injection via ``fail_next``."""
 
-    def __init__(self, pages: Optional[dict[str, PageView]] = None,
-                 games: Optional[dict[str, "FakeDeepGameWorld"]] = None
+    def __init__(self, pages: dict[str, PageView] | None = None,
+                 games: dict[str, "FakeDeepGameWorld"] | None = None
                  ) -> None:
         self.pages: dict[str, PageView] = {}
         for url, view in (pages or default_fake_pages()).items():
@@ -726,7 +735,7 @@ class FakeDeepGameWorld:
             self.phase = "complete"
         return self.state()
 
-    def _resolve(self, e: dict[str, Any]) -> Optional[str]:
+    def _resolve(self, e: dict[str, Any]) -> str | None:
         """None = still live; else outcome name (entity consumed)."""
         p = self.player
         if self.genre == "collector":
@@ -868,7 +877,7 @@ _HUD_RE = {k: re.compile(rf"{k}\s+(-?\d+(?:\.\d+)?)", re.I)
 
 def fuse_perception(elements: list[Element], ocr: list[str],
                     detections: list[dict[str, Any]], *,
-                    prev: Optional[FusedPerception] = None,
+                    prev: FusedPerception | None = None,
                     frame_seq: int = 0) -> FusedPerception:
     """Fuse semantic tree + OCR HUD + detector boxes.
 
@@ -992,7 +1001,7 @@ _BAD = {"obstacle", "traffic", "enemy", "hazard"}
 
 def choose_intent(fused: FusedPerception, genre: str, *,
                   style: str = "balanced",
-                  memory: Optional[SkillMemory] = None,
+                  memory: SkillMemory | None = None,
                   explore_seed: int = 0) -> tuple[str, dict[str, Any]]:
     """Score every intent in the genre action space by predicted
     outcome: move the player, advance entities by their tracked
@@ -1112,7 +1121,7 @@ class GameSpec:
     surface: str = "either"       # native|browser|either
     app: str = ""                 # native app id
     url: str = ""                 # browser game url
-    world_factory: Optional[Callable[[], FakeDeepGameWorld]] = None
+    world_factory: Callable[[], FakeDeepGameWorld] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {"title": self.title, "genre": self.genre,
@@ -1135,8 +1144,8 @@ class DeepTakeover:
     def __init__(self, device: Device, driver: Any, gate: OwnerGate,
                  *, owner_id: str = "", tenant_id: str = "owner",
                  env_profile: str = "pc",
-                 hints: Optional[dict] = None,
-                 browser_driver_factory: Optional[Callable] = None,
+                 hints: dict | None = None,
+                 browser_driver_factory: Callable | None = None,
                  page_leg: Any = None,
                  profiles: Any = (),
                  clock: Callable[[], float] = time.time) -> None:
@@ -1169,8 +1178,8 @@ class DeepTakeover:
         self.skills = SkillBook()
         self.preferences: dict[str, dict[str, Any]] = {}
         self._sessions: dict[str, str] = {}   # profile key -> session
-        self._checkpoint: Optional[dict[str, Any]] = None
-        self._last_episode: Optional[dict[str, Any]] = None
+        self._checkpoint: dict[str, Any] | None = None
+        self._last_episode: dict[str, Any] | None = None
         self._queue: deque = deque()
         gate.register_queue(device.id, self._queue)
         self.inputs = InputExecutor(gate)
@@ -1356,9 +1365,9 @@ class DeepTakeover:
         return session.session_id
 
     def browse(self, target: str, *, actor: str, profile: str = "",
-               clauses: Optional[list[str]] = None,
+               clauses: list[str] | None = None,
                headless: bool = False,
-               on_clause: Optional[Callable[[int], None]] = None,
+               on_clause: Callable[[int], None] | None = None,
                ) -> dict[str, Any]:
         """Headed profile browsing with a perception-action loop:
         navigate → (vault login) → perceive → ground → act →
@@ -1544,8 +1553,8 @@ class DeepTakeover:
              goal_score: float = 0, goal_level: int = 0,
              style: str = "", difficulty: str = "normal",
              restart: bool = False,
-             on_step: Optional[Callable[[int, dict], None]] = None,
-             _resume: Optional[dict] = None) -> dict[str, Any]:
+             on_step: Callable[[int, dict], None] | None = None,
+             _resume: dict | None = None) -> dict[str, Any]:
         """Perception-action loop on either surface. Menu handled,
         goal/style honoured, owner stop/take-back pauses with a
         checkpoint, skill learned per profile."""
@@ -1570,7 +1579,7 @@ class DeepTakeover:
                             if g.url])
         sizing = sizing_for(self.device.kind, self.env_profile)
         max_steps = steps or max(60, sizing.batch_actions * 20)
-        world: Optional[FakeDeepGameWorld] = None
+        world: FakeDeepGameWorld | None = None
         session_id = ""
         if _resume and _resume.get("world"):
             world = FakeDeepGameWorld(
@@ -1601,7 +1610,7 @@ class DeepTakeover:
         perception_width = sizing.frame_max_width
         width_adaptations = 0
         frame_budget_ms = 1000.0 / max(1, sizing.frame_fps)
-        prev: Optional[FusedPerception] = None
+        prev: FusedPerception | None = None
         fused = FusedPerception()
         reason = "steps_complete"
         unchanged = 0
@@ -1749,8 +1758,8 @@ class DeepTakeover:
         return episode
 
     def _perceive_game(self, spec: GameSpec, surface: str,
-                       world: Optional[FakeDeepGameWorld],
-                       prev: Optional[FusedPerception]
+                       world: FakeDeepGameWorld | None,
+                       prev: FusedPerception | None
                        ) -> FusedPerception:
         if surface == "browser":
             if isinstance(self.page_leg, FakePageLeg) or \
@@ -1776,7 +1785,7 @@ class DeepTakeover:
             prev=prev, frame_seq=frame.sequence)
 
     def _game_start(self, spec: GameSpec, surface: str,
-                    world: Optional[FakeDeepGameWorld],
+                    world: FakeDeepGameWorld | None,
                     difficulty: str) -> None:
         self.gate.check(self.device.id, Scope.GAMES)
         if surface == "browser":
@@ -1787,7 +1796,7 @@ class DeepTakeover:
             self._sync_native(spec, world)
 
     def _game_act(self, spec: GameSpec, surface: str,
-                  world: Optional[FakeDeepGameWorld],
+                  world: FakeDeepGameWorld | None,
                   intent: str) -> None:
         self.gate.check(self.device.id, Scope.GAMES)
         if surface == "browser":
@@ -1807,7 +1816,7 @@ class DeepTakeover:
             app.elements = world.elements()
 
     def resume_episode(self, *, actor: str, steps: int = 0,
-                       on_step: Optional[Callable] = None
+                       on_step: Callable | None = None
                        ) -> dict[str, Any]:
         self._assert_actor(actor)
         if not self._checkpoint:
@@ -1830,8 +1839,8 @@ class DeepTakeover:
                 f"or Devon (under the owner's grant) only")
 
     def say(self, text: str, *, actor: str,
-            on_step: Optional[Callable] = None,
-            on_clause: Optional[Callable] = None) -> dict[str, Any]:
+            on_step: Callable | None = None,
+            on_clause: Callable | None = None) -> dict[str, Any]:
         """The surface Stephanie uses: sentences in, results out.
         Ambiguity asks; it never guesses."""
         intent = parse_say(text)

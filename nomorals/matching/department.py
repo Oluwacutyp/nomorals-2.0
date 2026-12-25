@@ -83,9 +83,10 @@ import os
 import tempfile
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
@@ -983,10 +984,16 @@ def run_mechanism(job: dict[str, Any]) -> dict[str, Any]:
     permutation, individual rationality where prefs are known).
     Unknown mechanism raises ValueError (batch lanes capture it).
     """
-    from .stable import (optimal_assignment, roommate_match,
-                         serial_dictatorship, stable_match,
-                         stable_match_capacities, top_trading_cycles,
-                         verify_roommate_stable, verify_stable)
+    from .stable import (
+        optimal_assignment,
+        roommate_match,
+        serial_dictatorship,
+        stable_match,
+        stable_match_capacities,
+        top_trading_cycles,
+        verify_roommate_stable,
+        verify_stable,
+    )
 
     mechanism = str(job.get("mechanism") or "stable").strip().lower()
     if mechanism not in MECHANISMS:
@@ -1855,7 +1862,7 @@ def run_department_action(action: str, **kwargs: Any) -> dict[str, Any]:
         + " | ".join(sorted(TOOL_SPEC["department_actions"])))
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.matching [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.matching",

@@ -29,15 +29,13 @@ Usage:
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import secrets
 import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..accounts.manager import AccountManager
 from ..accounts.sessions import SessionManager
@@ -184,8 +182,8 @@ class PaymentApproval:
     status: str = "pending"  # pending, approved, rejected, expired
     created_at: float = field(default_factory=time.time)
     expires_at: float = 0.0  # Auto-expire after 1 hour
-    approved_at: Optional[float] = None
-    rejected_at: Optional[float] = None
+    approved_at: float | None = None
+    rejected_at: float | None = None
     reject_reason: str = ""
     fee_estimate: str = ""
     fiat_amount: str = ""
@@ -573,7 +571,6 @@ class PaymentIntegration:
         """
         methods = []
         
-        from ..core.ids import new_id
         
         # Crypto wallets
         for currency in self.SUPPORTED_CRYPTO:
@@ -1084,8 +1081,9 @@ class PaymentIntegration:
         """
         address = await self.receive_crypto(currency, wallet=wallet)
         try:
-            import qrcode  # type: ignore[import]
             import tempfile
+
+            import qrcode  # type: ignore[import]
             img = qrcode.make(address)
             with tempfile.NamedTemporaryFile(suffix=".png",
                                              delete=False) as f:

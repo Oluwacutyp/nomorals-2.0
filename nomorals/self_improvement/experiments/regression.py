@@ -24,7 +24,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Sequence
 
 __all__ = [
     "SUITE_SCHEMA",
@@ -39,7 +39,7 @@ SUITE_SCHEMA = 1
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome
@@ -268,8 +268,8 @@ class CanaryDecision:
 
 
 def canary_decision(report: RegressionReport, *,
-                    candidate_score: Optional[float] = None,
-                    champion_score: Optional[float] = None,
+                    candidate_score: float | None = None,
+                    champion_score: float | None = None,
                     min_delta: float = 0.0,
                     owner_force: bool = False) -> CanaryDecision:
     """Decide a canary promotion from measured evidence only.

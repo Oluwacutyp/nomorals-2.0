@@ -16,14 +16,13 @@ the baseline's placeholder is weak evidence, at a new offset is strong.
 """
 from __future__ import annotations
 
-from .limits import cap_seq as _cap_seq
-
 import hashlib
 import re
 import statistics
-import time
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
+
+from .limits import cap_seq as _cap_seq
 
 __all__ = ["Fingerprint", "Delta", "fingerprint", "compare", "similarity",
            "login_delta"]
@@ -121,7 +120,7 @@ def similarity(a: Fingerprint, b: Fingerprint) -> float:
 
 
 def compare(base: Fingerprint, probe: Fingerprint,
-            baseline_times: Optional[list[float]] = None) -> Delta:
+            baseline_times: list[float] | None = None) -> Delta:
     """Weighted departure from a measured baseline."""
     axes: dict[str, int] = {}
     if probe.status != base.status:

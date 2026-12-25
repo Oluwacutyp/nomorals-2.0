@@ -27,15 +27,15 @@ import math
 import threading
 import time
 import urllib.error
-import urllib.request
 import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from ..core.cipher import CipherError
 from ..core.errors import NoMoralsError, NotFound
 from ..core.logging_setup import get_logger
-from .vault import Credential, CredentialVault
+from .vault import CredentialVault
 
 __all__ = ["SessionManager", "Session", "OAuthToken", "SessionInvalid",
            "TokenRefreshError"]
@@ -65,8 +65,8 @@ class OAuthToken:
 
     access_token: str = field(repr=False)
     token_type: str = "Bearer"
-    expires_at: Optional[float] = None
-    refresh_token: Optional[str] = field(default=None, repr=False)
+    expires_at: float | None = None
+    refresh_token: str | None = field(default=None, repr=False)
     scope: str = ""
     
     def is_expired(self) -> bool:
@@ -121,7 +121,7 @@ class Session:
     username: str
     cookies: dict[str, str] = field(default_factory=dict, repr=False)
     headers: dict[str, str] = field(default_factory=dict, repr=False)
-    oauth_token: Optional[OAuthToken] = field(default=None, repr=False)
+    oauth_token: OAuthToken | None = field(default=None, repr=False)
     metadata: dict[str, Any] = field(default_factory=dict)
     created_at: float = 0.0
     last_used: float = 0.0
@@ -395,7 +395,7 @@ class SessionManager:
         service: str,
         username: str,
         *,
-        reauth: Optional[Callable[[], Any]] = None,
+        reauth: Callable[[], Any] | None = None,
     ) -> Session:
         """Return a usable session, re-authenticating when it is gone.
 

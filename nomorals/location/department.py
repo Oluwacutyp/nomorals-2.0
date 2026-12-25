@@ -59,7 +59,7 @@ import os
 import sys
 import threading
 import time
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 __all__ = [
     "DEPARTMENT", "DEPARTMENT_SCHEMA", "SPECIALISTS", "WORKERS_ENV",
@@ -855,7 +855,7 @@ def _demo_world(root: Any, people: int = 24) -> list[dict[str, Any]]:
     """Isolated per-person stores with a fence + reminder + consent."""
     from pathlib import Path
 
-    from .fences import FenceStore, SCOPE_GEOFENCE, SCOPE_REMINDERS
+    from .fences import SCOPE_GEOFENCE, SCOPE_REMINDERS, FenceStore
     from .geofence import circle_fence
     from .primitives import LatLon
     from .privacy import ConsentStore
@@ -886,7 +886,7 @@ def qa_self_check() -> dict[str, Any]:
     import tempfile
     from pathlib import Path
 
-    from .fences import FenceStore, SCOPE_GEOFENCE, evaluate_fence_update
+    from .fences import SCOPE_GEOFENCE, FenceStore, evaluate_fence_update
     from .geofence import circle_fence, polygon_fence
     from .primitives import LatLon
     from .privacy import ConsentStore
@@ -1071,7 +1071,7 @@ def tool_spec() -> dict[str, Any]:
 
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone CLI: demo | doctor | health | json | tool-spec.
 
     ``python -m nomorals.location demo`` runs the full

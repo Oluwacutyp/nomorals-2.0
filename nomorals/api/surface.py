@@ -29,7 +29,7 @@ import hashlib
 import json
 import sys
 import time
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Sequence
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "docs_qa", "public_route_audit",
@@ -300,7 +300,7 @@ def self_proof() -> dict[str, Any]:
             "markdown_bytes": len(render_markdown_docs(srv))}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.api.surface",
         description="The api surface/docs department, standalone.")

@@ -11,7 +11,7 @@ bindings actually in force.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 from .model import DEFAULT_BINDINGS, KeyAction
 
@@ -98,8 +98,8 @@ def find_conflicts(mapping: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def merge_bindings(
-        owner: Optional[dict[str, KeyAction]] = None,
-        *, base: Optional[dict[str, KeyAction]] = None,
+        owner: dict[str, KeyAction] | None = None,
+        *, base: dict[str, KeyAction] | None = None,
         ) -> dict[str, KeyAction]:
     """Owner bindings over the defaults.
 
@@ -116,7 +116,7 @@ def merge_bindings(
 
 
 def bindings_help(
-        bindings: Optional[dict[str, KeyAction]] = None,
+        bindings: dict[str, KeyAction] | None = None,
         ) -> list[tuple[str, str]]:
     """(key, action) rows for the bindings actually in force."""
     table = DEFAULT_BINDINGS if bindings is None else bindings

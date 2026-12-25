@@ -57,7 +57,8 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable
+
 from .failures import record_failure
 
 __all__ = [
@@ -120,7 +121,7 @@ def default_platform_fn(http_get: Callable = None) -> Callable:
     has no by-mint route).  A failure yields None (a named gap).
     The desk injects its budgeted transport as ``http_get`` so
     the scan shares the frontend source's cycle budget."""
-    def _platform(mint: str) -> Optional[dict[str, Any]]:
+    def _platform(mint: str) -> dict[str, Any] | None:
         try:
             from .firehose import _urllib_get, fetch_coin_row
             return fetch_coin_row(http_get or _urllib_get, mint)
@@ -136,7 +137,7 @@ def default_dex_fn(http_get: Callable = None) -> Callable:
     injects its recording transport as ``http_get`` so the read
     lands in the source registry; the plain default serves
     context-free callers."""
-    def _dex(mint: str) -> Optional[dict[str, Any]]:
+    def _dex(mint: str) -> dict[str, Any] | None:
         try:
             from .outcomes import default_http_get, token_attention
             return token_attention(mint, http_get or default_http_get)
@@ -171,8 +172,8 @@ def _handle(value: Any, kind: str) -> str:
     return v.strip("/").lstrip("@").strip()
 
 
-def _own_socials(dossier: dict[str, Any], launch: Optional[dict],
-                 row: Optional[dict]) -> dict[str, str]:
+def _own_socials(dossier: dict[str, Any], launch: dict | None,
+                 row: dict | None) -> dict[str, str]:
     """This token's declared handles, from the freshest source the
     desk has: the live coin row, else its launch record, else the
     dossier itself."""
@@ -189,11 +190,11 @@ def _own_socials(dossier: dict[str, Any], launch: Optional[dict],
 
 
 def verify_attention(dossier: dict[str, Any],
-                     search_fn: Optional[Callable] = None,
+                     search_fn: Callable | None = None,
                      store: Any = None,
-                     now: Optional[float] = None,
-                     platform_fn: Optional[Callable] = None,
-                     dex_fn: Optional[Callable] = None) -> dict[str, Any]:
+                     now: float | None = None,
+                     platform_fn: Callable | None = None,
+                     dex_fn: Callable | None = None) -> dict[str, Any]:
     """Cross-check one dossier's attention against its on-chain
     flow, over every evidence leg the desk can bind.  Pure over
     (dossier, injected legs, store) — no clock/network of its own
@@ -221,7 +222,7 @@ def verify_attention(dossier: dict[str, Any],
         except Exception as exc:  # noqa: BLE001
             record_failure("attention.verify_attention.launch", exc)
             launch = None
-    row: Optional[dict[str, Any]] = None
+    row: dict[str, Any] | None = None
     if platform_fn is not None and mint:
         try:
             row = platform_fn(mint)
@@ -290,7 +291,7 @@ def verify_attention(dossier: dict[str, Any],
         })
 
     # ── leg 2: platform comments (count + velocity) ──────────────
-    comments: Optional[int] = None
+    comments: int | None = None
     created = 0.0
     for src in (row, launch):
         if isinstance(src, dict):
@@ -326,14 +327,14 @@ def verify_attention(dossier: dict[str, Any],
                     "no launch-record copy)")
 
     # ── leg 3: DexScreener pair surface ──────────────────────────
-    dex: Optional[dict[str, Any]] = None
+    dex: dict[str, Any] | None = None
     if dex_fn is not None and mint:
         try:
             dex = dex_fn(mint)
         except Exception as exc:  # noqa: BLE001 - a dead leg is a gap
             gaps.append(f"DexScreener attention read failed: {exc}")
             dex = None
-    boosts_active: Optional[int] = None
+    boosts_active: int | None = None
     if dex is not None:
         socials = dex.get("socials")
         evidence["dex_socials"] = (

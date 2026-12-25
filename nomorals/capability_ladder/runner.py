@@ -17,11 +17,19 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Sequence
 
-from .core import (SCHEMA, SUBSTRATE_SHARE, VERTICAL_SHARE, Attempt,
-                   FailureRecord, Ledger, deployment_smoke_gate,
-                   provider_gate, validate_claims)
+from .core import (
+    SCHEMA,
+    SUBSTRATE_SHARE,
+    VERTICAL_SHARE,
+    Attempt,
+    FailureRecord,
+    Ledger,
+    deployment_smoke_gate,
+    provider_gate,
+    validate_claims,
+)
 from .evolution import record_run, velocity_report
 from .live_proof import validate_live_proof
 from .missions import PRODUCERS, STRATEGIES, STRATEGY_CHANGES
@@ -73,17 +81,17 @@ def run_mission(mission: str, seed: int, root: Path) -> dict[str, Any]:
     }
 
 
-def run_ladder(seed: int = 17, root: Optional[Path] = None,
+def run_ladder(seed: int = 17, root: Path | None = None,
                missions: Sequence[str] = MISSIONS,
-               department_score: Optional[float] = None,
-               provider_probe: Optional[Mapping[str, Any]] = None,
+               department_score: float | None = None,
+               provider_probe: Mapping[str, Any] | None = None,
                live_proof_records: Any = None,
-               repo_root: Optional[Path] = None,
+               repo_root: Path | None = None,
                keep_root: bool = False,
-               history_state_dir: Optional[Path | str] = None,
-               stale_assumptions: Optional[int] = None,
-               adoption_lags_days: Optional[Sequence[float]] = None,
-               recorded_at: Optional[float] = None,
+               history_state_dir: Path | str | None = None,
+               stale_assumptions: int | None = None,
+               adoption_lags_days: Sequence[float] | None = None,
+               recorded_at: float | None = None,
                evolution_window_days: float = 14.0) -> dict[str, Any]:
     """Execute the ladder end-to-end and return the baseline report.
 

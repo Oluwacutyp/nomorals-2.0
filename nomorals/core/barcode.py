@@ -50,8 +50,8 @@ import itertools
 import json
 import os
 import re
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, List, Sequence, Tuple
 
 from .limits import env_limit
 
@@ -275,7 +275,7 @@ EAN_SYSTEMS: Dict[int, str] = {
 # Scanline normalization
 # ---------------------------------------------------------------------------
 
-def _bits_from_sequence(seq: Sequence[Any]) -> Optional[str]:
+def _bits_from_sequence(seq: Sequence[Any]) -> str | None:
     """Accepts a 0/1 sequence or a runs list [(dark, width), ...]."""
     flat: List[int] = []
     first = seq[0]
@@ -300,7 +300,7 @@ def _bits_from_sequence(seq: Sequence[Any]) -> Optional[str]:
     return "".join(str(b) for b in flat)
 
 
-def scanline_from_any(data: Any) -> Optional[str]:
+def scanline_from_any(data: Any) -> str | None:
     """Normalize any supported input to a '0'/'1' scanline.
 
     Supported:
@@ -453,7 +453,7 @@ def encode_code128(text: str) -> Dict[str, Any]:
         raise ValueError("nothing to encode")
     # Insert charset switches: track the active set.
     values: List[int] = []
-    active: Optional[str] = None
+    active: str | None = None
     for charset, _token, value in tokens:
         if active is None:
             values.append(C128_START[charset])
@@ -491,7 +491,7 @@ def encode_code128(text: str) -> Dict[str, Any]:
 # Code 128 — decoding
 # ---------------------------------------------------------------------------
 
-def _c128_symbol_at(bits: str, pos: int) -> Optional[int]:
+def _c128_symbol_at(bits: str, pos: int) -> int | None:
     chunk = bits[pos:pos + 11]
     if len(chunk) != 11:
         return None
@@ -507,7 +507,7 @@ def _c128_find_start(bits: str) -> int:
     return -1
 
 
-def _c128_decode_values(bits: str) -> Tuple[Optional[int], List[int], int]:
+def _c128_decode_values(bits: str) -> Tuple[int | None, List[int], int]:
     """Decode (start_value, symbol_values, stop_pos) from a trimmed scanline.
 
     ``stop_pos`` is the index just past the 13-module stop.  Symbol values
@@ -702,7 +702,7 @@ def _ean_decode(bits: str, expect: str) -> Dict[str, Any]:
     if not attempts:
         result["note"] = "no center guard 01010 found"
         return result
-    best: Optional[str] = None
+    best: str | None = None
     for center in attempts:
         rep = _ean_decode_attempt(t, center, expect)
         if rep is None:
@@ -724,7 +724,7 @@ def _ean_decode(bits: str, expect: str) -> Dict[str, Any]:
 
 
 def _ean_decode_attempt(t: str, center: int,
-                        expect: str) -> Optional[Dict[str, Any]]:
+                        expect: str) -> Dict[str, Any] | None:
     """Try one center-guard position.  Returns a full report dict or None
     when this position isn't a plausible EAN frame at all."""
     # Layout: guard(3) | left data(42) | center(5) | right data(42) | guard(3)
@@ -902,7 +902,7 @@ class BarcodeCandidate:
     value: str
     symbology: str
     check_ok: bool
-    luhn_ok: Optional[bool] = None
+    luhn_ok: bool | None = None
     score: float = 1.0
     note: str = ""
 
@@ -931,7 +931,7 @@ def _candidate_cap(max_candidates: int | None, default: int) -> int:
     return env_limit("NM_CORE_BARCODE_MAX_CANDIDATES", default)
 
 
-def _score_card_number(value: str, symbology: str) -> Tuple[float, Optional[bool]]:
+def _score_card_number(value: str, symbology: str) -> Tuple[float, bool | None]:
     """Heuristic quality score for a recovered candidate (0..1)."""
     digits = re.sub(r"\D", "", value)
     luhn = luhn_valid(value)
@@ -1011,7 +1011,7 @@ def recover_ean(known: str,
 
 
 def recover_code128(known: str,
-                    alphabet: Optional[str] = None,
+                    alphabet: str | None = None,
                     max_holes: int | None = None,
                     max_candidates: int | None = None) -> Dict[str, Any]:
     """Recover a partially-known Code 128 payload.
@@ -1072,8 +1072,8 @@ def recover_code128(known: str,
 
 
 def recover_scanline(bits: str,
-                     unknown: Optional[Tuple[int, int]] = None,
-                     known_number: Optional[str] = None,
+                     unknown: Tuple[int, int] | None = None,
+                     known_number: str | None = None,
                      max_symbols: int = 3,
                      max_candidates: int = 5000) -> Dict[str, Any]:
     """Recover a Code 128 scanline with a damaged module span.

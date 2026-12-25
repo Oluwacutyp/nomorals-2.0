@@ -25,7 +25,7 @@ import hashlib
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
@@ -224,7 +224,7 @@ def should_distill(result: Any, context: Any = None) -> bool:
 
 
 def distill(task: str, steps: list[Any], tools_called: list[str],
-            llm_fn: Any = None, context: Any = None) -> Optional[SkillDraft]:
+            llm_fn: Any = None, context: Any = None) -> SkillDraft | None:
     """Distill a successful trace into a skill draft.  Returns None on failure."""
     sequence = []
     for s in steps:
@@ -263,7 +263,7 @@ def distill(task: str, steps: list[Any], tools_called: list[str],
     return draft
 
 
-def _parse_draft(text: str) -> Optional[SkillDraft]:
+def _parse_draft(text: str) -> SkillDraft | None:
     """Parse the LLM's structured reply into a SkillDraft."""
     name = description = ""
     tools: list[str] = []
@@ -308,7 +308,7 @@ def _parse_draft(text: str) -> Optional[SkillDraft]:
 
 def maybe_distill(result: Any, memory: Any, context: Any = None,
                   llm_fn: Any = None, db: Any = None,
-                  prove: bool | None = None) -> Optional[SkillDraft]:
+                  prove: bool | None = None) -> SkillDraft | None:
     """Post-task hook: distill and install a skill draft when warranted.
 
     Called from the agentic loop after a run.  Installs the draft with

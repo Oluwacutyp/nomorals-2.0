@@ -66,9 +66,10 @@ import os
 import tempfile
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
@@ -311,8 +312,7 @@ def record_outcome(department: str, action: str, success: bool, *,
         return {"department": department, "action": action,
                 "recorded": False, "suppressed": True}
     try:
-        from ..core.department_learning import (
-            record_outcome as _shared_record_outcome)
+        from ..core.department_learning import record_outcome as _shared_record_outcome
 
         return _shared_record_outcome(
             department, action, success, detail=detail,
@@ -526,8 +526,10 @@ def _department_learning_source(limit: int) -> dict[str, Any]:
     try:
         from ..core.department_learning import (
             department_learning_stats,
-            evolution_targets as _shared_targets,
             weakest_departments,
+        )
+        from ..core.department_learning import (
+            evolution_targets as _shared_targets,
         )
 
         return {
@@ -747,7 +749,7 @@ def health(job: Any = None) -> dict[str, Any]:
                     errors[name] = f"{type(exc).__name__}: {exc}"
     experiments: dict[str, Any]
     try:
-        from .experiments import (REGISTRY_SCHEMA, SUITE_SCHEMA)
+        from .experiments import REGISTRY_SCHEMA, SUITE_SCHEMA
 
         experiments = {
             "specialists": ["experiments", "search", "regression"],
@@ -831,10 +833,15 @@ def qa_self_check() -> dict[str, Any]:
           and "owner_force_promote" in run_params
           and "approver" in run_params)
     try:
-        from .experiments import (ExperimentRegistry, GoldenCase,
-                                  ParameterSpace, RegressionSuite,
-                                  canary_decision, run_search,
-                                  successive_halving)
+        from .experiments import (
+            ExperimentRegistry,
+            GoldenCase,
+            ParameterSpace,
+            RegressionSuite,
+            canary_decision,
+            run_search,
+            successive_halving,
+        )
 
         with tempfile.TemporaryDirectory() as tmp:
             registry = ExperimentRegistry(Path(tmp) / "exp.json")
@@ -1032,8 +1039,7 @@ def register_tool(registry: Any) -> Any:
                     "targets": evolution_targets(
                         int(kwargs.get("limit", 10)))}
         if action == "experiments":
-            from .experiments import (GoldenCase, ParameterSpace,
-                                      RegressionSuite, run_search)
+            from .experiments import GoldenCase, ParameterSpace, RegressionSuite, run_search
             space = ParameterSpace(
                 {"lr": {"loguniform": [1e-4, 1e-1]},
                  "epochs": {"int": [1, 8]}})
@@ -1068,7 +1074,7 @@ def register_tool(registry: Any) -> Any:
     return decorator(self_improvement)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.self_improvement
     [demo|doctor|health|json]`` (demo/json run the full proof)."""
     parser = argparse.ArgumentParser(

@@ -21,7 +21,7 @@ import io
 import json
 import re
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Sequence
 
 __all__ = [
     "SOURCES",
@@ -40,7 +40,7 @@ Dialog = tuple[str, list[tuple[bool, str]]]
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome

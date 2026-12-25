@@ -28,7 +28,7 @@ Integrator sketch::
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator
 
 from ..core.lanes import IDLE_CATEGORIES
 from .curriculum import evaluate_foresight, teach_curriculum
@@ -137,7 +137,7 @@ def _cache_warm_work(engine: AnticipationEngine, budget: int,
 
 
 def anticipation_idle_schedule(
-        engine: Optional[AnticipationEngine] = None, *,
+        engine: AnticipationEngine | None = None, *,
         simulate_budget: int = 2000, foresight_budget: int = 40,
         cache_budget: int = 240,
         drill_wiring: Any = None,
@@ -190,8 +190,8 @@ def anticipation_idle_schedule(
     return specs
 
 
-def run_idle_cycle(engine: Optional[AnticipationEngine] = None, *,
-                   schedule: Optional[list[IdleScheduleSpec]] = None,
+def run_idle_cycle(engine: AnticipationEngine | None = None, *,
+                   schedule: list[IdleScheduleSpec] | None = None,
                    ) -> Iterator[dict[str, Any]]:
     """One full idle cycle as a single cooperative generator: yields
     every job's slices in turn, so a scheduler/farm can preempt
@@ -205,8 +205,8 @@ def run_idle_cycle(engine: Optional[AnticipationEngine] = None, *,
 
 
 def submit_idle_cycle(farm: Any,
-                      engine: Optional[AnticipationEngine] = None, *,
-                      schedule: Optional[list[IdleScheduleSpec]] = None,
+                      engine: AnticipationEngine | None = None, *,
+                      schedule: list[IdleScheduleSpec] | None = None,
                       ) -> list[dict[str, Any]]:
     """Submit one run of every idle job to the farm's idle lane.
     Returns [{name, category, label, future}] for the integrator."""
@@ -216,8 +216,8 @@ def submit_idle_cycle(farm: Any,
 
 
 def register_idle_schedule(scheduler: Any, farm: Any,
-                           engine: Optional[AnticipationEngine] = None, *,
-                           schedule: Optional[list[IdleScheduleSpec]] = None,
+                           engine: AnticipationEngine | None = None, *,
+                           schedule: list[IdleScheduleSpec] | None = None,
                            ) -> list[str]:
     """Register each spec's interval with a duck-typed scheduler:
     ``add_job(name, interval_s, callback)``, ``schedule(interval_s,
