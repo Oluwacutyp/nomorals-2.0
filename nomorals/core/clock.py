@@ -299,7 +299,7 @@ _EPOCH_KEY = _re.compile(
     r"^(?:\w*_at(?:_s|_ms|_unix)?|\w*_ts|last_\w+|first_\w+|"
     r"timestamp|at|ts|at_s|round_started|started|finished|"
     r"added|since|created\w*|expires\w*|expiry|due\w*|"
-    r"scheduled\w*|fire_at|mtime|epoch\w*|day0)$")
+    r"scheduled\w*|fire_at|mtime|epoch\w*|day0|now|now_\w+)$")
 _SQL_WRITE = _re.compile(r"\b(?:INSERT|UPDATE|REPLACE)\b", _re.I)
 _SQL_READ = _re.compile(r"\b(?:SELECT|DELETE)\b", _re.I)
 _SQL_EPOCH_COL = _re.compile(
@@ -344,6 +344,13 @@ def _epoch_name(node: _ast.AST) -> bool:
         return bool(_EPOCH_KEY.match(node.attr))
     if isinstance(node, _ast.Subscript):
         key = node.slice
+        if isinstance(key, _ast.IfExp):
+            # row["last_success_at" if ok else "last_failure_at"]
+            return all(
+                isinstance(k, _ast.Constant)
+                and isinstance(k.value, str)
+                and _EPOCH_KEY.match(k.value)
+                for k in (key.body, key.orelse))
         return (isinstance(key, _ast.Constant)
                 and isinstance(key.value, str)
                 and bool(_EPOCH_KEY.match(key.value)))
@@ -412,14 +419,32 @@ def _ast_wall_proven_lines(source: str) -> dict[int, int]:
                 func = anc.func
                 # SQL bind: write params persist the epoch; read
                 # params must compare an epoch-shaped column.
-                if isinstance(func, _ast.Attribute) \
-                        and func.attr in _SQL_EXEC and anc.args:
-                    sql = _sql_literal(anc.args[0])
-                    if sql and (_SQL_WRITE.search(sql)
-                                or (_SQL_READ.search(sql)
-                                    and _SQL_EPOCH_COL.search(sql))):
-                        ok = True
+                fname = (func.attr if isinstance(func, _ast.Attribute)
+                         else func.id if isinstance(func, _ast.Name)
+                         else "")
+                if anc.args and (fname in _SQL_EXEC or any(
+                        isinstance(a, (_ast.Tuple, _ast.List))
+                        and _contains(a, node) for a in anc.args)):
+                    # SQL may ride any argument: wrappers like
+                    # _play_dl_write(db, "INSERT ... created_at",
+                    # (..., time.time())) and bare submit("INSERT
+                    # INTO t (ts) ...", (time.time(), ...)).
+                    for a in anc.args:
+                        sql = _sql_literal(a)
+                        if sql and (_SQL_WRITE.search(sql)
+                                    or (_SQL_READ.search(sql)
+                                        and _SQL_EPOCH_COL.search(sql))):
+                            ok = True
+                            break
+                    if ok:
                         break
+                # _kv_set(db, key, time.time()) — persisted KV epoch
+                if fname in ("_kv_set", "kv_set", "set_kv") \
+                        and len(anc.args) >= 2 \
+                        and any(_contains(a, node)
+                                for a in anc.args[1:]):
+                    ok = True
+                    break
                 # row.setdefault("at", time.time()) and kin
                 if isinstance(func, _ast.Attribute) \
                         and func.attr == "setdefault" \
@@ -435,7 +460,7 @@ def _ast_wall_proven_lines(source: str) -> dict[int, int]:
                 if isinstance(func, _ast.Attribute) \
                         and func.attr == "append" \
                         and isinstance(func.value, _ast.Name) \
-                        and func.value.id in ("params", "args"):
+                        and func.value.id in ("params", "args", "values"):
                     fn = next(
                         (a for a in ancestors(anc)
                          if isinstance(a, (_ast.FunctionDef,
@@ -494,6 +519,42 @@ def _ast_wall_proven_lines(source: str) -> dict[int, int]:
                        and _epoch_name(t.value) for t in targets):
                     ok = True
                     break
+                # row/params tuple handed to execute/submit in a
+                # function whose SQL writes an epoch column:
+                # row=(id, time.time(), ...); db.execute(
+                # "INSERT INTO t (id, ts) ...", row)
+                names = [t.id for t in targets
+                         if isinstance(t, _ast.Name)
+                         and t.id in ("row", "params", "args",
+                                      "values")]
+                if names:
+                    fn = next(
+                        (a for a in ancestors(anc)
+                         if isinstance(a, (_ast.FunctionDef,
+                                           _ast.AsyncFunctionDef))),
+                        None)
+                    if fn is not None:
+                        handed = any(
+                            isinstance(n, _ast.Call)
+                            and ((isinstance(n.func, _ast.Attribute)
+                                  and n.func.attr in _SQL_EXEC)
+                                 or (isinstance(n.func, _ast.Name)
+                                     and n.func.id in _SQL_EXEC))
+                            and any(isinstance(a, _ast.Name)
+                                    and a.id in names
+                                    for a in n.args)
+                            for n in _ast.walk(fn))
+                        sql_epoch = any(
+                            isinstance(n, _ast.Constant)
+                            and isinstance(n.value, str)
+                            and _SQL_WRITE.search(n.value)
+                            and _re.search(
+                                r"\b(?:\w*_at|\w*_ts|ts|timestamp)\b",
+                                n.value)
+                            for n in _ast.walk(fn))
+                        if handed and sql_epoch:
+                            ok = True
+                            break
                 # params = [state, time.time()] beside an
                 # epoch-column clause ("updated_at = ?") in fn.
                 if any(isinstance(t, _ast.Name)

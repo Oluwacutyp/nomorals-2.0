@@ -19,7 +19,7 @@ from nomorals.anticipation.engine import AnticipationEngine
 def test_gap_ledger_only_clock_remains():
     gapped = {m for m, c in GUARD_CLAIMS.items() if c.gap}
     assert gapped == {"clock_and_expiry_skew"}
-    assert "81" in GUARD_CLAIMS["clock_and_expiry_skew"].gap
+    assert "68" in GUARD_CLAIMS["clock_and_expiry_skew"].gap
     assert "0 " in GUARD_CLAIMS["clock_and_expiry_skew"].gap
 
 
@@ -166,7 +166,7 @@ def test_inventory_slices_cover_departments():
 def test_tree_wide_clock_ratchet():
     """Exact counts measured wave 66 (duration 182 -> 0,
     unshaped 1,063 -> 530 (wave 66) -> 104 (wave 88 AST
-    proof) -> 94 (wave 106) -> 81 (wave 107 AST
+    proof) -> 94 (wave 106) -> 81 (wave 107) -> 68 (wave 108 AST
     context proof: SQL write params, epoch-keyed writes,
     elapsed-vs-stored-epoch): duration/deadline/elapsed sites
     migrated to monotonic, epoch-shaped sites renamed/
@@ -178,7 +178,7 @@ def test_tree_wide_clock_ratchet():
     duration = cats.get("duration_anchor", 0) \
         + cats.get("duration_elapsed", 0)
     assert duration == 0, f"duration-shaped wall sites moved: {duration}"
-    assert cats.get("wall_unshaped", 0) == 81
+    assert cats.get("wall_unshaped", 0) == 68
     # Scheduling departments contribute none of the duration count.
     for dept in ("core", "scheduler", "anticipation"):
         bucket = inv["by_department"].get(dept, {})
