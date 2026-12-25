@@ -125,6 +125,10 @@ def test_rendered_call_runs_on_browser_thread_not_loop_thread() -> None:
 def test_real_launch_from_loop_thread() -> None:
     """End to end with real chromium: a launch from the loop thread must work
     once the call is hopped to the browser worker thread."""
+    pytest.importorskip("playwright.sync_api")
+    from nomorals.tools.browser import _playwright_available
+    if not _playwright_available()[0]:
+        pytest.skip("playwright chromium unavailable on this host")
     sess = RenderedBrowserSession(name="loop-real", session_dir="/tmp/browser-loop-repro/data")
     out = _run_on_loop_thread(lambda: sess.do("open", url="about:blank"))
     assert isinstance(out, dict) and out.get("engine") == "rendered"

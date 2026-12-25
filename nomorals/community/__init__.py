@@ -84,3 +84,4 @@ __all__ += ["companion_sync", "tenancy"]
 # De-duplicate while keeping order (earlier waves named some twice
 # across tiers); __all__ is a surface list, not a set.
 __all__ = list(dict.fromkeys(__all__))
+__all__ += ["sparks_proof"]  # wave-78: package surface complete

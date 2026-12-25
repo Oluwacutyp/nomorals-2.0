@@ -131,6 +131,7 @@ from nomorals.core.budgets import BudgetManager
 from nomorals.core.degradation import LadderManager
 from nomorals.core.diff import unified_diff
 from nomorals.core.egress import EgressToken
+from nomorals.core.policy import CapabilitySet
 from nomorals.core.error_system import ErrorSystem, set_error_system
 from nomorals.core.grant_registry import GrantRegistry, police_revoke_fn
 from nomorals.core.incidents import IncidentJournal, RecoveryRecord
@@ -414,8 +415,8 @@ class TestUnknownNeverGuesses:
             def novel() -> str:
                 raise _FlakyError("a failure shape never seen before")
 
-            registry.register("novel_tool", novel)
-            outcome = registry.call("novel_tool")
+            registry.register("novel_tool", novel, capability="net.out")
+            outcome = registry.call("novel_tool", capabilities=CapabilitySet.all())
         finally:
             set_error_system(None)
         assert not outcome.ok
@@ -476,11 +477,11 @@ class TestLifecycleDrill:
                     raise _FlakyError("beacon timeout zzq")
                 return "docs payload"
 
-            registry.register("docs_fetch_broken", broken)
-            registry.register("docs_fetch", flaky)
+            registry.register("docs_fetch_broken", broken, capability="net.out")
+            registry.register("docs_fetch", flaky, capability="net.out")
             for _ in range(5):
-                assert not registry.call("docs_fetch_broken").ok
-            assert registry.call("docs_fetch").ok
+                assert not registry.call("docs_fetch_broken", capabilities=CapabilitySet.all()).ok
+            assert registry.call("docs_fetch", capabilities=CapabilitySet.all()).ok
         finally:
             set_error_system(None)
 

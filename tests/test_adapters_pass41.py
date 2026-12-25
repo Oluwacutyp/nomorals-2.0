@@ -581,7 +581,7 @@ class TestWhatsAppHelpMenuWiring:
         assert "text-first — no buttons" not in text
         assert "ᴅᴇᴠᴏɴ — ᴄᴏᴍᴍᴀɴᴅ ᴍᴇɴᴜ" in text
         assert "tap a category — every page lives in this one message" in text
-        assert "𝓰𝓻𝓸𝓾𝓹𝓼 & 𝓬𝓸𝓶𝓶𝓾𝓷𝓲𝓽𝓲𝓮𝓼" in text
+        assert "👥 groups and communities" in text  # compact caption rung
         assert any(("👥 groups & communities", "list groups") in row
                    for row in out.buttons)
 
@@ -605,8 +605,11 @@ class TestWhatsAppHelpMenuWiring:
         key = "telegram:999"
         out = runtime.handle_control("/help", key,
                                      message=self._msg("/help", key))
+        # Telegram bare /help serves live menu-session home too.
         assert "text-first — no buttons" not in out
-        assert "the full catalog" in out
+        assert "Devon — command menu" in out.text
+        assert any("All commands" in label
+                   for row in out.buttons for label, _cb in row)
 
     def test_whatsapp_help_topic_still_detailed(self):
         runtime = self._runtime()

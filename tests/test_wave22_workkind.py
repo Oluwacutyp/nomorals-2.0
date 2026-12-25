@@ -52,6 +52,10 @@ NAMED_REMAINDER = collections.Counter({
     # process pools: cpu by construction
     ("nomorals/agents/runtime.py", "_build_process_pool",
      "ProcessPoolExecutor"): 2,
+    # wave-71 CPU-fallback private pool: width bound is a
+    # correctness property; stdlib takes no work_kind=
+    ("nomorals/agents/runtime.py", "submit",
+     "ThreadPoolExecutor"): 1,
     ("nomorals/core/lanes.py", "_shared_cpu_pool",
      "ProcessPoolExecutor"): 2,
     ("nomorals/godtier/dept_studio.py", "_scan_departments",

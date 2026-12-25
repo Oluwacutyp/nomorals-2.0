@@ -11,13 +11,13 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-76 working tree
-- **Test files:** 2,954 (`tests/test_*.py`)
-- **Test functions:** 59,943 test functions (`def test_` in
+- **Test files:** 2,956 (`tests/test_*.py`)
+- **Test functions:** 59,970 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,801,999 non-blank, non-comment lines across 7,040 files (1,880,989 lines in `nomorals/` across 4,043 files)
+- **Python in repo :** 2,802,821 non-blank, non-comment lines across 7,042 files (1,881,285 lines in `nomorals/` across 4,043 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -250,7 +250,24 @@ remain queued. Node fake leg `TestNodeFakeLeg` (Baileys
 7.3.0 builders, offline): 2 passed. Full-suite green still
 owed, not claimed.
 
-Census 59,943 test functions / 2,954 test files; commands 1016
+Wave 78: audited all 475 recorded failing nodes in 3 parallel
+isolated groups (~429 pass-equivalent, 8 stale/renamed, ~14
+distinct real failures root-fixed in tree: `/ticket` room-reply
+lane, menu compact caption budget, pollres self-seeding,
+doc20p8 capability registration, browser real-launch skip,
+autopost owner-cap seam (default unlimited), community
+MODULES 44->45 + `sparks_proof` export, workkind census
+remainder, duplicate-class allowlist drift, help menu re-pins).
+In-campaign re-run of all 37 bad chunks (snapshot, parallel 3):
+25 passed, 12 failed 34 nodes. Campaign totals now: executed
+61,848, passed 60,723, failed 34, errors 0, skipped 1,091;
+coverage 2,947/2,951 files (4 post-plan files excluded).
+Remaining 12 chunks queued (chunk-order pollution, snapshot-env
+artifacts, registry `_failed_modules` drift; `shard1-chunk020`
+hung and was killed, needs clean re-run). Synced onto team
+main `7da24ed5` (PR #11) before push. NOT GREEN, incomplete.
+
+Census 59,970 test functions / 2,956 test files; commands 1016
 (566 public), parity missing 0. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed (RDP disk verdict/
 cleanup/sparse, drill tick, WA/TG surfaces).

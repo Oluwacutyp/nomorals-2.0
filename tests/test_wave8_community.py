@@ -27,7 +27,7 @@ def test_registry_covers_every_module_and_capability():
     assert set(reg["modules_on_disk"]) == set(dept.MODULES)
     # __init__ + department organ + every specialist module,
     # incl. member_registry / companion_sync / tenancy.
-    assert len(dept.MODULES) == 44
+    assert len(dept.MODULES) == 45  # + sparks_proof
 
 
 def test_package_all_covers_modules():

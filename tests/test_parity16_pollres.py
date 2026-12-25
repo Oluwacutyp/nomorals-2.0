@@ -562,7 +562,21 @@ def test_pollres_end_to_end_on_real_shapes(rig):
     assert asks[-1]["message_id"] == "POLL-1"
 
 
+def _seed_poll(rig):
+    """Self-seed POLL-1 (wave-78): module-scoped rig made these
+    tests order/subset-dependent (chunk pollution class)."""
+    bridge = rig["bridge"]
+    if (GROUP, "POLL-1") in bridge.polls:
+        return
+    out = _op(rig, "/makepoll Dinner? | Pizza | Sushi")
+    assert "poll posted" in out
+    bridge.cast_vote(GROUP, "voter-a", "Pizza")
+    bridge.cast_vote(GROUP, "voter-b", "Pizza")
+    bridge.cast_vote(GROUP, "voter-c", "Pizza")
+
+
 def test_pollres_reflects_a_retraction(rig):
+    _seed_poll(rig)
     bridge = rig["bridge"]
     bridge.cast_vote(GROUP, "voter-b")  # voter-b retracts
     out = _op(rig, "/pollres", reply_to="POLL-1")
@@ -571,6 +585,7 @@ def test_pollres_reflects_a_retraction(rig):
 
 
 def test_pollres_wrong_chat_refuses_with_bridge_words(rig):
+    _seed_poll(rig)
     # The same poll id, asked from another chat: bridge
     # memory is keyed by (chat, id), so the answer is the
     # bridges' own refusal — never the other chat's tally.
@@ -580,6 +595,12 @@ def test_pollres_wrong_chat_refuses_with_bridge_words(rig):
 
 
 def test_adapter_poll_results_wire_and_empty_id(rig):
+    _seed_poll(rig)
+    # Retraction may not have run in this subset: ensure 2 voters.
+    bridge = rig["bridge"]
+    voters = bridge.polls[(GROUP, "POLL-1")]["votes"]
+    if len(voters) > 2:
+        bridge.cast_vote(GROUP, "voter-b")
     adapter = rig["adapter"]
     chat = ChatRef(platform="whatsapp", chat_id=GROUP,
                    kind=ChatKind.GROUP, title="Gold Room",

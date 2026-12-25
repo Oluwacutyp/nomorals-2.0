@@ -195,7 +195,9 @@ def test_is_due_matrix():
 # ── mission state ────────────────────────────────────────────────────
 
 
-def test_autopost_store_round_trip_and_cap(tmp_path):
+def test_autopost_store_round_trip_and_cap(tmp_path, monkeypatch):
+    # Cap is owner-chosen; default is unlimited (wave-58 law).
+    monkeypatch.setenv("NM_MEDIA_AUTOPOST_MAX_JOURNAL_RUNS", "200")
     store = _store(tmp_path)
     assert store.enabled is False
     assert store.last_attempt("stories") == ""
@@ -525,7 +527,7 @@ def test_tool_registers_animato_autopost():
     assert "animato_spark" in seen
     fn, kw = seen["animato_autopost"]
     assert fn is animato_autopost
-    assert kw["capability"] == "media"
+    assert kw["capability"] == "social.post"
     assert kw["examples"]
 
 

@@ -635,6 +635,10 @@ ROOM_REPLY_COMMANDS: frozenset[str] = frozenset([
     # room; private-lane routing it breaks the relay surface
     # exactly as it broke pollres. Grant stays personal.
     "relay",
+    # Wave-78 sibling: /ticket is raised in a room and its
+    # replies/sync post back to that room; private-laning the
+    # receipt breaks the surface. Grant stays personal.
+    "ticket",
 ])
 
 
@@ -3689,7 +3693,6 @@ def _menu_home_card(sections: list, *, public_only: bool,
     if compact >= 2:
         masthead = [line for line in masthead
                     if "total commands" in line
-                    or "mode:" in line
                     or line.startswith("👋")]
     for masthead_line in masthead:
         card.line(masthead_line)
