@@ -569,7 +569,21 @@ class StealthTests(unittest.TestCase):
                 data_dir=os.path.join(self.tmp, "data"),
                 stealth={"enabled": False})
             tab = svc.open_rendered_tab("s", "https://example.com/")
-            self.assertEqual({"headless": True}, chromium.launch_kwargs)
+            # Plain = no STEALTH args. The base launch still carries
+            # the low-resource flags, the fail-fast timeout and the
+            # loopback CDP port every rendered tab launches with.
+            kwargs = chromium.launch_kwargs
+            self.assertTrue(kwargs["headless"])
+            self.assertEqual(60000, kwargs["timeout"])
+            self.assertNotIn(
+                "--disable-blink-features=AutomationControlled",
+                kwargs["args"])
+            for flag in ("--no-sandbox", "--disable-dev-shm-usage",
+                         "--disable-gpu"):
+                self.assertIn(flag, kwargs["args"])
+            self.assertTrue(any(
+                a.startswith("--remote-debugging-port=")
+                for a in kwargs["args"]))
             self.assertNotIn("user_agent", browser.context_kwargs)
             self.assertEqual([], context.init_scripts)
             svc.close_rendered_tab(tab.tab_id)

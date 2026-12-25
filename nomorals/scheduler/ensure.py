@@ -167,8 +167,16 @@ def _rrule_canonical(text: str) -> str:
 def specs_equivalent(a: Any, b: Any, *, kind_a: str | None = None,
                      kind_b: str | None = None, timezone_a: str = "",
                      timezone_b: str = "") -> bool:
-    return (canonical_spec(a, kind=kind_a, timezone=timezone_a)
-            == canonical_spec(b, kind=kind_b, timezone=timezone_b))
+    ca = canonical_spec(a, kind=kind_a, timezone=timezone_a)
+    cb = canonical_spec(b, kind=kind_b, timezone=timezone_b)
+    if ca == cb:
+        return True
+    # An unspecified timezone is not a different timezone: a stored
+    # row (or duck scheduler) that does not expose its tz must not
+    # read as drift against the registrar's declared tz, or the
+    # job is removed+re-added on every boot (wave 70). Two named,
+    # different timezones still differ.
+    return (ca[:2] == cb[:2] and (not ca[2] or not cb[2]))
 
 
 def _job_field(job: Any, key: str, default: Any = None) -> Any:

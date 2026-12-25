@@ -620,7 +620,7 @@ def _runtime(tmp_path, wa=None, tg=None):
         send=fake_send)
     rt._pair_personal_svc = {
         "registry": registry, "personal": personal}
-    rt._housekeeping_beat = lambda: None
+    rt._housekeeping_beat = lambda **kw: None  # background= lane
     return rt, wa, tg, registry, rec, sends
 
 

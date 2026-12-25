@@ -437,6 +437,12 @@ def test_immune_cancer_threshold_at_zero(monkeypatch):
     ``unbounded`` flag still does)."""
     from nomorals.immune import police as police_mod
 
+    # Isolate from any ambient env knob (canonical or legacy alias):
+    # a set env var wins over the module constant by design.
+    monkeypatch.delenv("NM_IMMUNE_POLICE_CANCER_MAX_PROCESSES",
+                       raising=False)
+    monkeypatch.delenv("NM_IMMUNE_CANCER_MAX_PROCESSES", raising=False)
+    monkeypatch.setattr(police_mod, "CANCER_MAX_PROCESSES", 100)
     assert police_mod._exceeds_cancer(
         {"processes_spawned": 500, "process_growth": 0}) is True
     monkeypatch.setattr(police_mod, "CANCER_MAX_PROCESSES", 0)
@@ -444,6 +450,15 @@ def test_immune_cancer_threshold_at_zero(monkeypatch):
         {"processes_spawned": 500, "process_growth": 0}) is False
     assert police_mod._exceeds_cancer(
         {"processes_spawned": 1, "unbounded": True}) is True
+    # The live env knob (canonical name) still wins over the
+    # constant, in both directions.
+    monkeypatch.setenv("NM_IMMUNE_POLICE_CANCER_MAX_PROCESSES", "100")
+    assert police_mod._exceeds_cancer(
+        {"processes_spawned": 500, "process_growth": 0}) is True
+    monkeypatch.setenv("NM_IMMUNE_POLICE_CANCER_MAX_PROCESSES", "0")
+    monkeypatch.setattr(police_mod, "CANCER_MAX_PROCESSES", 100)
+    assert police_mod._exceeds_cancer(
+        {"processes_spawned": 500, "process_growth": 0}) is False
 
 
 def test_immune_wiring_receipts_announcements_at_zero(monkeypatch, tmp_path):

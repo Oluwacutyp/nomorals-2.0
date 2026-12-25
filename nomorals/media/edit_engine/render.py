@@ -273,7 +273,22 @@ def _perf_for(profile: str | None) -> dict[str, Any]:
         except Exception as e:  # detection must never break a render
             record_failure("render._perf_for", e)
             kind = "pc"
-    perf = _PROFILE_PERF.get(kind, _PROFILE_PERF["pc"])
+    perf = dict(_PROFILE_PERF.get(kind, _PROFILE_PERF["pc"]))
+    # Lane-budget sizing (wave 69): kind alone said "vps ->
+    # veryfast, threads=host" on a 1.5-CPU shared box running
+    # parallel campaign lanes, and every 1080x1920 encode
+    # thrashed.  A small usable-CPU budget (profile.cpu_count,
+    # NM_CPU_BUDGET-aware) sizes the encode preset/threads to
+    # the lane; capability and output shape are unchanged.
+    try:
+        from ...core.profile import cpu_count
+
+        budget = cpu_count()
+    except Exception:  # noqa: BLE001 - sizing hint only
+        budget = 0
+    if budget and budget <= 2:
+        perf["preset"] = "ultrafast"
+        perf["threads"] = budget
     return {"profile": kind, **perf}
 
 

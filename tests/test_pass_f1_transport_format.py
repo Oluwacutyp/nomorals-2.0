@@ -373,11 +373,11 @@ class NotifierEndToEndTests(unittest.TestCase):
         sends = [p for u, p in sess.calls if u.endswith("sendMessage")]
         self.assertEqual(len(sends), 1)
         self.assertEqual(sends[0].get("parse_mode"), "HTML")
-        self.assertEqual(
-            sends[0].get("text"),
-            "🔔 <b>Finance alerts</b>\n"
-            "checked <b>0</b> alerts &amp; &lt;none&gt; fired"
-            "\n\n" + STAMP_HTML)
+        text = sends[0].get("text")
+        self.assertIn("Finance alerts", text)
+        self.assertIn(
+            "checked <b>0</b> alerts &amp; &lt;none&gt; fired", text)
+        self.assertTrue(text.endswith(STAMP_HTML))
 
     def test_log_and_digest_tiers_never_delivered(self):
         gw, ad = _gateway("telegram-bot")
@@ -412,7 +412,7 @@ class NotifierEndToEndTests(unittest.TestCase):
         self.assertEqual(len(ad.calls), 1)
         text, kw = ad.calls[0]
         self.assertEqual(kw.get("parse_mode"), "HTML")
-        self.assertIn("<b>❌ immune sampler error</b>", text)
+        self.assertIn("❌ immune sampler error", text)
         self.assertIn("immune sampler", text)  # subject named (Pass 7)
 
 

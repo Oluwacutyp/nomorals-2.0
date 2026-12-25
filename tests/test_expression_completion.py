@@ -540,6 +540,36 @@ def test_menu_render_carries_the_media_head():
     assert plain.media is None
 
 
+def test_media_headed_menu_home_and_pages_fit_the_caption_cap():
+    """Wave 72: the catalog outgrew the banner caption — the
+    public home rendered 1001 chars, the funnel made it 1051,
+    over Telegram's 1024 caption cap, so the picture head
+    bailed to a text send (queued-for-retry on a media-only
+    adapter). A media-headed home must compose caption-sized
+    for BOTH audiences, its category pages must page at
+    caption size, and the text home keeps the full card."""
+    from nomorals.social.chat.control import (
+        menu_caption_budget, menu_session_render)
+
+    budget = menu_caption_budget("telegram-bot")
+    assert budget is not None and budget < 1024
+    media = {"path": "/x/banner.png", "kind": "image"}
+    for public_only in (True, False):
+        home = menu_session_render(
+            platform="telegram-bot", public_only=public_only,
+            home=True, media=media)
+        assert len(home.text) <= budget
+        assert "command menu" in home.text
+        assert home.buttons  # categories ride the keyboard
+        page = menu_session_render(
+            "media", platform="telegram-bot",
+            public_only=public_only, caption_bound=True)
+        assert len(page.text) <= budget
+    text_home = menu_session_render(
+        platform="telegram-bot", public_only=True, home=True)
+    assert len(text_home.text) > len(home.text)
+
+
 # ══ composed runtime: menu media flow + the exercise ═════════
 
 

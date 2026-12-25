@@ -135,6 +135,23 @@ def cpu_count() -> int:
         import math
 
         count = min(count, max(1, math.ceil(quota)))
+    # Explicit lane budget (wave 69): a parent that already runs N
+    # lanes in parallel (suite campaign chunks, nested meta-suites)
+    # sets NM_CPU_BUDGET=<cpus per lane> so pools inside a lane size
+    # to their share instead of each claiming the whole host —
+    # 3 campaign chunks x 4 nested suites x multithreaded ffmpeg on
+    # a 1.5-CPU box is how the timeout leaves starved.  The budget
+    # only ever caps; unset/invalid means no cap.  It also covers
+    # hosts where the quota is enforced outside the container and
+    # no cgroup file is visible to read it from.
+    budget = os.environ.get("NM_CPU_BUDGET", "").strip()
+    if budget:
+        try:
+            import math
+
+            count = min(count, max(1, math.ceil(float(budget))))
+        except ValueError:
+            pass
     return max(1, count)
 
 
@@ -316,7 +333,12 @@ def detect_profile(*, cpu: int | None = None, mem_mb: int | None = None,
     detected the same way — cached unless ``refresh_antivirus``
     re-probes, so an installed/uninstalled engine is noticed too.
     """
-    ncpu = cpu if cpu is not None else cpu_count()
+    # Host identity, not lane sizing (wave 73): cpu_count() is the
+    # usable-CPU sizing input (affinity/quota/NM_CPU_BUDGET lane
+    # cap); a parallel lane budgeted 1 CPU on a 4-vCPU host must
+    # not reclassify the host as embedded.  Detection reads the
+    # host's logical CPUs; pools still size via cpu_count().
+    ncpu = cpu if cpu is not None else max(1, int(os.cpu_count() or 2))
     mem = mem_mb if mem_mb is not None else memory_mb()
     system = system or _platform.system()
     machine = machine or _platform.machine() or ""

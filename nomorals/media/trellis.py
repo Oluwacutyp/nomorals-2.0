@@ -447,6 +447,7 @@ def register(registry: Any) -> None:
         ok, reason = gpu_gate()
         if not ok:
             return {"ok": False, "status": "gpu-refused", "detail": reason,
+                    "error": reason,
                     "glb": None, "blender_snippet": ""}
         return image_to_3d(image, out, resolution=resolution, seed=seed,
                            texture_size=texture_size,

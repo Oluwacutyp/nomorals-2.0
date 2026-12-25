@@ -138,6 +138,7 @@ class RuntimeStorageMixin:
         text = format_storage_reply(data, title=title,
                                     commands=commands)
         cmds = [c for c in (commands or ["/storage",
+                                         "/storage check full",
                                          "/storage disk",
                                          "/backup status"])
                 if c.startswith("/")]

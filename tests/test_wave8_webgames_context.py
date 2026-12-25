@@ -61,12 +61,14 @@ class ScopeIsolationTest(unittest.TestCase):
         stranger = context_scope(chat_key="dm:stranger",
                                  platform="telegram", kind="dm")
         self.assertEqual(scoped_lines(RECORDS, stranger), [])
+        # Owner DM on a gated/public surface: identity decides,
+        # the surface does not veto the owner (scope.py).
         gated = context_scope(chat_key="dm:owner",
                               platform="public_bot", kind="dm",
                               is_owner_chat=True)
-        self.assertTrue(gated.restricted)
-        self.assertFalse(gated.allow_owner_private)
-        self.assertEqual(scoped_lines(RECORDS, gated), [])
+        self.assertFalse(gated.restricted)
+        self.assertTrue(gated.allow_owner_private)
+        self.assertEqual(set(scoped_lines(RECORDS, gated)), ALL_LINES)
 
     def test_owner_ungated_dm_sees_everything(self):
         scope = context_scope(chat_key="dm:owner",

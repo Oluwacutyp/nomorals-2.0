@@ -3525,14 +3525,23 @@ def _menu_session_index(topic: str, sections) -> int | None:
 _MENU_PAGE_FRAMING_RESERVE = 700
 
 
-def _menu_session_pages(items) -> list[list[tuple[str, str]]]:
+def _menu_session_pages(items, page_max: int | None = None,
+                        ) -> list[list[tuple[str, str]]]:
     """Split one section's items into pages under the rendered-size
     budget (lines are ``/cmd — desc`` exactly as the menu renders,
-    HTML-escaped, with the card framing reserved)."""
+    HTML-escaped, with the card framing reserved). ``page_max``
+    overrides the text-page budget — a media-headed menu's pages
+    edit a photo CAPTION, whose cap (Telegram/WhatsApp 1024) is
+    far under the text cap, so its pages must be caption-sized
+    or every category tap is a doomed caption edit that strands
+    the photo and posts a second message."""
     from .style import escape as _escape
 
-    budget = (max(1, MENU_SESSION_PAGE_MAX - _MENU_PAGE_FRAMING_RESERVE)
-              if MENU_SESSION_PAGE_MAX else 0)
+    cap = MENU_SESSION_PAGE_MAX if page_max is None else page_max
+    reserve = (_MENU_PAGE_FRAMING_RESERVE if page_max is None
+               else min(_MENU_PAGE_FRAMING_RESERVE,
+                        max(260, cap // 3)))
+    budget = max(1, cap - reserve) if cap else 0
     pages: list = []
     current: list = []
     size = 0
@@ -3617,32 +3626,92 @@ def _menu_masthead_lines(sections: list, *,
     return lines
 
 
-def _menu_home_card(sections: list, *, public_only: bool):
+#: Chars the send funnel adds after the render (dialect
+#: conversion re-escapes ``&`` in section titles, wraps
+#: ``/help <command>`` in code tags, stamp/frame) — measured
+#: +50 on the public home (wave 72: 1001 rendered, 1051 at the
+#: media verb, over Telegram's 1024 caption cap, so the picture
+#: head silently bailed to a text send). A caption-bound render
+#: reserves this much under the cap.
+_MENU_CAPTION_FUNNEL_RESERVE = 160
+
+
+def menu_caption_budget(platform: str) -> int | None:
+    """Rendered-char budget for a menu render that must ride a
+    media caption on ``platform`` (cap minus funnel reserve),
+    or None when the surface declares no caption cap."""
+    try:
+        from .platform_limits import for_platform
+
+        cap = int(for_platform(platform).max_caption or 0)
+    except Exception:  # noqa: BLE001 - unknown surface: no budget
+        return None
+    if cap <= 0:
+        return None
+    return max(1, cap - _MENU_CAPTION_FUNNEL_RESERVE)
+
+
+def _menu_home_card(sections: list, *, public_only: bool,
+                    compact: int = 0):
     """The ONE composed session home (presentation Phase 2): a
     masthead of live fields, the plain-words line, then the
     categories clustered by intent — a titled block per cluster,
     a divider rule between clusters — over the session note.
     Both platform renders and the text form compose THIS card;
-    only the rendering differs."""
+    only the rendering differs.
+
+    ``compact`` rungs compose the SAME home caption-sized for a
+    media-headed send (the home rides the banner photo's
+    caption, cap 1024 — the full card outgrew it as the catalog
+    grew, and the head bailed to text): 1 joins each cluster's
+    categories into one wrapped line and drops dividers/the
+    plain-words line; 2 also drops counts and trims the masthead
+    to greeting + command total; 3 keeps masthead + note only — the category
+    BUTTONS carry the index, so no category is ever lost, only
+    its duplicate body line."""
     from .design import surface_name as _name
     from .design import surface_number as _number
     from .typography import DIVIDER, Card
 
     card = Card("menu", title="Devon — command menu", icon="✨")
-    for masthead_line in _menu_masthead_lines(
-            sections, public_only=public_only):
+    masthead = _menu_masthead_lines(
+        sections, public_only=public_only)
+    if compact >= 2:
+        masthead = [line for line in masthead
+                    if "total commands" in line
+                    or "mode:" in line
+                    or line.startswith("👋")]
+    for masthead_line in masthead:
         card.line(masthead_line)
-    card.line("you don't need to memorize these — just say "
-              "what you want in plain words.")
-    for ci, (cluster_title, members) in enumerate(
-            _menu_clusters(sections)):
-        if ci:
-            card.block_lines([DIVIDER])
-        card.block_lines(
-            [f"{emoji} {_name('help', title)} — "
-             f"{_number('help', len(items))} commands"
-             for emoji, title, items in members],
-            title=cluster_title)
+    if not compact:
+        card.line("you don't need to memorize these — just say "
+                  "what you want in plain words.")
+    if compact < 3:
+        for ci, (cluster_title, members) in enumerate(
+                _menu_clusters(sections)):
+            if compact:
+                if compact >= 2:
+                    joined = " · ".join(
+                        f"{emoji} {title}"
+                        for emoji, title, _items in members)
+                else:
+                    joined = " · ".join(
+                        f"{emoji} {_name('help', title)} "
+                        f"({_number('help', len(items))})"
+                        for emoji, title, items in members)
+                # Plain line, not a titled block: the funnel's
+                # dialect conversion double-escapes & in compact
+                # titles and mangles the </b> of a block title.
+                joined = joined.replace(" & ", " and ")
+                card.line(f"{cluster_title}: {joined}")
+                continue
+            if ci:
+                card.block_lines([DIVIDER])
+            card.block_lines(
+                [f"{emoji} {_name('help', title)} — "
+                 f"{_number('help', len(items))} commands"
+                 for emoji, title, items in members],
+                title=cluster_title)
     card.note("tap a category — every page lives in this one "
               "message · /help <command> for the full page on "
               "one command")
@@ -3719,7 +3788,8 @@ def menu_session_render(topic: str = "", page: int = 1, *,
                         public_only: bool = False,
                         home: bool = False,
                         continuation: bool = False,
-                        media: dict | None = None):
+                        media: dict | None = None,
+                        caption_bound: bool = False):
     """Render one page of the live bot-DM menu — an ActionableMessage
     declaring ``session="menu"`` — or ``None`` when ``topic`` names
     no section (the caller then answers with the catalog text path).
@@ -3749,6 +3819,20 @@ def menu_session_render(topic: str = "", page: int = 1, *,
            for emoji, title, _items in sections]
     if home:
         card = _menu_home_card(sections, public_only=public_only)
+        if media is not None:
+            # The home rides the banner's caption: compose it
+            # caption-sized (compact rungs) instead of letting
+            # the send funnel discover the overflow and drop
+            # the picture for a text send.
+            budget = menu_caption_budget(platform)
+            if budget is not None:
+                for rung in (1, 2, 3):
+                    if len(_render_menu_card(
+                            card, platform).text) <= budget:
+                        break
+                    card = _menu_home_card(
+                        sections, public_only=public_only,
+                        compact=rung)
         singles = [row[0] for row in nav]
         if not public_only:
             # Parity with the personal category menu's Power row (an
@@ -3767,7 +3851,12 @@ def menu_session_render(topic: str = "", page: int = 1, *,
     idx = _menu_session_index(topic, sections)
     if idx is None:
         return None
-    per_section = [_menu_session_pages(items)
+    # A caption-bound session (its live message is the photo
+    # head) pages at caption size; a text session keeps the
+    # text-page budget.
+    page_max = (menu_caption_budget(platform)
+                if caption_bound else None)
+    per_section = [_menu_session_pages(items, page_max=page_max)
                    for _e, _t, items in sections]
     flat = [(si, pi) for si, pages in enumerate(per_section)
             for pi in range(len(pages))]

@@ -427,7 +427,7 @@ def test_personal_surface_turn_passes_alt_from_message_meta(
     adapter = _FakeViewAdapter({"ok": True,
                                 "receipt_mode": "read"})
     rt, svc, rec = _runtime(tmp_path, adapter)
-    rt._housekeeping_beat = lambda: None
+    rt._housekeeping_beat = lambda **kw: None  # background= lane
     wa = WhatsAppAdapter(outbox_enabled=False)
     msg = _dispatch_status(wa, {"id": LID, "alt": PN,
                                 "name": "Poster"})

@@ -10,9 +10,12 @@ concurrently (bounded workers; failure report stays in SUITES
 order) — serially this meta-suite alone ate a whole suite-campaign
 chunk budget and timed out unnamed (wave 49).
 """
-# nm-suite-weight: 469
+# nm-suite-weight: 1000
 # ^ Campaign weight (scripts/suite_shards.py): this file has 2 defs
-# but spawns the 26 suites below (~467 nested tests). At weight 2
+# but spawns the 26 suites below (~467 nested tests;
+# wave 69 measured 996 s isolated under campaign load —
+# partner_runtime alone is 268 s, chat_modes similar class).
+# At weight 2
 # it hid in a full chunk and its bisect leaf got the 120s floor,
 # timing out every campaign (wave 63). Keep >= nested def count;
 # test_every_suite_file_exists pins that.
@@ -114,18 +117,57 @@ class TestInfrastructureMeta(unittest.TestCase):
                     "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME")
                     or os.path.join(td, "xdg-cache"),
                     "XDG_CONFIG_HOME": os.path.join(td, "xdg-config"),
+                    # One CPU lane per nested suite (wave 69): the
+                    # meta-suite already parallelises across suites,
+                    # so pools/ffmpeg inside a suite must not each
+                    # claim the whole host again (multiplicative
+                    # oversubscription starved this leaf in every
+                    # campaign).  Same for BLAS thread pools.
+                    "NM_CPU_BUDGET": "1",
+                    "OMP_NUM_THREADS": "1",
+                    "OPENBLAS_NUM_THREADS": "1",
+                    "MKL_NUM_THREADS": "1",
+                    "NUMEXPR_NUM_THREADS": "1",
+                    # Parallel suites importing the same package
+                    # race writing shared __pycache__; existing
+                    # .pyc are still read, nothing is recompiled
+                    # unless stale — and then only in memory.
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                    # No live provisioning in a test lane: every
+                    # runtime.start() otherwise spawns the font-pack
+                    # stocker, which retries a github.com fetch from
+                    # each fresh per-test home (wave 70) — network
+                    # traffic the fake-legs contract forbids, and a
+                    # retry thread competing with the reply path.
+                    # Font stocking has its own suites.
+                    "NM_FONT_AUTOSTOCK": "0",
                 })
+                # Per-suite wall budget: 600s of suite work.  When
+                # a parent lane set NM_CPU_BUDGET, this process is
+                # one of several lanes sharing the host, so wall
+                # time runs ~2x the CPU time the budget was sized
+                # in (wave 70: chat_modes 192s and partner_runtime
+                # ~221s alone both blew 600s under 3 campaign
+                # lanes, hiding a real arena-gate failure behind
+                # the timeout).  Scale the wall, never the work.
+                suite_timeout = 1200 if os.environ.get(
+                    "NM_CPU_BUDGET") else 600
                 try:
                     proc = subprocess.run(
                         [sys.executable, "-m", "pytest",
                          os.path.join(here, name), "-q",
-                         "-p", "no:warnings"],
-                        capture_output=True, text=True, timeout=600,
+                         "-p", "no:warnings",
+                         # Shared .pytest_cache across parallel
+                         # suites is write contention for no gain.
+                         "-p", "no:cacheprovider"],
+                        capture_output=True, text=True,
+                        timeout=suite_timeout,
                         env=env)
                 except subprocess.TimeoutExpired:
                     # A timed-out suite is a named failure, not a
                     # crash that hides every other suite's result.
-                    return f"--- {name} (timeout after 600s) ---"
+                    return (f"--- {name} (timeout after "
+                            f"{suite_timeout}s) ---")
             if proc.returncode != 0:
                 tail = "\n".join(
                     proc.stdout.splitlines()[-15:]
@@ -143,12 +185,36 @@ class TestInfrastructureMeta(unittest.TestCase):
             try:
                 from nomorals.core.profile import cpu_count
 
-                workers = cpu_count()
+                # cpu_count is the lane budget (NM_CPU_BUDGET when
+                # a campaign set one).  Nested suites are import-
+                # and memory-heavy (200-400 MB RSS each): past 2
+                # lanes on a small box they thrash cache/memory
+                # without reducing total CPU (wave 67/69), so
+                # small profiles cap at 2 and bigger ones use
+                # half their budget, leaving headroom for the
+                # parent lane.  Capability is identical either
+                # way — every suite still runs.
+                budget = cpu_count()
+                workers = min(budget, 2) if budget <= 4 \
+                    else max(2, budget // 2)
             except Exception:  # noqa: BLE001 - sizing hint only
                 workers = 2
         workers = max(1, min(workers, len(SUITES)))
+        # Longest-first (LPT by def count): starting the heavy
+        # suites last leaves one suite running alone as the tail
+        # while lanes idle.  Failure order stays SUITES order.
+        def _defs(name: str) -> int:
+            try:
+                with open(os.path.join(here, name),
+                          encoding="utf-8", errors="replace") as fh:
+                    return fh.read().count("def test_")
+            except OSError:
+                return 0
+
+        order = sorted(SUITES, key=lambda n: (-_defs(n), n))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(run_suite, SUITES))
+            by_name = dict(zip(order, pool.map(run_suite, order)))
+        results = [by_name[name] for name in SUITES]
         failures = [r for r in results if r is not None]
         self.assertEqual(failures, [],
                          "\n\n".join(failures) or "all suites passed")

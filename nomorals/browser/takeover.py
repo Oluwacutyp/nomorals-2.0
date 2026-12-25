@@ -182,6 +182,14 @@ class TakeoverGrant:
     done: bool = False
     done_note: str = ""
     closed: bool = False
+    #: True when a newer grant for the same session replaced this
+    #: one (request_takeover supersede). Distinct from owner Done
+    #: and from expiry: a superseded grant's watcher must not act
+    #: on the session — the successor grant owns it now. Set under
+    #: the manager lock in the same instant the successor is
+    #: installed, so there is no window where neither grant is
+    #: current (the proxy-switch relaunch race, wave 74).
+    superseded: bool = False
     #: True when no public base URL is configured and the bind is
     #: loopback — the link is host-network-only until the operator
     #: configures a tunnel / port-forward.
@@ -723,9 +731,14 @@ class TakeoverManager:
         now = self._clock()
         with self._lock:
             prior = self._by_session.get(session_id)
-            if prior is not None and not prior.closed:
-                prior.closed = True
-                self._audit("grant_superseded", prior)
+            if prior is not None:
+                # Replaced by this grant whatever state it was in
+                # (live, done-by-relaunch, closed) — its watcher
+                # is stale from this instant.
+                prior.superseded = True
+                if not prior.closed:
+                    prior.closed = True
+                    self._audit("grant_superseded", prior)
             token = secrets.token_urlsafe(32)
             grant = TakeoverGrant(
                 token=token, token_hash=_hash_token(token), url="",
@@ -782,8 +795,12 @@ class TakeoverManager:
         with self._lock:
             if grant.done or grant.closed:
                 return
-            grant.done = True
+            # Note BEFORE done: watcher threads poll grant.done
+            # without the lock, so done must be the last write —
+            # a watcher that sees done=True must already see the
+            # note that says WHY (owner Done vs system relaunch).
             grant.done_note = (note or "").strip()
+            grant.done = True
             handoff = grant.handoff
         if handoff is not None:
             try:

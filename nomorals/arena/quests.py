@@ -146,6 +146,11 @@ EVENT_ALIASES: dict[str, str] = {
     "passport": "explore", "board": "explore",
     "monopoly": "explore",  # pre-rename quest event (hidden)
     "nightlife": "explore", "wallet": "explore",
+    "fun": "explore", "minigame": "explore",
+    "fun_event": "explore", "coop": "explore",
+    "duel": "explore", "claim": "explore",
+    "festival": "explore", "chronicle": "explore",
+    "world_map": "explore", "journey": "explore",
     "citizen": "registered", "register": "registered",
     "work": "work_shift", "shift": "work_shift",
     "daily_checkin": "checkin",

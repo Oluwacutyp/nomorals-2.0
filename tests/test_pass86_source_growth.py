@@ -362,7 +362,9 @@ def test_source_health_job_runs_through_the_real_scheduler(
 
 def test_download_sources_tool_status_action(tmp_path):
     ctx, registry = _sched_ctx(tmp_path)
-    outcome = registry.call("download_sources", action="status")
+    from nomorals.core.policy import CapabilitySet
+    outcome = registry.call("download_sources", action="status",
+                            capabilities=CapabilitySet.all())
     assert outcome.ok, getattr(outcome, "error", outcome)
     data = outcome.data if hasattr(outcome, "data") else outcome
     # ToolRegistry.call returns an Outcome; the payload rides .value

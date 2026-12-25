@@ -15,6 +15,7 @@ the breakage can never come back.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import subprocess
@@ -44,12 +45,94 @@ def illegal_components(rel_path: str) -> list[str]:
     return bad
 
 
-def tracked_files() -> list[str]:
-    """Tracked paths via git; falls back to a tree walk if git is absent."""
+def _pattern_matches(pattern: str, rel: str, is_dir: bool) -> bool:
+    """One .gitignore pattern against a repo-relative path."""
+    pat = pattern.strip()
+    if not pat or pat.startswith("#"):
+        return False
+    dir_only = pat.endswith("/")
+    pat = pat.rstrip("/")
+    anchored = pat.startswith("/") or "/" in pat
+    pat = pat.lstrip("/")
+    if not pat:
+        return False
+    parts = rel.split("/")
+    # A pattern matching a parent directory ignores everything under
+    # it; a dir-only pattern matches directories (and their trees).
+    candidates = ["/".join(parts[:i]) for i in range(1, len(parts))]
+    candidates.append(rel)
+    for cand in candidates:
+        cand_is_dir = cand != rel or is_dir
+        if dir_only and not cand_is_dir:
+            continue
+        if anchored:
+            if fnmatch.fnmatchcase(cand, pat) or \
+                    fnmatch.fnmatchcase(cand, pat + "/*"):
+                return True
+        elif fnmatch.fnmatchcase(cand.rsplit("/", 1)[-1], pat):
+            return True
+    return False
+
+
+def _is_ignored(rel: str, is_dir: bool, patterns: list[str]) -> bool:
+    ignored = False
+    for pattern in patterns:
+        negated = pattern.startswith("!")
+        if _pattern_matches(pattern[1:] if negated else pattern,
+                            rel, is_dir):
+            ignored = not negated
+    return ignored
+
+
+def _walk_tracked(root: Path) -> list[str]:
+    """Snapshot-tree scan: every file git would not ignore.
+
+    A campaign snapshot has no usable .git, so the old fallback
+    walked EVERYTHING — including runtime litter the suite itself
+    created in the cwd (``MagicMock/mock.db.path/…/<MagicMock
+    …>.gz``, caches, data/) — and flagged untracked junk as if it
+    were a tracked Windows-illegal name (wave 71).  The scan's
+    subject is tracked names; without git, the hermetic proxy is
+    the tree minus what .gitignore says is never source.
+    """
+    patterns: list[str] = []
+    ignore_file = root / ".gitignore"
+    if ignore_file.is_file():
+        patterns = ignore_file.read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        base = Path(dirpath)
+        kept = []
+        for name in dirnames:
+            if name == ".git":
+                continue
+            rel = (base / name).relative_to(root).as_posix()
+            if not _is_ignored(rel, True, patterns):
+                kept.append(name)
+        dirnames[:] = kept
+        for name in filenames:
+            rel = (base / name).relative_to(root).as_posix()
+            if not _is_ignored(rel, False, patterns):
+                found.append(rel)
+    return found
+
+
+def tracked_files(root: Path = REPO_ROOT) -> list[str]:
+    """Tracked paths via git; hermetic walk when git cannot speak
+    for THIS tree (absent, or root is a snapshot inside some other
+    repo — inheriting a parent repo's index would scan the wrong
+    tree entirely)."""
     try:
+        top = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=root, capture_output=True, text=True,
+            timeout=60, check=True)
+        if Path(top.stdout.strip()).resolve() != root.resolve():
+            return _walk_tracked(root)
         out = subprocess.run(
             ["git", "ls-files"],
-            cwd=REPO_ROOT,
+            cwd=root,
             capture_output=True,
             text=True,
             timeout=60,
@@ -57,12 +140,7 @@ def tracked_files() -> list[str]:
         )
         return [line for line in out.stdout.splitlines() if line.strip()]
     except (OSError, subprocess.SubprocessError):
-        found = []
-        for dirpath, dirnames, filenames in os.walk(REPO_ROOT):
-            dirnames[:] = [d for d in dirnames if d != ".git"]
-            for name in filenames:
-                found.append(str(Path(dirpath, name).relative_to(REPO_ROOT)))
-        return found
+        return _walk_tracked(root)
 
 
 def test_no_windows_illegal_tracked_filenames() -> None:
@@ -138,3 +216,70 @@ def test_migration_lock_skips_in_memory_and_unsafe_names(tmp_path, monkeypatch) 
     with runner._migration_lock():
         pass
     assert list(tmp_path.iterdir()) == []
+
+
+def test_snapshot_scan_is_hermetic_to_runtime_litter(tmp_path) -> None:
+    """No .git (campaign snapshot): untracked runtime litter the
+    suite created in the cwd is not scanned as tracked source, but
+    a genuinely illegal source name still is."""
+    (tmp_path / ".gitignore").write_text(
+        "MagicMock/\ndata/\n*.gz\n__pycache__/\n", encoding="utf-8")
+    litter = tmp_path / "MagicMock" / "mock.db.path" / "123" / "blobs"
+    litter.mkdir(parents=True)
+    (litter / "<MagicMock name='mock.db.query_one()' id='1'>.gz"
+     ).write_bytes(b"x")
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "bad:name.db").write_bytes(b"x")
+    (tmp_path / "nomorals").mkdir()
+    (tmp_path / "nomorals" / "fine.py").write_text("", encoding="utf-8")
+    (tmp_path / "nomorals" / "bad:name.py").write_text(
+        "", encoding="utf-8")
+    scanned = tracked_files(tmp_path)
+    assert "nomorals/fine.py" in scanned
+    assert "nomorals/bad:name.py" in scanned  # still caught
+    assert not any(s.startswith(("MagicMock/", "data/"))
+                   for s in scanned), scanned
+
+
+def test_mock_context_paths_create_nothing_in_cwd(tmp_path,
+                                                  monkeypatch) -> None:
+    """Production sibling: a MagicMock context's auto-vivified
+    db.path / workspace must never be rooted into the cwd."""
+    from unittest import mock
+
+    import pytest
+
+    from nomorals.core.antivirus import quarantine_dir_for
+    from nomorals.core.errors import StorageError
+    from nomorals.core.paths import real_path
+    from nomorals.storage.blob import BlobStore
+
+    monkeypatch.chdir(tmp_path)
+    ctx = mock.MagicMock()
+    assert real_path(ctx.db.path) is None
+    assert real_path(Path(ctx.db.path)) is None
+    assert real_path(ctx.workspace) is None
+    assert real_path("data/blobs") == Path("data/blobs")
+    assert quarantine_dir_for(ctx) is None
+    with pytest.raises(StorageError):
+        BlobStore(ctx.db, Path(ctx.db.path).parent / "blobs")
+    with pytest.raises(StorageError):
+        BlobStore(ctx.db, ctx.db.path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_blob_store_mock_db_row_mints_no_mock_filename(
+        tmp_path, monkeypatch) -> None:
+    """A mock db answering query_one with auto-vivified fields is
+    'no row', never a dedup hit named after the mock repr."""
+    from unittest import mock
+
+    from nomorals.storage.blob import BlobStore
+
+    monkeypatch.chdir(tmp_path)
+    store = BlobStore(mock.MagicMock(), tmp_path / "blobs")
+    info = store.put_bytes(b"hello blob", mime="text/plain")
+    assert info.sha256 and len(info.sha256) == 64
+    names = [p.name for p in (tmp_path / "blobs").rglob("*")]
+    assert not any("MagicMock" in n for n in names), names
+    assert not (tmp_path / "MagicMock").exists()

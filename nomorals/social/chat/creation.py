@@ -44,6 +44,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 import secrets
 import shutil
 import subprocess
@@ -392,11 +393,13 @@ def _render_studio(spec: CreationSpec, out_dir: Path,
 
 def _render_scene(spec: CreationSpec, out_dir: Path,
                   name: str) -> Path:
-    from ...media.edit_engine import scene3d
-    try:
-        from ...media.edit_engine import render3d_blender, render3d_rust  # noqa: F401 - registration
-    except Exception as exc:  # noqa: BLE001 - rungs may be absent
-        _log.debug("scene rung import failed: %s", exc)
+    from ...media.edit_engine import ensure_renderers_registered, scene3d
+
+    # Bootstrap rungs register at package import, but a registry
+    # reset in a long-lived process drops them for good unless
+    # re-ensured — importing already-loaded rung modules does not
+    # re-register anything.
+    ensure_renderers_registered()
     scene = scene3d.Scene3D.from_dict(spec.payload.get("document")
                                       or {})
     frames_dir = out_dir / f"{name}_frames"
@@ -406,7 +409,19 @@ def _render_scene(spec: CreationSpec, out_dir: Path,
     frames = record.get("frames") or []
     if not frames:
         raise RuntimeError("the scene renderer returned no frames")
-    return Path(str(frames[0]))
+    # The rung contract's record carries frame *indices* plus
+    # frames_dir/pattern (scene3d.SceneRenderer), not paths —
+    # Path(str(0)) is a file named "0" that does not exist.
+    first = frames[0]
+    if isinstance(first, (str, os.PathLike)) \
+            and Path(first).is_file():
+        return Path(first)
+    pattern = str(record.get("pattern") or "f_%04d.png")
+    frames_out = Path(str(record.get("frames_dir") or frames_dir))
+    try:
+        return frames_out / (pattern % int(first))
+    except (TypeError, ValueError):
+        return frames_out / pattern
 
 
 def _render_motion(spec: CreationSpec, out_dir: Path,

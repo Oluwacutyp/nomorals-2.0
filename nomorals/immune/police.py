@@ -42,7 +42,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from ..core.limits import register_cap
+from ..core.limits import cap_value, register_cap
 
 __all__ = [
     "RUNGS",
@@ -528,7 +528,24 @@ def _exceeds_cancer(sample: Dict[str, Any]) -> bool:
         sample.get("process_growth", sample.get("growth", 0)))
     if sample.get("unbounded") is True:
         return True
-    if CANCER_MAX_PROCESSES and spawned >= CANCER_MAX_PROCESSES:
+    # Cap precedence: a live env knob wins (honoured without
+    # reimport; the pre-registry name NM_IMMUNE_CANCER_MAX_PROCESSES
+    # from docs + older .env files still works as an alias), else
+    # the registered module constant — which register_cap already
+    # resolved from the env at import, and which is the enforcement
+    # value every other caps-slice constant is patched through.
+    # Reading env unconditionally here made CANCER_MAX_PROCESSES
+    # decorative: patching it to 0 changed nothing.
+    import os
+
+    if os.environ.get("NM_IMMUNE_CANCER_MAX_PROCESSES") is not None:
+        cap = cap_value("NM_IMMUNE_CANCER_MAX_PROCESSES", 100)
+    elif os.environ.get(
+            "NM_IMMUNE_POLICE_CANCER_MAX_PROCESSES") is not None:
+        cap = cap_value("NM_IMMUNE_POLICE_CANCER_MAX_PROCESSES", 100)
+    else:
+        cap = CANCER_MAX_PROCESSES
+    if cap and spawned >= cap:
         return True
     if spawned >= 20 and growth >= 3:
         return True

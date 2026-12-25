@@ -598,9 +598,9 @@ def _is_group_ref(ref: Any) -> bool:
     (which drops kind, defaulting DM), a Telegram-family negative
     chat id."""
     try:
-        from ..social.chat import ChatKind
-
-        if getattr(ref, "kind", None) == ChatKind.GROUP:
+        # ChatKind.GROUP is the plain string "group" — comparing
+        # directly avoids the social department's import cascade.
+        if getattr(ref, "kind", None) == "group":
             return True
     except Exception:  # noqa: BLE001 - fall through to the id shape
         pass
@@ -1258,10 +1258,15 @@ def _finance_intent(text: str) -> Intent | None:
     and the amount must parse as Nigerian shorthand — "I spent time on
     transport" never misfires because "time" isn't an amount.
     """
-    from ..finance.ledger import parse_amount
-
+    # Regex first, import second: importing the finance package
+    # pulls in the whole finance department (hundreds of modules),
+    # and understand() runs this on EVERY message — a greeting
+    # must not pay that cold-import cost. Only a spend-log-shaped
+    # message needs parse_amount; the summary shape never does.
     m = _RE_FINANCE_LOG.match((text or "").strip())
     if m:
+        from ..finance.ledger import parse_amount
+
         kobo = parse_amount(m.group(1))
         if kobo is None or kobo <= 0:
             return None
@@ -1511,6 +1516,22 @@ def _mission_intent(text: str) -> Intent | None:
     return None
 
 
+#: Cheap superset gate for ``modes.parse_mode_phrase``: every
+#: activation phrase it can match contains one of these shapes
+#: (adapt* / autonomous|autonomously|work on your own|self-initiat*|
+#: go auto / planning|plan-first|plan before / all modes), so a
+#: message with none of them can never be a mode switch. The gate
+#: exists because importing ``.modes`` drags in the planner and
+#: scheduler departments, and understand() runs this on EVERY
+#: message — trivial chat must not pay that cold-import cost.
+#: Widen this gate in the same change that widens
+#: ``modes._MODE_PHRASES``.
+_RE_MODE_GATE = re.compile(
+    r"adapt|autonomous|autonomously|work on your own|self-?initiat|"
+    r"\bgo auto\b|planning|plan[-\s](?:first|before)|"
+    r"\ball\s+(?:three\s+|3\s+)?modes?\b", re.I)
+
+
 def _mode_intent(text: str) -> Intent | None:
     """Agent-mode switch ("use planning mode", "go autonomous", "adapt to me").
 
@@ -1518,6 +1539,8 @@ def _mode_intent(text: str) -> Intent | None:
     switches both on.  Plain mentions ("I like planning my day") do not
     match: ``parse_mode_phrase`` only fires on activation phrasing.
     """
+    if not _RE_MODE_GATE.search(text or ""):
+        return None
     from .modes import parse_mode_phrase
 
     modes = parse_mode_phrase(text)
@@ -2155,20 +2178,23 @@ class CoreMind:
     def _decide(self, text: str, *, live_game: str | None = None,
                 allow_model: bool = True, message: Any = None) -> Intent:
         """The decision, pure and inspectable.  ``chat`` = just talk."""
-        # LLM-first: let the model interpret meaning before regex patterns.
-        # Falls back to regex when the model is unavailable or uncertain.
-        if allow_model:
-            try:
-                llm_intent = _llm_intent_interpret(text, self.context)
-                if llm_intent is not None and llm_intent.kind != "chat":
-                    return llm_intent
-            except Exception:  # noqa: BLE001 - LLM intent never breaks routing
-                pass
+        # Trivial whole-message chat is decided here, before any
+        # model consult or intent scan: fast_path() is anchored
+        # regexes over already-imported patterns, so a greeting
+        # costs microseconds and zero imports even cold. (This
+        # used to fall through the LLM interpret + understand(),
+        # whose unconditional finance/modes imports pulled in
+        # hundreds of modules on the first "hello" — over a
+        # second under parallel load.)
+        fast = fast_path(text)
+        if fast is not None:
+            return Intent("chat", 1.0, route="brain", why=fast[1])
         cands = understand(text, live_game=live_game)
         # owner identity is semantic, not just regex: if the deterministic
         # pass missed it but the text smells like an identity claim, ask the
         # model (when usable).  Runs before everything else — recognizing
-        # the owner beats every work intent.
+        # the owner beats every work intent. (Cheap word gate inside:
+        # no model import unless the text smells like a claim.)
         if allow_model and not any(c.kind == "owner" for c in cands):
             try:
                 if _owner_intent_model_check(text, self.context):
@@ -2177,13 +2203,26 @@ class CoreMind:
                                   why="owner identity assertion (model-confirmed)")
             except Exception:  # noqa: BLE001 - model check never breaks routing
                 pass
-        if not cands:
-            return Intent("chat", 1.0, route="brain", why="no goal signal")
-        best = cands[0]
         # dynamic thresholds: the bar for "strong" rises with more
         # candidates (crowded field needs clearer winners), and the
         # model-check band widens when the top two are close.
         strong_bar, check_lo = _confidence_bands(cands)
+        # The model interprets meaning only where the deterministic
+        # pass is absent or unsure — an explicit, high-confidence
+        # demand ("research fusion reactors", "status") never waits
+        # on (or pays the cold import for) a model call that could
+        # only second-guess it. Weak/absent candidates keep the
+        # full LLM-first reach for phrasings the patterns miss.
+        if allow_model and (not cands or cands[0].confidence < strong_bar):
+            try:
+                llm_intent = _llm_intent_interpret(text, self.context)
+                if llm_intent is not None and llm_intent.kind != "chat":
+                    return llm_intent
+            except Exception:  # noqa: BLE001 - LLM intent never breaks routing
+                pass
+        if not cands:
+            return Intent("chat", 1.0, route="brain", why="no goal signal")
+        best = cands[0]
         # two strong distinct signals → a multi-part goal for the orchestrator
         strong = {c.kind for c in cands if c.confidence >= strong_bar}
         # helpdup2 Q2-3: a message that is itself a command answer —
@@ -2256,7 +2295,10 @@ class CoreMind:
 
         The six-step agent loop lives in ONE place —
         :func:`nomorals.agents.agent_loop.run_loop`.  This method is the
-        gate; everything past it is the loop.  No duplicated logic.
+        gate; everything past it is the loop, except the trivial-chat
+        fast lane below, which answers whole-message greetings/time/
+        thanks from ``fast_path()`` alone when no clarification is
+        open (the loop keeps that case, and re-checks fast_path).
         """
         if not text or not text.strip():
             return None
@@ -2276,13 +2318,33 @@ class CoreMind:
         chat = getattr(message, "chat", None)
         if chat is not None:
             try:
-                from ..social.chat import ChatKind
-
-                if chat.kind == ChatKind.GROUP and \
+                # ChatKind.GROUP is the plain string "group" (and
+                # str-enum kinds compare equal to it) — comparing
+                # directly keeps the social department's import
+                # cascade off the trivial-chat path below.
+                if chat.kind == "group" and \
                         not self._is_owner_group_turn(message):
                     return None
             except Exception:  # noqa: BLE001 - the gate never eats a turn
                 pass
+        # Trivial-chat fast lane, ahead of the agent loop: with no
+        # clarification open, a whole-message greeting/time/thanks
+        # is answered from anchored regexes alone — no agent_loop
+        # import, no context pack (profile DB read, history), no
+        # live-game probe, no model. An open clarification keeps
+        # the loop's exact semantics (cancel/resolve/clear), so
+        # the lane only fires when none is pending; the loop
+        # re-checks fast_path for that path.
+        if self._get_pending(chat_key) is None:
+            fast = fast_path(text.strip())
+            if fast is not None:
+                reply, why = fast
+                try:
+                    self._record_route(
+                        Intent("fastchat", 1.0, route="fastchat", why=why))
+                except Exception:  # noqa: BLE001 - telemetry never eats a reply
+                    pass
+                return reply
         from .agent_loop import run_loop
         reply, _ctx = run_loop(self, text.strip(), message=message,
                                chat_key=chat_key, runtime=self.runtime)
@@ -2386,9 +2448,10 @@ class CoreMind:
 
     def _dm_kind(self, message: Any) -> bool:
         try:
-            from ..social.chat import ChatKind
-
-            return message.chat.kind == ChatKind.DM
+            # ChatKind.DM is the plain string "dm" (str-enum kinds
+            # compare equal) — no social-department import needed
+            # to recognize a DM on the trivial-chat path.
+            return message.chat.kind == "dm"
         except Exception as exc:  # noqa: BLE001
             record_failure("coremind.dm_kind", exc)
             kind = str(getattr(getattr(message, "chat", None), "kind", "")).lower()

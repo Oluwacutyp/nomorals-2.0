@@ -2816,6 +2816,7 @@ def _seed(store: Any = None) -> SourceRegistry:
         ("GLOBAL", "en", "pandanovel.com", "PandaNovel", ("book", "book-search"), Licence.UNLICENSED, TrustTier.UNVERIFIED, "Webnovel aggregator, UNVERIFIED adapter (generic shape)", 10),
         ("GLOBAL", "en", "pandasnovel.com", "PandaNovel", ("book", "book-search"), Licence.UNLICENSED, TrustTier.UNVERIFIED, "PandaNovel mirror domain (adapter domains)", 10),
         ("GLOBAL", "en", "panda-novel.com", "PandaNovel", ("book", "book-search"), Licence.UNLICENSED, TrustTier.UNVERIFIED, "PandaNovel mirror domain (adapter domains)", 10),
+        ("GLOBAL", "en", "pandanovel.co", "PandaNovel", ("book", "book-search"), Licence.UNLICENSED, TrustTier.UNVERIFIED, "PandaNovel mirror domain (adapter domains, added 2026-12-12)", 10),
         ("US", "en", "gutenberg.org", "Project Gutenberg", ("book", "book-search"), Licence.LICENSED, TrustTier.VERIFIED, "Public-domain books via Gutendex — descriptor adapter (books/descriptors.py)", 10),
         ("US", "en", "scribblehub.com", "Scribble Hub", ("book", "book-search"), Licence.USER_UPLOAD, TrustTier.COMMUNITY, "Author-posted webnovels — descriptor adapter (books/descriptors.py)", 10),
         ("US", "en", "archiveofourown.org", "AO3", ("book", "book-search"), Licence.USER_UPLOAD, TrustTier.COMMUNITY, "Author-posted fanworks — descriptor adapter (books/descriptors.py)", 10),

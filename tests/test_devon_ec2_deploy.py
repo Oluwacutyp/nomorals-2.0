@@ -70,7 +70,23 @@ def test_env_template_covers_config_map_keys():
 
 
 def test_env_template_covers_grepped_nm_keys():
-    """Every NM_ key grepped in nomorals/ + scripts/ must appear in template."""
+    """Every NM_ key Devon code READS must appear in the template.
+
+    The raw grep also catches names that are only mentioned, never
+    read: docstring examples of deliberately-not-a-knob names
+    (NM_PLANNING_MAX_WIDEN, NM_SKILL_TEST_WORD), a secret named only
+    as another key's companion (NM_CENSYS_SECRET), a generic secret
+    with no reader (NM_LLM_API_KEY), an alias spelling nothing reads
+    (NM_TG_API_ID; the read names are NM_TELEGRAM_API_ID /
+    NM_CHAT_TELEGRAM_API_ID), and a write-only child-env hand-off
+    (NM_GS_SYMBOL_REQUESTED). Listing those in the template would
+    create dead knobs — exactly what test_config_mapping forbids —
+    so coverage is demanded only for keys that pass the doctor's
+    consumption law: mapped to a Settings field or direct-read by
+    a module (core.config env_var_path / direct_env_consumer).
+    """
+    from nomorals.core.config import direct_env_consumer, env_var_path
+
     found = set()
     for p in list((REPO / "nomorals").rglob("*.py")) + list((REPO / "scripts").glob("*.ps1")):
         try:
@@ -82,6 +98,9 @@ def test_env_template_covers_grepped_nm_keys():
     # this template is Devon ONLY (see header) and must not
     # reference it — those keys are deliberately excluded.
     found = {k for k in found if k not in {"NM_FOO_BAR", "NM_HUB_", "NM_RUNTIME_"} and not k.startswith("NM_CHAT_TELEGRAM_BOT_TOKEN") and not k.startswith("NM_GOLDENSWING_")}
+    found = {k for k in found
+             if env_var_path(k) is not None
+             or direct_env_consumer(k) is not None}
     tmpl = _text(TEMPLATE)
     missing = sorted(k for k in found if k not in tmpl)
     assert not missing, f"template missing grepped NM_ keys: {missing[:20]}"

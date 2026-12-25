@@ -286,11 +286,11 @@ def test_no_result_is_weak_evidence_not_failure():
         return _all_ok(url)
 
     ing = _make_ingestor(handler, registry=reg)
-    with pytest.raises(IngestError):
-        # a lone backend answering empty still ends in the
-        # pre-#94 all-empty raise — but the outcome is recorded
-        # before the raise, in the weak-evidence class
-        ing.search("some obscure text", sources=("gutendex",))
+    # Wave 13: a backend that ANSWERED empty is an honest empty
+    # hunt ([]), not a backend outage — only every-backend-failed
+    # raises.  The outcome is still recorded, weak-evidence class.
+    assert ing.search("some obscure text",
+                      sources=("gutendex",)) == []
     st = reg.stats_for(_desc(reg, "gutendex"))
     assert st["no_result"] == 1 and st["fail"] == 0 and st["ok"] == 0
     # weak evidence never stands a source down

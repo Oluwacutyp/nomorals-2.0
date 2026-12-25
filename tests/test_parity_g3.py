@@ -282,7 +282,8 @@ def rig(tmp_path_factory):
     bridge.close()
 
 
-def _op(rig, text, *, platform="whatsapp", chat_id=PN_POSTER,
+def _op(rig, text, *, platform="whatsapp",
+        chat_id=f"{OWNER}@s.whatsapp.net",
         kind=ChatKind.DM, title="", sender_id=None, mid="",
         reply_to="", media=None, meta_extra=None):
     if sender_id is None:
@@ -415,7 +416,8 @@ def test_adapter_send_poll_payload(adapter):
     assert res.ok and res.message_id == "POLL-9"
     assert adapter.calls == [("send_poll", {
         "chat": GROUP, "question": "Lunch?",
-        "options": ["Pizza", "Sushi"], "selectable": 1})]
+        "options": ["Pizza", "Sushi"], "selectable": 1,
+        "selectable_count": 1})]
     res = adapter.send_poll(_chat(), "Pick any",
                             ["A", "B", "C"], multiple=True)
     assert res.ok

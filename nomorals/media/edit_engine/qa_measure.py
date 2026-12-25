@@ -519,6 +519,38 @@ def contrast_ratio(fg: Any, bg: Any) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
+def _band_has_text(frame: Any) -> bool:
+    """Is there anything text-like in the caption band at all?
+
+    Lyric lines are timed: a sample taken after the last line (or
+    in an instrumental gap) shows a flat field, and scoring its
+    contrast as 1.0:1 failed every fast-render lyric video whose
+    words ended before the audio did — eight rework renders to a
+    different backend for a frame with no type on it (wave 70,
+    shard5-chunk012 leaf).  A flat band is *no measurement*, not
+    illegible type; only frames carrying a luma spread a glyph
+    could make are scored.
+    """
+    import numpy as np
+    h, _w = frame.shape[:2]
+    band = frame[int(h * CAPTION_BAND[0]):int(h * CAPTION_BAND[1])]
+    luma = band.reshape(-1, 3).astype(float).mean(axis=1)
+    median = float(np.percentile(luma, 50))
+    spread = (float(np.percentile(luma, 99)) - median > 25.0
+              or median - float(np.percentile(luma, 1)) > 25.0)
+    if not spread:
+        return False
+    # Spread alone is not type: a gradient/performer field spreads
+    # too (its no-text frames scored 3.49:1 and failed the python
+    # renderer the same way).  Glyphs are high-frequency — sharp
+    # horizontal edges across ~1%+ of the band at the 540px grab
+    # width (measured: text frames 0.015-0.031, performer-only
+    # 0.0065, flat field 0).
+    gray = band.astype(float).mean(axis=2)
+    edge_frac = float((np.abs(np.diff(gray, axis=1)) > 40).mean())
+    return edge_frac >= 0.01
+
+
 def _band_contrast(frame: Any) -> float:
     """Caption-band contrast, the way the renderers actually achieve
     legibility: bright text pixels (top 1% luma) vs the field behind
@@ -536,10 +568,14 @@ def _band_contrast(frame: Any) -> float:
     bg = np.median(flat, axis=0)
     text = bright.mean(axis=0)
     fill_vs_field = contrast_ratio(text, bg)
-    # Stroke: the darkest 5% of the band.  It only counts as a
-    # stroke when it is genuinely darker than the field (otherwise
-    # it IS the field, and this is just the fill ratio again).
-    dark = flat[luma <= np.percentile(luma, 5)]
+    # Stroke: the darkest 0.5% of the band — glyph outlines are a
+    # thin near-black rim, and the darkest 5% averages in the
+    # gradient/performer field behind the caption, diluting the
+    # stroke to field colour and failing stroked white type over
+    # a bright performer (wave 70).  It only counts as a stroke
+    # when genuinely darker than the field (otherwise it IS the
+    # field, and this is just the fill ratio again).
+    dark = flat[luma <= np.percentile(luma, 0.5)]
     stroke = dark.mean(axis=0)
     if relative_luminance(stroke) < 0.5 * relative_luminance(bg):
         stroke_vs_field = contrast_ratio(stroke, bg)
@@ -600,7 +636,8 @@ def check_typography(path: str | Path, *,
         h, w = frame.shape[:2]
         if _band_edge_text(frame):
             clipped = True
-        contrasts.append(_band_contrast(frame))
+        if _band_has_text(frame):
+            contrasts.append(_band_contrast(frame))
         if engine is not None:
             from PIL import Image
             y0 = int(h * CAPTION_BAND[0])
@@ -635,6 +672,10 @@ def check_typography(path: str | Path, *,
         return {"measured": False, "ok": None,
                 "reason": "no frame could be grabbed — typography "
                           "not measurable"}
+    if not contrasts and not clipped and not safe_violations:
+        return {"measured": False, "ok": None,
+                "reason": "no sampled frame carries caption text — "
+                          "typography not measurable"}
     min_contrast = round(min(contrasts), 2) if contrasts else None
     ok = (not clipped and not safe_violations
           and min_contrast is not None and min_contrast >= CONTRAST_MIN)

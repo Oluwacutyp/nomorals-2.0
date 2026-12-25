@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from collections import Counter
@@ -573,6 +574,11 @@ class CompetitorStore:
     def __init__(self, db_path: str = "", *, store: Any = None) -> None:
         self._db: sqlite3.Connection | None = None
         self._port: Any = None
+        # competitor_analyze_many runs accounts in parallel over
+        # ONE store; a shared connection's transaction is
+        # connection-wide, so writes serialise (wave 71 briefs
+        # sibling: interleaved INSERT+commit lost the write).
+        self._db_lock = threading.RLock()
         try:
             self._path = _resolve_db(db_path)
             from ..storage.sidecars import sidecar_port
@@ -644,10 +650,11 @@ class CompetitorStore:
                 return True
             if self._db is None:
                 return False
-            self._db.execute(
-                "INSERT OR IGNORE INTO tracked VALUES (?, ?, ?)",
-                (account, platform, time.time()))
-            self._db.commit()
+            with self._db_lock:
+                self._db.execute(
+                    "INSERT OR IGNORE INTO tracked VALUES (?, ?, ?)",
+                    (account, platform, time.time()))
+                self._db.commit()
             return True
         except Exception as e:
             record_failure("competitor.CompetitorStore.track", e)
@@ -669,15 +676,18 @@ class CompetitorStore:
                 return len(rows) > 0
             if self._db is None:
                 return False
-            if platform:
-                cur = self._db.execute(
-                    "DELETE FROM tracked WHERE account=? AND platform=?",
-                    (account, platform.strip().lower()))
-            else:
-                cur = self._db.execute(
-                    "DELETE FROM tracked WHERE account=?", (account,))
-            self._db.commit()
-            return cur.rowcount > 0
+            with self._db_lock:
+                if platform:
+                    cur = self._db.execute(
+                        "DELETE FROM tracked"
+                        " WHERE account=? AND platform=?",
+                        (account, platform.strip().lower()))
+                else:
+                    cur = self._db.execute(
+                        "DELETE FROM tracked WHERE account=?",
+                        (account,))
+                self._db.commit()
+                return cur.rowcount > 0
         except Exception as e:
             record_failure("competitor.CompetitorStore.untrack", e)
             return False
@@ -752,13 +762,16 @@ class CompetitorStore:
                 return
             if self._db is None:
                 return
-            self._db.execute(
-                "INSERT INTO snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                ("snap_" + uuid.uuid4().hex[:8], report.account,
-                 report.platform, report.created_at, report.post_count,
-                 c.posts_per_week, c.by_format.get("video", 0.0),
-                 e.avg_likes, e.avg_comments, e.avg_shares))
-            self._db.commit()
+            with self._db_lock:
+                self._db.execute(
+                    "INSERT INTO snapshots"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ("snap_" + uuid.uuid4().hex[:8], report.account,
+                     report.platform, report.created_at,
+                     report.post_count, c.posts_per_week,
+                     c.by_format.get("video", 0.0),
+                     e.avg_likes, e.avg_comments, e.avg_shares))
+                self._db.commit()
         except Exception as e:
             record_failure("competitor.CompetitorStore._snapshot", e)
 

@@ -21,10 +21,12 @@ Every public function never raises.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -471,6 +473,14 @@ class BriefStore:
     def __init__(self, db_path: str = "", *, store: Any = None) -> None:
         self._db: sqlite3.Connection | None = None
         self._port: Any = None
+        # brief_build_many runs topics in parallel over ONE store:
+        # a shared connection's transaction is connection-wide, so
+        # unserialised INSERT+commit pairs interleaved into
+        # "cannot commit - no transaction is active" and the brief
+        # silently vanished (wave 71, under parallel load).  Writes
+        # serialise on this lock; the search/extract work before
+        # them stays parallel.
+        self._db_lock = threading.RLock()
         try:
             import os
 
@@ -488,8 +498,13 @@ class BriefStore:
                 self._import_into(port)
                 self._port = port
                 return
-            self._db = sqlite3.connect(path, check_same_thread=False)
+            self._db = sqlite3.connect(path, check_same_thread=False,
+                                       timeout=30.0)
             self._db.row_factory = sqlite3.Row
+            for _pragma in ("PRAGMA journal_mode=WAL",
+                            "PRAGMA busy_timeout=30000"):
+                with contextlib.suppress(Exception):
+                    self._db.execute(_pragma)
             self._db.executescript(_DDL)
             # sweep migration: term frequency bands on older brief tables
             try:
@@ -593,31 +608,40 @@ class BriefStore:
             elif self._db is not None:
                 import json
 
-                try:
-                    cols = {r["name"] for r in
-                            self._db.execute("PRAGMA table_info(briefs)")}
-                    has_bands = "term_bands" in cols
-                except Exception as exc:  # noqa: BLE001
-                    record_failure("briefs.BriefStore.build_brief.has_bands", exc)
-                    has_bands = False
-                if has_bands:
-                    self._db.execute(
-                        "INSERT INTO briefs (brief_id, topic, keywords, questions,"
-                        " angles, outline, term_bands, created_at)"
-                        " VALUES (?,?,?,?,?,?,?,?)",
-                        (brief.brief_id, brief.topic, json.dumps(brief.keywords),
-                         json.dumps(brief.questions), json.dumps(brief.angles),
-                         json.dumps(brief.outline), json.dumps(bands),
-                         brief.created_at),
-                    )
-                else:
-                    self._db.execute(
-                        "INSERT INTO briefs VALUES (?,?,?,?,?,?,?)",
-                        (brief.brief_id, brief.topic, json.dumps(brief.keywords),
-                         json.dumps(brief.questions), json.dumps(brief.angles),
-                         json.dumps(brief.outline), brief.created_at),
-                    )
-                self._db.commit()
+                with self._db_lock:
+                    try:
+                        cols = {r["name"] for r in
+                                self._db.execute(
+                                    "PRAGMA table_info(briefs)")}
+                        has_bands = "term_bands" in cols
+                    except Exception as exc:  # noqa: BLE001
+                        record_failure(
+                            "briefs.BriefStore.build_brief.has_bands", exc)
+                        has_bands = False
+                    if has_bands:
+                        self._db.execute(
+                            "INSERT INTO briefs (brief_id, topic,"
+                            " keywords, questions, angles, outline,"
+                            " term_bands, created_at)"
+                            " VALUES (?,?,?,?,?,?,?,?)",
+                            (brief.brief_id, brief.topic,
+                             json.dumps(brief.keywords),
+                             json.dumps(brief.questions),
+                             json.dumps(brief.angles),
+                             json.dumps(brief.outline),
+                             json.dumps(bands), brief.created_at),
+                        )
+                    else:
+                        self._db.execute(
+                            "INSERT INTO briefs VALUES (?,?,?,?,?,?,?)",
+                            (brief.brief_id, brief.topic,
+                             json.dumps(brief.keywords),
+                             json.dumps(brief.questions),
+                             json.dumps(brief.angles),
+                             json.dumps(brief.outline),
+                             brief.created_at),
+                        )
+                    self._db.commit()
             return brief
         except Exception as exc:  # noqa: BLE001
             record_failure("briefs.BriefStore.build_brief", exc)
@@ -875,14 +899,18 @@ class BriefStore:
                 return
             import json
 
-            self._db.execute(
-                """INSERT OR REPLACE INTO drafts VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                (draft.draft_id, draft.topic, draft.content, draft.brief_id,
-                 draft.platform, draft.score, draft.predicted_engagement,
-                 draft.scheduled_for, draft.published_at,
-                 json.dumps(draft.outcome_metrics or {}), draft.created_at),
-            )
-            self._db.commit()
+            with self._db_lock:
+                self._db.execute(
+                    """INSERT OR REPLACE INTO drafts
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    (draft.draft_id, draft.topic, draft.content,
+                     draft.brief_id, draft.platform, draft.score,
+                     draft.predicted_engagement, draft.scheduled_for,
+                     draft.published_at,
+                     json.dumps(draft.outcome_metrics or {}),
+                     draft.created_at),
+                )
+                self._db.commit()
         except Exception as exc:  # noqa: BLE001
             record_failure("briefs.BriefStore._save_draft", exc)
 
@@ -1068,10 +1096,11 @@ class BriefStore:
             elif self._db is not None:
                 outcome = float(metrics.get("engagement_score",
                                             metrics.get("score", 0)) or 0)
-                self._db.execute(
-                    "INSERT INTO score_feedback VALUES (?,?,?,?)",
-                    (draft_id, draft.score, outcome, time.time()))
-                self._db.commit()
+                with self._db_lock:
+                    self._db.execute(
+                        "INSERT INTO score_feedback VALUES (?,?,?,?)",
+                        (draft_id, draft.score, outcome, time.time()))
+                    self._db.commit()
             return True
         except Exception as exc:  # noqa: BLE001
             record_failure("briefs.BriefStore.record_outcome", exc)

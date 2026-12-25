@@ -468,11 +468,44 @@ class ParityTests(unittest.TestCase):
 
 class AttributionTests(unittest.TestCase):
     def test_attribution_verifies(self) -> None:
+        import hashlib
+        import tempfile
+        from unittest import mock
+
+        import nomorals.media.design.attribution as attribution
         from nomorals.media.design import verify_attribution
+        # Real DB: nothing failed; assets either verify against a
+        # present upstream clone or are honestly skipped when the
+        # clone is absent (isolated HOME has no clone — skipped is
+        # the truthful verdict there, never a silent pass).
         result = verify_attribution()
         self.assertEqual(result["failed"], [])
-        self.assertEqual(result["skipped"], [])
-        self.assertGreater(result["verified"], 0)
+        self.assertGreater(
+            result["verified"] + len(result["skipped"]), 0)
+        # Fake-clone leg: the verifier itself, end to end, with
+        # hashes computed from the fake upstream bytes.
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = Path(tmp) / "clone"
+            (clone / "docs").mkdir(parents=True)
+            payload = b"fake upstream figcraft bytes"
+            (clone / "docs" / "a.md").write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+            toml = Path(tmp) / "attribution.toml"
+            toml.write_text(
+                "[[assets]]\n"
+                'id = "fake-a"\n'
+                'upstream = "docs/a.md"\n'
+                f'sha256 = "{digest}"\n')
+            with mock.patch.object(attribution, "_CLONE", clone):
+                fake = verify_attribution(toml)
+            self.assertEqual(fake["failed"], [])
+            self.assertEqual(fake["skipped"], [])
+            self.assertEqual(fake["verified"], 1)
+
+
+def _grant():
+    from nomorals.core.policy import CapabilitySet
+    return CapabilitySet.all()
 
 
 class ToolTests(unittest.TestCase):
@@ -505,19 +538,22 @@ class ToolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "in.figcraft"
             src.write_bytes(_read("simple.figcraft"))
-            out = registry.call("figcraft", action="inspect", path=str(src))
+            out = registry.call("figcraft", action="inspect", path=str(src),
+                                capabilities=_grant())
             self.assertTrue(out.ok)
             self.assertEqual(out.value["name"], "Simple Fixture")
             png = Path(tmp) / "frame.png"
             result = registry.call("figcraft", action="render", path=str(src),
-                                   node=2, out=str(png))
+                                   node=2, out=str(png),
+                                   capabilities=_grant())
             self.assertTrue(result.ok)
             self.assertTrue(png.exists())
             self.assertGreater(png.stat().st_size, 100)
 
     def test_tool_unknown_action_is_error_outcome(self) -> None:
         registry = self._registry()
-        out = registry.call("figcraft", action="explode")
+        out = registry.call("figcraft", action="explode",
+                            capabilities=_grant())
         self.assertFalse(out.ok)
         self.assertIn("unknown", str(out.error).lower())
 

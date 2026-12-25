@@ -196,16 +196,22 @@ class ChatAndCliTests(unittest.TestCase):
             db.migrate()
             mixin = object.__new__(RuntimeStorageMixin)
             mixin.context = SimpleNamespace(settings=settings, db=db)
-            text = mixin._control_storage("")
+            reply = mixin._control_storage("")
+            text = getattr(reply, "text", reply)
+            datas = {data for row in (getattr(reply, "buttons", None)
+                                      or []) for _label, data in row}
             self.assertIn("storage", text)
-            self.assertIn("`/storage check full`", text)
+            # Next actions ride as tappable buttons (wave 64).
+            self.assertIn("storage check full", datas)
             self.assertIn("backup[local]", text)
             self.assertIn("backup[coordinator]", text)
             confirm = mixin._control_storage("vacuum")
-            self.assertIn("confirm", confirm)
-            self.assertIn("`/storage vacuum yes`", confirm)
+            self.assertIn("confirm", getattr(confirm, "text", confirm))
+            cdatas = {data for row in (getattr(confirm, "buttons", None)
+                                       or []) for _label, data in row}
+            self.assertIn("storage vacuum yes", cdatas)
             prune = mixin._control_storage("prune")
-            self.assertIn("dry-run", prune)
+            self.assertIn("dry-run", getattr(prune, "text", prune))
             db.close()
 
     def test_nm_storage_status_via_dispatch(self) -> None:

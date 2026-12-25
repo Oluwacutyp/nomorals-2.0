@@ -47,12 +47,17 @@ Re-pinned wave 59 (2026-12-24, base 7be87464): 1027 -> 1028,
 unlimited 266 -> 267 (connectors 16 -> 17:
 NM_CONNECTORS_MAX_ACCOUNTS_PER_SERVICE, default 0 = unlimited;
 owner cap replacing the one-account-per-service refusal).
+
+Re-pinned wave 74 (2026-12-25, base 9d6bf8ab): 1028 -> 1030,
+unlimited 267 -> 269 (core 42 -> 44: NM_CORE_INTAKE_MAX_BYTES/
+MAX_DEPTH, wave-62 intake caps finally in CAP_OWNER_MODULES so
+registry is import-order independent; both default 0).
 """
 
 from __future__ import annotations
 
-CAPS_TOTAL = 1028
-CAPS_UNLIMITED = 267
+CAPS_TOTAL = 1030
+CAPS_UNLIMITED = 269
 CAPS_PROTECTIVE = 288
 
 EXPECTED_AREAS = {
@@ -62,7 +67,7 @@ EXPECTED_AREAS = {
     "characters": 5, "chat-jobs": 1, "cmdline": 2, "codews": 10,
     "cognition": 2, "commerce": 12, "commitments": 1, "community": 7,
     "computer": 1, "connectors": 17, "console": 1, "context": 13,
-    "core": 42, "craftlibs": 32, "decisions": 1, "decoder": 2,
+    "core": 44, "craftlibs": 32, "decisions": 1, "decoder": 2,
     "documents": 11, "execbox": 1, "failure": 1, "family": 2,
     "finance": 16, "focus": 1, "games": 36, "goals": 2,
     "heal": 1, "health": 9, "household": 2, "hub": 4,

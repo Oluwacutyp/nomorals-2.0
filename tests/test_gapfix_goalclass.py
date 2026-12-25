@@ -54,8 +54,13 @@ def _run(coro: Any) -> Any:
 
 
 def _tool(registry: ToolRegistry, **kwargs: Any) -> dict[str, Any]:
-    outcome = registry.call("goal_class", **kwargs)
-    assert getattr(outcome, "ok", False), outcome
+    from nomorals.core.policy import CapabilitySet
+
+    outcome = registry.call("goal_class",
+                            capabilities=CapabilitySet.all(), **kwargs)
+    if not getattr(outcome, "ok", False):
+        # Dict-protocol refusal -> typed Err; normalize for asserts.
+        return {"ok": False, "error": str(outcome.error)}
     return outcome.value
 
 
@@ -489,17 +494,19 @@ class ToolTests(unittest.TestCase):
         self.assertFalse(
             _tool(reg, action="define_class", class_id="finance",
                   title="Dup")["ok"])
-        unknown = reg.call("goal_class", action="teleport")
-        self.assertTrue(getattr(unknown, "ok", False))
-        self.assertFalse(unknown.value["ok"])
-        self.assertIn("unknown goal_class action", unknown.value["error"])
+        from nomorals.core.policy import CapabilitySet
+        unknown = reg.call("goal_class", action="teleport",
+                           capabilities=CapabilitySet.all())
+        self.assertFalse(getattr(unknown, "ok", False))
+        self.assertIn("unknown goal_class action", str(unknown.error))
 
     def test_tool_without_db_is_honest(self):
         reg = _registry(None)
-        outcome = reg.call("goal_class", action="board")
-        self.assertTrue(getattr(outcome, "ok", False))
-        self.assertFalse(outcome.value["ok"])
-        self.assertIn("no database", outcome.value["error"])
+        from nomorals.core.policy import CapabilitySet
+        outcome = reg.call("goal_class", action="board",
+                           capabilities=CapabilitySet.all())
+        self.assertFalse(getattr(outcome, "ok", False))
+        self.assertIn("no database", str(outcome.error))
 
     def test_checkins_via_tool(self):
         reg, db = self._reg()

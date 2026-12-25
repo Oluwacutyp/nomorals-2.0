@@ -145,6 +145,17 @@ def test_entry_shims_declare_surface():
                                "version_tuple", "parse_version",
                                "VersionInfo", "DEPARTMENT", "SCHEMA",
                                "compare_versions", "satisfies",
-                               "format_version", "metrics", "health",
+                               "format_version", "ComponentStamp",
+                               "HandshakeResult", "component_stamps",
+                               "register_component",
+                               "verify_handshake", "component_census",
+                               "component_digest",
+                               "register_all_components",
+                               "build_deploy_manifest",
+                               "verify_deploy_manifest",
+                               "metrics", "health",
                                "qa_self_check", "main"]
+    # Every declared name is real (no phantom surface).
+    for _name in version.__all__:
+        assert hasattr(version, _name), _name
     assert str(version.version_info) == version.__version__

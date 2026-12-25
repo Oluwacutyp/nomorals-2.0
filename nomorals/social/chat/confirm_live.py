@@ -58,7 +58,12 @@ EXPIRED_GLYPH = "⌛"
 #: time by more than a second.
 DEFAULT_TICK_S = 1.0
 
-_PROMPT_RE = re.compile(r"⚠️ confirm: /([a-z0-9_]+)")
+# The send funnel styles commands in the delivered text
+# (``<code>/quit</code>``), so the marker must tolerate markup
+# around the command — wave 70: the strict form never matched
+# the delivered prompt and the countdown never registered.
+_PROMPT_RE = re.compile(
+    r"⚠️ confirm: (?:<[^>]+>)?/([a-z0-9_]+)(?:</[^>]+>)?")
 
 
 def format_remaining(seconds: float) -> str:

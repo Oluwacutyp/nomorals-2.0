@@ -74,10 +74,11 @@ LAYER_GROUPS: dict[int, dict[str, Any]] = {
     4: {
         "name": "services",
         "title": "Services — tools, social, media, skills, domains",
-        "packages": ["anime", "archives", "arena", "audio", "audiosticker", "birthdays", "browser", "builders_proxy", "careers", "characters", "commerce", "community", "computer", "craftlibs", "datasci", "designux", "documents", "execbox", "exporter", "finance", "goals", "hardware", "learn", "legal", "maps", "marketing", "media", "media_edit", "music", "music_sources", "offline", "platform_gaps", "plugins", "property", "recruitment", "research", "richmsg", "scheduler", "skills", "social", "sources", "stickers", "studio", "themes", "tools", "vision", "voice", "web", "webgames", "wiki"],
+        "packages": ["anime", "archives", "arena", "audio", "audiosticker", "birthdays", "browser", "browser_fleet", "builders_proxy", "careers", "characters", "commerce", "community", "computer", "craftlibs", "datasci", "designux", "device_takeover", "documents", "execbox", "exporter", "finance", "goals", "hardware", "learn", "legal", "maps", "marketing", "media", "media_edit", "music", "music_sources", "offline", "platform_gaps", "plugins", "property", "recruitment", "research", "richmsg", "scheduler", "skills", "social", "sources", "stickers", "studio", "themes", "tools", "vision", "voice", "web", "webgames", "wiki"],
         "owns": ("User-facing capability organs: the tool registry, "
                  "chat/social surfaces and living cards, media and "
-                 "voice, the browser, documents, the skills system, "
+                 "voice, the browser and its fleet, host device "
+                 "takeover, documents, the skills system, "
                  "the desktop computer organ, the offline maps, and "
                  "the domain services (finance, legal, property, "
                  "marketing, learning, careers)."),

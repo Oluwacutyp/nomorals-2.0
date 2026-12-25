@@ -98,8 +98,11 @@ class TestConfigEnvStatus(unittest.TestCase):
         self.assertIsNone(env_var_path("NM_FOO_BAR"))
         self.assertEqual(env_var_path("NM_VOICE_STT_PROVIDER"),
                          "audio.stt_provider")
-        self.assertEqual(env_var_path("NM_CAPTCHA_SOLVER"),
-                         "direct:nomorals/tools/captcha.py")
+        # A direct: key has no Settings field, so its config path
+        # is None; direct_env_consumer (asserted above) names the
+        # module that reads it.  Returning the direct: marker here
+        # made dead-knob pins read as mapped settings.
+        self.assertIsNone(env_var_path("NM_CAPTCHA_SOLVER"))
 
     def test_every_mapped_path_exists_and_direct_modules_read_their_key(self):
         from pathlib import Path

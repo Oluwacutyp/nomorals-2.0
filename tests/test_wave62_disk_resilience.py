@@ -460,18 +460,36 @@ class TestWiring(unittest.TestCase):
                                         settings=settings))
             fake_self._control_storage_disk = _types.MethodType(
                 RuntimeStorageMixin._control_storage_disk, fake_self)
+            # Wave 64: replies ride _storage_reply (text + buttons);
+            # bind it too or the fake self is not the real mixin.
+            fake_self._storage_reply = _types.MethodType(
+                RuntimeStorageMixin._storage_reply, fake_self)
             cmd = RuntimeStorageMixin._control_storage
-            out = cmd(fake_self, "disk")
-            self.assertIn("resilience", out)
-            self.assertIn("one update needs", out)
-            out = cmd(fake_self, "disk cleanup")
-            self.assertIn("dry-run", out)
-            self.assertTrue((home / "cache" / "a.bin").exists())
-            out = cmd(fake_self, "disk sparse")
-            self.assertIn("sparse", out)
-            self.assertIn("--depth", out)
-            out = cmd(fake_self, "disk recover")
-            self.assertIn("recovery", out)
+
+            def text_of(out):
+                return getattr(out, "text", out)
+
+            # Isolate the repo leg: recover/sparse must never run
+            # against the real checkout from a unit test (wave 64
+            # recover EXECUTES — on a dirty tree it would stash).
+            from unittest import mock as _mock
+            from nomorals.core import disk_resilience as _dr
+            with _mock.patch.object(_dr, "resolve_repo_dir",
+                                    lambda: None):
+                out = text_of(cmd(fake_self, "disk"))
+                self.assertIn("resilience", out)
+                self.assertIn("one update needs", out)
+                out = text_of(cmd(fake_self, "disk cleanup"))
+                self.assertIn("dry-run", out)
+                self.assertTrue((home / "cache" / "a.bin").exists())
+                out = text_of(cmd(fake_self, "disk sparse"))
+                self.assertIn("sparse", out)
+                # Wave 64: no paste commands (--depth is hers to
+                # run); the route is named, the button executes.
+                self.assertIn("depth-1", out)
+                self.assertNotIn("--depth", out)
+                out = text_of(cmd(fake_self, "disk recover"))
+                self.assertIn("recover", out)
 
 
 if __name__ == "__main__":

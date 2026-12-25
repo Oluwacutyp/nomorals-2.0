@@ -30,6 +30,55 @@ def _isolated_home(tmp_path, monkeypatch):
     yield
 
 
+class _InFlight:
+    """Wrap a seam, recording max concurrent calls.
+
+    Wave 71: parallelism is proven structurally (max in-flight
+    > 1, owner completes while background is still blocked), not
+    by wall-clock bounds — under campaign parallel load an
+    absolute 0.15–0.35s bound measures the machine's other
+    tenants and flips green architecture red.
+    """
+
+    def __init__(self, fn):
+        self.fn, self.lock = fn, threading.Lock()
+        self.current = self.maximum = 0
+
+    def __call__(self, *args, **kwargs):
+        with self.lock:
+            self.current += 1
+            self.maximum = max(self.maximum, self.current)
+        try:
+            return self.fn(*args, **kwargs)
+        finally:
+            with self.lock:
+                self.current -= 1
+
+
+def _assert_owner_lane(pipe):
+    """Owner job completes while background lanes are still
+    blocked on an event nobody has released — deterministic
+    starvation proof at any machine load."""
+    release = threading.Event()
+    started = threading.Event()
+
+    def blocker():
+        started.set()
+        release.wait(timeout=15)
+
+    blockers = [pipe.submit(blocker, background=True)
+                for _ in range(8)]
+    assert started.wait(timeout=10), "background never started"
+    assert pipe.submit(lambda: "owner", owner=True).result(
+        timeout=10) == "owner"
+    assert not release.is_set()
+    assert not all(b.done() for b in blockers), \
+        "owner only ran after background drained"
+    release.set()
+    for blocker_future in blockers:
+        blocker_future.result(timeout=10)
+
+
 # ---------------------------------------------------------------------------
 # Marketing department
 # ---------------------------------------------------------------------------
@@ -68,20 +117,19 @@ def test_marketing_aeo_parallel_identical_and_failure_label(tmp_path):
     from nomorals.marketing.aeo import AEOTracker
 
     tracker = AEOTracker(str(tmp_path / "aeo.db"))
-    caller = dept.synthetic_engine_caller("Acme", latency_s=0.02)
-    started = time.perf_counter()
+    base = dept.synthetic_engine_caller("Acme", latency_s=0.05)
+    serial_caller = _InFlight(base)
     serial = tracker.track_visibility(
         "Acme", prompts=["a?", "b?", "c?", "d?"],
-        engines=["chatgpt", "claude"], engine_caller=caller,
+        engines=["chatgpt", "claude"], engine_caller=serial_caller,
         workers=1)
-    serial_s = time.perf_counter() - started
-    started = time.perf_counter()
+    parallel_caller = _InFlight(base)
     parallel = tracker.track_visibility(
         "Acme", prompts=["a?", "b?", "c?", "d?"],
-        engines=["chatgpt", "claude"], engine_caller=caller,
-        workers=8)
-    parallel_s = time.perf_counter() - started
-    assert parallel_s < serial_s
+        engines=["chatgpt", "claude"],
+        engine_caller=parallel_caller, workers=8)
+    assert serial_caller.maximum == 1
+    assert parallel_caller.maximum > 1  # fan-out really overlapped
     assert parallel.share == serial.share == 1.0
     assert [r.prompt for r in parallel.responses] == [
         r.prompt for r in serial.responses]  # order preserved
@@ -117,20 +165,21 @@ def _send_engine(tmp_path, name="send.db", rate=0, latency=0.0):
         sent.append(to)
         return True
 
+    engine._in_flight = _InFlight(sender)
     engine.register_provider("p", kind="smtp",
-                             rate_per_minute=rate, sender=sender)
+                             rate_per_minute=rate,
+                             sender=engine._in_flight)
     engine.save_template("t", "hello {{name}}", "hi")
     return engine, sent
 
 
 def test_marketing_send_parallel_drain_and_rate_reservation(tmp_path):
-    engine, sent = _send_engine(tmp_path, latency=0.02)
+    engine, sent = _send_engine(tmp_path, latency=0.05)
     for i in range(12):
         engine.enqueue(f"u{i}@example.invalid", "t",
                        {"name": str(i)}, "p")
-    started = time.perf_counter()
     stats = engine.process(workers=8)
-    assert time.perf_counter() - started < 0.2  # not 12 x 20ms serial
+    assert engine._in_flight.maximum > 1  # sends really overlapped
     assert stats == {"sent": 12, "failed": 0, "deferred": 0,
                      "blocked": 0}
     assert len(sent) == 12 and engine.queue_depth() == 0
@@ -177,14 +226,14 @@ def test_marketing_guardrails_parallel_prefetch_ordered(tmp_path):
                             action="alert", days=1, cooldown_s=0))
 
     def metrics_fn(adset_id):
-        time.sleep(0.03)
+        time.sleep(0.05)
         return {"cpa": 9000, "spend": 100000}
 
-    started = time.perf_counter()
+    tracked = _InFlight(metrics_fn)
     out = dept.guardrails_evaluate(
-        store=store, metrics_fn=metrics_fn,
+        store=store, metrics_fn=tracked,
         executor_fn=lambda *a: True, workers=6)
-    assert time.perf_counter() - started < 0.15  # prefetched parallel
+    assert tracked.maximum > 1  # prefetched in parallel
     assert out["fired_count"] == 6
     assert [f["rule_id"] for f in out["fired"]] == [
         f"r{i}" for i in range(6)]  # evaluation order preserved
@@ -194,15 +243,7 @@ def test_marketing_pipeline_owner_lane_and_per_key_fifo():
     from nomorals.marketing import department as dept
 
     with dept.MarketingPipeline(workers=4, owner_reserve=1) as pipe:
-        blockers = [pipe.submit(lambda: time.sleep(0.4),
-                                background=True) for _ in range(8)]
-        time.sleep(0.05)
-        started = time.perf_counter()
-        assert pipe.submit(lambda: "owner", owner=True).result(
-            timeout=5) == "owner"
-        assert time.perf_counter() - started < 0.3
-        for blocker in blockers:
-            blocker.result(timeout=5)
+        _assert_owner_lane(pipe)
         order = []
         lock = threading.Lock()
 
@@ -237,11 +278,13 @@ def test_marketing_speed_proof():
     from nomorals.marketing import department as dept
 
     proof = dept.speed_proof(16, workers=8)
-    assert proof["aeo_parallel_s"] < proof["aeo_serial_s"]
-    assert proof["send_parallel_s"] < proof["send_serial_s"]
+    assert proof["aeo_max_in_flight_serial"] == 1
+    assert proof["aeo_max_in_flight_parallel"] > 1
+    assert proof["send_max_in_flight_serial"] == 1
+    assert proof["send_max_in_flight_parallel"] > 1
     assert proof["aeo_share_serial"] == proof["aeo_share_parallel"]
     assert proof["send_stats_serial"] == proof["send_stats_parallel"]
-    assert proof["owner_wait_s_under_saturation"] < 0.3
+    assert proof["owner_completed_before_background_release"] is True
 
 
 def test_marketing_tool_surface():
@@ -342,23 +385,30 @@ def test_hardware_grid_counts_consistent_and_parallel_identical(
     path = str(tmp_path / "grid.json")
     serial.save(path)
     assert OccupancyGrid.load(path).counts() == serial.counts()
-    # O(1) counts: many calls stay fast on a 160k-cell grid.
+    # O(1) counts: 200 calls on a 160k-cell grid.  A rescanning
+    # counts() would walk 32M cells (seconds even unloaded); the
+    # bound only has to separate that from tally reads, so it is
+    # load-tolerant rather than a stopwatch on the machine.
     started = time.perf_counter()
     for _ in range(200):
-        serial.counts()
-    assert time.perf_counter() - started < 0.1
+        assert serial.counts() == parallel.counts()
+    assert time.perf_counter() - started < 2.0
 
 
 def test_hardware_fleet_parallel_and_failure_isolation():
     from nomorals.hardware import department as dept
 
-    robots = [dept._synthetic_robot(f"fleet-{i}", latency_s=0.02)
+    robots = [dept._synthetic_robot(f"fleet-{i}", latency_s=0.05)
               for i in range(8)]
+    tracked = _InFlight(lambda fn, *a: fn(*a))
+    for robot in robots:
+        original = robot.backend.mogo
+        robot.backend.mogo = (
+            lambda m1, m2, _o=original: tracked(_o, m1, m2))
     with dept.HardwarePipeline(workers=8, owner_reserve=2) as pipe:
-        started = time.perf_counter()
         driven = dept.fleet_drive(robots, 50, 50, seconds=0.05,
                                   pipeline=pipe)
-        assert time.perf_counter() - started < 0.35
+        assert tracked.maximum > 1  # fleet drives overlapped
         assert all(d["ok"] for d in driven)
         scanned = dept.fleet_scan(robots, dept.synthetic_scan(),
                                   pipeline=pipe)
@@ -381,15 +431,7 @@ def test_hardware_pipeline_owner_lane_and_per_key_fifo():
     from nomorals.hardware import department as dept
 
     with dept.HardwarePipeline(workers=4, owner_reserve=1) as pipe:
-        blockers = [pipe.submit(lambda: time.sleep(0.4),
-                                background=True) for _ in range(8)]
-        time.sleep(0.05)
-        started = time.perf_counter()
-        assert pipe.submit(lambda: "owner", owner=True).result(
-            timeout=5) == "owner"
-        assert time.perf_counter() - started < 0.3
-        for blocker in blockers:
-            blocker.result(timeout=5)
+        _assert_owner_lane(pipe)
         order = []
         lock = threading.Lock()
 
@@ -421,10 +463,12 @@ def test_hardware_speed_proof():
     from nomorals.hardware import department as dept
 
     proof = dept.speed_proof(16, workers=8)
-    assert proof["fleet_lane_s"] < proof["fleet_serial_s"]
-    assert proof["probe_lane_s"] < proof["probe_serial_s"]
+    assert proof["fleet_max_in_flight_serial"] == 1
+    assert proof["fleet_max_in_flight_lanes"] > 1
+    assert proof["probe_max_in_flight_serial"] == 1
+    assert proof["probe_max_in_flight_lanes"] > 1
     assert proof["fleet_ok"] == proof["probe_ok"] == 16
-    assert proof["owner_wait_s_under_saturation"] < 0.3
+    assert proof["owner_completed_before_background_release"] is True
 
 
 def test_hardware_tool_surface():

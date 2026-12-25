@@ -94,10 +94,18 @@ def test_media_degradation_ledgers_and_flips_the_form(tmp_path):
     from nomorals.social.chat import failures
 
     failures.clear_failures()
-    adapter, calls = _adapter(
-        tmp_path,
-        lambda cmd: {"ok": True, "message_id": "M1",
-                     "buttons_form": "text"})
+
+    def bridge(cmd):
+        # The bridge degrades the native (quick) form to text but
+        # honours the list form once asked for it. Reporting "text"
+        # for the list send too would be a second, distinct
+        # degradation — wave 68's ladder then swaps the starting
+        # form back to quick (pinned in test_wave68_wa_buttons),
+        # which is not the media->list flip this test pins.
+        return {"ok": True, "message_id": "M1",
+                "buttons_form": cmd.get("buttons_style") or "text"}
+
+    adapter, calls = _adapter(tmp_path, bridge)
     adapter.send_media(
         CHAT, MediaRef(path="/tmp/pic.jpg", kind="photo"),
         buttons=[[("🔁 Another one", "waifu")]])
@@ -110,6 +118,7 @@ def test_media_degradation_ledgers_and_flips_the_form(tmp_path):
     send_cmd = [c for c in calls if c["cmd"] == "send"][0]
     assert send_cmd.get("buttons_style") == "list", send_cmd
     assert adapter.buttons_form_state()["preference"] == "list"
+    assert adapter.buttons_form_state()["last_form"] == "list"
 
 
 def test_media_offline_enqueue_keeps_buttons_and_replays(tmp_path):

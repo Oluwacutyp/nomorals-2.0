@@ -882,10 +882,13 @@ def _scope_matrix() -> list[dict[str, Any]]:
         ("stranger-dm", context_scope(
             chat_key="dm:stranger", platform="telegram", kind="dm"),
          set()),
+        # Owner DM on a gated/public surface is still the owner:
+        # identity decides, the surface does not veto (scope.py).
         ("gated-owner-dm", context_scope(
             chat_key="dm:owner", platform="public_bot", kind="dm",
             is_owner_chat=True),
-         set()),
+         {"ROOM-A-LINE", "ROOM-B-LINE", "OWNER-PRIVATE-LINE",
+          "UNTAGGED-LINE"}),
         ("owner-ungated-dm", context_scope(
             chat_key="dm:owner", platform="telegram", kind="dm",
             is_owner_chat=True),

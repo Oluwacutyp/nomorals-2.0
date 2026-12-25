@@ -1742,7 +1742,13 @@ class Inbox:
                             log.error("inbox sweep item %s crashed: %s",
                                       it.id, exc)
                             results[it.id] = it
-            run_phase(phase1)
+            # Owner band completes before background starts: pool
+            # submission order is not execution order, so phasing
+            # is what makes "owner-priority first" true under
+            # parallel workers (wave 70: aaa/zzz order race).
+            owner_ids = {it.id for it in owner}
+            run_phase([it for it in phase1 if it.id in owner_ids])
+            run_phase([it for it in phase1 if it.id not in owner_ids])
             run_phase(phase2)
             lines: list[str] = []
             counts: dict[str, int] = {}

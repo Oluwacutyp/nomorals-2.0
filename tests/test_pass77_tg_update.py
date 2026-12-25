@@ -469,15 +469,31 @@ class TestRuntimeDispatch(unittest.TestCase):
             self._cleanup(runtime, context, tmp)
 
     def test_owner_on_public_bot_refused_at_surface(self):
+        # Name is historical: the 2026-12-22 identity rule replaced
+        # the surface veto — the owner is the owner on EVERY
+        # surface, public bot included, so /update RUNS for her
+        # there (up-to-date here: report, no bounce).  Strangers
+        # are still refused by identity (next test).
         runtime, context, tmp = self._make_runtime("telegram-bot")
+
+        class FakeUpdater:
+            def __init__(self, repo, snapshots, quiesce=None,
+                         media_cache_sweeper=None, font_pruner=None):
+                pass
+
+            def run(self, pull=True):
+                return _uptodate_report()
+
         try:
-            with mock.patch(
-                    "nomorals.os.update.UpdateManager",
-                    side_effect=AssertionError("must not be constructed")):
+            with mock.patch("nomorals.os.update.UpdateManager",
+                            FakeUpdater), \
+                    mock.patch("os.execv",
+                               side_effect=AssertionError(
+                                   "must not bounce")):
                 reply = runtime.handle_control(
                     "/update", "telegram-bot:c1",
                     message=self._msg(True, "telegram-bot"))
-            self.assertIn("public chat", reply)
+            self.assertIn("already up to date", reply)
         finally:
             self._cleanup(runtime, context, tmp)
 

@@ -69,6 +69,7 @@ from typing import Any
 
 from .limits import env_limit
 from .logging_setup import get_logger
+from .paths import real_path
 
 _log = get_logger(__name__)
 
@@ -323,12 +324,19 @@ def quarantine_dir_for(context: Any) -> Path | None:
     settings = getattr(context, "settings", None)
     if settings is not None:
         try:
-            return settings.resolve("quarantine")
+            resolved = real_path(settings.resolve("quarantine"))
         except Exception:  # noqa: BLE001 - fall through to workspace
-            pass
-    workspace = getattr(context, "workspace", None)
-    if workspace:
-        return Path(workspace) / "quarantine"
+            resolved = None
+        if resolved is not None:
+            return resolved
+    # Only a real workspace path: an auto-vivified context
+    # attribute (MagicMock.workspace) Path()s into
+    # "MagicMock/mock.workspace/<id>" and the journal mkdir
+    # created that litter in the cwd (wave 71).  No real
+    # workspace -> report-only, as documented.
+    workspace = real_path(getattr(context, "workspace", None))
+    if workspace is not None:
+        return workspace / "quarantine"
     return None
 
 

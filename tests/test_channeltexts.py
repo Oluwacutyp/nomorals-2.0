@@ -334,6 +334,19 @@ def test_filter_window_and_latest_cap(tmp_path):
 # ── the sighting funnel (full runtime, posture rig shape) ───
 
 
+def _wait_rows(personal, count, timeout=10.0):
+    import time as _time
+
+    deadline = _time.monotonic() + timeout
+    rows = []
+    while _time.monotonic() < deadline:
+        rows = personal.vault.journal(kind="tg_channel_post")
+        if len(rows) >= count:
+            return rows
+        _time.sleep(0.05)
+    return rows
+
+
 def _posture_rig(tmp_path):
     from nomorals.agents.context import build_context
     from nomorals.agents.partner_runtime import PartnerRuntime
@@ -394,7 +407,9 @@ def test_funnel_archives_tg_post_and_posture_holds(tmp_path):
     registry.set_toggles(rec.id, status_saving=True)
     runtime._process_inner(_tg_channel_msg())
     assert sends == []                      # silence, as ever
-    rows = personal.vault.journal(kind="tg_channel_post")
+    # Archive rides the background channel beat (wave 49: network
+    # drive off the message path) — wait for it to land.
+    rows = _wait_rows(personal, 1)
     assert len(rows) == 1
     assert rows[0]["text"] == "big announcement everyone"
     assert rows[0]["counterpart_id"] == TG_CHAN
@@ -829,7 +844,7 @@ def test_funnel_archives_live_media_path_when_in_hand(tmp_path):
     msg = _tg_channel_msg(text="live chart", mid="77")
     msg.media = [MediaRef(path=str(media_file), kind="photo")]
     runtime._process_inner(msg)
-    rows = svc["personal"].vault.journal(kind="tg_channel_post")
+    rows = _wait_rows(svc["personal"], 1)
     assert len(rows) == 1
     assert rows[0]["path"] and os.path.exists(rows[0]["path"])
     assert rows[0]["text"] == "live chart"
@@ -837,7 +852,7 @@ def test_funnel_archives_live_media_path_when_in_hand(tmp_path):
     msg2 = _tg_channel_msg(text="no file", mid="78")
     msg2.media = [MediaRef(path="", kind="photo")]
     runtime._process_inner(msg2)
-    rows = svc["personal"].vault.journal(kind="tg_channel_post")
+    rows = _wait_rows(svc["personal"], 2)
     assert len(rows) == 2
     assert rows[1]["path"] == ""
     assert rows[1]["text"] == "no file"

@@ -2170,6 +2170,7 @@ KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("nomorals/sources/__init__.py", ".{...}"),  # wave-12 lazy PEP-562 corporation exports
     ("nomorals/device_takeover/__init__.py", ".{...}"),  # wave-44 lazy PEP-562 exports, same package
     ("nomorals/storage/department.py", "nomorals.storage.{...}"),
+    ("nomorals/storage/vectors.py", "nomorals.native"),  # wave-71 sys.modules-honouring optional native load
     ("nomorals/skills/department.py", "nomorals.skills.{...}"),  # wave-10 specialist probe
     ("nomorals/builders/department.py", "nomorals.builders.{...}"),
     ("nomorals/ta/department.py", "nomorals.ta.{...}"),
@@ -2589,8 +2590,6 @@ def _ensure_facts(paths: list[Path]) -> None:
             missing.append((path, key))
     if not missing:
         return
-    import re
-
     from nomorals.core.source_index import cached_file_facts
 
     def extract(path: Path, raw: bytes):
@@ -2614,16 +2613,22 @@ def _ensure_facts(paths: list[Path]) -> None:
         }
 
     repo_root = PACKAGE_ROOT.parent
+    # NO prefilter: a syntax-error file with neither "import" nor
+    # "__all__" (``def broken(:``) must still reach extract so its
+    # parse error is recorded and re-raised — the old prefilter
+    # cached it as an empty record and the update health gate
+    # waved a tracked syntax error through as healthy (wave 70).
+    # Namespace bumped: negative entries cached under the old
+    # prefilter meaning must never serve again.
     facts = cached_file_facts(
-        "layering-module-facts", repo_root,
+        "layering-module-facts-v2", repo_root,
         [path for path, _key in missing],
-        prefilter=re.compile(rb"import|__all__"), extract=extract)
+        prefilter=None, extract=extract)
     for path, key in missing:
         rel = path.relative_to(repo_root).as_posix()
         found = facts.get(rel)
         if found is None:
-            # Prefilter negative: no import, no __all__ — the
-            # empty record a parse would have produced.
+            # No facts in this content — the empty record.
             _FACTS_CACHE[key] = _ModuleFacts((), frozenset(), None)
         elif "error" in found:
             _FACTS_ERRORS[key] = found["error"]

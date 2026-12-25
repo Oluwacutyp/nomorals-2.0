@@ -444,14 +444,16 @@ def test_gap_services_wired_over_fake_pool_top_rows():
     dc.register_command(SlashCommand("ping", "Ping"))
     assert dc.sync_commands()["synced"] == 1
     # Everything rode fake transports; wiring implemented rows
-    # are the promoted catalog rows (59 at wave 42), the rest
-    # honest partials with live proof owed.
+    # are the promoted catalog rows (59 at wave 42, 97 after the
+    # wave-43/45+ promotions), the rest honest partials with
+    # live proof owed on every row either way.
     assert all(t.kind == "fake"
                for t in services.pool.transports.values())
     assert {w.status for w in services.wiring} == \
         {"partial", "implemented"}
     assert sum(w.status == "implemented"
-               for w in services.wiring) == 59
+               for w in services.wiring) == 97
+    assert all(w.live_owed for w in services.wiring)
     assert len(GAP_WIRING) >= 24
     methods = [c.verb for t in services.pool.transports.values()
                for c in t.calls]
@@ -485,10 +487,13 @@ def test_gap_services_over_injected_legs_translate_to_real_verbs():
     assert wa_cmds[1]["kind"] == "live_location"
     assert tg_calls[0][0] == "sendChecklist"
     assert dc_calls[0][0] == "PUT /applications/42/commands"
-    # Wired code-side is still partial: live proof is owed, named.
+    # Wired code-side (partial or promoted-implemented): live
+    # proof is owed on every row, named — never claimed proven.
     assert all(w.live_owed for w in GAP_WIRING)
     described = services.describe()
-    assert described["wiring"][0]["status"] == "partial"
+    assert described["wiring"][0]["status"] in (
+        "partial", "implemented")
+    assert described["wiring"][0]["live_owed"]
 
 
 def test_gap_wiring_covers_wave26_rows():

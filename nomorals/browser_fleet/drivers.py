@@ -11,6 +11,7 @@ against a fake page object, live browsing is not claimed.
 from __future__ import annotations
 
 import re
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlparse
 
@@ -38,35 +39,43 @@ class SessionContext:
                 f"cookies={len(self.cookies)} [values redacted])")
 
 
-class BrowserDriver:
+class BrowserDriver(ABC):
     """Contract. Implementations must keep sessions fully isolated."""
 
     name = "abstract"
     unverified_live = True
 
+    @abstractmethod
     def open_session(self, ctx: SessionContext) -> str:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     def close_session(self, session_id: str) -> None:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     def goto(self, session_id: str, url: str) -> PageSnapshot:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     def snapshot(self, session_id: str) -> PageSnapshot:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     def click(self, session_id: str, node: Node) -> PageSnapshot:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     def fill(self, session_id: str, node: Node, value: str) -> PageSnapshot:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     def select(self, session_id: str, node: Node, value: str) -> PageSnapshot:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     def cookies(self, session_id: str) -> dict:
-        raise NotImplementedError
+        ...
 
 
 # ---------------------------------------------------------------- fake web

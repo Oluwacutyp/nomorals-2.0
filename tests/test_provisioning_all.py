@@ -40,10 +40,17 @@ CATALOG_IDS = {
 
 
 def test_registry_count_and_new_entries():
-    from nomorals.tools.models_provision import ALL_IDS
+    from nomorals.tools.models_provision import ALL_IDS, BACKENDS
     from nomorals.tools.provisioning_registry import EXTRA_ENTRIES
     assert len(ALL_IDS) == 111
-    assert len(EXTRA_ENTRIES) == 89
+    # 23 legacy BACKENDS + 88 EXTRA_ENTRIES, disjoint: rembg lives
+    # only in BACKENDS (its duplicate EXTRA entry was removed, which
+    # moved EXTRA 89 -> 88 while ALL_IDS stayed 111 unique).
+    assert len(BACKENDS) == 23
+    assert len(EXTRA_ENTRIES) == 88
+    assert not ({e.id for e in EXTRA_ENTRIES} & set(BACKENDS))
+    assert ALL_IDS.count("rembg") == 1
+    assert len(ALL_IDS) == len(BACKENDS) + len(EXTRA_ENTRIES)
     assert len(set(ALL_IDS)) == len(ALL_IDS)
     assert NEW_IDS <= set(ALL_IDS)
     assert CATALOG_IDS <= set(ALL_IDS)

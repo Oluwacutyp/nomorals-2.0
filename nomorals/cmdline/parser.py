@@ -18,7 +18,7 @@ from ..version import __version__
 
 __all__ = ["CLI_ALIASES", "_parser", "parse_cli_args", "command_index"]
 
-# Canonical top-level command → short aliases. The single source of truth:
+# Canonical top-level command -> short aliases. The single source of truth:
 # each add_parser() below consumes CLI_ALIASES[name], and `nm help cli`
 # renders this table. Aliases never collide with a canonical command name.
 CLI_ALIASES: dict[str, list[str]] = {
@@ -381,7 +381,7 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('goals', (), 'Goal classes: board, briefing, review, create/re-file goals by domain class'),
     ('mission', ('mi',), 'Mission control and planning'),
     ('skill', ('sk',), 'Executable skill packages: list/install/enable/disable/run/benchmark/compile/compiled (library/create/show/delete/prune/restore/stats = knowledge-skill library)'),
-    ('control', (), 'Control plane: discover agents, route goals, govern MCP, OpenAPI→MCP, skills, receipts'),
+    ('control', (), 'Control plane: discover agents, route goals, govern MCP, OpenAPI-to-MCP, skills, receipts'),
     ('mcp', (), "MCP both ways: external servers (client) and Devon's own server"),
     ('project', ('proj',), 'Manage projects'),
     ('kg', (), 'Knowledge graph operations'),
@@ -449,7 +449,7 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('vision', ('v',), 'See images: describe, read text, locate UI elements'),
     ('imggen', ('ig',), "Devon's own image studio: generate, edit, train, upscale"),
     ('shorts', ('sh',), 'Short-form content empire: make, queue, post vertical videos'),
-    ('animato', ('an',), 'Animato Studio: spark → build → share a video series'),
+    ('animato', ('an',), 'Animato Studio: spark -> build -> share a video series'),
     ('download', ('dl',), 'download media from a URL (video/audio/image/gif, any platform — the unified download service)'),
     ('video', ('vid',), 'Devon Studio: neural + motion-graphics video generation'),
     ('board', (), 'Whiteboard: boards of shapes, arrows, text and strokes'),
@@ -1926,7 +1926,7 @@ def _build_cmd_skill_55(sub: Any, _shared: dict[str, Any]) -> None:
 def _build_cmd_control_56(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: control."""
     control = sub.add_parser("control",
-                             help="Control plane: discover agents, route goals, govern MCP, OpenAPI→MCP, skills, receipts")
+                             help="Control plane: discover agents, route goals, govern MCP, OpenAPI-to-MCP, skills, receipts")
     control.add_argument("action", nargs="?", default="agents",
                          choices=["agents", "describe", "route", "mcp",
                                   "mcp-call", "openapi-import", "openapi-call",
@@ -5067,7 +5067,7 @@ def _build_cmd_cloudcam_103(sub: Any, _shared: dict[str, Any]) -> None:
         _sub.add_argument("--session", default="default",
                           help="cloudcam session name (default 'default')")
     m_ingest = mocap_sub.add_parser(
-        "ingest", help="Kinect → point cloud → ZeroMQ ingestion")
+        "ingest", help="Kinect -> point cloud -> ZeroMQ ingestion")
     m_ingest_sub = m_ingest.add_subparsers(
         dest="mocap_ingest_verb", required=True)
     m_ingest_start = m_ingest_sub.add_parser(
@@ -5559,8 +5559,8 @@ def _build_cmd_g2p_109(sub: Any, _shared: dict[str, Any]) -> None:
                      help="Output as JSON")
     g2p_sub = g2p.add_subparsers(dest="g2p_action", required=True)
     g2p_pronounce = g2p_sub.add_parser(
-        "pronounce", help="pronounce words: lexicon → learned GRU "
-        "→ rules, with the source named per word")
+        "pronounce", help="pronounce words: lexicon -> learned GRU "
+        "-> rules, with the source named per word")
     g2p_pronounce.add_argument("words", nargs="+",
                                help="words to pronounce")
     g2p_sub.add_parser("status", help="learned-rung availability "
@@ -6539,7 +6539,7 @@ def _build_cmd_shorts_123(sub: Any, _shared: dict[str, Any]) -> None:
 def _build_cmd_animato_124(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: animato."""
     animato = sub.add_parser("animato", aliases=CLI_ALIASES["animato"],
-        help="Animato Studio: spark → build → share a video series",
+        help="Animato Studio: spark -> build -> share a video series",
         description=("nm animato new <name> [--niche N] [--style S] [--voice V] [--music M] [--channel C] [--schedule S]\n"
                      "nm animato list [--json] | nm animato show <project> [--json]\n"
                      "nm animato spark \"<idea>\" [--project NAME] [--publish youtube] [--private]\n"
@@ -7352,7 +7352,7 @@ def _build_cmd_airports_142(sub: Any, _shared: dict[str, Any]) -> None:
         help="airport table: rows, countries, last refresh, refresh now",
         description=("nm airports [status]\n"
                      "nm airports refresh\n"
-                     "The IATA→country table the visa layer answers "
+                     "The IATA->country table the visa layer answers "
                      "from: status names the rows and countries it "
                      "knows and when it was last refreshed, refresh "
                      "runs the monthly refresh tick on demand."),
@@ -7572,7 +7572,7 @@ def _build_cmd_fmt_149(sub: Any, _shared: dict[str, Any]) -> None:
                      "The textfmt organ: the input is parsed by a real "
                      "parser first, so a malformed input returns a "
                      "located error (line, column, machine-readable "
-                     "kind), never a guess; convert∘convert-back "
+                     "kind), never a guess; convert/convert-back "
                      "returns equal data; damaged JSON is repaired and "
                      "the repair is proved with a real parse. A format "
                      "she cannot detect is refused by name. Text comes "
@@ -8900,7 +8900,7 @@ def _build_cmd_osint_185(sub: Any, _shared: dict[str, Any]) -> None:
     _op = osub.add_parser("phone", help="unified phone dossier for a number")
     _op.add_argument("target")
     _op.add_argument("--consent", action="store_true",
-                     help="subject consent for the Nigeria phone→NIN rung")
+                     help="subject consent for the Nigeria phone->NIN rung")
     _op = osub.add_parser("presence", help="WhatsApp presence record for a number")
     _op.add_argument("target")
     _op.add_argument("--start", action="store_true",

@@ -1242,12 +1242,38 @@ class TcpClient:
     """
 
     def __init__(self, host: str = "127.0.0.1", port: int = 5555, *,
-                 timeout: float = 120.0) -> None:
+                 timeout: float = 120.0,
+                 connect_timeout: float = 10.0) -> None:
         self.host = host
         self.port = int(port)
         self._lock = threading.Lock()
-        self._sock = socket.create_connection((host, int(port)),
-                                              timeout=timeout)
+        # The sidecar and its client start independently: a client
+        # that wins the startup race gets ConnectionRefused from a
+        # port nobody is listening on *yet* (wave-71 campaign:
+        # test_tcp_round_trip refused under load because the server
+        # thread had not bound). Refused therefore retries inside a
+        # bounded connect window — the ZeroMQ transport queues
+        # through the same race natively — while every other error
+        # (DNS, unreachable) still raises immediately, and a port
+        # where nothing ever listens still refuses, just after the
+        # window instead of instantly. connect_timeout=0 restores
+        # the single-attempt behaviour.
+        deadline = time.monotonic() + max(0.0, float(connect_timeout))
+        delay = 0.02
+        while True:
+            remaining = deadline - time.monotonic()
+            try:
+                self._sock = socket.create_connection(
+                    (host, int(port)),
+                    timeout=max(0.05, min(float(timeout), remaining))
+                    if remaining > 0 else float(timeout))
+                break
+            except ConnectionRefusedError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(min(delay, max(0.0, deadline
+                                           - time.monotonic())))
+                delay = min(delay * 2, 0.5)
         self._sock.settimeout(timeout)
 
     def request(self, payload: bytes) -> bytes:
@@ -1293,14 +1319,28 @@ def _serve_tcp_conn(conn: socket.socket, server: ConversionServer,
 
 def serve_tcp(server: ConversionServer, host: str = "127.0.0.1",
               port: int = 5555, *, stop_event: threading.Event | None = None,
-              timeout: float = 120.0) -> None:
-    """Serve the sidecar over TCP until ``stop_event`` is set."""
+              timeout: float = 120.0,
+              ready_event: threading.Event | None = None,
+              on_listen: Any = None) -> None:
+    """Serve the sidecar over TCP until ``stop_event`` is set.
+
+    ``ready_event`` is set once the listener is bound and accepting
+    (never before), and ``on_listen(host, port)`` receives the
+    *actual* bound address — with ``port=0`` the OS picks the port,
+    so an embedder never has to probe-then-release a free port and
+    race whoever grabs it in between (wave 71)."""
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind((host, int(port)))
     listener.listen(8)
     listener.settimeout(0.5)
-    _log.info("realtime sidecar serving TCP on %s:%d", host, port)
+    bound_host, bound_port = listener.getsockname()[:2]
+    _log.info("realtime sidecar serving TCP on %s:%d",
+              bound_host, bound_port)
+    if on_listen is not None:
+        on_listen(bound_host, bound_port)
+    if ready_event is not None:
+        ready_event.set()
     try:
         while stop_event is None or not stop_event.is_set():
             try:

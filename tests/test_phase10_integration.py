@@ -24,7 +24,8 @@ class TestPulseCatchupWiring:
         # catch-up skips a missed slot, only an explicit catch-up
         # fires it — the wiring is the same chain, with the flag.
         pulse = open("nomorals/agents/morning_pulse.py").read()
-        assert "check_slot_catchup(context, slot, explicit=explicit)" in pulse
+        assert "check_slot_catchup(" in pulse
+        assert "context, slot, explicit=explicit, scope=scope" in pulse
         assert "return check_pulse_catchup(context, explicit=explicit)" in pulse
 
 

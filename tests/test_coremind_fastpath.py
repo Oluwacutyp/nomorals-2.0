@@ -149,6 +149,109 @@ class FastPathTest(unittest.TestCase):
         self.assertEqual(mind._router_calls, 0)
         self.assertLess(dt, 1.0)
 
+    def test_cold_simple_inputs_import_no_heavy_departments(self):
+        # Deterministic root-cause pin (wave73): the 1.07s 'hello'
+        # was cold imports, not compute — decide() ran the LLM
+        # interpret (llm package cascade) plus understand(), whose
+        # finance/modes intents imported their whole departments
+        # unconditionally, and handle() imported social.chat +
+        # agent_loop before fast_path. In a FRESH interpreter the
+        # simple inputs must load none of those departments; the
+        # wall-clock bound then has orders of magnitude of margin
+        # instead of depending on parallel-test contention.
+        import json
+        import pathlib
+        import subprocess
+        import sys
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        script = (
+            "import json, sys, time, types\n"
+            "from nomorals.agents.coremind import CoreMind\n"
+            "class S:\n"
+            "    def resolve(self, k): raise RuntimeError('no')\n"
+            "class C:\n"
+            "    def __init__(self):\n"
+            "        self.settings = S(); self.extras = {}\n"
+            "        self.memory = None; self.router = object()\n"
+            "mind = CoreMind(C(), runtime=None)\n"
+            "msg = types.SimpleNamespace(chat=types.SimpleNamespace("
+            "key='x:console', kind='dm'))\n"
+            "times = {}\n"
+            "for text in ['hello', 'what time is it',"
+            " 'research fusion reactors', 'build me a todo app',"
+            " 'status']:\n"
+            "    t0 = time.perf_counter(); mind.decide(text)\n"
+            "    times['decide:' + text] = time.perf_counter() - t0\n"
+            "for text in ['hello', 'thanks']:\n"
+            "    t0 = time.perf_counter()\n"
+            "    mind.handle(text, message=msg, chat_key='x:console')\n"
+            "    times['handle:' + text] = time.perf_counter() - t0\n"
+            # llm.power is the interpret consult's marker (the llm
+            # package itself rides in with coremind's own imports)
+            "heavy = [m for m in ('nomorals.finance',"
+            " 'nomorals.agents.modes', 'nomorals.llm.power',"
+            " 'nomorals.social.chat', 'nomorals.agents.agent_loop')"
+            " if m in sys.modules]\n"
+            "print(json.dumps({'times': times, 'heavy': heavy,"
+            " 'modules': len(sys.modules)}))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script], cwd=root,
+            env={"PATH": os.environ.get("PATH", ""),
+                 "PYTHONPATH": str(root),
+                 "HOME": os.environ.get("HOME", "")},
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(report["heavy"], [],
+                         f"simple inputs imported {report['heavy']}")
+        for label, dt in report["times"].items():
+            self.assertLess(dt, 1.0, f"cold {label} took {dt:.3f}s")
+
+    def test_strong_deterministic_never_consults_llm_interpret(self):
+        # An explicit demand must not wait on the model interpret;
+        # a weak/absent deterministic pass still gets its reach.
+        import nomorals.agents.coremind as cm
+
+        mind = CoreMind(FakeContext(router=SpyRouter()), runtime=None)
+        with unittest.mock.patch.object(
+                cm, "_llm_intent_interpret",
+                side_effect=AssertionError("strong intent consulted LLM")):
+            self.assertEqual(mind.decide("research fusion reactors").kind,
+                             "research")
+            self.assertEqual(mind.decide("hello").kind, "chat")
+        weak = cm.Intent("research", 0.85, route="research_swarm",
+                         why="llm reach")
+        with unittest.mock.patch.object(
+                cm, "_llm_intent_interpret", return_value=weak) as consult:
+            self.assertIs(mind.decide("build something"), weak)
+            consult.assert_called_once()
+
+    def test_mode_and_finance_intents_survive_cheap_gates(self):
+        # The import gates are supersets, not filters: real mode /
+        # finance phrasings still route exactly as before.
+        mind = CoreMind(FakeContext(router=SpyRouter()), runtime=None)
+        for text, kind in [("use planning mode", "mode"),
+                           ("go autonomous", "mode"),
+                           ("adapt to me", "mode"),
+                           ("all modes", "mode"),
+                           ("i spent 5k on transport", "finance_log"),
+                           ("how's my spending?", "finance_summary")]:
+            self.assertEqual(mind.decide(text).kind, kind, text)
+
+    def test_pending_clarification_keeps_loop_semantics(self):
+        # The handle() fast lane must not swallow a turn while a
+        # clarification is open: the loop clears/resolves it first.
+        mind = CoreMind(FakeContext(router=SpyRouter()), runtime=None)
+        from nomorals.agents.coremind import Intent
+        mind._set_pending("x:console",
+                          Intent("game", 0.55, action="ask", route="games"),
+                          "which game?")
+        reply = mind.handle("ok", message=owner_dm(), chat_key="x:console")
+        self.assertIsNotNone(reply)
+        self.assertIsNone(mind._get_pending("x:console"))
+
 
 class ModelCheckBoundTest(unittest.TestCase):
     def test_timeout_stays_deterministic(self):

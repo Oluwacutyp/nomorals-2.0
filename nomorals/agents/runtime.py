@@ -137,6 +137,15 @@ class ExecutionReport:
     #: Failed/cancelled/timed-out tasks contribute 0.0 (their pure time is
     #: unknown — the wrapper never returned — so it is not counted).
     pure_seconds: float = 0.0
+    #: Subset of ``pure_seconds`` from CPU tasks that fell back to
+    #: threads (no process pool / unpicklable). GIL contention
+    #: inflates each such task's measured pure time by roughly the
+    #: thread count, so summing them fabricates parallelism that
+    #: never happened (wave 71: a serial-forced run reported 3.5x
+    #: when the pool was unavailable and 4 CPU burns shared the
+    #: GIL). The speedup property caps this subset's contribution
+    #: at the wall time it actually occupied.
+    cpu_thread_pure_seconds: float = 0.0
     by_kind: dict[str, int] = field(default_factory=dict)
     results: dict[str, Any] = field(default_factory=dict)
     failures: dict[str, str] = field(default_factory=dict)
@@ -156,8 +165,18 @@ class ExecutionReport:
         A serial-forced run (one worker) reports ~1.0. Before T1.2 this
         divided queue-inflated ``task_seconds`` by wall time and reported
         4.46x for work that was actually serial.
+
+        CPU work that fell back to threads contributes at most the
+        wall time it occupied: under the GIL its summed pure time
+        counts the same core several times over, which is the same
+        fiction in a new costume (wave 71).
         """
-        return round(self.pure_seconds / self.wall_seconds, 2) if self.wall_seconds else 0.0
+        if not self.wall_seconds:
+            return 0.0
+        cpu_thread = min(self.cpu_thread_pure_seconds, self.wall_seconds)
+        effective = (self.pure_seconds - self.cpu_thread_pure_seconds
+                     + cpu_thread)
+        return round(effective / self.wall_seconds, 2)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -169,6 +188,8 @@ class ExecutionReport:
             "wall_seconds": round(self.wall_seconds, 3),
             "task_seconds": round(self.task_seconds, 3),
             "pure_seconds": round(self.pure_seconds, 3),
+            "cpu_thread_pure_seconds": round(
+                self.cpu_thread_pure_seconds, 3),
             "speedup_vs_serial": self.speedup_vs_serial,
             "by_kind": self.by_kind,
             "failures": self.failures,
@@ -283,6 +304,16 @@ class HybridExecutor:
         self._process_error = ""
         if self.use_processes:
             self._process_pool, self._process_error = self._build_process_pool(mp_context)
+        # CPU-on-thread fallback pool, built lazily on first need.
+        # Its width is the process width: CPU tasks that cannot use
+        # processes still run at most ``processes``-wide, so an
+        # explicit processes=1 stays serial even when the process
+        # pool is unavailable, instead of fanning out over the wide
+        # IO thread pool and thrashing the GIL (wave 71). A private
+        # stdlib pool, not the farm: the width bound is a
+        # correctness property here, not a scheduling preference.
+        self._cpu_fallback_pool: cf.ThreadPoolExecutor | None = None
+        self._cpu_thread_task_ids: set[int] = set()
         self._async = _AsyncRunner()
         self._lock = threading.RLock()
         self.stats = {
@@ -328,6 +359,9 @@ class HybridExecutor:
     # ── lifecycle ────────────────────────────────────────────────────────────
     def shutdown(self, wait: bool = True, timeout: float = 10.0) -> None:
         self._thread_pool.shutdown(wait=wait)
+        if self._cpu_fallback_pool is not None:
+            self._cpu_fallback_pool.shutdown(wait=wait)
+            self._cpu_fallback_pool = None
         if self._process_pool is not None:
             try:
                 self._process_pool.shutdown(wait=wait, cancel_futures=True)
@@ -347,6 +381,12 @@ class HybridExecutor:
     def submit(self, task: Task) -> cf.Future:
         """Place a task on the substrate its ``kind`` implies."""
         self.stats["submitted"] += 1
+        if task.kind is TaskKind.CPU and self._process_pool is None:
+            # No process substrate at all (platform refusal, pool
+            # build failure, retired broken pool): this IS a process
+            # fallback and must be counted like the unpicklable one
+            # — wave 71's 3.5x fiction hid behind fallbacks=0.
+            self.stats["process_fallbacks"] += 1
         if task.kind is TaskKind.CPU and self._process_pool is not None:
             # Probe picklability HERE. ProcessPoolExecutor.submit() pickles lazily
             # on its queue-management thread, so a bad payload does not raise at
@@ -383,10 +423,20 @@ class HybridExecutor:
             return self._thread_pool.submit_kind(
                 _timed_call, task.fn, task.args, task.kwargs,
                 work_kind="io")
-        # CPU fallback (unpicklable / pool down): stays on this pool
-        # by design, labelled unknown rather than fake-routed cpu
-        # through a trampoline whose payload cannot cross.
-        return self._thread_pool.submit(_timed_call, task.fn, task.args, task.kwargs)
+        # CPU fallback (unpicklable / pool down): runs on the
+        # dedicated fallback pool at process width (see __init__),
+        # never the wide IO pool — GIL-bound work fanned over IO
+        # threads is slower *and* its inflated pure times fabricate
+        # speedup. The task id is remembered so run() can report
+        # its pure time as CPU-on-thread.
+        with self._lock:
+            if self._cpu_fallback_pool is None:
+                self._cpu_fallback_pool = cf.ThreadPoolExecutor(
+                    max_workers=max(1, self.processes),
+                    thread_name_prefix="nm-cpu-fallback")
+            self._cpu_thread_task_ids.add(id(task))
+            pool = self._cpu_fallback_pool
+        return pool.submit(_timed_call, task.fn, task.args, task.kwargs)
 
     @staticmethod
     def _picklable(task: Task) -> bool:
@@ -425,6 +475,13 @@ class HybridExecutor:
         in_flight: dict[cf.Future, Task] = {}
         task_seconds = 0.0
         pure_seconds = 0.0
+        cpu_thread_pure_seconds = 0.0
+
+        def _accumulate_pure(task: Task) -> None:
+            nonlocal pure_seconds, cpu_thread_pure_seconds
+            pure_seconds += task.pure_seconds
+            if id(task) in self._cpu_thread_task_ids:
+                cpu_thread_pure_seconds += task.pure_seconds
 
         try:
             while True:
@@ -447,7 +504,7 @@ class HybridExecutor:
                     for future in done:
                         task = in_flight.pop(future)
                         task_seconds += self._settle(task, future)
-                        pure_seconds += task.pure_seconds
+                        _accumulate_pure(task)
                         if on_task_done is not None:
                             try:
                                 on_task_done(task)
@@ -511,7 +568,7 @@ class HybridExecutor:
                     task.mark_cancelled("cancelled while running")
                     continue
                 task_seconds += self._settle(task, future, wait=True)
-                pure_seconds += task.pure_seconds
+                _accumulate_pure(task)
         finally:
             pass
 
@@ -523,6 +580,7 @@ class HybridExecutor:
         report.wall_seconds = time.perf_counter() - started
         report.task_seconds = task_seconds
         report.pure_seconds = pure_seconds
+        report.cpu_thread_pure_seconds = cpu_thread_pure_seconds
         report.results = graph.results()
         report.failures = graph.failures()
         with self._lock:
@@ -561,7 +619,10 @@ class HybridExecutor:
             self._retire_process_pool()
             self.stats["process_fallbacks"] += 1
             task.state = TaskState.PENDING
-            task.kind = TaskKind.IO
+            # Kind stays CPU: the pool is retired, so resubmission
+            # takes the counted CPU-thread fallback at process
+            # width. Relabelling IO (the old shape) sent it to the
+            # wide IO pool and hid it from the fallback accounting.
             task.error = "requeued after broken process pool"
             return 0.0
         except Exception as exc:  # noqa: BLE001 - task errors are data, not crashes

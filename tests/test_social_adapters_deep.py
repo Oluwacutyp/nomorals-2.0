@@ -349,14 +349,19 @@ class TestWhatsAppAdapterDeep:
         sent: list[str] = []
 
         def _record(chat, text, *, reply_to="", buttons=None,
-                    mentions=None, fresh=False, reprobe=False):
+                    mentions=None, fresh=False, buttons_form="",
+                    reprobe=False):
             sent.append(text)
             return (SimpleNamespace(ok=True), True)
 
         # _deliver_entry sends through _send_text_outcome (the seam
         # reporting outcome_known for send-once bookkeeping);
         # stubbing _send_with_retry left the flush on the real
-        # bridge path and the entry never left the outbox.
+        # bridge path and the entry never left the outbox. The stub
+        # must carry the seam's full signature: when buttons_form
+        # joined it, this stub raised TypeError inside
+        # _deliver_entry, the entry stayed queued, and the flush
+        # silently never delivered (wave 71).
         adapter._send_text_outcome = _record
         # status open with connected clear = down->up transition → flush.
         adapter._dispatch({"type": "status", "state": "open", "user": "me@c.us"},

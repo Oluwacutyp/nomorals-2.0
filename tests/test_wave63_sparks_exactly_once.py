@@ -20,7 +20,6 @@ distinct events still deliver, DM buttons actually claim.
 from __future__ import annotations
 
 import json
-import time
 from types import SimpleNamespace
 
 from nomorals.community.economy_jobs import (
@@ -30,7 +29,7 @@ from nomorals.social.chat.group_surface import (
 from nomorals.social.chat.notification_ledger import (
     NotificationLedger)
 
-NOW = time.time() - (time.time() % 86400) + 12 * 3600
+from tests.frozen_clock import MIDDAY_TS as NOW  # noon anchor; every consumer takes now=
 BOT = "telegram-bot:-100111"
 USERBOT = "telegram:-100111"
 DM = "telegram-bot:111"

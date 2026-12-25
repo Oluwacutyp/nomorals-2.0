@@ -10,9 +10,60 @@ default ``core.config.Settings.home`` carries.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+from typing import Any
 
-__all__ = ["nm_home", "nm_path", "disk_free_gb"]
+__all__ = ["nm_home", "nm_path", "disk_free_gb", "real_path"]
+
+#: The shape ``unittest.mock.MagicMock.__fspath__`` mints for an
+#: auto-vivified attribute: ``MagicMock/mock.db.path/<id>`` (and the
+#: repr form ``<MagicMock name='mock.db.path' id='…'>`` when a mock
+#: is stringified into a filename).  A ``MagicMock`` passes
+#: ``isinstance(x, os.PathLike)`` — ``PathLike.__subclasshook__``
+#: only checks for ``__fspath__``, which MagicMock configures — so
+#: ``Path(ctx.db.path)`` happily succeeds on a mock context and the
+#: first ``mkdir`` creates that tree in the cwd (wave 71: the
+#: ``MagicMock/mock.db.path/…/<MagicMock …>.gz`` litter that the
+#: Windows-filename scan then flagged in snapshot trees).  A real
+#: path is a ``str`` or a ``pathlib.Path``; anything else that merely
+#: *answers* ``__fspath__`` by auto-vivification is not a path the
+#: owner ever named, and no store may be rooted in it.
+_MOCK_ATTR_RE = re.compile(r"^mock(?:\.[\w]+)+(?:\(\))*(?:\.__getitem__\(\))?$")
+
+
+def _looks_like_mock_path(path: Path) -> bool:
+    parts = path.parts
+    for idx, part in enumerate(parts):
+        if part.startswith("<MagicMock"):
+            return True
+        if part == "MagicMock" and idx + 1 < len(parts) \
+                and _MOCK_ATTR_RE.match(parts[idx + 1]):
+            return True
+    return False
+
+
+def real_path(value: Any) -> Path | None:
+    """``value`` as a Path when it is a real path, else None.
+
+    Accepts a non-empty ``str`` or a ``pathlib.Path`` (subclasses
+    included).  Rejects None/empty, NUL-bearing strings, and —
+    crucially — auto-vivifying stand-ins (a MagicMock ``db.path`` /
+    ``workspace`` attribute, or a Path already minted from one):
+    those are not locations anyone chose, and rooting a store in
+    them creates ``MagicMock/mock.…/<id>/`` litter in the cwd.
+    Callers that fall back (report-only, skip wiring, honest
+    refusal) do so on None instead of inventing a directory.
+    """
+    if isinstance(value, Path):
+        path = value
+    elif isinstance(value, str) and value.strip() and "\x00" not in value:
+        path = Path(value)
+    else:
+        return None
+    if _looks_like_mock_path(path):
+        return None
+    return path
 
 
 def nm_home(env: dict[str, str] | None = None) -> Path:

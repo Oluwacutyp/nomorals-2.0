@@ -815,15 +815,22 @@ def ensure_research_job(context: Any) -> dict[str, Any]:
     sched = Scheduler(context)
     hours = research_hours()
     f"every {int(hours * 3600)}s"
+    def _on_ensure_error(site: str, exc: Exception) -> None:
+        # Site matters (wave 71): a list_jobs failure is this
+        # registrar's documented silent exclusion — the read is
+        # source-traced, treating it as "no existing job" and
+        # scheduling fresh is the designed recovery, and recording
+        # it would file a failure for a boot that worked. A remove
+        # failure is different: the stale row survives alongside
+        # the new one, which the ledger must hear about. The
+        # blanket on_error recorded both and broke the exclusion.
+        if site != "list_jobs":
+            record_failure("research_loop.ensure_research_job", exc)
+
     job = ensure_job(
         sched, RESEARCH_LOOP_JOB, f"every {hours:g}h", "tool",
         {"tool": "research_loop", "args": {"action": "tick"}},
-        # The duck-path failures ensure_job absorbs (list/remove)
-        # belong in the agents failure ledger under this site —
-        # without on_error they vanished when the registrar moved
-        # to the canonical upsert seam.
-        on_error=lambda _site, exc: record_failure(
-            "research_loop.ensure_research_job", exc))
+        on_error=_on_ensure_error)
     _log.info("scheduled research loop job: every %.2gh", hours)
     # scheduled = the job now exists at the wanted spec (created
     # OR updated in place); already_scheduled = it existed

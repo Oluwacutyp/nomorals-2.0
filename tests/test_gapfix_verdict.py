@@ -81,8 +81,13 @@ def test_clean_text_file_is_clean_on_all_engines(tmp_path, home):
     target = tmp_path / "hello.txt"
     target.write_text("hello world, nothing to see here\n")
     report = _verdict(str(target), home=home)
-    assert report.aggregate == "clean"
-    assert all(e.verdict == "clean" for e in report.engines)
+    # Builtin AV no-match is UNVERIFIED (unknown), never clean:
+    # aggregate stays unknown until a real engine clears it.
+    assert report.aggregate == "unknown"
+    engines = _engines(report)
+    assert engines["local-av"].verdict == "unknown"
+    assert all(e.verdict == "clean" for name, e in engines.items()
+               if name != "local-av")
     assert len(report.engines) == 5
 
 
@@ -90,7 +95,7 @@ def test_clean_png_is_clean_and_structure_matches(tmp_path, home):
     target = tmp_path / "dot.png"
     target.write_bytes(_PNG_1X1)
     report = _verdict(str(target), home=home)
-    assert report.aggregate == "clean"
+    assert report.aggregate == "unknown"  # local-av unverified
     structure = _engines(report)["structure"]
     assert structure.verdict == "clean"
     assert "png" in structure.detail
@@ -260,7 +265,7 @@ def test_script_with_quiet_detonation_is_clean(tmp_path, home):
     sandbox = _engines(report)["sandbox"]
     assert sandbox.verdict == "clean"
     assert "exit 0" in sandbox.detail
-    assert report.aggregate == "clean"
+    assert report.aggregate == "unknown"  # local-av unverified
 
 
 def test_script_that_phones_home_is_unknown(tmp_path, home):

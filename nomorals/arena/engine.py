@@ -196,6 +196,35 @@ CORE_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     "arena_board_join": (("board", "board", True),),
     "arena_board_roll": (("board", "board", True),),
     "arena_board_buy": (("board", "board", True),),
+    # Fun / living-world kinds (post-wave-31 catalog growth):
+    # play verbs are mutating quest progress, page views bank
+    # explore like arena_home/arena_jobs.  Every core kind except
+    # arena_config derives events — a new kind without a row here
+    # silently starves quests (the wave-70 new-node failure).
+    "arena_fun": (("explore", "fun", False),),
+    "arena_minigame": (("minigame", "fun", True),
+                       ("explore", "fun", True)),
+    "arena_minigame_answer": (("minigame", "fun", True),
+                              ("explore", "fun", True)),
+    "arena_streak": (("explore", "streak", False),),
+    "arena_theme": (("explore", "theme", False),),
+    "arena_fun_event": (("fun_event", "fun", True),
+                        ("explore", "fun", True)),
+    "arena_season_arc": (("explore", "season", False),),
+    "arena_coop": (("coop", "fun", True),
+                   ("explore", "fun", True)),
+    "arena_duel": (("duel", "fun", True),
+                   ("explore", "fun", True)),
+    "arena_fonts": (("explore", "fonts", False),),
+    "arena_festival": (("explore", "festival", False),),
+    "arena_chronicle": (("explore", "chronicle", False),),
+    "arena_world_map": (("explore", "world_map", False),),
+    "arena_design_audit": (("explore", "design", False),),
+    "arena_today": (("explore", "today", False),),
+    "arena_claim": (("claim", "fun", True),
+                    ("explore", "fun", True)),
+    "arena_journey": (("explore", "journey", False),),
+    "arena_poster": (("explore", "poster", False),),
     # arena_config: tenant administration, never quest progress
 }
 

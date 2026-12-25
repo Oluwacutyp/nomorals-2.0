@@ -107,8 +107,11 @@ def test_64_fresh_add_uses_live_payload_vocabulary(tmp_path):
     (args, _kwargs) = cap["inst"].add_calls[0]
     assert args[0] == "afternoon-pulse"
     assert args[1] == "daily 13:00"
+    # Live vocabulary includes the scope (multi-tenant pulses):
+    # the owner slot names itself explicitly.
     assert args[3] == {"tool": "pulse",
-                       "args": {"action": "run", "slot": "afternoon"}}
+                       "args": {"action": "run", "slot": "afternoon",
+                                "scope": "owner"}}
 
 
 def test_64_list_failure_recorded_and_proceeds_to_add(tmp_path):
