@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/creativity-chain", "devon_creativity_chain"),
+    ("POST", "/v1/devon/creativity-chain", "devon_creativity_chain"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -525,6 +527,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/creativity-chain": "Creativity chain invent/evolve/convert/chain/measure/status deterministic local (?action=invent&q=lighthouse,library,tide | ?action=chain&q=clock,garden&target=spec; novelty measured vs caller corpus only)",
+    "POST /v1/devon/creativity-chain": "Creativity chain (JSON {action, q, text, corpus, target, count, population, generations})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2354,6 +2358,41 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_creativity_chain(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import creativity_chain as chain_tool
+
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update({k: str(v) for k, v in request.json().items()})
+        numbers: dict[str, int] = {}
+        for name, default in (("count", 8), ("population", 12),
+                              ("generations", 4)):
+            raw = params.get(name)
+            try:
+                numbers[name] = int(raw) if raw else default
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}") from None
+        out = chain_tool.creativity_chain(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query")
+                   or params.get("concepts") or "").strip(),
+            text=params.get("text") or "",
+            corpus=params.get("corpus") or "",
+            target=(params.get("target") or "spec").strip(),
+            count=numbers["count"], population=numbers["population"],
+            generations=numbers["generations"])
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "creativity_chain_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "creativity chain failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:

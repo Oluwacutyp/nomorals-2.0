@@ -4014,6 +4014,7 @@ class ToolRegistry:
             "temp_comms",  # disposable tempmail inbox + public tempnumber SMS (Wave-1 parity)
             "sports",  # football/cricket live scores, fixtures, tables (Wave-1 parity)
             "card_arena",  # native anime card game: packs/collection/trades/profile (Wave-1 shoob parity)
+            "creativity_chain",  # invention/living generation/conversion/measured novel chains, deterministic local
             "federated_search",  # federated search + retrieval spine brain tools
             "webgames",  # autonomous web-game farming — Life Sim runner (craft-webgames round)
             "webnav",  # non-visual DOM driver (browser-nav slice C)
