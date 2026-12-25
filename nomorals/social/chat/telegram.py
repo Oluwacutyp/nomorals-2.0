@@ -3834,22 +3834,28 @@ class TelegramAdapter(ChatAdapter):
 
             async def _one(cap: str = caption, **overrides: Any) -> Any:
                 call_kwargs = {**kwargs, **overrides}
+                # B4: probe send_file's signature BEFORE dispatch
+                # (an older Telethon without message_thread_id /
+                # voice_note / … never receives them). A
+                # TypeError from inside send_file may come after
+                # the upload landed — it is never answered by
+                # re-dispatching with fewer kwargs.
                 try:
-                    result = await client.send_file(
-                        entity, media.path, caption=cap or None, **call_kwargs
-                    )
-                except TypeError:  # older Telethon without message_thread_id
-                    call_kwargs.pop("message_thread_id", None)
-                    try:
-                        result = await client.send_file(
-                            entity, media.path, caption=cap or None,
-                            **call_kwargs)
-                    except TypeError:
-                        # A Telethon too old for the remaining
-                        # kwargs as well: the bare call is the
-                        # last rung (its historical shape).
-                        result = await client.send_file(
-                            entity, media.path, caption=cap or None)
+                    import inspect
+
+                    _params = inspect.signature(
+                        client.send_file).parameters
+                    if not any(
+                            p.kind is inspect.Parameter.VAR_KEYWORD
+                            for p in _params.values()):
+                        call_kwargs = {
+                            k: v for k, v in call_kwargs.items()
+                            if k in _params}
+                except (TypeError, ValueError):
+                    pass
+                result = await client.send_file(
+                    entity, media.path, caption=cap or None,
+                    **call_kwargs)
                 self._remember_sent(getattr(result, "id", None))  # self-chat loop guard
                 return result
 
@@ -3891,6 +3897,16 @@ class TelegramAdapter(ChatAdapter):
                               seconds=time.perf_counter() - started,
                               views=_views if isinstance(_views, int)
                               else None)
+        except TypeError as exc:  # noqa: BLE001 - B4, see _one
+            # Inside send_file: the upload may already have
+            # landed. Delivery-unknown, never re-dispatched.
+            self.stats["send_errors"] += 1
+            return SendResult(
+                ok=False, platform=self.name,
+                error=("TypeError inside send_file, media not "
+                       f"re-dispatched: {exc}"),
+                delivery_unknown=True,
+                seconds=time.perf_counter() - started)
         except Exception as exc:  # noqa: BLE001
             self.stats["send_errors"] += 1
             return SendResult(ok=False, platform=self.name, error=str(exc),

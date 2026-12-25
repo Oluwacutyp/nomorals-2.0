@@ -2949,7 +2949,22 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 		followResp, err := b.sendMessage(ctx, chat,
 			b.textMessage(follow, nil))
 		if err != nil {
-			b.fail(cc, id, err)
+			// B1 partial success: the media already landed.
+			// Failing the whole command invites the caller's
+			// retry to duplicate it — reply ok with the
+			// degradation named instead.
+			degraded := "caption/buttons follow-up failed " +
+				"after media landed: " + err.Error()
+			if len(flat) > 0 {
+				out := buttonsReply(
+					[]string{string(resp.ID)}, "text", 1)
+				out["degraded"] = degraded
+				b.reply(cc, id, out)
+				return
+			}
+			b.reply(cc, id, map[string]any{
+				"ok": true, "message_id": string(resp.ID),
+				"degraded": degraded})
 			return
 		}
 		if len(flat) > 0 {
