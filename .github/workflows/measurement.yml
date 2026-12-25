@@ -1,0 +1,23 @@
+name: Registry measurement
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - tests/test_registry_measurement.py
+      - nomorals/tools/registry.py
+      - tests/registry_census.py
+      - .github/workflows/measurement.yml
+      - .github/workflows/shared-measurement.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: registry-measurement-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    uses: ./.github/workflows/shared-measurement.yml
