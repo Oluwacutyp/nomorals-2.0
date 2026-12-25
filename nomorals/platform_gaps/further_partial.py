@@ -47,10 +47,9 @@ import hashlib
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
-from .common import (FakeTransport, GapError, GapTransport,
-                     require_id, require_text)
+from .common import FakeTransport, GapError, GapTransport, require_id, require_text
 
 __all__ = [
     "FURTHER_FEATURES", "FURTHER_WIRING", "FurtherWiring",
@@ -353,9 +352,9 @@ class WhatsAppFurtherService:
     """wa.list_messages / buttons / reminders /
     ai_summary_translate over the bridge seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None,
-                 *, summarizer: Optional[Callable] = None,
-                 translator: Optional[Callable] = None) -> None:
+    def __init__(self, transport: GapTransport | None = None,
+                 *, summarizer: Callable | None = None,
+                 translator: Callable | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.summarizer = summarizer
         self.translator = translator
@@ -435,8 +434,8 @@ class WhatsAppFurtherService:
     # -- reminders (Devon ledger, labelled) ----------------------------
     def set_reminder(self, tenant_id: str, chat_id: str,
                      text: str, *, due_at: float,
-                     message_id: Optional[str] = None,
-                     now: Optional[float] = None) -> dict[str, Any]:
+                     message_id: str | None = None,
+                     now: float | None = None) -> dict[str, Any]:
         tenant, chat = _tenant(tenant_id), _chat_jid(chat_id)
         body = require_text(text, "text", max_len=512)
         stamp = time.time() if now is None else float(now)
@@ -478,7 +477,7 @@ class WhatsAppFurtherService:
         return {"ok": True, "reminder": dict(rec)}
 
     def due_reminders(self, tenant_id: str, *,
-                      now: Optional[float] = None,
+                      now: float | None = None,
                       fire: bool = False) -> dict[str, Any]:
         """Due reminders for one tenant; ``fire=True`` sends each
         once over the seam and marks it fired (never twice)."""
@@ -508,7 +507,7 @@ class WhatsAppFurtherService:
 
     # -- AI summary / translate (Devon, labelled) ----------------------
     def summarise(self, tenant_id: str, messages: Any, *,
-                  chat_id: Optional[str] = None) -> dict[str, Any]:
+                  chat_id: str | None = None) -> dict[str, Any]:
         tenant = _tenant(tenant_id)
         if not isinstance(messages, (list, tuple)) or not messages:
             raise GapError("messages must be a non-empty list")
@@ -589,7 +588,7 @@ def parse_privacy_rules(payload: Any) -> dict[str, Any]:
             "bot_can_read": False, "bot_can_write": False}
 
 
-def parse_giveaway(message: Any) -> Optional[dict[str, Any]]:
+def parse_giveaway(message: Any) -> dict[str, Any] | None:
     """Recognise a native giveaway message; ordinary messages
     are never upgraded into one."""
     if not isinstance(message, Mapping):
@@ -614,7 +613,7 @@ def parse_giveaway(message: Any) -> Optional[dict[str, Any]]:
         "native": True}
 
 
-def parse_collectible(payload: Any) -> Optional[dict[str, Any]]:
+def parse_collectible(payload: Any) -> dict[str, Any] | None:
     """Recognise a collectible-username record; malformed rows
     return ``None``, never a repaired valuation."""
     if not isinstance(payload, Mapping):
@@ -640,8 +639,8 @@ class TelegramFurtherService:
     """tg.voice_transcription / profile / privacy / giveaways /
     collectible_usernames over the Bot API seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None,
-                 *, transcriber: Optional[Callable] = None
+    def __init__(self, transport: GapTransport | None = None,
+                 *, transcriber: Callable | None = None
                  ) -> None:
         self.transport = transport or FakeTransport()
         self.transcriber = transcriber
@@ -694,9 +693,9 @@ class TelegramFurtherService:
                 "route": "tg-bot"}
 
     def set_bot_profile(self, tenant_id: str, *,
-                        name: Optional[str] = None,
-                        description: Optional[str] = None,
-                        short_description: Optional[str] = None
+                        name: str | None = None,
+                        description: str | None = None,
+                        short_description: str | None = None
                         ) -> dict[str, Any]:
         """Bot profile writes, Bot API limits enforced pre-send
         (name <=64, description <=512, short <=120)."""
@@ -860,7 +859,7 @@ class TelegramFurtherService:
     def bid_collectible(self, tenant_id: str, username: str, *,
                         amount_ton: float,
                         confirm_spend: bool = False,
-                        ceiling_ton: Optional[float] = None
+                        ceiling_ton: float | None = None
                         ) -> dict[str, Any]:
         """Owner-asset guard: even a confirmed, ceilinged bid is
         refused by name -- Devon has no Fragment route and a
@@ -919,7 +918,7 @@ def compose_discord_markdown(text: str, *, spoiler: bool = False,
 class DiscordFurtherService:
     """dc.markdown_spoiler_silent over the bot REST seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None
+    def __init__(self, transport: GapTransport | None = None
                  ) -> None:
         self.transport = transport or FakeTransport()
 
@@ -956,9 +955,9 @@ class FurtherServices:
 
 
 def build_further_services(
-        whatsapp: Optional[GapTransport] = None,
-        telegram: Optional[GapTransport] = None,
-        discord: Optional[GapTransport] = None,
+        whatsapp: GapTransport | None = None,
+        telegram: GapTransport | None = None,
+        discord: GapTransport | None = None,
         **ports: Any) -> FurtherServices:
     """Fake by default: constructing/exercising sends nothing."""
     return FurtherServices(

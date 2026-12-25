@@ -76,8 +76,9 @@ from __future__ import annotations
 import copy
 import re
 import time
-from dataclasses import dataclass, field, replace as _dc_replace
-from typing import Any, Callable, Mapping, Optional, Protocol
+from dataclasses import dataclass, field
+from dataclasses import replace as _dc_replace
+from typing import Any, Callable, Mapping, Protocol
 from urllib.parse import quote
 
 from .route_router import (
@@ -210,8 +211,8 @@ class SecretRef:
                 "secret://name, vault:path or env:VAR_NAME "
                 "(references only -- never a raw credential)")
 
-    def resolve(self, resolver: Optional[Callable[[str], str]] = None,
-                *, env: Optional[Mapping[str, str]] = None) -> str:
+    def resolve(self, resolver: Callable[[str], str] | None = None,
+                *, env: Mapping[str, str] | None = None) -> str:
         if resolver is not None:
             value = resolver(self.ref)
         elif self.ref.startswith("env:") and env is not None:
@@ -542,7 +543,7 @@ class HealthTracker:
                    ) -> dict[str, RouteHealth]:
         return {rid: self.health(rid) for rid in route_ids}
 
-    def reset(self, route_id: Optional[str] = None) -> None:
+    def reset(self, route_id: str | None = None) -> None:
         if route_id is None:
             self._state.clear()
         else:
@@ -595,7 +596,7 @@ class FakeRouteTransport:
     kind = "fake"
 
     def __init__(self, route_id: str, *,
-                 script: Optional[Mapping[str, Any]] = None,
+                 script: Mapping[str, Any] | None = None,
                  fail_next: int = 0) -> None:
         if route_id not in ROUTE_PLATFORM:
             raise TransportConfigError(f"unknown route {route_id!r}")
@@ -689,13 +690,11 @@ class InjectedRouteTransport:
     kind = "injected"
 
     def __init__(self, route_id: str, *,
-                 envelope_sender: Optional[
-                     Callable[[Envelope], Any]] = None,
-                 requester: Optional[Callable[
-                     [str, Mapping[str, Any]], Any]] = None,
-                 prober: Optional[Callable[[], Any]] = None,
+                 envelope_sender: Callable[[Envelope], Any] | None = None,
+                 requester: Callable[[str, Mapping[str, Any]], Any] | None = None,
+                 prober: Callable[[], Any] | None = None,
                  endpoint: str = "",
-                 secret_ref: Optional[SecretRef] = None) -> None:
+                 secret_ref: SecretRef | None = None) -> None:
         if route_id not in ROUTE_PLATFORM:
             raise TransportConfigError(f"unknown route {route_id!r}")
         if envelope_sender is None and requester is None:
@@ -1000,7 +999,7 @@ def _wa_requester(route_id: str,
 
 def _bridge_transport(route_id: str, send_cmd: Any, *,
                       mode: str, script: Any, endpoint: str,
-                      secret_ref: Optional[SecretRef]
+                      secret_ref: SecretRef | None
                       ) -> RouteTransport:
     if send_cmd is None:
         if mode == "live":
@@ -1020,7 +1019,7 @@ def _bridge_transport(route_id: str, send_cmd: Any, *,
 
 def make_baileys_transport(send_cmd: Any = None, *, mode: str = "fake",
                            script: Any = None, endpoint: str = "",
-                           secret_ref: Optional[SecretRef] = None
+                           secret_ref: SecretRef | None = None
                            ) -> RouteTransport:
     """Baileys (Node bridge) route.  Fake unless ``send_cmd`` (the
     adapter's bridge command callable) is injected."""
@@ -1032,7 +1031,7 @@ def make_baileys_transport(send_cmd: Any = None, *, mode: str = "fake",
 def make_whatsmeow_transport(send_cmd: Any = None, *,
                              mode: str = "fake", script: Any = None,
                              endpoint: str = "",
-                             secret_ref: Optional[SecretRef] = None
+                             secret_ref: SecretRef | None = None
                              ) -> RouteTransport:
     """whatsmeow (Go bridge) route; same seam as Baileys, own rung
     so health/failover treat the bridges as the distinct routes
@@ -1044,7 +1043,7 @@ def make_whatsmeow_transport(send_cmd: Any = None, *,
 
 def make_wa_cloud_transport(requester: Any = None, *,
                             mode: str = "fake", script: Any = None,
-                            secret_ref: Optional[SecretRef] = None
+                            secret_ref: SecretRef | None = None
                             ) -> RouteTransport:
     """WhatsApp Cloud API route: not provisioned today, so live
     mode without an injected requester refuses by name (the
@@ -1119,7 +1118,7 @@ def _tg_bot_envelope_sender(api_call: Callable[..., Any]
 
 def make_telegram_bot_transport(api_call: Any = None, *,
                                 mode: str = "fake", script: Any = None,
-                                secret_ref: Optional[SecretRef] = None
+                                secret_ref: SecretRef | None = None
                                 ) -> RouteTransport:
     """Telegram Bot API route.  ``api_call(method, params)`` is the
     injected leg (e.g. ``TelegramBotAdapter._api`` adapted); gap
@@ -1144,7 +1143,7 @@ def make_telegram_bot_transport(api_call: Any = None, *,
 def make_telegram_userbot_transport(adapter_call: Any = None, *,
                                     mode: str = "fake",
                                     script: Any = None,
-                                    secret_ref: Optional[SecretRef] = None,
+                                    secret_ref: SecretRef | None = None,
                                     prober: Any = None
                                     ) -> RouteTransport:
     """Telegram MTProto userbot route.  ``adapter_call(method,
@@ -1186,7 +1185,7 @@ def make_telegram_userbot_transport(adapter_call: Any = None, *,
 def make_discord_transport(rest_call: Any = None, *,
                            adapter_call: Any = None,
                            mode: str = "fake", script: Any = None,
-                           secret_ref: Optional[SecretRef] = None,
+                           secret_ref: SecretRef | None = None,
                            prober: Any = None
                            ) -> RouteTransport:
     """Discord bot route.  Gap verbs are REST-shaped
@@ -1258,7 +1257,7 @@ class TransportPool:
     """
 
     def __init__(self, transports: Mapping[str, RouteTransport], *,
-                 config: Optional[TransportConfig] = None,
+                 config: TransportConfig | None = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
         if not transports:
             raise TransportConfigError("transport pool needs a route")
@@ -1456,10 +1455,10 @@ class _GapRouteTransport:
 
 
 def build_transport_pool(
-        config: Optional[TransportConfig] = None, *,
-        env: Optional[Mapping[str, str]] = None,
-        injections: Optional[Mapping[str, Any]] = None,
-        scripts: Optional[Mapping[str, Any]] = None,
+        config: TransportConfig | None = None, *,
+        env: Mapping[str, str] | None = None,
+        injections: Mapping[str, Any] | None = None,
+        scripts: Mapping[str, Any] | None = None,
         clock: Callable[[], float] = time.monotonic
         ) -> TransportPool:
     """Build the pool.  Default (no config/env/injections): all
@@ -2092,10 +2091,10 @@ class GapServices:
             "pool": self.pool.describe()}
 
 
-def build_gap_services(pool: Optional[TransportPool] = None, *,
-                       config: Optional[TransportConfig] = None,
-                       env: Optional[Mapping[str, str]] = None,
-                       injections: Optional[Mapping[str, Any]] = None,
+def build_gap_services(pool: TransportPool | None = None, *,
+                       config: TransportConfig | None = None,
+                       env: Mapping[str, str] | None = None,
+                       injections: Mapping[str, Any] | None = None,
                        partial: bool = False,
                        **pool_kwargs: Any) -> GapServices:
     """Construct the gap departments over pool transports.
@@ -2105,29 +2104,31 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
     rides the real adapter legs -- and the parity rows stay
     ``partial`` until that live proof is actually run and recorded.
     """
-    from ...platform_gaps import (DiscordBotRoute,
-                                  DiscordExtendedGapService,
-                                  DiscordRemainingGapService,
-                                  TelegramExtendedGapService,
-                                  TelegramGapService,
-                                  TelegramRemainingGapService,
-                                  DiscordTopService,
-                                  TelegramTopService,
-                                  WhatsAppExtendedGapService,
-                                  WhatsAppGapService,
-                                  WhatsAppRemainingGapService,
-                                  WhatsAppTopService,
-                                  DiscordDeeperService,
-                                  DiscordNextService,
-                                  TelegramDeeperService,
-                                  TelegramNextService,
-                                  WhatsAppDeeperService,
-                                  WhatsAppNextService,
-                                  DiscordFurtherService,
-                                  TelegramFurtherService,
-                                  TelegramUnverifiedService,
-                                  WhatsAppFurtherService,
-                                  WhatsAppUnverifiedService)
+    from ...platform_gaps import (
+        DiscordBotRoute,
+        DiscordDeeperService,
+        DiscordExtendedGapService,
+        DiscordFurtherService,
+        DiscordNextService,
+        DiscordRemainingGapService,
+        DiscordTopService,
+        TelegramDeeperService,
+        TelegramExtendedGapService,
+        TelegramFurtherService,
+        TelegramGapService,
+        TelegramNextService,
+        TelegramRemainingGapService,
+        TelegramTopService,
+        TelegramUnverifiedService,
+        WhatsAppDeeperService,
+        WhatsAppExtendedGapService,
+        WhatsAppFurtherService,
+        WhatsAppGapService,
+        WhatsAppNextService,
+        WhatsAppRemainingGapService,
+        WhatsAppTopService,
+        WhatsAppUnverifiedService,
+    )
     if pool is None:
         pool = build_transport_pool(config, env=env,
                                     injections=injections,
@@ -2273,7 +2274,7 @@ def build_gap_services(pool: Optional[TransportPool] = None, *,
 
 
 def wa_route_for_adapter(adapter: Any,
-                         config: Optional[TransportConfig] = None
+                         config: TransportConfig | None = None
                          ) -> str:
     """Which WhatsApp bridge rung an adapter is attached to.
 
@@ -2374,7 +2375,7 @@ def _health_prober(adapter: Any) -> Callable[[], Any]:
 
 def _injections_from_adapters(
         adapters: Mapping[str, Any],
-        config: Optional[TransportConfig] = None
+        config: TransportConfig | None = None
         ) -> tuple[dict[str, Any], dict[str, str], dict[str, str]]:
     """(injections, sources, unusable) from present adapters.
 
@@ -2457,7 +2458,7 @@ def _injections_from_adapters(
 
 def injections_from_adapters(
         adapters: Mapping[str, Any],
-        config: Optional[TransportConfig] = None) -> dict[str, Any]:
+        config: TransportConfig | None = None) -> dict[str, Any]:
     """Live-leg injections bound from existing adapters, keyed by
     route id -- the mapping :func:`build_transport_pool` consumes.
     Binding is not sending: nothing is called here."""
@@ -2545,8 +2546,8 @@ def _boot_config(config: TransportConfig,
 
 
 def build_boot_transport(
-        adapters: Optional[Mapping[str, Any]] = None, *,
-        env: Optional[Mapping[str, str]] = None,
+        adapters: Mapping[str, Any] | None = None, *,
+        env: Mapping[str, str] | None = None,
         settings: Any = None,
         dry_run: bool = False,
         clock: Callable[[], float] = time.monotonic) -> BootTransport:

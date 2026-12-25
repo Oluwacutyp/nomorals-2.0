@@ -36,7 +36,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Sequence
 
 EVOLUTION_SCHEMA = "nomorals.capability_ladder.evolution/v1"
 LEDGER_FILENAME = "capability_ladder_history.jsonl"
@@ -55,8 +55,8 @@ class EvolutionError(ValueError):
 
 # ------------------------------------------------------------ locations
 
-def default_state_dir(nm_home: Optional[Path | str] = None,
-                      env: Optional[Mapping[str, str]] = None) -> Path:
+def default_state_dir(nm_home: Path | str | None = None,
+                      env: Mapping[str, str] | None = None) -> Path:
     """``<NM_HOME>/state/capability_ladder`` (NM_HOME passed in, else
     from env, else ``~/.nomorals`` -- the repo-wide convention)."""
     if nm_home:
@@ -68,8 +68,8 @@ def default_state_dir(nm_home: Optional[Path | str] = None,
     return home / "state" / "capability_ladder"
 
 
-def ledger_path(state_dir: Optional[Path | str] = None,
-                nm_home: Optional[Path | str] = None) -> Path:
+def ledger_path(state_dir: Path | str | None = None,
+                nm_home: Path | str | None = None) -> Path:
     """Resolve the ledger file: an explicit ``.jsonl`` path is used
     as-is, an explicit dir gets the canonical filename inside it,
     otherwise the NM_HOME state dir."""
@@ -103,9 +103,9 @@ def _score(value: Any, field: str) -> float:
 
 
 def entry_from_report(report: Mapping[str, Any], *,
-                      recorded_at: Optional[float] = None,
-                      stale_assumptions: Optional[int] = None,
-                      adoption_lags_days: Optional[Sequence[float]] = None,
+                      recorded_at: float | None = None,
+                      stale_assumptions: int | None = None,
+                      adoption_lags_days: Sequence[float] | None = None,
                       source: str = "ladder_run") -> dict[str, Any]:
     """Distil one ladder report into a history entry (no hash yet).
 
@@ -161,8 +161,8 @@ def entry_from_report(report: Mapping[str, Any], *,
     }
 
 
-def load_history(state_dir: Optional[Path | str] = None,
-                 nm_home: Optional[Path | str] = None) -> dict[str, Any]:
+def load_history(state_dir: Path | str | None = None,
+                 nm_home: Path | str | None = None) -> dict[str, Any]:
     """Read the ledger.  Corrupt lines are returned by line number,
     never silently dropped; a missing ledger is an empty history."""
     path = ledger_path(state_dir, nm_home)
@@ -190,11 +190,11 @@ def load_history(state_dir: Optional[Path | str] = None,
 
 
 def record_run(report: Mapping[str, Any], *,
-               state_dir: Optional[Path | str] = None,
-               nm_home: Optional[Path | str] = None,
-               recorded_at: Optional[float] = None,
-               stale_assumptions: Optional[int] = None,
-               adoption_lags_days: Optional[Sequence[float]] = None,
+               state_dir: Path | str | None = None,
+               nm_home: Path | str | None = None,
+               recorded_at: float | None = None,
+               stale_assumptions: int | None = None,
+               adoption_lags_days: Sequence[float] | None = None,
                source: str = "ladder_run") -> dict[str, Any]:
     """Append one run to the durable ledger (append-only, fsynced,
     hash-chained to the previous entry).  Refuses to append onto a
@@ -249,7 +249,7 @@ def _is_improvement(prev: Mapping[str, Any], cur: Mapping[str, Any]) -> bool:
 
 def _chain_status(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     broken: list[int] = []
-    prev_hash: Optional[str] = None
+    prev_hash: str | None = None
     for idx, entry in enumerate(entries):
         recorded_prev = entry.get("prev_sha256")
         if idx == 0:
@@ -264,13 +264,13 @@ def _chain_status(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {"chain_ok": not broken, "broken_entry_indexes": sorted(set(broken))}
 
 
-def velocity_report(state_dir: Optional[Path | str] = None, *,
-                    nm_home: Optional[Path | str] = None,
-                    entries: Optional[Sequence[Mapping[str, Any]]] = None,
-                    now: Optional[float] = None,
+def velocity_report(state_dir: Path | str | None = None, *,
+                    nm_home: Path | str | None = None,
+                    entries: Sequence[Mapping[str, Any]] | None = None,
+                    now: float | None = None,
                     window_days: float = DEFAULT_WINDOW_DAYS,
-                    stale_assumptions: Optional[int] = None,
-                    adoption_lags_days: Optional[Sequence[float]] = None,
+                    stale_assumptions: int | None = None,
+                    adoption_lags_days: Sequence[float] | None = None,
                     ) -> dict[str, Any]:
     """Evolution-velocity verdict over the recorded history.
 
@@ -280,7 +280,7 @@ def velocity_report(state_dir: Optional[Path | str] = None, *,
     if window_days <= 0:
         raise EvolutionError("window_days must be positive")
     corrupt: list[dict[str, Any]] = []
-    path: Optional[str] = None
+    path: str | None = None
     if entries is None:
         history = load_history(state_dir, nm_home)
         entries, corrupt, path = (history["entries"], history["corrupt"],
@@ -359,7 +359,7 @@ def velocity_report(state_dir: Optional[Path | str] = None, *,
     dropped_missions = sorted(set(first.get("mission_scores") or {})
                               - set(last.get("mission_scores") or {}))
 
-    last_improvement_at: Optional[float] = None
+    last_improvement_at: float | None = None
     improvements = 0
     for prev, cur in zip(ordered, ordered[1:]):
         if _is_improvement(prev, cur):

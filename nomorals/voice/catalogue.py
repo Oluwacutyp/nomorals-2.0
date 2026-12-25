@@ -27,8 +27,8 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass, field
-from typing import Any, Optional
+from dataclasses import dataclass
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from .tts import UniversalTTS, VoiceLibrary
@@ -150,7 +150,7 @@ class VoiceCatalogue:
         self._save()
         return True
 
-    def get(self, name: str) -> Optional[CatalogueVoice]:
+    def get(self, name: str) -> CatalogueVoice | None:
         return self.voices.get(name)
 
     def list(self) -> list[dict[str, Any]]:
@@ -263,7 +263,7 @@ class VoiceCatalogue:
             return True
         return False
 
-    def active_for_chat(self, chat_key: str = "") -> Optional[CatalogueVoice]:
+    def active_for_chat(self, chat_key: str = "") -> CatalogueVoice | None:
         """Chat override wins, then the global active voice."""
         name = (self.chat_overrides.get(chat_key or "")
                 or self.active)
@@ -280,7 +280,7 @@ class VoiceCatalogue:
 
     def speak(self, text: str, *, chat_key: str = "",
               out_path: str = "", mood: str = "neutral", intensity: int = 3,
-              seed: Optional[int] = None, effect: Optional[str] = None,
+              seed: int | None = None, effect: str | None = None,
               perform: bool = True) -> dict:
         """Speak ``text`` in the chat's active catalogue voice.
 

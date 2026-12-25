@@ -25,7 +25,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
@@ -133,7 +133,7 @@ class KnowledgeGraph:
     def link(self, src: str, dst: str, relation: str, *,
              weight: float = 1.0,
              properties: dict[str, Any] | None = None,
-             auto_nodes: bool = True) -> Optional[GraphEdge]:
+             auto_nodes: bool = True) -> GraphEdge | None:
         """Add a typed edge. ``auto_nodes`` resolves bare labels to nodes
         (creating them as generic entities if needed) so callers can link by
         label without managing ids."""
@@ -160,7 +160,7 @@ class KnowledgeGraph:
              json.dumps(properties or {}, default=str)[:2000], now))
         return self.get_edge(edge_id)
 
-    def _resolve(self, ref: str, auto_nodes: bool) -> Optional[str]:
+    def _resolve(self, ref: str, auto_nodes: bool) -> str | None:
         """Accept a node id or a label; resolve to a node id."""
         ref = (ref or "").strip()
         if not ref:
@@ -670,9 +670,11 @@ class KnowledgeGraph:
                 # known-hash enrichment
                 if "digest" in kind:
                     try:
-                        from ..core.decoder import (identify_hash,
-                                                    known_hash_lookup,
-                                                    known_hash_lookup_chained)
+                        from ..core.decoder import (
+                            identify_hash,
+                            known_hash_lookup,
+                            known_hash_lookup_chained,
+                        )
 
                         cands = identify_hash(item)
                         props["algorithm_candidates"] = cands[:4]

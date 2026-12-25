@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 from .pipeline import parallel_map
 
@@ -39,7 +39,7 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def hash_files(paths: Iterable[str | Path], *,
-               workers: Optional[int] = None,
+               workers: int | None = None,
                owner: bool = False) -> list[dict[str, Any]]:
     """Hash many files on parallel lanes, order preserved.
 
@@ -88,7 +88,7 @@ def compare_manifests(before: Any, after: Any) -> dict[str, Any]:
 
 
 def verify_manifest_files(root: str | Path, manifest: Any, *,
-                          workers: Optional[int] = None,
+                          workers: int | None = None,
                           ) -> dict[str, Any]:
     """Verify files under ``root`` against a manifest, in parallel.
 

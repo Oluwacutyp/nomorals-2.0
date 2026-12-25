@@ -20,15 +20,14 @@ from __future__ import annotations
 import json
 import time
 import urllib.parse
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
-from ..core.http import HttpClient
-from ..core.policy import Capability
 from ..core.errors import ToolError
 from ..core.logging_setup import get_logger
-from .session_forge import _client_from, load as load_session, _root
+from ..core.policy import Capability
+from .session_forge import _client_from, _root
+from .session_forge import load as load_session
 
 _log = get_logger(__name__)
 __all__ = ["PLATFORMS", "STATES", "report_one", "report_all", "set_state",
@@ -102,7 +101,7 @@ def report_one(platform: str, target: str, *, home: str | Path,
 
 
 def report_all(target: str, *, home: str | Path, sessions: dict[str, str],
-               platforms: Optional[list[str]] = None,
+               platforms: list[str] | None = None,
                reason: str = "") -> dict[str, Any]:
     """`sessions` maps platform -> the account that files the report."""
     wanted = platforms or list(sessions)
@@ -186,7 +185,7 @@ def appeal_text(platform: str, handle: str, *, stance: str = "mistaken",
 
 
 def mass_appeal(home: str | Path, handle: str, *,
-                platforms: Optional[list[str]] = None,
+                platforms: list[str] | None = None,
                 out_dir: str | Path = "") -> dict[str, Any]:
     """One draft per platform, written to disk. Sending stays manual —
     each platform's appeal goes through a different form."""

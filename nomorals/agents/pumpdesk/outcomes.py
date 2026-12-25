@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
-from typing import Callable, Optional
+from typing import Callable
 
 from .sources import DEX_API
 from .wsclient import TransportDeniedError
@@ -58,7 +58,7 @@ def default_http_get(url: str, headers: dict,
 
 
 def token_snapshot(mint: str,
-                   http_get: Callable = default_http_get) -> Optional[dict]:
+                   http_get: Callable = default_http_get) -> dict | None:
     """Best Solana pair for a mint, or None when DexScreener has
     nothing (ungraduated / unindexed — a real answer, not an error).
 
@@ -103,7 +103,7 @@ def token_snapshot(mint: str,
 
 
 def _best_pair(mint: str,
-               http_get: Callable) -> Optional[dict]:
+               http_get: Callable) -> dict | None:
     """The raw best Solana pair for a mint (same ranking as
     token_snapshot), or None when DexScreener has nothing."""
     status, text = http_get(f"{DEX_API}/latest/dex/tokens/{mint}", {})
@@ -129,7 +129,7 @@ def _best_pair(mint: str,
 
 def token_attention(mint: str,
                     http_get: Callable = default_http_get
-                    ) -> Optional[dict]:
+                    ) -> dict | None:
     """The attention surface DexScreener exposes for a mint's best
     pair: declared social links, website count, and paid-boost
     state.  Returns None when DexScreener has no pair at all.

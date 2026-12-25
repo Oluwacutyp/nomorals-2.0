@@ -28,14 +28,14 @@ from __future__ import annotations
 import json
 import os
 import time
-from typing import Any, Optional
+from typing import Any
 
 from . import lab as _lab
 from .books import SessionBookCollector
 from .collectors import SEED_PROVIDERS, collect_all
 from .crash import CrashStore, betdesk_dir
-from .signals import SignalEngine
 from .failures import record_failure
+from .signals import SignalEngine
 
 __all__ = ["BettingDesk", "render_status", "render_library",
            "render_collect"]
@@ -53,7 +53,7 @@ class BettingDesk:
     into the same state the download health loop verifies."""
 
     def __init__(self, context: Any = None, desk_dir: str = "",
-                 store: Optional[CrashStore] = None,
+                 store: CrashStore | None = None,
                  notifier: Any = None, vault: Any = None):
         self.context = context
         self.dir = desk_dir or betdesk_dir()
@@ -75,8 +75,7 @@ class BettingDesk:
     @property
     def registry(self) -> Any:
         if self._registry is None:
-            from .sources import (betting_registry_for_context,
-                                  ensure_betting_sources)
+            from .sources import betting_registry_for_context, ensure_betting_sources
             self._registry = betting_registry_for_context(self.context)
             ensure_betting_sources(self._registry)
         return self._registry
@@ -250,7 +249,7 @@ class BettingDesk:
             sources = {"error": f"{type(exc).__name__}: {exc}"}
         try:
             from ..sports_bet import BetStore
-            sports_fixtures: Optional[int] = len(BetStore().fixtures())
+            sports_fixtures: int | None = len(BetStore().fixtures())
         except Exception as e:  # the count is a status extra
             record_failure("desk.status.sports_fixtures", e)
             sports_fixtures = None

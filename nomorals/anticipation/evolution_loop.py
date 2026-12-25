@@ -45,11 +45,10 @@ import copy
 import hashlib
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .engine import AnticipationEngine
-from .self_evolution import (SelfProposedChange, curriculum_cycle,
-                             evaluate_change)
+from .self_evolution import SelfProposedChange, curriculum_cycle, evaluate_change
 
 __all__ = ["EvolutionLoop", "JournalEntry", "bind_evolution_loop",
            "propose_teaching_change"]
@@ -110,9 +109,9 @@ class EvolutionLoop:
 
     name = "evolution_loop"
 
-    def __init__(self, state: Optional[dict[str, Any]] = None, *,
-                 engine: Optional[AnticipationEngine] = None,
-                 velocity_reporter: Optional[Callable] = None,
+    def __init__(self, state: dict[str, Any] | None = None, *,
+                 engine: AnticipationEngine | None = None,
+                 velocity_reporter: Callable | None = None,
                  clock: Callable[[], float] = time.time) -> None:
         self.state: dict[str, Any] = state if state is not None \
             else {}
@@ -141,15 +140,15 @@ class EvolutionLoop:
     # -- gate before apply ----------------------------------------------
     def apply_change(
             self, change: SelfProposedChange, *,
-            baseline_metrics: Optional[Mapping[str, float]] = None,
-            candidate_metrics: Optional[Mapping[str, float]] = None,
-            metric_tolerances: Optional[Mapping[str, float]] = None,
+            baseline_metrics: Mapping[str, float] | None = None,
+            candidate_metrics: Mapping[str, float] | None = None,
+            metric_tolerances: Mapping[str, float] | None = None,
             lower_is_better: Sequence[str] = (),
             owner_override: bool = False,
-            probes: Optional[Mapping[str, Callable[[], bool]]]
+            probes: Mapping[str, Callable[[], bool]] | None
             = None,
             tenants: Sequence[str] = (),
-            canary_health: Optional[Callable[[str, float], bool]]
+            canary_health: Callable[[str, float], bool] | None
             = None) -> dict[str, Any]:
         """The only door a self-proposed change may walk through.
 
@@ -268,7 +267,7 @@ class EvolutionLoop:
 
     # -- velocity feeding -------------------------------------------------
     def feed_velocity(self, ladder_entries: Sequence[Mapping],
-                      *, foresight_by_at: Optional[Mapping]
+                      *, foresight_by_at: Mapping | None
                       = None, **kw: Any) -> dict[str, Any]:
         """Feed ladder entries + foresight into velocity; act on
         the verdict.  Without a bound reporter this refuses by
@@ -300,7 +299,7 @@ class EvolutionLoop:
 
     # -- curriculum cycle + self-proposal --------------------------------
     def run_cycle(self, *, seed: int = 37, count: int = 108,
-                  ladder_entries: Optional[Sequence[Mapping]]
+                  ladder_entries: Sequence[Mapping] | None
                   = None,
                   apply_teaching: bool = False) -> dict[str, Any]:
         """One full turn: teach (weakness-targeted), record the
@@ -375,9 +374,9 @@ _ABSENT = _Absent()
 
 
 def bind_evolution_loop(
-        state: Optional[dict[str, Any]] = None, *,
-        velocity_reporter: Optional[Callable] = None,
-        engine: Optional[AnticipationEngine] = None,
+        state: dict[str, Any] | None = None, *,
+        velocity_reporter: Callable | None = None,
+        engine: AnticipationEngine | None = None,
         clock: Callable[[], float] = time.time) -> EvolutionLoop:
     """Integrator binding point.  Production passes
     ``tech_radar.velocity_from_ladder_entries`` as

@@ -44,10 +44,9 @@ import hashlib
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Sequence
 
-from .common import (FakeTransport, GapError, GapTransport,
-                     require_id, require_text)
+from .common import FakeTransport, GapError, GapTransport, require_id, require_text
 
 __all__ = [
     "UNVERIFIED_FEATURES", "UNVERIFIED_WIRING", "UnverifiedWiring",
@@ -437,7 +436,7 @@ BACKUP_CHECKS = (
 class WhatsAppUnverifiedService:
     """wa.* unverified rows over the bridge seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None
+    def __init__(self, transport: GapTransport | None = None
                  ) -> None:
         self.transport = transport or FakeTransport()
         self._reactions: dict[str, dict[str, Any]] = {}
@@ -760,7 +759,7 @@ NEWER_BETS: dict[str, dict[str, Any]] = {
 class TelegramUnverifiedService:
     """tg.* unverified rows over the bot seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None
+    def __init__(self, transport: GapTransport | None = None
                  ) -> None:
         self.transport = transport or FakeTransport()
         self._two_step: dict[str, dict[str, Any]] = {}
@@ -896,8 +895,8 @@ class UnverifiedServices:
 
 
 def build_unverified_services(
-        whatsapp: Optional[GapTransport] = None,
-        telegram: Optional[GapTransport] = None,
+        whatsapp: GapTransport | None = None,
+        telegram: GapTransport | None = None,
         **ports: Any) -> UnverifiedServices:
     """Fake by default: constructing/exercising sends nothing."""
     return UnverifiedServices(

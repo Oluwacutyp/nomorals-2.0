@@ -49,7 +49,7 @@ record — confluence reads track records, never labels.
 from __future__ import annotations
 
 import time
-from typing import Any, Optional
+from typing import Any
 
 __all__ = [
     "RECENT_WINDOW_S", "MIN_CLOSED_TRADES", "GRADEABLE_FRACTION",
@@ -372,7 +372,7 @@ def _momentum_leads(store: Any, wallet: str) -> int:
 
 
 def build_wallet_graph(store: Any,
-                       now: Optional[float] = None) -> dict[str, Any]:
+                       now: float | None = None) -> dict[str, Any]:
     """Rebuild the whole graph from the trade ledger (the study
     cycle's job).  Deterministic over the ledger rows."""
     now = time.time() if now is None else now
@@ -414,12 +414,12 @@ def build_wallet_graph(store: Any,
     return graph
 
 
-def wallet_record(store: Any, wallet: str) -> Optional[dict[str, Any]]:
+def wallet_record(store: Any, wallet: str) -> dict[str, Any] | None:
     return store.graph().get("wallets", {}).get(wallet)
 
 
 def graph_confluence(store: Any, mint: str,
-                     graph: Optional[dict[str, Any]] = None
+                     graph: dict[str, Any] | None = None
                      ) -> dict[str, Any]:
     """Confluence for one mint, read from track records: which of
     the mint's buyers have EARNED weight in the graph, and how
@@ -494,7 +494,7 @@ def graph_confluence(store: Any, mint: str,
     }
 
 
-def render_wallet(rec: Optional[dict[str, Any]], wallet: str = "") -> str:
+def render_wallet(rec: dict[str, Any] | None, wallet: str = "") -> str:
     if rec is None:
         return (f"wallet {wallet or '?'}: no record — the desk has "
                 f"never observed it trade a watched mint. No record "

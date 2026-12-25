@@ -57,7 +57,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 if __package__ in (None, ""):  # standalone script: bootstrap the tree
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -133,7 +133,7 @@ __all__ = [
 ]
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point: standalone alone, wireable as ``nm godtier``.
 
     ``main(["summary"|"weakest"|"package"|"module"|"json"|

@@ -45,7 +45,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 if __package__ in (None, ""):  # standalone script: find repo root
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -233,8 +233,7 @@ def plugins_sizing(profile_kind: str = "") -> dict[str, Any]:
     sizing: dict[str, Any] = {}
     capability: dict[str, Any] = {}
     try:
-        from ..core.profile import (ENVELOPES, EnvironmentProfile,
-                                    LiveSignals)
+        from ..core.profile import ENVELOPES, EnvironmentProfile, LiveSignals
         from ..core.runtune import build_tune
         if kind in PROFILE_KINDS:
             ref_cpu, ref_mem = _REFERENCE[kind]
@@ -418,8 +417,7 @@ def learning_stats() -> dict[str, Any]:
     out: dict[str, Any] = {"department": DEPARTMENT,
                            "local_metrics": metrics()}
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
         out["shared"] = department_learning_stats(DEPARTMENT)
         out["evolution_targets"] = evolution_targets(
             department=DEPARTMENT)
@@ -924,8 +922,7 @@ def self_test() -> dict[str, Any]:
               [r["ok"] for r in results] == [True, False, True],
               f"verdicts={[r['ok'] for r in results]}")
         # Generation rollback: activate v1, stage broken v2, v1 lives.
-        from .loader import (PluginCapabilities, load_plugin,
-                             unload_plugin)
+        from .loader import PluginCapabilities, load_plugin, unload_plugin
         from .manifest import load_manifest_file
         caps = PluginCapabilities(granted=frozenset())
         manifest = load_manifest_file(good)
@@ -1231,7 +1228,7 @@ def run_plugins_department(action: str, args: str = "",
                                 default=str)}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone department CLI (synthetic seams only)."""
     parser = argparse.ArgumentParser(
         prog="nm plugins department",

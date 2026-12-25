@@ -35,14 +35,20 @@ from pathlib import Path
 from unittest import mock
 
 from nomorals.social.chat.base import (
-    ChatAdapter, ChatKind, ChatMessage, ChatRef, MediaRef,
-    SendResult)
+    ChatAdapter,
+    ChatKind,
+    ChatMessage,
+    ChatRef,
+    MediaRef,
+    SendResult,
+)
 from nomorals.social.chat.button_pagination import (
-    button_nav_form_from_env, flatten_buttons, plan_pages)
-from nomorals.social.chat.send_retry import (
-    classify_send_error, send_with_retry)
-from nomorals.social.chat.whatsapp import (
-    UNCONFIRMED_SEND_ERROR, Outbox, WhatsAppAdapter)
+    button_nav_form_from_env,
+    flatten_buttons,
+    plan_pages,
+)
+from nomorals.social.chat.send_retry import classify_send_error, send_with_retry
+from nomorals.social.chat.whatsapp import UNCONFIRMED_SEND_ERROR, Outbox, WhatsAppAdapter
 
 JID = "234801@s.whatsapp.net"
 
@@ -220,8 +226,7 @@ class DefaultListNavTests(_EnvClean):
         passport door both land on page 2 at depth 2, and arena
         home (10 doors) is one whole list at depth 1."""
         from nomorals.arena.menus import MENUS
-        from nomorals.social.chat.tgbot_buttons import (
-            personal_buttons_for)
+        from nomorals.social.chat.tgbot_buttons import personal_buttons_for
 
         form = button_nav_form_from_env({})
         self.assertEqual(form, "list")
@@ -341,8 +346,7 @@ class DeliveryUnknownTests(_EnvClean):
 
     def test_gateway_claim_left_in_flight(self):
         from nomorals.social.chat.gateway import ChatGateway
-        from nomorals.social.chat.notification_ledger import (
-            NotificationLedger)
+        from nomorals.social.chat.notification_ledger import NotificationLedger
 
         for flag in ("delivery_unknown", "queued"):
             with self.subTest(flag=flag):
@@ -355,12 +359,12 @@ class DeliveryUnknownTests(_EnvClean):
                         pass
 
                     def send(self, chat, text, *, reply_to="",
-                             buttons=None):
-                        calls["n"] += 1
+                             buttons=None, _calls=calls, _flag=flag):
+                        _calls["n"] += 1
                         return SendResult(
                             ok=False, platform=self.name,
                             error="bridge ack unconfirmed",
-                            **{flag: True})
+                            **{_flag: True})
 
                 gw = ChatGateway(
                     adapters={"whatsapp": _Adapter()},
@@ -387,12 +391,9 @@ class DeliveryUnknownTests(_EnvClean):
                 self.assertEqual(calls["n"], 1)
 
     def test_economy_claim_left_in_flight(self):
-        from nomorals.community.economy_jobs import (
-            run_economy_claim_tick_once)
-        from nomorals.social.chat.group_surface import (
-            GroupStore, GroupSurface)
-        from nomorals.social.chat.notification_ledger import (
-            NotificationLedger)
+        from nomorals.community.economy_jobs import run_economy_claim_tick_once
+        from nomorals.social.chat.group_surface import GroupStore, GroupSurface
+        from nomorals.social.chat.notification_ledger import NotificationLedger
 
         now = time.time() - (time.time() % 86400) + 12 * 3600
         group = "telegram-bot:-100111"

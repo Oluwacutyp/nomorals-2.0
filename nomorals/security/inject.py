@@ -22,19 +22,18 @@ something", which is the most a black-box probe can honestly claim.
 """
 from __future__ import annotations
 
-from .limits import cap_text as _cap_text
-
 import re
 import time
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Iterable
 
-from ..core.http import HttpClient
-from ..core.policy import Capability
 from ..core.errors import ToolError
+from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 from . import diff
+from .limits import cap_text as _cap_text
 from .params import Param
 from .scope import Governor
 
@@ -100,7 +99,7 @@ def _fetch(client: HttpClient, url: str, governor: Governor,
 
 
 def _baseline(client: HttpClient, url: str, governor: Governor,
-              samples: int = 5) -> Optional[diff.Fingerprint]:
+              samples: int = 5) -> diff.Fingerprint | None:
     prints = []
     for _ in range(samples):
         try:
@@ -114,7 +113,7 @@ def _baseline(client: HttpClient, url: str, governor: Governor,
 
 
 def _judge(cls: str, base: diff.Fingerprint, probe: diff.Fingerprint,
-           payload: str, body: str) -> Optional[Finding]:
+           payload: str, body: str) -> Finding | None:
     delta = diff.compare(base, probe)
     if cls == "sqli" and _ERROR_SIG.search(body) and not base.sql_error:
         delta.axes["error"] = 6
@@ -148,8 +147,8 @@ def _judge(cls: str, base: diff.Fingerprint, probe: diff.Fingerprint,
 
 
 def probe_param(param: Param, *, governor: Governor,
-                classes: Optional[Iterable[str]] = None,
-                client: Optional[HttpClient] = None,
+                classes: Iterable[str] | None = None,
+                client: HttpClient | None = None,
                 timeout: float = 20.0) -> list[Finding]:
     """Probe one confirmed parameter. Re-sends every hit once."""
     client = client or HttpClient(timeout=timeout)

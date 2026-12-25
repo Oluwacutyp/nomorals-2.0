@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Optional
+from typing import Any
 
 __all__ = ["AuthResult", "LoginResult", "SessionData", "EnumerateResult",
            "WebPlugin"]
@@ -48,7 +48,7 @@ class LoginResult:
     password: str = ""
     message: str = ""
     response_time_ms: float = 0.0
-    session: Optional[SessionData] = None
+    session: SessionData | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -67,7 +67,7 @@ class LoginResult:
 @dataclass
 class EnumerateResult:
     username: str
-    exists: Optional[bool] = None
+    exists: bool | None = None
     confidence: float = 0.0
     indicators: list[str] = field(default_factory=list)
 

@@ -56,7 +56,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping
 
 __all__ = [
     "AuditLog", "AuditEntry",
@@ -77,7 +77,7 @@ __all__ = [
 Clock = Callable[[], float]
 
 
-def _now(clock: Optional[Clock]) -> float:
+def _now(clock: Clock | None) -> float:
     return float(clock() if clock else time.time())
 
 
@@ -105,12 +105,12 @@ class AuditLog:
     bytes or secrets — callers pass hashes/ids/reasons only, and
     ``append`` refuses byte values outright."""
 
-    def __init__(self, clock: Optional[Clock] = None) -> None:
+    def __init__(self, clock: Clock | None = None) -> None:
         self._clock = clock
         self._entries: list[AuditEntry] = []
 
     def append(self, tenant: str, kind: str, subject: str,
-               detail: Optional[Mapping[str, Any]] = None) -> AuditEntry:
+               detail: Mapping[str, Any] | None = None) -> AuditEntry:
         detail = dict(detail or {})
         for v in detail.values():
             if isinstance(v, (bytes, bytearray)):
@@ -124,8 +124,8 @@ class AuditLog:
         self._entries.append(entry)
         return entry
 
-    def entries(self, tenant: Optional[str] = None,
-                kind: Optional[str] = None) -> list[AuditEntry]:
+    def entries(self, tenant: str | None = None,
+                kind: str | None = None) -> list[AuditEntry]:
         return [e for e in self._entries
                 if (tenant is None or e.tenant == tenant)
                 and (kind is None or e.kind == kind)]
@@ -149,7 +149,7 @@ class TokenBucket:
     nothing, so a rate-limited action may retry later."""
 
     def __init__(self, capacity: float, refill_per_s: float,
-                 clock: Optional[Clock] = None) -> None:
+                 clock: Clock | None = None) -> None:
         if capacity <= 0 or refill_per_s <= 0:
             raise ValueError("capacity and refill must be positive")
         self.capacity, self.refill = float(capacity), float(refill_per_s)
@@ -181,7 +181,7 @@ class Consent:
     including the receiving tenant — is not consent."""
     granted: bool
     granted_by: str
-    expires_at: Optional[float] = None
+    expires_at: float | None = None
     scope: str = "capture"  # capture | capture+reveal
 
     def valid_for(self, sender_id: str, now: float) -> bool:
@@ -204,7 +204,7 @@ class CaptureDecision:
     captured: bool
     reason: str
     capture_id: str = ""
-    expires_at: Optional[float] = None
+    expires_at: float | None = None
 
 
 @dataclass
@@ -229,8 +229,8 @@ class ViewOnceVault:
 
     MAX_TTL_S = 30 * 24 * 3600.0
 
-    def __init__(self, audit: Optional[AuditLog] = None,
-                 clock: Optional[Clock] = None,
+    def __init__(self, audit: AuditLog | None = None,
+                 clock: Clock | None = None,
                  default_ttl_s: float = 7 * 24 * 3600.0) -> None:
         self._clock = clock
         self.audit = audit or AuditLog(clock)
@@ -246,8 +246,8 @@ class ViewOnceVault:
                           {"on": bool(on)})
 
     def capture(self, tenant: str, item: ViewOnceItem,
-                consent: Optional[Consent] = None,
-                ttl_s: Optional[float] = None,
+                consent: Consent | None = None,
+                ttl_s: float | None = None,
                 max_reveals: int = 1) -> CaptureDecision:
         now = _now(self._clock)
         def refuse(reason: str) -> CaptureDecision:
@@ -284,7 +284,7 @@ class ViewOnceVault:
         return CaptureDecision(True, basis, cid, cap.expires_at)
 
     def reveal(self, tenant: str, capture_id: str,
-               actor_id: str) -> Optional[ViewOnceItem]:
+               actor_id: str) -> ViewOnceItem | None:
         """Reveal to the tenant owner only, within TTL and reveal
         budget. Cross-tenant / non-owner / expired / exhausted all
         read as absence (expired/exhausted also purge)."""
@@ -393,8 +393,8 @@ StatusTransport = Callable[[str, Mapping[str, Any]], Mapping[str, Any]]
 
 
 class StatusAutomation:
-    def __init__(self, audit: Optional[AuditLog] = None,
-                 clock: Optional[Clock] = None) -> None:
+    def __init__(self, audit: AuditLog | None = None,
+                 clock: Clock | None = None) -> None:
         self._clock = clock
         self.audit = audit or AuditLog(clock)
         self._controls: dict[str, StatusControls] = {}
@@ -620,8 +620,8 @@ class VersionRadar:
     reading carries the error and the rest of the radar proceeds."""
 
     def __init__(self, sources: tuple[RadarSource, ...] = DEFAULT_SOURCES,
-                 audit: Optional[AuditLog] = None,
-                 clock: Optional[Clock] = None) -> None:
+                 audit: AuditLog | None = None,
+                 clock: Clock | None = None) -> None:
         self.sources = sources
         self.audit = audit or AuditLog(clock)
 
@@ -744,7 +744,7 @@ def _locator_name(source: RadarSource) -> str:
     return source.locator.split(":", 1)[-1].strip()
 
 
-def npm_latest_fetcher(transport: Optional[RadarTransport] = None,
+def npm_latest_fetcher(transport: RadarTransport | None = None,
                        *, timeout: float = 10.0,
                        ) -> Callable[[RadarSource], Mapping[str, Any]]:
     """Real npm leg: ``GET registry.npmjs.org/<pkg>/latest``."""
@@ -769,7 +769,7 @@ def npm_latest_fetcher(transport: Optional[RadarTransport] = None,
     return fetch
 
 
-def go_proxy_latest_fetcher(transport: Optional[RadarTransport] = None,
+def go_proxy_latest_fetcher(transport: RadarTransport | None = None,
                             *, timeout: float = 10.0,
                             ) -> Callable[[RadarSource], Mapping[str, Any]]:
     """Real Go leg: ``GET proxy.golang.org/<module>/@latest``.
@@ -801,7 +801,7 @@ def go_proxy_latest_fetcher(transport: Optional[RadarTransport] = None,
     return fetch
 
 
-def bridge_radar_fetcher(transport: Optional[RadarTransport] = None,
+def bridge_radar_fetcher(transport: RadarTransport | None = None,
                          *, timeout: float = 10.0,
                          ) -> Callable[[RadarSource], Mapping[str, Any]]:
     """Dispatch by source kind over one injected transport.
@@ -824,11 +824,11 @@ def bridge_radar_fetcher(transport: Optional[RadarTransport] = None,
     return fetch
 
 
-def poll_bridge_currency(repo: Optional[str | Path] = None, *,
-                         transport: Optional[RadarTransport] = None,
+def poll_bridge_currency(repo: str | Path | None = None, *,
+                         transport: RadarTransport | None = None,
                          timeout: float = 10.0,
-                         audit: Optional[AuditLog] = None,
-                         clock: Optional[Clock] = None,
+                         audit: AuditLog | None = None,
+                         clock: Clock | None = None,
                          tenant: str = "system",
                          ) -> list[RadarReading]:
     """Poll the real registries against the pinned bridge deps.
@@ -967,9 +967,9 @@ class UpdatePipeline:
                       "send_receive_fixture", "status_verbs",
                       "viewonce_shape", "proto_roundtrip")
 
-    def __init__(self, audit: Optional[AuditLog] = None,
-                 clock: Optional[Clock] = None,
-                 ledger: Optional[NotificationLedger] = None) -> None:
+    def __init__(self, audit: AuditLog | None = None,
+                 clock: Clock | None = None,
+                 ledger: NotificationLedger | None = None) -> None:
         self.audit = audit or AuditLog(clock)
         self.ledger = ledger or NotificationLedger()
 
@@ -990,7 +990,7 @@ class UpdatePipeline:
                           self.SANDBOX_CHECKS, rollback)
 
     def _notify(self, tenant: str, plan: UpdatePlan, stage: UpdateStage,
-                notifier: Optional[Callable[..., Any]]) -> bool:
+                notifier: Callable[..., Any] | None) -> bool:
         if notifier is None:
             return False
         key = NotificationLedger.key(tenant, plan.component.value,
@@ -1015,7 +1015,7 @@ class UpdatePipeline:
             sandbox_runner: Callable[[UpdatePlan], tuple[bool, str]],
             promoter: Callable[[UpdatePlan, UpdateStage], tuple[bool, str]],
             rollback: Callable[[UpdatePlan], tuple[bool, str]],
-            notifier: Optional[Callable[..., Any]] = None,
+            notifier: Callable[..., Any] | None = None,
             approved: bool = False) -> UpdateResult:
         comp = plan.component.value
         if plan.breaking and not approved:
@@ -1059,8 +1059,8 @@ class UpdatePipeline:
 class WALifecycle:
     """One department object: shared audit, three lifecycles."""
 
-    def __init__(self, clock: Optional[Clock] = None,
-                 app_version: Optional[AppVersionConfig] = None) -> None:
+    def __init__(self, clock: Clock | None = None,
+                 app_version: AppVersionConfig | None = None) -> None:
         self.audit = AuditLog(clock)
         self.viewonce = ViewOnceVault(self.audit, clock)
         self.status = StatusAutomation(self.audit, clock)
@@ -1069,8 +1069,8 @@ class WALifecycle:
         self.app_version = app_version or AppVersionConfig(current="")
 
     def poll_bridge_currency(
-            self, repo: Optional[str | Path] = None, *,
-            transport: Optional[RadarTransport] = None,
+            self, repo: str | Path | None = None, *,
+            transport: RadarTransport | None = None,
             timeout: float = 10.0,
             tenant: str = "system") -> list[RadarReading]:
         """Wave 76: this department's radar over the real npm / Go

@@ -72,15 +72,15 @@ import json
 import logging
 import os
 import subprocess
-import sys
 import tempfile
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
@@ -1115,9 +1115,14 @@ def qa_self_check() -> dict[str, Any]:
           and captured[2] == 0)
     check("owner-unlimited-lanes", resolve_workers(0, items=500) >= 500)
     try:
-        from .traffic import (AccessJournal, Backend, BackendPool,
-                              NoBackendAvailable, RateLimiter,
-                              TrafficPolicy)
+        from .traffic import (
+            AccessJournal,
+            Backend,
+            BackendPool,
+            NoBackendAvailable,
+            RateLimiter,
+            TrafficPolicy,
+        )
 
         pool = BackendPool(
             [Backend("127.0.0.1", 8001, weight=3),
@@ -1435,7 +1440,7 @@ def self_proof(*, probes: int = 16) -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.builders_proxy [demo|doctor|health|json]``.
 
     The proxy launch form (``--listen/--backend``) is dispatched

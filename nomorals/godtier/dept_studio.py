@@ -14,7 +14,7 @@ cutting completeness or designing down to a minimum spec.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from .contract import (
     CONTRACT,
@@ -91,8 +91,8 @@ def clear_caches() -> dict[str, Any]:
 
 def _record_outcome(action: str, success: bool, *,
                     detail: str = "",
-                    latency_ms: Optional[float] = None,
-                    status: Optional[str] = None) -> dict[str, Any]:
+                    latency_ms: float | None = None,
+                    status: str | None = None) -> dict[str, Any]:
     """Record one godtier outcome, true labels, fail-open."""
     import os
 
@@ -132,7 +132,7 @@ def health() -> dict[str, Any]:
                           "weakest"}
 
 
-def _resolve_workers(workers: Optional[int], files: int) -> int:
+def _resolve_workers(workers: int | None, files: int) -> int:
     """Lane width: explicit > NM_GODTIER_WORKERS > machine."""
     import os
 
@@ -178,7 +178,7 @@ def _scan_chunk(jobs: list[tuple[str, str, str]]
 
 def _scan_departments(
         dept_files: dict[str, list[tuple[Path, str]]],
-        workers: Optional[int],
+        workers: int | None,
         ) -> dict[str, tuple[_Evidence, _LearningWiring]]:
     """Evidence+wiring per department: cache, parallel lanes, merge."""
     results: dict[tuple[str, str], dict[str, Any]] = {}
@@ -269,10 +269,10 @@ def _cached_text(key: tuple[Any, ...], paths: list[Path],
     return text
 
 
-def build_departments(root: Optional[Path | str] = None,
+def build_departments(root: Path | str | None = None,
                       card: Any = None,
-                      learning_stats: Optional[dict[str, Any]] = None,
-                      workers: Optional[int] = None,
+                      learning_stats: dict[str, Any] | None = None,
+                      workers: int | None = None,
                       ) -> DepartmentReport:
     """Grade every department under ``root`` (default: discovered repo).
 
@@ -307,10 +307,10 @@ def build_departments(root: Optional[Path | str] = None,
     return report
 
 
-def _build_departments(root: Optional[Path | str],
+def _build_departments(root: Path | str | None,
                        card: Any,
-                       learning_stats: Optional[dict[str, Any]],
-                       workers: Optional[int]) -> DepartmentReport:
+                       learning_stats: dict[str, Any] | None,
+                       workers: int | None) -> DepartmentReport:
     """Pipeline body for :func:`build_departments`."""
     root_path = Path(root) if root is not None else default_root()
     if not root_path.is_dir():

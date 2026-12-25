@@ -25,7 +25,7 @@ Layer 0: stdlib only. No imports from other packages.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Dict, List
 
 __all__ = [
     "MusicSource",
@@ -102,7 +102,7 @@ class MusicSource:
     api: bool = False
     bot_wall: bool = False
     etiquette: str = ""
-    health_check_hours: Optional[int] = None
+    health_check_hours: int | None = None
     notes: str = ""
 
     def __post_init__(self) -> None:
@@ -147,7 +147,7 @@ def _M(
     bot_wall: bool,
     etiquette: str,
     notes: str,
-    pack: Optional[Dict[str, str]] = None,
+    pack: Dict[str, str] | None = None,
 ) -> MusicSource:
     """Build one row. Pack defaults to DEFAULT_PACK; the pack licence
     axis mirrors the row licence unless the caller sets it."""
@@ -952,7 +952,7 @@ for _row in MUSIC_REGISTRY:
     _BY_ID.setdefault(_row.id, _row)
 
 
-def by_id(source_id: str) -> Optional[MusicSource]:
+def by_id(source_id: str) -> MusicSource | None:
     """One source by id, or None. O(1) indexed lookup."""
     return _BY_ID.get(source_id)
 
@@ -1033,7 +1033,7 @@ def by_licence(substring: str) -> List[MusicSource]:
     return [s for s in MUSIC_REGISTRY if needle in s.licence.lower()]
 
 
-def health_due(source: MusicSource, last_check_ts: Optional[float],
+def health_due(source: MusicSource, last_check_ts: float | None,
                now: float) -> bool:
     """True when ``source`` is due a health check.
 

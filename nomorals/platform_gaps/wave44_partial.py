@@ -32,16 +32,20 @@ from __future__ import annotations
 
 import hashlib
 import time
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .common import FakeTransport, GapError, GapTransport, require_id, require_text
 from .deeper_partial import WhatsAppDeeperService, validate_sticker_pack
 from .discord_more import DiscordExtendedGapService, parse_clip
 from .further_partial import (
-    PRIVACY_CATEGORIES, TelegramFurtherService, WhatsAppFurtherService,
-    parse_collectible, parse_privacy_rules)
+    PRIVACY_CATEGORIES,
+    TelegramFurtherService,
+    WhatsAppFurtherService,
+    parse_collectible,
+    parse_privacy_rules,
+)
 from .unverified_partial import TelegramUnverifiedService, parse_live_stream
-from .whatsapp_more import WhatsAppExtendedGapService, parse_ctwa_referral
+from .whatsapp_more import WhatsAppExtendedGapService
 
 __all__ = [
     "WAVE44_FEATURES", "WhatsAppWave44Service",
@@ -87,7 +91,7 @@ def _result(resp: Any) -> dict[str, Any]:
 
 # ================================================================ WhatsApp
 
-def parse_status_music(message: Any) -> Optional[dict[str, Any]]:
+def parse_status_music(message: Any) -> dict[str, Any] | None:
     """Recognise a music status intake shape; ordinary status
     media is never upgraded into a music status."""
     if not isinstance(message, Mapping):
@@ -103,7 +107,7 @@ def parse_status_music(message: Any) -> Optional[dict[str, Any]]:
             "native_music_status": True}
 
 
-def parse_sticker_pack_message(message: Any) -> Optional[dict[str, Any]]:
+def parse_sticker_pack_message(message: Any) -> dict[str, Any] | None:
     """Recognise an inbound sticker-pack message shape."""
     if not isinstance(message, Mapping):
         return None
@@ -120,7 +124,7 @@ def parse_sticker_pack_message(message: Any) -> Optional[dict[str, Any]]:
             "native_pack": True}
 
 
-def parse_view_once_message(message: Any) -> Optional[dict[str, Any]]:
+def parse_view_once_message(message: Any) -> dict[str, Any] | None:
     """Recognise a view-once receive shape without touching media.
 
     Media bytes/URLs in the payload are refused by omission:
@@ -147,11 +151,11 @@ def parse_view_once_message(message: Any) -> Optional[dict[str, Any]]:
 class WhatsAppWave44Service:
     """wa.* wave-44 rows, composing the earlier WA services."""
 
-    def __init__(self, transport: Optional[GapTransport] = None,
-                 *, renderer: Optional[Callable] = None,
-                 transcriber: Optional[Callable] = None,
-                 summarizer: Optional[Callable] = None,
-                 translator: Optional[Callable] = None) -> None:
+    def __init__(self, transport: GapTransport | None = None,
+                 *, renderer: Callable | None = None,
+                 transcriber: Callable | None = None,
+                 summarizer: Callable | None = None,
+                 translator: Callable | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.renderer = renderer
         self.transcriber = transcriber
@@ -169,7 +173,7 @@ class WhatsAppWave44Service:
             output_path: str, *, layout: str = "grid",
             music_path: str = "", music_start_s: float = 0.0,
             music_duration_s: float = 0.0, caption: str = "",
-            audience: Optional[list[str]] = None) -> dict[str, Any]:
+            audience: list[str] | None = None) -> dict[str, Any]:
         """Plan -> injected render leg -> status_send.
 
         The render leg receives the exact ffmpeg argv the plan
@@ -242,7 +246,7 @@ class WhatsAppWave44Service:
 
     # -- wa.view_once_receive ------------------------------------------
     def receive_view_once(self, tenant_id: str, message: Any,
-                          *, now: Optional[float] = None
+                          *, now: float | None = None
                           ) -> dict[str, Any]:
         """Intake -> open-once guard.  Ordinary messages are not
         sealed; view-once media itself is never carried/stored."""
@@ -265,9 +269,9 @@ class WhatsAppWave44Service:
     def record_ctwa_conversion(
             self, tenant_id: str, chat_id: str, *,
             conversion_id: str, kind: str = "lead",
-            value_minor: Optional[int] = None,
+            value_minor: int | None = None,
             currency: str = "",
-            now: Optional[float] = None) -> dict[str, Any]:
+            now: float | None = None) -> dict[str, Any]:
         """Conversion against a first-touch CTWA attribution.
 
         Dedupe by conversion id; a conversion with no prior
@@ -313,7 +317,7 @@ class WhatsAppWave44Service:
     def transcribe_voice_note(
             self, tenant_id: str, chat_id: str, *,
             message_id: str, media_ref: str,
-            duration_s: Optional[float] = None) -> dict[str, Any]:
+            duration_s: float | None = None) -> dict[str, Any]:
         """Injected STT -> labelled inline transcript, deduped
         per (tenant, message): a redelivered voice note is never
         transcribed or surfaced twice."""
@@ -347,7 +351,7 @@ class WhatsAppWave44Service:
 
     # -- wa.reminders ----------------------------------------------------
     def reminder_report(self, tenant_id: str, *,
-                        now: Optional[float] = None,
+                        now: float | None = None,
                         fire: bool = False) -> dict[str, Any]:
         """Due set + optional exactly-once firing (wave-38 ledger)
         with the native-remind absence labelled, not hidden."""
@@ -359,7 +363,7 @@ class WhatsAppWave44Service:
 
     # -- wa.ai_summary_translate -----------------------------------------
     def summarise_chunked(self, tenant_id: str, messages: Any, *,
-                          chat_id: Optional[str] = None,
+                          chat_id: str | None = None,
                           chunk_size: int = 50) -> dict[str, Any]:
         """Long chats summarise in chunks then combine -- the
         summarizer never sees an unbounded dump, and an unbound
@@ -420,11 +424,11 @@ class WhatsAppWave44Service:
 class TelegramWave44Service:
     """tg.* wave-44 rows over injected userbot/media/RTMP legs."""
 
-    def __init__(self, transport: Optional[GapTransport] = None,
-                 *, userbot: Optional[Callable] = None,
-                 media_leg: Optional[Callable] = None,
-                 stream_leg: Optional[Callable] = None,
-                 fragment_leg: Optional[Callable] = None) -> None:
+    def __init__(self, transport: GapTransport | None = None,
+                 *, userbot: Callable | None = None,
+                 media_leg: Callable | None = None,
+                 stream_leg: Callable | None = None,
+                 fragment_leg: Callable | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.userbot = userbot
         self.media_leg = media_leg
@@ -577,8 +581,8 @@ class TelegramWave44Service:
 
     # -- tg.collectible_usernames -------------------------------------------
     def record_valuation(self, tenant_id: str, payload: Any, *,
-                         alert_below_ton: Optional[float] = None,
-                         now: Optional[float] = None
+                         alert_below_ton: float | None = None,
+                         now: float | None = None
                          ) -> dict[str, Any]:
         """Watch + valuation history + threshold alert.  History
         is tenant-sealed; a price drop through the alert line
@@ -607,7 +611,7 @@ class TelegramWave44Service:
     def bid_collectible_bound(self, tenant_id: str, username: str,
                               *, amount_ton: float,
                               confirm_spend: bool = False,
-                              ceiling_ton: Optional[float] = None
+                              ceiling_ton: float | None = None
                               ) -> dict[str, Any]:
         """Owner-gated bid over an injected Fragment leg.  The
         wave-38 guard runs first; only a confirmed, ceilinged
@@ -645,8 +649,8 @@ class DiscordWave44Service:
     """dc.clips_remix: plan -> injected render -> send, plus
     native clip intake recognition (wave-32 parse_clip)."""
 
-    def __init__(self, transport: Optional[GapTransport] = None,
-                 *, renderer: Optional[Callable] = None) -> None:
+    def __init__(self, transport: GapTransport | None = None,
+                 *, renderer: Callable | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.renderer = renderer
         self.extended = DiscordExtendedGapService(self.transport)
@@ -655,7 +659,7 @@ class DiscordWave44Service:
             self, tenant_id: str, channel_id: Any,
             media_path: str, output_path: str, *, start_s: float,
             duration_s: float, caption: str = "",
-            remix: Optional[Mapping[str, Any]] = None
+            remix: Mapping[str, Any] | None = None
             ) -> dict[str, Any]:
         _tenant(tenant_id)
         channel = require_id(channel_id, "channel_id")
@@ -688,7 +692,7 @@ class DiscordWave44Service:
                 "plan": plan, "remix": remix_plan}
 
     @staticmethod
-    def _remix_plan(remix: Optional[Mapping[str, Any]]
+    def _remix_plan(remix: Mapping[str, Any] | None
                     ) -> dict[str, Any]:
         if not remix:
             return {"effects": [], "captions": []}

@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any
 
 from .contracts import DISCLAIMER, information_only_check
 from .failures import record_failure
@@ -522,7 +522,7 @@ def _normalize_language(language: str) -> str:
     return aliases.get(low, "en")
 
 
-def _match_scenario(question: str) -> Optional[_Scenario]:
+def _match_scenario(question: str) -> _Scenario | None:
     q = (question or "").lower()
     for sc in _SCENARIOS:
         for pat in sc.patterns:
@@ -531,7 +531,7 @@ def _match_scenario(question: str) -> Optional[_Scenario]:
     return None
 
 
-def _citations_for(scenario: Optional[_Scenario], question: str) -> list[str]:
+def _citations_for(scenario: _Scenario | None, question: str) -> list[str]:
     """Grounded citations: corpus hits for the scenario's docs, else query hits."""
     cites: list[str] = []
     try:

@@ -35,11 +35,11 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 from .aggregation import AggregationDepartment
 from .grading import SPECIALISTS
-from .inventory import InventoryDepartment, inspect_chunk, iter_py_files
+from .inventory import InventoryDepartment, inspect_chunk
 from .qa import QADepartment
 from .records import (
     COMPONENT_MAX as _COMPONENT_MAX,
@@ -84,7 +84,7 @@ def _bump(key: str, amount: int = 1) -> None:
         _METRICS[key] = int(_METRICS.get(key) or 0) + amount
 
 
-def resolve_workers(workers: Optional[int] = None,
+def resolve_workers(workers: int | None = None,
                     files: int = 0) -> int:
     """Parallel lane width: explicit > env > machine, never capped
     down to a weakest profile; small scans stay serial (pool
@@ -105,8 +105,8 @@ def resolve_workers(workers: Optional[int] = None,
 
 def _record_outcome(action: str, success: bool, *,
                     detail: str = "",
-                    latency_ms: Optional[float] = None,
-                    status: Optional[str] = None) -> dict[str, Any]:
+                    latency_ms: float | None = None,
+                    status: str | None = None) -> dict[str, Any]:
     """Record one godtier outcome, true labels, fail-open."""
     if os.environ.get("NM_GODTIER_LEARNING") == "0":
         return {"recorded": False, "error": "learning disabled by env"}
@@ -216,7 +216,7 @@ class ScorecardStudio:
     mandate = ("set weights and quality bar, run departments in "
                "pipeline order, sign the card")
 
-    def __init__(self, workers: Optional[int] = None) -> None:
+    def __init__(self, workers: int | None = None) -> None:
         self.inventory = InventoryDepartment()
         self.specialists = SPECIALISTS
         self.aggregation = AggregationDepartment()
@@ -303,7 +303,7 @@ class ScorecardStudio:
                      tests_root: Path, prefix: str,
                      resolve_test_index: Callable[
                          [], tuple[dict[str, list[str]], int]],
-                     workers: Optional[int],
+                     workers: int | None,
                      ) -> tuple[list[tuple[ModuleFacts,
                                            list[ClassInfo]]],
                                 dict[str, list[str]], int]:
@@ -318,8 +318,7 @@ class ScorecardStudio:
         never depends on test files.  Results always reassemble in
         deterministic file order.
         """
-        results: list[Optional[tuple[ModuleFacts,
-                                     list[ClassInfo]]]] = \
+        results: list[tuple[ModuleFacts, list[ClassInfo]] | None] = \
             [None] * len(files)
         misses: list[tuple[int, Path, list[str], tuple[Any, ...]]] = []
         for idx, path in enumerate(files):
@@ -436,8 +435,8 @@ class ScorecardStudio:
                            for _idx, path, test_files in chunk]}
                 for chunk in bins if chunk]
 
-    def run(self, root: Optional[Path | str] = None,
-            workers: Optional[int] = None) -> Scorecard:
+    def run(self, root: Path | str | None = None,
+            workers: int | None = None) -> Scorecard:
         """Run the full pipeline over ``root`` (default: discovered)."""
         from .records import default_root
 
@@ -519,9 +518,9 @@ class ScorecardStudio:
         return card
 
 
-def build_scorecard(root: Optional[Path | str] = None,
+def build_scorecard(root: Path | str | None = None,
                     use_cache: bool = False,
-                    workers: Optional[int] = None) -> Scorecard:
+                    workers: int | None = None) -> Scorecard:
     """Run the studio over ``root``; optionally serve an unchanged tree
     from the in-process cache (keyed by file count/size/mtime).
 

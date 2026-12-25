@@ -35,11 +35,11 @@ import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 # Deferred: LLMProvider is only a type annotation here (the file uses
 # `from __future__ import annotations`). Importing it at module top pulled
@@ -51,8 +51,14 @@ from ..storage.db import Database
 from ..storage.vectors import VectorStore
 from .repo_index import (
     build_repo_map as _build_repo_map,
+)
+from .repo_index import (
     callers as _repo_callers,
+)
+from .repo_index import (
     find_symbol as _repo_find_symbol,
+)
+from .repo_index import (
     who_imports as _repo_who_imports,
 )
 
@@ -380,7 +386,7 @@ class CodeIndexer:
         file_hash: str,
         imports: list[str],
         parent: str = "",
-    ) -> Optional[CodeUnit]:
+    ) -> CodeUnit | None:
         """Extract a Python function from AST node."""
         # Get function code
         lines = code.splitlines()
@@ -423,7 +429,7 @@ class CodeIndexer:
         file_path: str,
         file_hash: str,
         imports: list[str],
-    ) -> Optional[CodeUnit]:
+    ) -> CodeUnit | None:
         """Extract a Python class from AST node."""
         lines = code.splitlines()
         start_line = node.lineno - 1
@@ -599,7 +605,7 @@ class CodeIndexer:
         
         return results
     
-    async def get_function(self, file_path: str, name: str) -> Optional[CodeUnit]:
+    async def get_function(self, file_path: str, name: str) -> CodeUnit | None:
         """Get a specific function by file and name."""
         row = self.db.query_one("""
             SELECT * FROM code_units
@@ -640,7 +646,6 @@ class CodeIndexer:
 def _run_async(coro: Any) -> Any:
     """Drive a coroutine from sync tool code, even inside a running loop."""
     import asyncio
-    import concurrent.futures
 
     try:
         asyncio.get_running_loop()

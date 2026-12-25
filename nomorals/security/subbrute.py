@@ -14,18 +14,16 @@ blocked UDP/53.
 """
 from __future__ import annotations
 
-import random
-import string
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 from ..core.errors import ToolError
-from ..core.policy import Capability
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 from .recon import _SAFE, dns_lookup, wildcard_control
 
 _log = get_logger(__name__)
@@ -97,8 +95,8 @@ class SubBrute:
     def __init__(self, domain: str, *, wordlist: str = "",
                  workers: int = 25, rate: float = 120.0,
                  timeout: float = 8.0, rounds: int = 2,
-                 extra_words: Optional[Iterable[str]] = None,
-                 stop_event: Optional[threading.Event] = None,
+                 extra_words: Iterable[str] | None = None,
+                 stop_event: threading.Event | None = None,
                  progress: bool = True) -> None:
         domain = (domain or "").strip().lower().strip(".")
         if not _SAFE.match(domain):
@@ -122,7 +120,7 @@ class SubBrute:
         self._tried: set[str] = {domain}
         self._hits: list[BruteHit] = []
         self._queries = 0
-        self.wildcard: Optional[str] = None
+        self.wildcard: str | None = None
 
     @staticmethod
     def _load(path: str) -> list[str]:
@@ -143,7 +141,7 @@ class SubBrute:
         if wait > 0:
             time.sleep(wait)
 
-    def _probe(self, host: str, via: str) -> Optional[BruteHit]:
+    def _probe(self, host: str, via: str) -> BruteHit | None:
         self._gate()
         with self._lock:
             self._queries += 1

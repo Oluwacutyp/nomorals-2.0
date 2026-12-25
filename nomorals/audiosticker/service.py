@@ -8,13 +8,12 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Protocol
+from typing import Protocol
 
 from . import exif as exif_mod
-from .commands import DeclaredIntent, IntentKind, parse_command
+from .commands import IntentKind, parse_command
 from .media import MediaPipeline, validate_webp
-from .protocol import (AudioMedia, AudioStickerMessage, StickerMedia,
-                       encode_future_proof)
+from .protocol import AudioMedia, AudioStickerMessage, StickerMedia, encode_future_proof
 from .session import Principal, Session, SessionState, SessionStore
 
 
@@ -47,7 +46,7 @@ class AudioStickerService:
     # -- command surface -----------------------------------------------------
     def handle_command(self, principal: Principal, text: str,
                        has_video_attachment: bool = False,
-                       video_ref: str = "") -> Optional[str]:
+                       video_ref: str = "") -> str | None:
         intent = parse_command(text, has_video_attachment=has_video_attachment)
         if intent is None:
             return None

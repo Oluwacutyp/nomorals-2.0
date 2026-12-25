@@ -24,7 +24,7 @@ import hashlib
 import math
 import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 from ..core.errors import NotFound
 from ..core.logging_setup import get_logger
@@ -91,7 +91,7 @@ class AccountInfo:
     credential_type: str
     is_active: bool
     is_expired: bool
-    last_used: Optional[float]
+    last_used: float | None
     use_count: int
     tags: list[str]
 

@@ -19,7 +19,7 @@ narrower — the ladder routes around it, it does not fake it).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from .devices import Device, OSKind
 from .errors import ActionError, VerificationError
@@ -81,7 +81,7 @@ class AppAutomator:
     """Gate-checked app use over a bound driver + vision pipeline."""
 
     def __init__(self, device: Device, driver: Any, gate: OwnerGate,
-                 *, vision: Optional[VisionPipeline] = None,
+                 *, vision: VisionPipeline | None = None,
                  host: Any = None) -> None:
         self.device = device
         self.driver = driver
@@ -120,25 +120,25 @@ class AppAutomator:
         return self.driver.focus_window(window_id)
 
     def find(self, *, role: str = "", name: str = "",
-             frame: Optional[Frame] = None) -> list[Element]:
+             frame: Frame | None = None) -> list[Element]:
         frame = frame or self.capture()
         return find_elements(frame, role=role, name=name)
 
     # ------------------------------------------------------------ act
     def act_on(self, description: str, *, action: str = "invoke",
                value: str = "",
-               verify: Optional[Callable[[Frame], bool]] = None,
+               verify: Callable[[Frame], bool] | None = None,
                ) -> dict[str, Any]:
         """Ground ``description`` and act via the ladder, verifying
         the postcondition on a fresh capture when one is given."""
         self.gate.check(self.device.id, Scope.APPS)
         frame = self.capture()
         grounded = self.vision.ground(frame, description)
-        el: Optional[Element] = grounded.get("element")
+        el: Element | None = grounded.get("element")
         point = grounded["point"]
         causes: list[str] = []
 
-        def attempt(rung: str, fn: Callable[[], Any]) -> Optional[Any]:
+        def attempt(rung: str, fn: Callable[[], Any]) -> Any | None:
             try:
                 result = fn()
             except Exception as exc:  # noqa: BLE001 - ladder cause

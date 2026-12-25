@@ -38,8 +38,8 @@ from __future__ import annotations
 
 import os
 import statistics
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any, Dict, List
 
 __all__ = [
     "MIN_SAMPLES",
@@ -80,8 +80,8 @@ class Thresholds:
     status: str = "insufficient"  # insufficient | ready
     samples: int = 0
     min_samples: int = MIN_SAMPLES
-    spawned_p95: Optional[float] = None
-    growth_p95: Optional[float] = None
+    spawned_p95: float | None = None
+    growth_p95: float | None = None
     reason: str = ""
 
 
@@ -99,17 +99,17 @@ class AdaptiveBaseline:
     keeps every sample, the historical behaviour.
     """
 
-    def __init__(self, window: Optional[int] = None) -> None:
+    def __init__(self, window: int | None = None) -> None:
         if window is not None and int(window) < 1:
             raise ValueError("baseline window must be a positive count")
         self._samples: List[Dict[str, float]] = []
-        self._window: Optional[int] = int(window) if window else None
+        self._window: int | None = int(window) if window else None
 
     def __len__(self) -> int:
         return len(self._samples)
 
     @property
-    def window(self) -> Optional[int]:
+    def window(self) -> int | None:
         """The recency window (``None`` = unbounded)."""
         return self._window
 
@@ -190,7 +190,7 @@ class AdaptiveBaseline:
             ),
         )
 
-    def median_spawned(self) -> Optional[float]:
+    def median_spawned(self) -> float | None:
         """Median of recorded ``processes_spawned`` (None when empty)."""
         if not self._samples:
             return None
@@ -218,7 +218,7 @@ SAMPLE_KEYS = ("processes_spawned", "process_growth")
 # module, degrade cleanly). Every backend returns the live process
 # COUNT or ``None`` — never a fabricated number.
 
-def _count_processes_proc() -> Optional[int]:
+def _count_processes_proc() -> int | None:
     """POSIX: count numeric entries in ``/proc`` (the original)."""
     try:
         entries = os.listdir("/proc")
@@ -227,7 +227,7 @@ def _count_processes_proc() -> Optional[int]:
     return sum(1 for name in entries if name.isdigit())
 
 
-def _count_processes_win32(ctypes_mod: Any = None) -> Optional[int]:
+def _count_processes_win32(ctypes_mod: Any = None) -> int | None:
     """Windows: count processes via psapi ``EnumProcesses`` (ctypes).
 
     PID 0 (the System Idle Process) is excluded: it has no ``/proc``
@@ -264,7 +264,7 @@ def _count_processes_win32(ctypes_mod: Any = None) -> Optional[int]:
         return None
 
 
-def _count_processes_psutil(psutil_mod: Any = None) -> Optional[int]:
+def _count_processes_psutil(psutil_mod: Any = None) -> int | None:
     """Optional accelerator: ``len(psutil.pids())`` when available."""
     mod = psutil_mod
     if mod is None:
@@ -278,7 +278,7 @@ def _count_processes_psutil(psutil_mod: Any = None) -> Optional[int]:
         return None
 
 
-def _process_count(*, os_name: Optional[str] = None,
+def _process_count(*, os_name: str | None = None,
                    proc_count_fn: Any = None,
                    win32_count_fn: Any = None,
                    psutil_count_fn: Any = None
@@ -340,9 +340,9 @@ def sampling_availability(count_fn: Any = None) -> Dict[str, Any]:
             "platform": os.name, "reason": ""}
 
 
-def collect_process_sample(baseline: Optional[AdaptiveBaseline] = None,
+def collect_process_sample(baseline: AdaptiveBaseline | None = None,
                            *, count_fn: Any = None
-                           ) -> Optional[Dict[str, float]]:
+                           ) -> Dict[str, float] | None:
     """Read the live process count; derive growth vs. baseline median.
 
     The count comes from the platform backend (``/proc`` on POSIX,

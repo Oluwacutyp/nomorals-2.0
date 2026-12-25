@@ -41,10 +41,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 import time
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 from ..core import department_learning as _dl
 from ..core.logging_setup import get_logger
@@ -256,7 +255,7 @@ def _demo_proof() -> dict[str, Any]:
     return proof
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``[demo|targets|health]`` (demo = isolated proof)."""
     parser = argparse.ArgumentParser(
         prog="nm department-learning-bridge",

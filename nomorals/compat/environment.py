@@ -29,8 +29,9 @@ import os
 import platform
 import sys
 import time
+from typing import Any, Iterable, Sequence
+
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from typing import Any, Iterable, Optional, Sequence
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "environment_report", "remediation_plan",
@@ -56,7 +57,7 @@ _METRICS: dict[str, Any] = {
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Record one environment outcome, true labels, fail-open."""
     try:
         from . import record_outcome
@@ -107,7 +108,7 @@ def _env_surface(extra: Iterable[str] = ()) -> dict[str, bool]:
     return {name: bool(os.environ.get(name)) for name in names}
 
 
-def _feature_rows(census: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+def _feature_rows(census: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Feature rows from an injected census or the live registry."""
     if census is not None:
         rows = census.get("features") or []
@@ -117,7 +118,7 @@ def _feature_rows(census: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
     return [detect_optional_dep(f.name) for f in features()]
 
 
-def remediation_plan(census: Optional[dict[str, Any]] = None,
+def remediation_plan(census: dict[str, Any] | None = None,
                      ) -> dict[str, Any]:
     """Per-gap plan: install hint + fallback that keeps us whole.
 
@@ -148,7 +149,7 @@ def remediation_plan(census: Optional[dict[str, Any]] = None,
             "blocking": sum(1 for r in plan if r["blocking"])}
 
 
-def readiness(census: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+def readiness(census: dict[str, Any] | None = None) -> dict[str, Any]:
     """Readiness verdict: complete / degraded-complete / incomplete."""
     plan = remediation_plan(census)
     if plan["gap_count"] == 0:
@@ -162,7 +163,7 @@ def readiness(census: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             "ok": verdict != "incomplete"}
 
 
-def environment_report(census: Optional[dict[str, Any]] = None, *,
+def environment_report(census: dict[str, Any] | None = None, *,
                        extra_env: Iterable[str] = (),
                        record: bool = True) -> dict[str, Any]:
     """The whole environment in one report, honestly labelled."""
@@ -201,8 +202,8 @@ def environment_report(census: Optional[dict[str, Any]] = None, *,
     return report
 
 
-def report_many(censuses: Sequence[Optional[dict[str, Any]]], *,
-                workers: Optional[int] = None,
+def report_many(censuses: Sequence[dict[str, Any] | None], *,
+                workers: int | None = None,
                 ) -> list[dict[str, Any]]:
     """Render many environment reports on parallel lanes, ordered.
 
@@ -217,7 +218,7 @@ def report_many(censuses: Sequence[Optional[dict[str, Any]]], *,
     width = len(items) if workers == 0 else max(
         1, min(workers or (os.cpu_count() or 1), len(items)))
 
-    def _one(census: Optional[dict[str, Any]]) -> dict[str, Any]:
+    def _one(census: dict[str, Any] | None) -> dict[str, Any]:
         try:
             return environment_report(census, record=False)
         except Exception as exc:  # noqa: BLE001 — error isolation
@@ -296,7 +297,7 @@ def self_proof() -> dict[str, Any]:
     return proof
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.compat.environment [action]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.compat.environment",

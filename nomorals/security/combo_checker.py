@@ -15,9 +15,9 @@ import re
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable
 
 from ..core.errors import ToolError
 from ..core.http import HttpClient
@@ -38,7 +38,7 @@ class Combo:
     raw: str = ""
 
 
-def parse_combo(line: str) -> Optional[Combo]:
+def parse_combo(line: str) -> Combo | None:
     line = (line or "").strip()
     if not line or line.startswith("#"):
         return None
@@ -56,7 +56,7 @@ class ComboResult:
     service: str
     verdict: str
     evidence: str = ""
-    subscription: Optional[bool] = None
+    subscription: bool | None = None
     proxy: str = ""
 
     def as_dict(self) -> dict[str, Any]:
@@ -95,10 +95,10 @@ class ComboChecker:
         out_file: str = "combos_checked.jsonl",
         found_file: str = "",
         resume: bool = True,
-        proxy_factory: Optional[Callable[[], Optional[str]]] = None,
-        proxy_report: Optional[Callable[[str, bool, float], None]] = None,
+        proxy_factory: Callable[[], str | None] | None = None,
+        proxy_report: Callable[[str, bool, float], None] | None = None,
         quiet: bool = False,
-        stop_event: Optional[threading.Event] = None,
+        stop_event: threading.Event | None = None,
     ) -> None:
         parsed = [c for c in (parse_combo(c) for c in combos) if c]
         if not parsed:

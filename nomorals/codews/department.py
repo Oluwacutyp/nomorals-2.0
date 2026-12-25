@@ -74,7 +74,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 if __package__ in (None, ""):  # standalone script: find the repo root
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -306,8 +306,7 @@ def codews_sizing(profile_kind: str = "") -> dict[str, Any]:
     sizing: dict[str, Any] = {}
     capability: dict[str, Any] = {}
     try:
-        from ..core.profile import (ENVELOPES, EnvironmentProfile,
-                                    LiveSignals)
+        from ..core.profile import ENVELOPES, EnvironmentProfile, LiveSignals
         from ..core.runtune import build_tune
 
         if kind in PROFILE_KINDS:
@@ -505,8 +504,7 @@ def learning_stats() -> dict[str, Any]:
     out: dict[str, Any] = {"department": DEPARTMENT,
                            "local_metrics": metrics()}
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
 
         out["shared"] = department_learning_stats("codews")
         out["evolution_targets"] = evolution_targets(
@@ -1045,7 +1043,6 @@ def run_job(job: dict[str, Any], *, home: Any = None,
 def workspace_snapshot(root: str) -> dict[str, Any]:
     """Status + branches + log as parallel independent git reads."""
     from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-
     from .workspace import CodeWorkspace
 
     ws = CodeWorkspace(root)
@@ -1300,7 +1297,7 @@ def run_codews_department(action: str, args: str = "",
                                 default=str)}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone department CLI (doctor/capabilities/stats/...)."""
     parser = argparse.ArgumentParser(
         prog="nm codews department",

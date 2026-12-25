@@ -44,10 +44,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping
 
-from .common import (FakeTransport, GapError, GapTransport, require_id,
-                     require_text, response_id)
+from .common import FakeTransport, GapError, GapTransport, require_id, require_text, response_id
 
 __all__ = [
     "NEXT_FEATURES", "NEXT_WIRING", "NextWiring", "NextServices",
@@ -162,7 +161,7 @@ def _int(value: Any, name: str, *, lo: int, hi: int) -> int:
     return value
 
 
-def _count(value: Any) -> Optional[int]:
+def _count(value: Any) -> int | None:
     """A count the platform actually returned, else None (absence
     is never rendered as a fabricated 0)."""
     if isinstance(value, bool) or value is None:
@@ -193,7 +192,7 @@ def parse_channel_stats(info: Any, posts: Any = None) -> dict[str, Any]:
     if not isinstance(info, dict):
         raise GapError("channel info must be an object")
     rows = []
-    total_views: Optional[int] = None
+    total_views: int | None = None
     for row in (posts or []):
         if not isinstance(row, dict):
             continue
@@ -220,7 +219,7 @@ def parse_channel_stats(info: Any, posts: Any = None) -> dict[str, Any]:
 class WhatsAppNextService:
     """wa.channel_stats + wa.block_report over the bridge seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None) -> None:
+    def __init__(self, transport: GapTransport | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.blocks = 0
         self.reports = 0
@@ -346,7 +345,7 @@ def _prices(prices: Any, *, single: bool = False) -> list[dict[str, Any]]:
     return out
 
 
-def parse_star_transaction(row: Any) -> Optional[dict[str, Any]]:
+def parse_star_transaction(row: Any) -> dict[str, Any] | None:
     """One StarTransaction; malformed rows return None."""
     if not isinstance(row, dict) or not row.get("id"):
         return None
@@ -365,7 +364,7 @@ def parse_star_transaction(row: Any) -> Optional[dict[str, Any]]:
                 source.get("invoice_payload") or "")}
 
 
-def parse_successful_payment(message: Any) -> Optional[dict[str, Any]]:
+def parse_successful_payment(message: Any) -> dict[str, Any] | None:
     """Receipt of record from a successful_payment service
     message; anything else returns None, never upgraded."""
     if not isinstance(message, dict):
@@ -389,7 +388,7 @@ def parse_successful_payment(message: Any) -> Optional[dict[str, Any]]:
     }
 
 
-def parse_business_connection(conn: Any) -> Optional[dict[str, Any]]:
+def parse_business_connection(conn: Any) -> dict[str, Any] | None:
     """BusinessConnection update/object -> rights-scoped record."""
     if not isinstance(conn, dict) or not conn.get("id"):
         return None
@@ -410,7 +409,7 @@ class TelegramNextService:
     """tg.stars_payments + tg.payments_fiat +
     tg.business_connection + tg.premium_gift (Bot API shapes)."""
 
-    def __init__(self, transport: Optional[GapTransport] = None, *,
+    def __init__(self, transport: GapTransport | None = None, *,
                  bot_username: str = "",
                  max_gift_stars: int = 10000) -> None:
         self.transport = transport or FakeTransport()
@@ -637,7 +636,7 @@ class TelegramNextService:
                 "approved": not reason, "reason": reason or None}
 
     # ---------------------------------------------- business connection
-    def note_business_connection(self, conn: Any) -> Optional[dict[str, Any]]:
+    def note_business_connection(self, conn: Any) -> dict[str, Any] | None:
         """Intake leg: record a business_connection update."""
         parsed = parse_business_connection(conn)
         if parsed is not None:
@@ -816,7 +815,7 @@ def parse_sticker_items(message: Any) -> list[dict[str, Any]]:
     return out
 
 
-def parse_forward_snapshot(message: Any) -> Optional[dict[str, Any]]:
+def parse_forward_snapshot(message: Any) -> dict[str, Any] | None:
     """Intake leg: a native forward's message_snapshots +
     type-1 reference.  Ordinary messages (and copy-forwards,
     which carry neither) return None -- never upgraded."""
@@ -843,8 +842,8 @@ def parse_forward_snapshot(message: Any) -> Optional[dict[str, Any]]:
 
 def presence_payload(*, status: str = "online",
                      custom_status: str = "",
-                     activity: Optional[dict[str, Any]] = None,
-                     since_ms: Optional[int] = None,
+                     activity: dict[str, Any] | None = None,
+                     since_ms: int | None = None,
                      afk: bool = False) -> dict[str, Any]:
     """Gateway op-3 presence update, incl. custom status
     (activity type 4, name "Custom Status", state = the text)."""
@@ -883,7 +882,7 @@ def presence_payload(*, status: str = "online",
                            "status": st, "afk": bool(afk)}}
 
 
-def parse_presence_update(event: Any) -> Optional[dict[str, Any]]:
+def parse_presence_update(event: Any) -> dict[str, Any] | None:
     """PRESENCE_UPDATE dispatch -> normalized record."""
     if not isinstance(event, dict):
         return None
@@ -938,13 +937,13 @@ class DiscordNextService:
     dc.history_search on the bot route (REST shapes; presence is
     the gateway leg, named as such)."""
 
-    def __init__(self, transport: Optional[GapTransport] = None, *,
+    def __init__(self, transport: GapTransport | None = None, *,
                  application_id: str = "",
                  bot_token_ref: str = "") -> None:
         self.transport = transport or FakeTransport()
         self.application_id = application_id
         self.bot_token_ref = bot_token_ref
-        self.presence: Optional[dict[str, Any]] = None
+        self.presence: dict[str, Any] | None = None
 
     # ------------------------------------------------ stickers & emoji
     def list_guild_emojis(self, guild_id: Any) -> dict[str, Any]:
@@ -1068,7 +1067,7 @@ class DiscordNextService:
     # --------------------------------------------------------- presence
     def set_presence(self, *, status: str = "online",
                      custom_status: str = "",
-                     activity: Optional[dict[str, Any]] = None,
+                     activity: dict[str, Any] | None = None,
                      afk: bool = False,
                      owner_controlled: bool = False) -> dict[str, Any]:
         """Queue a gateway presence update.  Owner-controlled:
@@ -1094,7 +1093,7 @@ class DiscordNextService:
     def search_guild_messages(
             self, guild_id: Any, *, content: str = "",
             author_ids: Any = None, channel_ids: Any = None,
-            has: Any = None, pinned: Optional[bool] = None,
+            has: Any = None, pinned: bool | None = None,
             before: Any = None, after: Any = None,
             sort_by: str = "timestamp", sort_order: str = "desc",
             limit: int = 25, offset: int = 0) -> dict[str, Any]:
@@ -1195,9 +1194,9 @@ class NextServices:
     remain ``partial`` either way.
     """
 
-    whatsapp: Optional[WhatsAppNextService] = None
-    telegram: Optional[TelegramNextService] = None
-    discord: Optional[DiscordNextService] = None
+    whatsapp: WhatsAppNextService | None = None
+    telegram: TelegramNextService | None = None
+    discord: DiscordNextService | None = None
     wiring: tuple[NextWiring, ...] = NEXT_WIRING
     missing_platforms: tuple[str, ...] = ()
 
@@ -1215,7 +1214,7 @@ class NextServices:
 
 def build_next_services(
         pool: Any = None, *,
-        transports: Optional[Mapping[str, GapTransport]] = None,
+        transports: Mapping[str, GapTransport] | None = None,
         partial: bool = False) -> NextServices:
     """Construct the departments; fake by default, no traffic.
 

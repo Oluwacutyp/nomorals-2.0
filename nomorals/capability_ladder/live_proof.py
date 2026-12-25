@@ -34,7 +34,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Sequence
 
 SCHEMA = "nomorals.live_proof/v1"
 
@@ -80,7 +80,7 @@ def _secret_reasons(record: Mapping[str, Any], path: str = "") -> list[str]:
 
 
 def validate_probe_record(kind: str, record: Any,
-                          now: Optional[float] = None) -> dict[str, Any]:
+                          now: float | None = None) -> dict[str, Any]:
     """Validate one probe record.  Returns a verdict dict; ``valid``
     is True only for a fresh, live-sourced, secret-free success."""
     now = time.time() if now is None else now
@@ -106,7 +106,7 @@ def validate_probe_record(kind: str, record: Any,
     if not _EVIDENCE_HASH.match(evidence):
         reasons.append("evidence_sha256_missing_or_malformed")
     checked_at = record.get("checked_at")
-    age: Optional[float] = None
+    age: float | None = None
     if not isinstance(checked_at, (int, float)) or isinstance(
             checked_at, bool):
         reasons.append("checked_at_missing_or_not_epoch")
@@ -156,7 +156,7 @@ def _normalise(records: Mapping[str, Any] | Sequence[Any] | None
 
 
 def validate_live_proof(records: Mapping[str, Any] | Sequence[Any] | None = None,
-                        now: Optional[float] = None) -> dict[str, Any]:
+                        now: float | None = None) -> dict[str, Any]:
     """Validate a set of probe records and compute the claim ceiling.
 
     ``records`` is either ``{kind: record | [record, ...]}`` or a list
@@ -211,8 +211,8 @@ def claim_rank(claim_level: str) -> int:
 
 
 def make_probe_record(kind: str, *, evidence: str | bytes,
-                      checked_at: Optional[float] = None,
-                      latency_ms: Optional[float] = None,
+                      checked_at: float | None = None,
+                      latency_ms: float | None = None,
                       **identity: Any) -> dict[str, Any]:
     """Build a secret-free probe record from a probe the integrator
     already ran live.  ``evidence`` is hashed, never stored raw, so a

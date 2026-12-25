@@ -68,12 +68,17 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping
 from xml.etree import ElementTree
 
 from .models import Maturity, Signal, SignalKind
-from .producers import (PROVENANCE_LIVE, LiveFetcherProducer,
-                        ProducerContext, ladder_inputs, run_producers)
+from .producers import (
+    PROVENANCE_LIVE,
+    LiveFetcherProducer,
+    ProducerContext,
+    ladder_inputs,
+    run_producers,
+)
 
 __all__ = [
     "FetchError", "FetchRequest", "FetchResponse", "UrllibTransport",
@@ -248,7 +253,7 @@ class HttpClient:
     cycle retries -- sleeping for an hour in a producer is not
     backoff, it is a wedge).  Other 4xx fail at once."""
 
-    def __init__(self, transport: Optional[Transport] = None, *,
+    def __init__(self, transport: Transport | None = None, *,
                  timeout_s: float = 15.0, max_bytes: int = 2_000_000,
                  max_retries: int = 2, backoff_base_s: float = 0.5,
                  backoff_cap_s: float = 8.0,
@@ -274,7 +279,7 @@ class HttpClient:
         request = FetchRequest(url=url, headers=tuple(merged.items()),
                                timeout_s=self.timeout_s,
                                max_bytes=self.max_bytes)
-        last_error: Optional[FetchError] = None
+        last_error: FetchError | None = None
         for attempt in range(self.max_retries + 1):
             if attempt:
                 delay = min(self.backoff_cap_s,
@@ -537,7 +542,7 @@ class WatchlistConfig:
 
     enabled: bool = False
     # None = declared deps from pyproject; () = watch no packages.
-    pypi_packages: Optional[tuple[PackageWatch, ...]] = None
+    pypi_packages: tuple[PackageWatch, ...] | None = None
     # Entries may be bare "owner/repo" strings (wave 23 shape);
     # they normalize to RepoWatch in __post_init__.
     github_repos: tuple[RepoWatch, ...] = ()
@@ -958,8 +963,8 @@ def load_watchlist(path: str | Path) -> WatchlistConfig:
     return WatchlistConfig.from_dict(data)
 
 
-def config_from_env(env: Optional[Mapping[str, str]] = None,
-                    base: Optional[WatchlistConfig] = None,
+def config_from_env(env: Mapping[str, str] | None = None,
+                    base: WatchlistConfig | None = None,
                     ) -> WatchlistConfig:
     """Watchlist from ``NM_TECH_RADAR_WATCHLIST`` (JSON path) or the
     defaults, with ``NM_TECH_RADAR_LIVE_FETCH=1`` as the opt-in."""
@@ -980,8 +985,7 @@ _REQ_RE = re.compile(r"^\s*([A-Za-z0-9._-]+)\s*(?:\[[^\]]*\])?\s*(.*)$")
 
 
 def declared_packages(repo_root: str | Path, *,
-                      installed: Optional[Callable[[str],
-                                                   Optional[str]]] = None,
+                      installed: Callable[[str], str | None] | None = None,
                       ) -> tuple[PackageWatch, ...]:
     """Declared deps from ``pyproject.toml`` (core + extras), with
     installed versions from local metadata when available."""
@@ -1007,7 +1011,7 @@ def declared_packages(repo_root: str | Path, *,
                 slot["specs"].append(spec)
             slot["groups"].add(group)
     if installed is None:
-        def installed(name: str) -> Optional[str]:  # noqa: F811
+        def installed(name: str) -> str | None:  # noqa: F811
             from importlib import metadata
             try:
                 return metadata.version(name)
@@ -1102,7 +1106,7 @@ class PyPIFetcher(_BaseFetcher):
         return signals
 
     def _signal_for(self, package: PackageWatch, payload: Any,
-                    url: str, now: float) -> Optional[Signal]:
+                    url: str, now: float) -> Signal | None:
         if not isinstance(payload, Mapping):
             raise FetchError("parse", url, "PyPI payload not an object")
         info = payload.get("info") or {}
@@ -1624,7 +1628,7 @@ class ProviderModelsFetcher(_BaseFetcher):
     ``last_scan``), never a keyless probe or a logged secret."""
 
     def __init__(self, client: HttpClient, watch: ProviderWatch, *,
-                 env: Optional[Mapping[str, str]] = None,
+                 env: Mapping[str, str] | None = None,
                  **kw: Any) -> None:
         super().__init__(client, **kw)
         self.watch = watch
@@ -1703,7 +1707,7 @@ class ProviderModelsFetcher(_BaseFetcher):
 # ------------------------------------------------------------ registry
 
 def _client_for(config: WatchlistConfig,
-                transport: Optional[Transport],
+                transport: Transport | None,
                 sleeper: Callable[[float], None],
                 clock: Callable[[], float]) -> HttpClient:
     return HttpClient(
@@ -1715,10 +1719,10 @@ def _client_for(config: WatchlistConfig,
 
 
 def build_live_producers(
-        config: Optional[WatchlistConfig] = None, *,
-        transport: Optional[Transport] = None,
-        repo_root: Optional[str | Path] = None,
-        env: Optional[Mapping[str, str]] = None,
+        config: WatchlistConfig | None = None, *,
+        transport: Transport | None = None,
+        repo_root: str | Path | None = None,
+        env: Mapping[str, str] | None = None,
         sleeper: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.time,
         ) -> list[LiveFetcherProducer]:
@@ -1769,13 +1773,13 @@ def build_live_producers(
 
 
 def run_live_fetchers(radar: Any,
-                      config: Optional[WatchlistConfig] = None, *,
-                      transport: Optional[Transport] = None,
-                      repo_root: Optional[str | Path] = None,
-                      env: Optional[Mapping[str, str]] = None,
+                      config: WatchlistConfig | None = None, *,
+                      transport: Transport | None = None,
+                      repo_root: str | Path | None = None,
+                      env: Mapping[str, str] | None = None,
                       sleeper: Callable[[float], None] = time.sleep,
                       clock: Callable[[], float] = time.time,
-                      budget: Optional[int] = 200,
+                      budget: int | None = 200,
                       owner_override: bool = False,
                       ) -> dict[str, Any]:
     """One opt-in live cycle: fetch -> ledger dedupe -> evaluate ->

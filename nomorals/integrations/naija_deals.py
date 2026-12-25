@@ -45,12 +45,11 @@ import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..accounts.manager import AccountManager
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
-from ..integrations.shopping_integration import Product
 from ..storage.db import Database
 
 __all__ = [
@@ -127,7 +126,7 @@ class Deal:
     category: str = ""
     deal_score: float = 0.0  # 0-100, combines discount + trust + urgency
     is_flash_sale: bool = False
-    expires_at: Optional[float] = None
+    expires_at: float | None = None
     in_stock: bool = True
     discovered_at: float = field(default_factory=time.time)
     # — sweep upgrades —
@@ -198,7 +197,7 @@ class PriceAlert:
     target_price: float
     current_price: float = 0.0
     is_triggered: bool = False
-    triggered_at: Optional[float] = None
+    triggered_at: float | None = None
     created_at: float = field(default_factory=time.time)
     last_checked: float = 0.0
     
@@ -746,7 +745,7 @@ class NaijaDealHunter:
         
         return min(100, discount_score + trust_score + price_score)
     
-    def _detect_vendor_from_url(self, url: str) -> Optional[str]:
+    def _detect_vendor_from_url(self, url: str) -> str | None:
         """Detect vendor from product URL."""
         url_lower = url.lower()
         for vendor_id, vendor in VENDORS.items():

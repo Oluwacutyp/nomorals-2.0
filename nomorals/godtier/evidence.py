@@ -13,17 +13,21 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from .contract import (
     COMPILED_SIGNALS as _COMPILED,
 )
 from .contract import (
     CONTRACT,
-    NEEDLES as _NEEDLES,
-    REGEX_GROUPS as _REGEX_GROUPS,
     DepartmentGrade,
     DimensionGrade,
+)
+from .contract import (
+    NEEDLES as _NEEDLES,
+)
+from .contract import (
+    REGEX_GROUPS as _REGEX_GROUPS,
 )
 from .records import grade_for
 
@@ -478,7 +482,7 @@ class _EntryEvidence:
 
 def _learning_ratio(wiring: _LearningWiring, keyword_hits: int,
                     size_scale: int,
-                    live_stats: Optional[dict[str, Any]]
+                    live_stats: dict[str, Any] | None
                     ) -> tuple[float, dict[str, Any], list[str]]:
     """learning_evolution ratio from wiring first, keywords last.
 
@@ -538,9 +542,9 @@ def _grade_department(name: str, kind: str, modules: list[Any],
                       evidence: _Evidence, surface_hits: dict[str, bool],
                       docs_mentions: int,
                       weakest_module: str = "",
-                      learning_wiring: Optional[_LearningWiring] = None,
-                      live_learning_stats: Optional[dict[str, Any]] = None,
-                      entry_evidence: Optional[_EntryEvidence] = None,
+                      learning_wiring: _LearningWiring | None = None,
+                      live_learning_stats: dict[str, Any] | None = None,
+                      entry_evidence: _EntryEvidence | None = None,
                       ) -> DepartmentGrade:
     """Grade one department against the ten-dimension contract."""
     lines = sum(m.lines for m in modules)
@@ -549,7 +553,7 @@ def _grade_department(name: str, kind: str, modules: list[Any],
     flags: list[str] = []
 
     def put(dim: str, ratio: float, ev: dict[str, Any],
-            dim_flags: Optional[list[str]] = None) -> None:
+            dim_flags: list[str] | None = None) -> None:
         max_score = CONTRACT[dim][0]
         dims[dim] = DimensionGrade(
             dim, round(max_score * max(0.0, min(1.0, ratio)), 2),

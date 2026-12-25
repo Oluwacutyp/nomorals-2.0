@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter, defaultdict
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 __all__ = [
     "SplitResult",
@@ -31,7 +31,7 @@ __all__ = [
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome
@@ -187,7 +187,7 @@ def stratified_split(examples: Sequence[Any], *,
 
 
 def leakage_report(split: SplitResult, *,
-                   fingerprint: Optional[Callable[[Any], int]]
+                   fingerprint: Callable[[Any], int] | None
                    = None,
                    threshold: int = 3) -> dict[str, Any]:
     """Near-duplicate leakage across partitions (simhash).

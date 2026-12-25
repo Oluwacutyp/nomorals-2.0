@@ -58,7 +58,7 @@ import os
 import sys
 import threading
 import time
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 __all__ = [
     "DEPARTMENT", "DEPARTMENT_SCHEMA", "SPECIALISTS", "WORKERS_ENV",
@@ -970,7 +970,7 @@ def tool_spec() -> dict[str, Any]:
 
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone CLI: demo | doctor | health | json | tool-spec.
 
     ``python -m nomorals.relay demo`` runs the full

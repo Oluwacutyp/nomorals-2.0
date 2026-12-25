@@ -12,21 +12,20 @@ bodies live in content-addressed blobs; the record holds the digest.
 """
 from __future__ import annotations
 
-from .limits import cap_text as _cap_text
-
 import hashlib
 import json
 import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..core.errors import ToolError
-from ..core.policy import Capability
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
 from ..storage.hashchain import GENESIS as _GENESIS
 from ..storage.hashchain import chain_digest as _digest
+from .limits import cap_text as _cap_text
 
 _log = get_logger(__name__)
 __all__ = ["EvidenceChain", "Finding", "mask", "verify_chain", "register"]
@@ -115,7 +114,7 @@ class EvidenceChain:
                 continue
         return last
 
-    def _store_blob(self, body: str) -> Optional[str]:
+    def _store_blob(self, body: str) -> str | None:
         if not body:
             return None
         name = hashlib.sha256(body.encode()).hexdigest()
@@ -153,7 +152,7 @@ class EvidenceChain:
     def verify(self) -> dict[str, Any]:
         return verify_chain(self.chain_path)
 
-    def export(self, out_dir: Optional[str | Path] = None) -> dict[str, Any]:
+    def export(self, out_dir: str | Path | None = None) -> dict[str, Any]:
         target = Path(out_dir) if out_dir else self.dir / "export"
         target.mkdir(parents=True, exist_ok=True)
         if not self.chain_path.is_file():

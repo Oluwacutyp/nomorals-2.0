@@ -51,7 +51,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from .models import Maturity, Signal, SignalKind, Verdict
 from .radar import TechRadar
@@ -72,7 +72,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".venv", "venv"}
 
 
-def default_state_dir(nm_home: Optional[Path | str] = None) -> Path:
+def default_state_dir(nm_home: Path | str | None = None) -> Path:
     """``<NM_HOME>/state/tech_radar`` -- where the durable radar
     ledger and the ladder inputs file live (the path
     ``capability_ladder.schedule`` already reads)."""
@@ -92,9 +92,9 @@ class ProducerContext:
 
     repo_root: Path = field(default_factory=lambda: _REPO_ROOT)
     clock: Callable[[], float] = time.time
-    radar: Optional[TechRadar] = None
+    radar: TechRadar | None = None
     known_capabilities: frozenset = frozenset()
-    budget: Optional[int] = 200
+    budget: int | None = 200
     owner_override: bool = False
 
     def cap(self, signals: list[Signal]) -> list[Signal]:
@@ -299,7 +299,7 @@ def _version_tuple(text: str) -> tuple[int, ...]:
     return tuple(parts) or (0,)
 
 
-def _installed_version(name: str) -> Optional[str]:
+def _installed_version(name: str) -> str | None:
     from importlib import metadata
     try:
         return metadata.version(name)
@@ -313,8 +313,7 @@ class DependencyDriftProducer:
     name = "dependency_drift"
     provenance = PROVENANCE_LOCAL
 
-    def __init__(self, *, installed: Optional[Callable[[str],
-                 Optional[str]]] = None) -> None:
+    def __init__(self, *, installed: Callable[[str], str | None] | None = None) -> None:
         # Injectable for tests; default reads local package metadata.
         self._installed = installed or _installed_version
         self.last_scan: dict[str, Any] = {}
@@ -477,7 +476,7 @@ class PlatformMatrixProducer:
     name = "platform_matrix_gaps"
     provenance = PROVENANCE_LOCAL
 
-    def __init__(self, matrix: Optional[Mapping[str, Mapping[str, bool]]]
+    def __init__(self, matrix: Mapping[str, Mapping[str, bool]] | None
                  = None, *, surfaces: Iterable[str] = _DEFAULT_SURFACES
                  ) -> None:
         self._matrix = matrix
@@ -577,7 +576,7 @@ class DepartmentBenchmarkProducer:
     name = "department_benchmark_gaps"
     provenance = PROVENANCE_LOCAL
 
-    def __init__(self, benchmarks: Optional[Mapping[str, Mapping[str, Any]]]
+    def __init__(self, benchmarks: Mapping[str, Mapping[str, Any]] | None
                  = None) -> None:
         self._benchmarks = benchmarks or {}
         self.last_scan: dict[str, Any] = {}
@@ -692,9 +691,8 @@ def default_producers() -> list[Any]:
 # ------------------------------------------------------------- runner
 
 def run_producers(radar: TechRadar, producers: Iterable[Any], *,
-                  ctx: Optional[ProducerContext] = None,
-                  gate_hook: Optional[Callable[[Signal, Any],
-                                               Optional[Mapping[str, Any]]]]
+                  ctx: ProducerContext | None = None,
+                  gate_hook: Callable[[Signal, Any], Mapping[str, Any] | None] | None
                   = None,
                   auto_prototype: bool = False) -> dict[str, Any]:
     """Run producers into the radar: dedupe via the ledger, evaluate,
@@ -752,7 +750,7 @@ def run_producers(radar: TechRadar, producers: Iterable[Any], *,
 
 # ------------------------------------------- ladder inputs + one-shot
 
-def ladder_inputs(radar: TechRadar, *, now: Optional[float] = None
+def ladder_inputs(radar: TechRadar, *, now: float | None = None
                   ) -> dict[str, Any]:
     """The tech-radar inputs the capability ladder's velocity verdict
     consumes: open stale/contradicted assumptions + adoption lags of
@@ -784,7 +782,7 @@ def ladder_inputs(radar: TechRadar, *, now: Optional[float] = None
 
 
 def write_ladder_inputs(radar: TechRadar, path: Path | str, *,
-                        now: Optional[float] = None) -> dict[str, Any]:
+                        now: float | None = None) -> dict[str, Any]:
     payload = ladder_inputs(radar, now=now)
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -795,14 +793,14 @@ def write_ladder_inputs(radar: TechRadar, path: Path | str, *,
     return payload
 
 
-def run_local_producers(*, repo_root: Optional[Path | str] = None,
-                        nm_home: Optional[Path | str] = None,
-                        state_dir: Optional[Path | str] = None,
-                        radar: Optional[TechRadar] = None,
-                        producers: Optional[Iterable[Any]] = None,
-                        budget: Optional[int] = 200,
+def run_local_producers(*, repo_root: Path | str | None = None,
+                        nm_home: Path | str | None = None,
+                        state_dir: Path | str | None = None,
+                        radar: TechRadar | None = None,
+                        producers: Iterable[Any] | None = None,
+                        budget: int | None = 200,
                         owner_override: bool = False,
-                        gate_hook: Optional[Callable] = None,
+                        gate_hook: Callable | None = None,
                         clock: Callable[[], float] = time.time,
                         ) -> dict[str, Any]:
     """One full code-side producer cycle against the durable radar:
@@ -827,8 +825,8 @@ def run_local_producers(*, repo_root: Optional[Path | str] = None,
 
 # ------------------------------------------------------------ idle
 
-def producer_idle_schedule(*, repo_root: Optional[Path | str] = None,
-                           nm_home: Optional[Path | str] = None,
+def producer_idle_schedule(*, repo_root: Path | str | None = None,
+                           nm_home: Path | str | None = None,
                            interval_s: float = 86400.0) -> list[Any]:
     """Labelled idle-farm spec for the producer cycle: daily-cadence
     learning work, cooperative (yields between producers), preemptible

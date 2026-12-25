@@ -86,6 +86,7 @@ the adapter degrades gracefully (``mark_read``/``chats`` return False/[]).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -1944,10 +1945,10 @@ class WhatsAppAdapter(ChatAdapter):
             if remaining <= 0:
                 return False
             for future in futures:
-                try:
+                # Job errors are ledgered in-job; a timeout here just
+                # means the nav job outlived the drain budget.
+                with contextlib.suppress(Exception):
                     future.result(timeout=min(remaining, 0.5))
-                except Exception:  # noqa: BLE001 - job errors are ledgered in-job
-                    pass
 
     def stop(self) -> None:  # type: ignore[override]
         super().stop()

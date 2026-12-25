@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Optional
+from typing import Any
 
 __all__ = ["extract_json", "parse_lenient"]
 
 
-def extract_json(text: str) -> Optional[Any]:
+def extract_json(text: str) -> Any | None:
     """Pull the first balanced JSON object/array out of a model reply.
 
     Handles raw JSON, ```json fences, and JSON embedded in prose.
@@ -212,7 +212,7 @@ def _single_to_double_quotes(text: str) -> str:
     return "".join(out)
 
 
-def parse_lenient(text: str) -> Optional[Any]:
+def parse_lenient(text: str) -> Any | None:
     """Parse JSON that is *almost* valid — the model-reply reality.
 
     Repair ladder (first success wins):

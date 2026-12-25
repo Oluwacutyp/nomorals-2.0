@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from typing import Any, Optional
+from typing import Any
 
 from . import state as _s
 from .ledger import _aggregate_all
@@ -32,7 +32,7 @@ def _rows() -> list[Any]:
 
 
 def trend(*, bucket_s: float = 3600.0, buckets: int = 24,
-          now: Optional[float] = None) -> dict[str, Any]:
+          now: float | None = None) -> dict[str, Any]:
     """Failure counts in time buckets, oldest first.
 
     The window ends at ``now`` (default: the newest failure, or
@@ -68,7 +68,7 @@ def trend(*, bucket_s: float = 3600.0, buckets: int = 24,
 
 def alert_status(*, window_s: float = 3600.0,
                  threshold: int = 50,
-                 now: Optional[float] = None) -> dict[str, Any]:
+                 now: float | None = None) -> dict[str, Any]:
     """Rate alert: failures inside the window vs the threshold.
 
     ``firing`` is a stated fact with the numbers behind it (count,
@@ -124,8 +124,8 @@ def fingerprint_report(fingerprint: str) -> dict[str, Any]:
             "acknowledged_at": _s._acknowledged.get(fingerprint)}
 
 
-def retention_plan(*, keep_last: Optional[int] = None,
-                   older_than: Optional[float] = None,
+def retention_plan(*, keep_last: int | None = None,
+                   older_than: float | None = None,
                    ) -> dict[str, Any]:
     """Dry-run prune: what retention would remove, removing nothing.
 

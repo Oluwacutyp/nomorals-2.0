@@ -24,7 +24,7 @@ import shutil
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 __all__ = [
     "ALIASES",
@@ -179,7 +179,7 @@ def normalize_language(lang: str) -> str:
     return ALIASES.get(name, name)
 
 
-_cache: Optional[dict[str, Language]] = None
+_cache: dict[str, Language] | None = None
 _cache_at = 0.0
 _cache_lock = threading.Lock()
 _CACHE_TTL_S = 30.0

@@ -25,7 +25,7 @@ import threading
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from .limits import clip_display, env_float, env_limit
 
@@ -57,7 +57,7 @@ TERMINAL_STATUSES = frozenset({"done", "failed", "presumed-dead"})
 
 #: The job currently executing on this thread (set by the worker
 #: wrapper). Tools call :func:`report_progress` to attach a note.
-_current_job: ContextVar[Optional["Job"]] = ContextVar(
+_current_job: ContextVar["Job" | None] = ContextVar(
     "nomorals_current_job", default=None)
 
 
@@ -78,7 +78,7 @@ def report_progress(note: str) -> None:
         pass
 
 
-def current_job() -> Optional["Job"]:
+def current_job() -> "Job" | None:
     """The job running on this thread, or None."""
     return _current_job.get()
 

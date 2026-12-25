@@ -15,9 +15,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
-from . import journal, planning, state as _s, supervision
+from . import journal, planning, supervision
+from . import state as _s
+from .engine import rollback
 from .journal import history, recover
 from .lanes import resolve_workers, rollback_many
 from .registry import (
@@ -26,7 +28,6 @@ from .registry import (
     promotions,
     record_promotion,
 )
-from .engine import rollback
 from .state import DEPARTMENT, SPECIALISTS, record_outcome
 
 __all__ = [
@@ -253,7 +254,7 @@ def self_proof(*, jobs: int = 8, sleep_s: float = 0.05) -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.tier0_rollback [action]``."""
     import argparse
 

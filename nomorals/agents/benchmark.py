@@ -35,9 +35,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional, Protocol, runtime_checkable
+from typing import Any, Callable, Protocol, runtime_checkable
 
-from ..core.limits import register_cap, take
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..llm.base import Message, SamplingParams
@@ -74,7 +74,7 @@ _TOLERANCE = 0.05
 @dataclass
 class DimensionScore:
     name: str
-    score: Optional[float]      # None = unmeasurable
+    score: float | None      # None = unmeasurable
     passed: int = 0
     total: int = 0
     details: list[dict[str, Any]] = field(default_factory=list)
@@ -91,7 +91,7 @@ class DimensionScore:
 @dataclass
 class BenchmarkReport:
     scores: dict[str, DimensionScore]
-    overall: Optional[float]
+    overall: float | None
     measurable: bool
     provider: str
     seconds: float = 0.0
@@ -133,7 +133,7 @@ def measurable(context: Any) -> bool:
 
 
 def _llm(context: Any, system: str, user: str,
-         *, temperature: float = 0.1) -> Optional[str]:
+         *, temperature: float = 0.1) -> str | None:
     response = brain_for(context).chat(
         [Message.system(system), Message.user(user)],
         SamplingParams(temperature=temperature, max_tokens=1200),

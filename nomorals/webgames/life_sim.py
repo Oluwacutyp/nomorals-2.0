@@ -11,18 +11,16 @@ from __future__ import annotations
 import json
 import os
 import random
-import re
 import string
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
-from ..core.errors import ToolError
 from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
-from .driver import Wall, mint, with_page
+from .driver import with_page
 
 _log = get_logger(__name__)
 __all__ = ["BASE", "GIFT_AMOUNT", "Account", "register", "capture_payload",
@@ -119,7 +117,7 @@ def register(account: Account, *, root: Path, slot: int,
 _CACHE_LOCK = threading.Lock()
 
 
-def _read_payload_cache(cache: Path) -> Optional[dict[str, Any]]:
+def _read_payload_cache(cache: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -130,7 +128,7 @@ def _read_payload_cache(cache: Path) -> Optional[dict[str, Any]]:
 def capture_payload(account: Account, *, root: Path, slot: int,
                     cache: Path, proxy: str = "", headless: bool = True,
                     timeout: float = 120.0,
-                    profile_key: str = "") -> Optional[dict[str, Any]]:
+                    profile_key: str = "") -> dict[str, Any] | None:
     """Watch the app's own /api/save and cache the first one.
 
     The cache write is atomic (unique tmp + replace) under a lock:
@@ -253,7 +251,7 @@ def gift(account: Account, to_id: str, amount: int = GIFT_AMOUNT, *,
 
 
 def fetch_balance(account: Account, *, proxy: str = "",
-                  timeout: float = 15.0) -> Optional[int]:
+                  timeout: float = 15.0) -> int | None:
     client = account.client(timeout=timeout, proxy=proxy)
     try:
         resp = client.get(f"{BASE}/api/auth/me")
@@ -272,7 +270,7 @@ def fetch_balance(account: Account, *, proxy: str = "",
 
 
 def resolve_target(handle: str, *, proxy: str = "",
-                   timeout: float = 20.0) -> Optional[str]:
+                   timeout: float = 20.0) -> str | None:
     """Handle -> user id, via the players endpoint (needs a live session)."""
     client = HttpClient(timeout=timeout, proxy_url=proxy)
     for method, kw in (("GET", {"params": {"q": handle}}),

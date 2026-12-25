@@ -23,7 +23,7 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Optional, Sequence
+from typing import Any, Iterable, Iterator, Sequence
 
 __all__ = [
     "JOURNAL_SCHEMA",
@@ -36,7 +36,7 @@ JOURNAL_SCHEMA = 1
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open."""
     try:
         from ..department import record_outcome
@@ -125,11 +125,11 @@ class AccessJournal:
 
     # -- writing ------------------------------------------------------
     def append(self, *, method: str = "GET", path: str = "/",
-               status: int = 200, latency_ms: Optional[float] = None,
+               status: int = 200, latency_ms: float | None = None,
                backend: str = "", route: str = "",
                client_key: str = "", bytes_sent: int = 0,
                error: str = "",
-               at_s: Optional[float] = None) -> dict[str, Any]:
+               at_s: float | None = None) -> dict[str, Any]:
         """Append one record; returns the record as written."""
         record = {
             "schema": JOURNAL_SCHEMA,
@@ -195,7 +195,7 @@ class AccessJournal:
         return list(reversed(rotated)) + \
             ([self.path] if self.path.exists() else [])
 
-    def records(self, *, since_s: Optional[float] = None,
+    def records(self, *, since_s: float | None = None,
                 status_min: int = 0,
                 route_prefix: str = "") -> Iterator[dict[str, Any]]:
         """Stream records oldest-first; corrupt lines are reported.

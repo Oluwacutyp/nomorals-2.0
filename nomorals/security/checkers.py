@@ -9,16 +9,15 @@ tools/probe_checkers.py after a verdict collapse.
 """
 from __future__ import annotations
 
-from .limits import cap_text as _cap_text
-
 import re
 import urllib.parse
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Optional
+from typing import Any
 
 from ..core.errors import ToolError
 from ..core.http import HttpClient
+from .limits import cap_text as _cap_text
 
 __all__ = ["Verdict", "Probe", "ServiceAdapter", "ADAPTERS", "get_adapter",
            "auth_cookie_names"]
@@ -46,7 +45,7 @@ class Verdict(str, Enum):
 class Probe:
     verdict: Verdict
     evidence: str = ""
-    subscription: Optional[bool] = None
+    subscription: bool | None = None
     detail: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
@@ -61,7 +60,7 @@ _LOCK = re.compile(r"locked|suspended|too many|try again later|"
                    r"unusual activity", re.I)
 
 
-def _scan(text: str, status: int) -> Optional[Verdict]:
+def _scan(text: str, status: int) -> Verdict | None:
     """Cross-service signal order: lock > captcha > 2FA."""
     if status in (429, 503) or _LOCK.search(text or ""):
         return Verdict.RATE_LIMITED if status == 429 else Verdict.LOCKED

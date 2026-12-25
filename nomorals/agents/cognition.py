@@ -25,16 +25,15 @@ An explicit ``nm autonomy off`` (or ``NM_AUTONOMY_ENABLED=0``) turns it off.
 
 from __future__ import annotations
 
-import json
 import time
-from typing import Any, Optional
+from typing import Any
 
 from ..core.ids import new_short_id
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..storage.kv import KVStore
-from .notifier import Notifier
 from .failures import record_failure
+from .notifier import Notifier
 
 __all__ = ["CognitiveLoop", "ModelBudget", "autonomy_enabled",
            "set_autonomy_enabled", "SelfImprovementStatus", "register",
@@ -114,7 +113,6 @@ register_cap("NM_AUTONOMY_MAX_PROJECT_STEPS_PER_TICK", 0, area="autonomy",
 def set_autonomy_enabled(context: Any, enabled: bool) -> bool:
     """Persistently enable/disable the autonomous cascade."""
     try:
-        import json
         db = getattr(context, "db", None)
         if db is None:
             return False
@@ -659,12 +657,12 @@ class CognitiveLoop:
         agent = WatcherAgent(self.context)
         return agent.tick()
 
-    def _usage_snapshot(self) -> Optional[dict[str, int]]:
+    def _usage_snapshot(self) -> dict[str, int] | None:
         """Cumulative model usage across the router chain (shared with the
         budget governor so tick and out-of-tick work meter alike)."""
         return ModelBudget.usage_snapshot(self.context)
 
-    def _usage_delta(self, snap: Optional[dict[str, int]]) -> dict[str, int]:
+    def _usage_delta(self, snap: dict[str, int] | None) -> dict[str, int]:
         return ModelBudget(self.context).usage_delta(snap)
 
     def _ev_order(self, goal_ids: list[str]) -> dict[str, float]:
@@ -781,7 +779,6 @@ class CognitiveLoop:
             if not getattr(self.settings.autonomy, "adaptive_cadence", True):
                 return
             hours = self.adaptive_interval()
-            import json as _json
 
             # budget pressure (wave 64): when the daily model budget is
             # running low, the heartbeat slows to let it recover — the

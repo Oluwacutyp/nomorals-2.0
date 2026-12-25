@@ -15,9 +15,9 @@ import math
 import shutil
 import struct
 import subprocess
-from dataclasses import dataclass, field as dc_field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional, Sequence
+from typing import Callable, Sequence
 
 STICKER_SIZE = 512
 MAX_WEBP_BYTES = 500 * 1024
@@ -52,8 +52,8 @@ def subprocess_runner(argv: Sequence[str]) -> RunResult:
 
 @dataclass(frozen=True)
 class FfmpegProbe:
-    ffmpeg: Optional[str]
-    ffprobe: Optional[str]
+    ffmpeg: str | None
+    ffprobe: str | None
     has_libwebp_anim: bool = False
     has_libopus: bool = False
 
@@ -63,7 +63,7 @@ class FfmpegProbe:
 
 
 def probe_ffmpeg(runner: Runner = subprocess_runner,
-                 which: Callable[[str], Optional[str]] = shutil.which) -> FfmpegProbe:
+                 which: Callable[[str], str | None] = shutil.which) -> FfmpegProbe:
     ffmpeg, ffprobe = which("ffmpeg"), which("ffprobe")
     if not ffmpeg:
         return FfmpegProbe(None, ffprobe)
@@ -196,7 +196,7 @@ class StickerValidation:
     problems: tuple[str, ...] = ()
 
 
-def validate_webp(data: bytes, canvas: Optional[tuple[int, int]],
+def validate_webp(data: bytes, canvas: tuple[int, int] | None,
                   animated_expected: bool = False,
                   animated_actual: bool = False) -> StickerValidation:
     problems = []
@@ -241,7 +241,7 @@ class ConvertedAudio:
 
 
 class MediaPipeline:
-    def __init__(self, probe: Optional[FfmpegProbe] = None,
+    def __init__(self, probe: FfmpegProbe | None = None,
                  runner: Runner = subprocess_runner):
         self.runner = runner
         self.probe = probe if probe is not None else probe_ffmpeg(runner)

@@ -60,7 +60,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Callable, Iterator, Optional, TypeVar
+from typing import Any, Callable, Iterator, TypeVar
 
 from ..core.logging_setup import get_logger
 from .errors import NoMoralsError, classify, retry_after_of
@@ -492,7 +492,7 @@ class ErrorKnowledgeBase:
     }
 
     @classmethod
-    def match(cls, error_message: str) -> Optional[dict[str, Any]]:
+    def match(cls, error_message: str) -> dict[str, Any] | None:
         """Match error message against known patterns.
 
         Args:
@@ -944,7 +944,7 @@ class ErrorAnalysis:
 
     # Metadata
     retryable: bool = False
-    retry_after: Optional[float] = None  # Seconds to wait before retry
+    retry_after: float | None = None  # Seconds to wait before retry
     error_code: str = ""
 
     # Related
@@ -1717,7 +1717,7 @@ class ErrorIntelligence:
         except Exception:  # noqa: BLE001 - classification never breaks analysis
             return False
 
-    def _extract_retry_after(self, exception: Exception) -> Optional[float]:
+    def _extract_retry_after(self, exception: Exception) -> float | None:
         """Shared ``retry_after`` extraction (see :mod:`nomorals.core.errors`)."""
         try:
             return retry_after_of(exception)

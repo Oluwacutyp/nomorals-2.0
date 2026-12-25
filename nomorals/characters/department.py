@@ -70,7 +70,7 @@ import threading
 import time
 from concurrent.futures import Future
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "MODULES", "CAPABILITIES", "SPECIALISTS",
@@ -258,8 +258,7 @@ def record_characters_outcome(action: str, success: bool, *,
 def learning_stats() -> dict[str, Any]:
     """Department-learning stats + evolution targets, consumed back."""
     try:
-        from nomorals.core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from nomorals.core.department_learning import department_learning_stats, evolution_targets
         return {"stats": department_learning_stats(DEPARTMENT),
                 "evolution_targets": evolution_targets(
                     limit=10, department=DEPARTMENT)}
@@ -507,8 +506,7 @@ class CharactersPipeline:
                 _METRICS.bump("jobs_failed")
                 if record:
                     try:
-                        from nomorals.core.department_learning import (
-                            record_outcome)
+                        from nomorals.core.department_learning import record_outcome
                         record_outcome(
                             "characters", action, False, status="errored",
                             detail=f"{type(exc).__name__}: {exc}",
@@ -926,7 +924,7 @@ def run_characters_department(action: str = "health") -> dict[str, Any]:
                      f"use one of {', '.join(_ACTIONS)}"}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.characters.department <action>``."""
     parser = argparse.ArgumentParser(
         prog="nm characters-department",

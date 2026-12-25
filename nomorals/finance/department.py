@@ -64,7 +64,7 @@ import os
 import sys
 import threading
 import time
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 __all__ = [
     "DEPARTMENT", "DEPARTMENT_SCHEMA", "SPECIALISTS", "WORKERS_ENV",
@@ -782,7 +782,8 @@ def qa_self_check() -> dict[str, Any]:
 
         # Alert quote dedup: 6 BTC alerts + 1 ETH fetch twice total.
         from .alert_store import AlertStore
-        from .alerts import add_alert, evaluate_alerts as _eval
+        from .alerts import add_alert
+        from .alerts import evaluate_alerts as _eval
 
         store = AlertStore(Path(tmp) / "alerts.json")
         for i in range(6):
@@ -911,7 +912,7 @@ def tool_spec() -> dict[str, Any]:
     }
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone CLI: demo | doctor | health | json | tool-spec.
 
     ``python -m nomorals.finance demo`` runs the full self-proof

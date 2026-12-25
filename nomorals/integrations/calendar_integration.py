@@ -44,7 +44,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..accounts.manager import AccountManager
 from ..accounts.sessions import SessionManager
@@ -483,7 +483,7 @@ class CalendarIntegration:
         account: str,
         *,
         calendar_id: str = "primary",
-    ) -> Optional[CalendarEvent]:
+    ) -> CalendarEvent | None:
         """Get event details.
         
         Args:
@@ -758,7 +758,7 @@ class CalendarIntegration:
         event_id: str,
         account: str,
         calendar_id: str,
-    ) -> Optional[CalendarEvent]:
+    ) -> CalendarEvent | None:
         """Get event via Google Calendar API."""
         url = (f"https://www.googleapis.com/calendar/v3/calendars/"
                f"{calendar_id}/events/{event_id}")

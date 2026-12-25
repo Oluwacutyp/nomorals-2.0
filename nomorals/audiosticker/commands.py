@@ -10,7 +10,6 @@ import re
 import shlex
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
 
 ALIASES = ("audiosticker", "saudio", "audio-sticker")
 
@@ -46,7 +45,7 @@ _CMD = re.compile(r"^[./!#]?(?P<cmd>audiosticker|saudio|audio-sticker)\b"
 
 
 def parse_command(text: str, *, has_video_attachment: bool = False,
-                  has_photo_attachment: bool = False) -> Optional[DeclaredIntent]:
+                  has_photo_attachment: bool = False) -> DeclaredIntent | None:
     """None if the text is not one of our commands at all."""
     m = _CMD.match((text or "").strip())
     if not m:

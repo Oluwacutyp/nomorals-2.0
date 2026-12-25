@@ -22,8 +22,8 @@ from __future__ import annotations
 
 import copy
 import re
-from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Protocol
+from dataclasses import dataclass
+from typing import Any, Callable, Protocol
 
 
 class GapError(ValueError):
@@ -120,7 +120,7 @@ def require_coords(latitude: float, longitude: float) -> tuple[float, float]:
     return lat, lng
 
 
-def response_id(response: dict[str, Any]) -> Optional[str]:
+def response_id(response: dict[str, Any]) -> str | None:
     """Best-effort platform id from a transport response, else None.
 
     A send the platform cannot prove with an id is unproven; callers

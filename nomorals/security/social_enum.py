@@ -12,17 +12,15 @@ free — the same discipline the exposure scanner uses.
 """
 from __future__ import annotations
 
-from .limits import cap_text as _cap_text
-
-import concurrent.futures
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from ..core.farm_executor import FarmThreadPoolExecutor
 from ..core.http import HttpClient
-from ..core.policy import Capability
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
+from .limits import cap_text as _cap_text
 
 _log = get_logger(__name__)
 __all__ = ["SITES", "enum_username", "enum_email", "register"]
@@ -73,7 +71,7 @@ class Hit:
 
 
 def _probe(site: str, url: str, marker: str, target: str,
-           timeout: float, proxy: Optional[str]) -> Hit:
+           timeout: float, proxy: str | None) -> Hit:
     client = HttpClient(timeout=timeout, proxy_url=proxy or "")
     try:
         resp = client.get(url)
@@ -89,9 +87,9 @@ def _probe(site: str, url: str, marker: str, target: str,
     return Hit(site, target, "inconclusive", f"http {resp.status}")
 
 
-def enum_username(username: str, *, sites: Optional[list[str]] = None,
+def enum_username(username: str, *, sites: list[str] | None = None,
                   workers: int = 12, timeout: float = 15.0,
-                  proxy_factory: Optional[Callable[[], Optional[str]]] = None,
+                  proxy_factory: Callable[[], str | None] | None = None,
                   ) -> list[Hit]:
     wanted = [s for s in SITES if not sites or s[0] in sites]
     out: list[Hit] = []
@@ -107,7 +105,7 @@ def enum_username(username: str, *, sites: Optional[list[str]] = None,
 
 
 def enum_email(email: str, *, timeout: float = 15.0,
-               proxy: Optional[str] = None) -> list[Hit]:
+               proxy: str | None = None) -> list[Hit]:
     """Email-registered detection. Only sites that expose an anonymous
     answer are listed — the rest would be guesses."""
     local = email.split("@")[0]

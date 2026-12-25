@@ -45,16 +45,13 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping
 
 from ...anticipation import evolution_loop as _evo
-from ...anticipation.evolution_loop import (EvolutionLoop,
-                                            JournalEntry,
-                                            bind_evolution_loop)
+from ...anticipation.evolution_loop import EvolutionLoop, JournalEntry, bind_evolution_loop
 from ...anticipation.idle import IdleScheduleSpec
 from ...capability_ladder.evolution import load_history
-from ...tech_radar.evolution_velocity import (
-    velocity_from_ladder_entries)
+from ...tech_radar.evolution_velocity import velocity_from_ladder_entries
 
 __all__ = ["ProductionEvolutionLoop", "bind_production_evolution",
            "EVOLUTION_IDLE_JOB"]
@@ -79,9 +76,9 @@ class ProductionEvolutionLoop:
     name = "evolution_loop_production"
 
     def __init__(self, state_dir: Path | str, *,
-                 nm_home: Optional[Path | str] = None,
+                 nm_home: Path | str | None = None,
                  clock: Callable[[], float] = time.time,
-                 ladder_state_dir: Optional[Path | str] = None
+                 ladder_state_dir: Path | str | None = None
                  ) -> None:
         self.dir = Path(state_dir).expanduser() / "evolution_loop"
         self.nm_home = nm_home
@@ -101,7 +98,7 @@ class ProductionEvolutionLoop:
         # undoable by exact restoration, not reconstruction.
         self.loop._applied = applied
         self._journal_written = len(journal)
-        self.last_velocity: Optional[dict[str, Any]] = None
+        self.last_velocity: dict[str, Any] | None = None
 
     # -- persistence ---------------------------------------------------
     def _load(self):

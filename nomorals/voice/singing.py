@@ -27,8 +27,8 @@ import math
 import os
 import wave
 from array import array
-from dataclasses import dataclass, field
-from typing import Any, Optional
+from dataclasses import dataclass
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from . import rvc_bridge
@@ -217,7 +217,7 @@ def _f0_curve(notes: list[Note], sr: int, hop: int = 256,
     and the drift is gone.
     """
     f0: list[float] = []
-    prev_hz: Optional[float] = None
+    prev_hz: float | None = None
     t_s = 0.0
     for n in notes:
         start = round(t_s * sr / hop)
@@ -756,7 +756,7 @@ class DiffSingerBackend:
                 "rvc_model": rvc_model if rvc_applied else "",
                 "rvc_index_fallback": rvc_index_fallback}
 
-    def synthesize(self, text: str, voice: Optional[Any],
+    def synthesize(self, text: str, voice: Any | None,
                    *, instruct: str = "") -> Any:
         """tts.py contract: plain text → sung on a default melody.
 

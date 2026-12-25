@@ -79,10 +79,10 @@ import wave
 from array import array
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, List
 
-from .director import CANONICAL_BURSTS
 from ..core.text import safe_filename
+from .director import CANONICAL_BURSTS
 from .failures import record_failure
 from .lifecycle import LifecyclePolicy, ModelLifecycleManager
 from .model_files import validate_model_file, validate_reference_audio
@@ -138,8 +138,8 @@ class VoiceProfile:
     """
 
     name: str
-    reference_audio_path: Optional[str] = None
-    preset_id: Optional[str] = None   # for Bark/Kokoro built-in voices
+    reference_audio_path: str | None = None
+    preset_id: str | None = None   # for Bark/Kokoro built-in voices
     language: str = "en"
     description: str = ""
     #: Transcript of the reference clip. Zero-shot backends (CosyVoice)
@@ -242,7 +242,7 @@ class VoiceLibrary:
 
     def upload_voice(self, name: str, audio_file_path: str,
                      language: str = "en",
-                     preset_id: Optional[str] = None,
+                     preset_id: str | None = None,
                      description: str = "",
                      backend: str = "") -> VoiceProfile:
         """Register a reference clip.  Copies it into managed storage.
@@ -354,7 +354,7 @@ class VoiceLibrary:
         self._save_index()
         return True
 
-    def get(self, name: str) -> Optional[VoiceProfile]:
+    def get(self, name: str) -> VoiceProfile | None:
         return self.profiles.get(name)
 
     def match_voice(self, clip_path: str) -> dict[str, Any]:
@@ -370,7 +370,7 @@ class VoiceLibrary:
                 return {"ok": False,
                         "reason": "; ".join(vp.get("warnings", []))
                         or "could not print that clip"}
-            best: Optional[VoiceProfile] = None
+            best: VoiceProfile | None = None
             best_d = float("inf")
             for p in self.profiles.values():
                 if not (p.voice_print or {}).get("ok"):
@@ -510,7 +510,7 @@ def voice_print(path: str) -> dict[str, Any]:
             prev = s
         rms_db = 20.0 * math.log10(max(1e-9, math.sqrt(ssum / max(1, n))))
         # spectral centroid on a few frames (cheap, numpy-optional)
-        from ..audio.fingerprint import _frames, _bin_freqs, _WIN, _HOP
+        from ..audio.fingerprint import _WIN, _bin_freqs, _frames
         frames = _frames(samples, sr)
         cnum = cden = 0.0
         for mags in frames[::4]:
@@ -966,7 +966,7 @@ class BarkBackend:
         self._generate_audio = generate_audio
 
     def synthesize(self, text: str,
-                   voice: Optional[VoiceProfile],
+                   voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         history_prompt = voice.preset_id if voice else None
         return self._generate_audio(text, history_prompt=history_prompt)
@@ -989,7 +989,7 @@ class XTTSBackend:
 
         self.model = TTS("tts_models/multilingual/multi-dataset/xtts_v2")
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         if voice:
             voice.audit_clone(self.name)
@@ -1032,7 +1032,7 @@ class KokoroBackend:
 
         self.pipeline = KPipeline(lang_code="a")
 
-    def _voice_id(self, voice: Optional[VoiceProfile]) -> str:
+    def _voice_id(self, voice: VoiceProfile | None) -> str:
         return (voice.preset_id if voice and voice.preset_id
                 else "af_heart")
 
@@ -1050,7 +1050,7 @@ class KokoroBackend:
                             else list(chunk))
             return flat
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         generator = self.pipeline(text, voice=self._voice_id(voice))
         chunks = [audio for _idx, _len, audio in generator]
@@ -1059,7 +1059,7 @@ class KokoroBackend:
         return self._join(chunks)
 
     def synthesize_aligned(self, text: str,
-                           voice: Optional[VoiceProfile],
+                           voice: VoiceProfile | None,
                            *, instruct: str = "") -> tuple[Any, list]:
         """Synthesize + the pipeline's own per-token timestamps.
 
@@ -1162,7 +1162,7 @@ class CosyVoiceBackend:
             return np.concatenate(
                 [np.asarray(c).reshape(-1) for c in chunks])
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         cv = self.cosyvoice
         ref = voice.reference_audio_path if voice else None
@@ -1214,7 +1214,7 @@ class DiaBackend:
                          or "nari-labs/Dia-1.6B-0626")
         self.model = Dia.from_pretrained(self.model_id)
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         ref = voice.reference_audio_path if voice else None
         if ref:
@@ -1271,7 +1271,7 @@ class OrpheusBackend:
                          or "canopylabs/orpheus-tts-0.1-finetune-prod")
         self.model = OrpheusModel(model_name=self.model_id)
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         if voice is not None:
             voice.audit_clone(self.name)
@@ -1290,7 +1290,7 @@ class OrpheusBackend:
         return [v / 32768.0 for v in vals]
 
     def synthesize_stream(self, text: str,
-                          voice: Optional[VoiceProfile] = None,
+                          voice: VoiceProfile | None = None,
                           *, instruct: str = "") -> Any:
         """Yield float-sample chunks straight off generate_speech().
 
@@ -1399,7 +1399,7 @@ class HFEndpointBackend:
                 for i in range(0, len(vals), channels)]
         return mono, rate
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         client = self._client()
         params: dict = {}
@@ -1504,11 +1504,11 @@ class ChatterboxBackend:
         self.sample_rate = int(getattr(self.model, "sr", 24000) or 24000)
 
     @staticmethod
-    def _language_id(voice: Optional[VoiceProfile]) -> str:
+    def _language_id(voice: VoiceProfile | None) -> str:
         code = (voice.language if voice else "") or "en"
         return code.replace("_", "-").split("-")[0].lower() or "en"
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "",
                    exaggeration: float | None = None,
                    language: str = "") -> Any:
@@ -1524,8 +1524,8 @@ class ChatterboxBackend:
                              language_id=language or None)
         return self._as_floats(out)
 
-    def _generate(self, text: str, voice: Optional[VoiceProfile],
-                  ref: Optional[str], kwargs: dict[str, Any],
+    def _generate(self, text: str, voice: VoiceProfile | None,
+                  ref: str | None, kwargs: dict[str, Any],
                   language_id: str | None = None) -> Any:
         if self.variant == "multilingual":
             return self.model.generate(
@@ -1551,7 +1551,7 @@ class ChatterboxBackend:
             return [float(v) for v in out]
 
     def synthesize_stream(self, text: str,
-                          voice: Optional[VoiceProfile] = None,
+                          voice: VoiceProfile | None = None,
                           *, instruct: str = "") -> Any:
         """Yield float-sample audio chunks as they are generated.
 
@@ -1688,7 +1688,7 @@ class PiperBackend:
         """Loaded/evicted voice sessions as data (Wave 3a)."""
         return self._lifecycle.status()
 
-    def _resolve(self, voice: Optional[VoiceProfile]) -> Any:
+    def _resolve(self, voice: VoiceProfile | None) -> Any:
         if voice and voice.preset_id:
             for directory in self._search_dirs():
                 candidate = os.path.join(
@@ -1740,7 +1740,7 @@ class PiperBackend:
             return chunks
         return None
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         pv = self._resolve(voice)
         chunks = self._chunks(pv, text)
@@ -1772,7 +1772,7 @@ class PiperBackend:
         return [v / 32768.0 for v in vals]
 
     def synthesize_aligned(self, text: str,
-                           voice: Optional[VoiceProfile],
+                           voice: VoiceProfile | None,
                            *, instruct: str = "") -> tuple[Any, list]:
         """Synthesize + word timings grouped from phoneme alignments.
 
@@ -1869,7 +1869,7 @@ class F5TTSBackend:
                          or "F5TTS_v1_Base")
         self.model = F5TTS(model=self.model_id)
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         if voice is not None:
             voice.validate_for_cloning()
@@ -1928,7 +1928,7 @@ class OmniVoiceBackend:
         self.model = OmniVoice.from_pretrained(
             self.model_id, device_map=device_map, dtype="auto")
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         if voice is not None:
             voice.validate_for_cloning()
@@ -2010,12 +2010,12 @@ class Qwen3TTSBackend:
         return self._models[kind]
 
     @classmethod
-    def _language(cls, voice: Optional[VoiceProfile]) -> str:
+    def _language(cls, voice: VoiceProfile | None) -> str:
         code = (voice.language if voice else "") or "en"
         code = code.replace("_", "-").split("-")[0].lower()
         return cls._LANG_NAMES.get(code, "Auto")
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         if voice is not None:
             voice.validate_for_cloning()
@@ -2162,12 +2162,12 @@ class SystemTTSBackend:
                 "espeak-ng`, Termux: `pkg install espeak`); Windows "
                 "needs PowerShell")
 
-    def __init__(self, *, lang: Optional[str] = None) -> None:
+    def __init__(self, *, lang: str | None = None) -> None:
         self.lang = lang or os.environ.get("SYSTEM_TTS_LANG", "")
         self._kind, self._exe = self.detect()
 
     @staticmethod
-    def detect() -> tuple[Optional[str], Optional[str]]:
+    def detect() -> tuple[str | None, str | None]:
         """(kind, executable) of the OS speech service, or (None, None).
 
         Delegates to the ONE canonical system-TTS order
@@ -2207,7 +2207,7 @@ class SystemTTSBackend:
         return kind is not None
 
     # -- synthesis -----------------------------------------------------
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "") -> Any:
         if not self._exe:
             raise RuntimeError(self._MISSING)
@@ -2243,7 +2243,7 @@ class SystemTTSBackend:
             raise RuntimeError(f"system TTS ({self._kind}) failed: "
                                f"{err or exc}")
 
-    def _via_say(self, text: str, voice: Optional[VoiceProfile],
+    def _via_say(self, text: str, voice: VoiceProfile | None,
                  tmp: str) -> bytes:
         out = os.path.join(tmp, "out.aiff")
         cmd = [self._exe, "-o", out]
@@ -2293,7 +2293,7 @@ class SystemTTSBackend:
                 "espeak-ng wrote nothing to stdout or file")
         return blob
 
-    def _via_powershell(self, text: str, voice: Optional[VoiceProfile],
+    def _via_powershell(self, text: str, voice: VoiceProfile | None,
                         tmp: str) -> bytes:
         out = os.path.join(tmp, "out.wav")
         vname = (voice.preset_id if voice and voice.preset_id
@@ -2360,12 +2360,12 @@ class KittenTTSBackend:
         except ValueError:
             self.default_speed = 1.0
 
-    def _voice_for(self, voice: Optional[VoiceProfile]) -> str:
+    def _voice_for(self, voice: VoiceProfile | None) -> str:
         v = ((voice.preset_id if voice and voice.preset_id else "")
              or self.default_voice).lower()
         return v if v in self.VOICES else self.default_voice
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "", speed: float = 0.0) -> Any:
         rate = speed or self.default_speed
         try:
@@ -2452,7 +2452,7 @@ class SparkTTSBackend:
                 best, best_d = w, d
         return best
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "", speed: float = 0.0,
                    gender: str = "", pitch: str = "") -> Any:
         import tempfile
@@ -2567,7 +2567,7 @@ class ZonosBackend:
                 f"zonos failed to load {self.model_id!r}: {exc}") from exc
         self.device = device
 
-    def _speaker_embedding(self, voice: Optional[VoiceProfile]) -> Any:
+    def _speaker_embedding(self, voice: VoiceProfile | None) -> Any:
         if voice is None:
             return None
         voice.validate_for_cloning()
@@ -2613,7 +2613,7 @@ class ZonosBackend:
             "happiness", "sadness", "disgust", "fear", "surprise",
             "anger", "other", "neutral")]
 
-    def synthesize(self, text: str, voice: Optional[VoiceProfile],
+    def synthesize(self, text: str, voice: VoiceProfile | None,
                    *, instruct: str = "", speed: float = 0.0) -> Any:
         import torch
         from zonos.conditioning import make_cond_dict
@@ -2957,8 +2957,8 @@ class UniversalTTS:
                 f"audience must be 'private' or 'public', got {audience!r}")
         return os.environ.get(self._VOICE_ENV[aud], "").strip()
 
-    def _resolve_voice(self, voice_name: Optional[str],
-                       audience: str) -> Optional[VoiceProfile]:
+    def _resolve_voice(self, voice_name: str | None,
+                       audience: str) -> VoiceProfile | None:
         """Resolve the voice for a speak call, enforcing audience licensing.
 
         The explicit ``voice_name`` wins; otherwise the audience default
@@ -3106,10 +3106,17 @@ class UniversalTTS:
         CosyVoice's instruct mode. Backends with no dedicated renderer
         keep the legacy Bark-format path.
         """
-        from .director import (render_bark, render_chatterbox, render_cosyvoice,
-                               render_dia, render_fish, render_for,
-                               render_omnivoice, render_orpheus,
-                               render_plain, render_zonos)
+        from .director import (
+            render_chatterbox,
+            render_cosyvoice,
+            render_dia,
+            render_fish,
+            render_for,
+            render_omnivoice,
+            render_orpheus,
+            render_plain,
+            render_zonos,
+        )
 
         name = getattr(backend, "name", "")
         if name == "bark":
@@ -3195,8 +3202,9 @@ class UniversalTTS:
                               residual: float) -> Any:
         if abs(residual - 1.0) < 0.02:
             return audio
-        from .emotion_dsp import time_stretch
         import array as _arr
+
+        from .emotion_dsp import time_stretch
         arr = (audio if isinstance(audio, _arr.array)
                else _arr.array(
                    "h", [int(max(-32768, min(32767, v * 32767)))
@@ -3282,7 +3290,7 @@ class UniversalTTS:
         return [gw.to_dict() for gw in phonemize(text)]
 
     def speak_batch(self, texts: list[str],
-                    voice_name: Optional[str] = None, *,
+                    voice_name: str | None = None, *,
                     mood: str = "", mood_level: int = 5,
                     speed: float = 1.0,
                     exaggeration: float | None = None,
@@ -3330,7 +3338,7 @@ class UniversalTTS:
             record_failure('tts.UniversalTTS._apply_auto_tags:2908', e)
             return text
 
-    def speak(self, tagged_text: str, voice_name: Optional[str] = None,
+    def speak(self, tagged_text: str, voice_name: str | None = None,
               out_path: str = "", mood: str = "", mood_level: int = 5,
               audience: str | None = None, *,
               speed: float = 1.0,
@@ -3402,7 +3410,7 @@ class UniversalTTS:
             latency_ms=(time.monotonic() - started) * 1000.0)
         return result
 
-    def _speak_impl(self, tagged_text: str, voice_name: Optional[str] = None,
+    def _speak_impl(self, tagged_text: str, voice_name: str | None = None,
                     out_path: str = "", mood: str = "", mood_level: int = 5,
                     audience: str | None = None, *,
                     speed: float = 1.0,
@@ -3693,7 +3701,7 @@ class UniversalTTS:
         return out
 
     def speak_aligned(self, tagged_text: str,
-                      voice_name: Optional[str] = None,
+                      voice_name: str | None = None,
                       out_path: str = "", mood: str = "",
                       mood_level: int = 5,
                       audience: str | None = None, *,
@@ -3791,7 +3799,7 @@ class UniversalTTS:
                 "alignment": alignment}
 
     def _aligned_unusable(self, tagged_text: str,
-                          voice_name: Optional[str], out_path: str,
+                          voice_name: str | None, out_path: str,
                           mood: str, mood_level: int,
                           audience: str | None, speed: float,
                           language: str, backend: Any,
@@ -3813,7 +3821,7 @@ class UniversalTTS:
                     "but produced no usable word timestamps")}
 
     def _sentence_stream(self, backend: Any, text: str,
-                         voice: Optional[VoiceProfile],
+                         voice: VoiceProfile | None,
                          instruct: str,
                          synth_opts: dict | None = None) -> Any:
         """One synthesize() per sentence — the universal streaming fallback.
@@ -3828,7 +3836,7 @@ class UniversalTTS:
                                      **opts)
 
     def speak_stream(self, tagged_text: str,
-                     voice_name: Optional[str] = None, *,
+                     voice_name: str | None = None, *,
                      mood: str = "", mood_level: int = 5,
                      audience: str | None = None,
                      speed: float = 1.0,
@@ -3894,10 +3902,10 @@ class UniversalTTS:
                    "reason": str(exc) or repr(exc),
                    "backend": backend_name}
 
-    def perform(self, text: str, voice_name: Optional[str] = None,
+    def perform(self, text: str, voice_name: str | None = None,
                 out_path: str = "", *, mood: str = "neutral",
-                intensity: int = 3, seed: Optional[int] = None,
-                effect: Optional[str] = None,
+                intensity: int = 3, seed: int | None = None,
+                effect: str | None = None,
                 speed: float = 1.0,
                 exaggeration: float | None = None,
                 language: str = "") -> dict:
@@ -3926,10 +3934,19 @@ class UniversalTTS:
         ``director.EFFECT_PRESETS``). Returns the usual speak() dict plus
         ``script`` (the marked-up performance text) and ``cues``.
         """
-        from .director import (direct, render_bark, render_chatterbox,
-                               render_cosyvoice, render_dia, render_fish,
-                               render_for, render_omnivoice, render_orpheus,
-                               render_plain, render_zonos)
+        from .director import (
+            direct,
+            render_bark,
+            render_chatterbox,
+            render_cosyvoice,
+            render_dia,
+            render_fish,
+            render_for,
+            render_omnivoice,
+            render_orpheus,
+            render_plain,
+            render_zonos,
+        )
 
         script = direct(text, mood=mood, intensity=intensity, seed=seed,
                         effect=effect)
@@ -4033,7 +4050,7 @@ class UniversalTTS:
         result["post"] = post
         return result
 
-    def speak_rich(self, text: str, voice_name: Optional[str] = None,
+    def speak_rich(self, text: str, voice_name: str | None = None,
                    out_path: str = "", *,
                    direction: str = "", accent: str = "",
                    ambient: str = "", room: str = "",
@@ -4107,7 +4124,7 @@ class UniversalTTS:
             result["path"] = out_path
         return result
 
-    def speak_long(self, text: str, voice_name: Optional[str] = None,
+    def speak_long(self, text: str, voice_name: str | None = None,
                    out_path: str = "", *,
                    mood: str = "neutral") -> dict:
         """Long-form synthesis: chapters without voice drift.

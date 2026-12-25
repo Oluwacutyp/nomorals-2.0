@@ -96,10 +96,10 @@ import os
 import tempfile
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from . import locales as locales_mod
 from . import roles as roles_mod
 from .members import Household
@@ -1697,7 +1697,7 @@ def run_department_action(action: str, *,
         + " | ".join(sorted(TOOL_SPEC["department_actions"])))
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.family [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.family",

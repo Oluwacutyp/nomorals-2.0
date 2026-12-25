@@ -22,7 +22,7 @@ Integrator sketch::
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator
 
 from ..core.lanes import IDLE_CATEGORIES
 from .radar import IdleJob, TechRadar
@@ -84,7 +84,7 @@ def _spec_for(radar: TechRadar, job: IdleJob) -> IdleScheduleSpec:
         make_work=lambda job=job: radar.run_idle_job(job))
 
 
-def tech_radar_idle_schedule(radar: Optional[TechRadar] = None, *,
+def tech_radar_idle_schedule(radar: TechRadar | None = None, *,
                              include_producers: bool = False,
                              ) -> list[IdleScheduleSpec]:
     """Schedule specs for every idle job the radar currently has
@@ -106,8 +106,8 @@ def tech_radar_idle_schedule(radar: Optional[TechRadar] = None, *,
     return specs
 
 
-def run_idle_cycle(radar: Optional[TechRadar] = None, *,
-                   schedule: Optional[list[IdleScheduleSpec]] = None,
+def run_idle_cycle(radar: TechRadar | None = None, *,
+                   schedule: list[IdleScheduleSpec] | None = None,
                    ) -> Iterator[dict[str, Any]]:
     """One full idle cycle as a single cooperative generator: yields
     every job's slices in turn, preemptible between any two slices."""
@@ -119,8 +119,8 @@ def run_idle_cycle(radar: Optional[TechRadar] = None, *,
                "stage": "job_done", "job": spec.name}
 
 
-def submit_idle_cycle(farm: Any, radar: Optional[TechRadar] = None, *,
-                      schedule: Optional[list[IdleScheduleSpec]] = None,
+def submit_idle_cycle(farm: Any, radar: TechRadar | None = None, *,
+                      schedule: list[IdleScheduleSpec] | None = None,
                       ) -> list[dict[str, Any]]:
     """Submit one run of every idle job to the farm's idle lane.
     Returns [{name, category, label, future}] for the integrator."""
@@ -130,8 +130,8 @@ def submit_idle_cycle(farm: Any, radar: Optional[TechRadar] = None, *,
 
 
 def register_idle_schedule(scheduler: Any, farm: Any,
-                           radar: Optional[TechRadar] = None, *,
-                           schedule: Optional[list[IdleScheduleSpec]] = None,
+                           radar: TechRadar | None = None, *,
+                           schedule: list[IdleScheduleSpec] | None = None,
                            ) -> list[str]:
     """Register each spec's interval with a duck-typed scheduler:
     ``add_job(name, interval_s, callback)``, ``schedule(interval_s,

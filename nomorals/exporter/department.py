@@ -70,9 +70,10 @@ import os
 import tempfile
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
@@ -883,9 +884,13 @@ def qa_self_check() -> dict[str, Any]:
           and captured[2] == 0)
     check("owner-unlimited-lanes", resolve_workers(0, items=500) >= 500)
     try:
-        from .corpus import (build_dataset_card, import_jsonl,
-                             import_whatsapp, leakage_report,
-                             stratified_split)
+        from .corpus import (
+            build_dataset_card,
+            import_jsonl,
+            import_whatsapp,
+            leakage_report,
+            stratified_split,
+        )
 
         imported = import_whatsapp(
             "[12/03/2024, 09:41:22] Friend: hey there\n"
@@ -1048,7 +1053,7 @@ def self_proof(*, dialogs: int = 24) -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.exporter [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.exporter",

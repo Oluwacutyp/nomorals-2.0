@@ -29,11 +29,10 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
-from ..llm.brain import brain_for
-from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
+from ..llm.brain import brain_for
 from .reasoning import _extract_json
 
 _log = get_logger(__name__)
@@ -176,7 +175,7 @@ class ToolSpec:
                 "example": self.example}
 
     @classmethod
-    def from_data(cls, data: dict[str, Any]) -> Optional["ToolSpec"]:
+    def from_data(cls, data: dict[str, Any]) -> "ToolSpec" | None:
         name = str(data.get("name") or "").strip()
         if not name or not data.get("description"):
             return None
@@ -198,7 +197,7 @@ class ToolMaker:
         (_CUSTOM_DIR / "__init__.py").touch(exist_ok=True)
 
     # ── 1. design ──────────────────────────────────────────────────────────
-    def design(self, task: str) -> Optional[ToolSpec]:
+    def design(self, task: str) -> ToolSpec | None:
         router = getattr(self.context, "router", None)
         if router is None:
             return None

@@ -34,7 +34,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "MODULES", "CAPABILITIES", "SPECIALISTS",
@@ -306,8 +306,7 @@ def learning_stats() -> dict[str, Any]:
     out: dict[str, Any] = {"department": DEPARTMENT,
                            "local_metrics": metrics()}
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
         out["shared"] = department_learning_stats(DEPARTMENT)
         out["evolution_targets"] = evolution_targets(
             department=DEPARTMENT)
@@ -635,8 +634,7 @@ def demo() -> dict[str, Any]:
     import tempfile
     checks: dict[str, Any] = {}
     try:
-        from .data import (clean_ohlcv, make_synthetic, quality_report,
-                           split_embargo)
+        from .data import clean_ohlcv, make_synthetic, quality_report, split_embargo
         from .pipeline import analyze
     except Exception as exc:  # noqa: BLE001 - honest unavailable
         record_ta_outcome("demo", False, status="errored",
@@ -770,7 +768,7 @@ def run_ta_department(action: str, args: str = "",
             "actions": list(TOOL_SPEC["department_actions"])}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone entry point: ``python -m nomorals.ta.department``."""
     args = list(sys.argv[1:] if argv is None else argv)
     action = args[0] if args else "health"

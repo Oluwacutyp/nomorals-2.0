@@ -71,7 +71,7 @@ import time
 from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "MODULES", "CAPABILITIES", "SPECIALISTS",
@@ -295,7 +295,7 @@ def capability_matrix(profile: str = "pc") -> dict[str, Any]:
 
 # ── sizing (profile-aware scheduling, capability invariants) ─────
 
-def _env_int(name: str, env: Any = None) -> Optional[int]:
+def _env_int(name: str, env: Any = None) -> int | None:
     environ = os.environ if env is None else env
     raw = str(environ.get(name, "") or "").strip()
     if not raw:
@@ -350,8 +350,8 @@ def owner_workers(max_parallel_chats: int = 0, *,
 
 def record_partner_outcome(action: str, success: bool, *,
                            detail: str = "",
-                           latency_ms: Optional[float] = None,
-                           status: Optional[str] = None) -> dict[str, Any]:
+                           latency_ms: float | None = None,
+                           status: str | None = None) -> dict[str, Any]:
     """Record one partner outcome into department learning.
 
     True labels: pass ``status="errored"`` for exceptions,
@@ -373,8 +373,7 @@ def record_partner_outcome(action: str, success: bool, *,
 def learning_stats() -> dict[str, Any]:
     """Department-learning stats + evolution targets, consumed back."""
     try:
-        from nomorals.core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from nomorals.core.department_learning import department_learning_stats, evolution_targets
         return {"stats": department_learning_stats(DEPARTMENT),
                 "evolution_targets": evolution_targets(
                     limit=10, department=DEPARTMENT)}
@@ -395,8 +394,8 @@ class PartnerPipeline:
     honestly instead of queueing without limit.
     """
 
-    def __init__(self, *, workers: Optional[int] = None,
-                 owner_reserve: Optional[int] = None,
+    def __init__(self, *, workers: int | None = None,
+                 owner_reserve: int | None = None,
                  profile: str = "", env: Any = None) -> None:
         from nomorals.core.lanes import PriorityLaneExecutor
         sizing = partner_sizing(profile, env=env)
@@ -529,7 +528,7 @@ class PartnerPipeline:
 
 
 def run_parallel(items: Sequence[dict[str, Any]], *,
-                 workers: Optional[int] = None) -> list[dict[str, Any]]:
+                 workers: int | None = None) -> list[dict[str, Any]]:
     """One-shot parallel batch on a fresh pipeline (see run_many)."""
     with PartnerPipeline(workers=workers) as pipe:
         return pipe.run_many(items)
@@ -541,8 +540,7 @@ def metrics() -> dict[str, Any]:
     """Department metrics: roster, sizing, failures, learning."""
     failures: dict[str, Any] = {"known": False}
     try:
-        from .failures import (failure_count, group_failures,
-                               recent_failures)
+        from .failures import failure_count, group_failures, recent_failures
         failures = {"known": True, "total": failure_count(),
                     "groups": [{"site": f.site, "exc_type": f.exc_type,
                                 "count": n}
@@ -830,7 +828,7 @@ def run_partner_department(action: str = "health") -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone entry: ``python -m nomorals.agents.partner.department``."""
     parser = argparse.ArgumentParser(
         prog="partner-department",

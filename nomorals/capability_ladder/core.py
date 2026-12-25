@@ -22,7 +22,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 SCHEMA = "nomorals.capability_ladder/v1"
 VERTICAL_SHARE = 0.70
@@ -185,9 +185,9 @@ class FailureRecord:
 
 # ---------------------------------------------------------------- gates
 
-def provider_gate(probe: Optional[Mapping[str, Any]] = None,
-                  env: Optional[Mapping[str, str]] = None,
-                  now: Optional[float] = None) -> dict[str, Any]:
+def provider_gate(probe: Mapping[str, Any] | None = None,
+                  env: Mapping[str, str] | None = None,
+                  now: float | None = None) -> dict[str, Any]:
     """Live-provider proof gate.
 
     Presence of a key in the environment proves nothing (values are
@@ -221,7 +221,7 @@ def provider_gate(probe: Optional[Mapping[str, Any]] = None,
     return gate
 
 
-def deployment_smoke_gate(root: Path, repo_root: Optional[Path] = None) -> dict[str, Any]:
+def deployment_smoke_gate(root: Path, repo_root: Path | None = None) -> dict[str, Any]:
     """Deployment smoke gate: the package imports and its CLI answers
     in a scrubbed subprocess, and the run root is writable.  Passing
     smoke proves deployability of the harness, never capability."""

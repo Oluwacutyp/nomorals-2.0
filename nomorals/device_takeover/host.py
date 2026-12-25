@@ -26,7 +26,7 @@ import hashlib
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Optional
+from typing import Any
 
 from .devices import Device, OSKind
 from .errors import ActionError, DriverUnboundError
@@ -317,7 +317,7 @@ class HardwareSense:
     mem_used_mb: int = 0
     gpu: str = ""
     storage_free_gb: float = 0.0
-    battery_pct: Optional[float] = None
+    battery_pct: float | None = None
     thermal: str = "nominal"     # nominal/warm/hot/throttling
     uptime_s: float = 0.0
 
@@ -697,7 +697,7 @@ class HostEmbodiment:
         self._check(HostSubsystem.PRESENCE)
         return self.leg.notify(title, body)
 
-    def clipboard(self, text: Optional[str] = None) -> Any:
+    def clipboard(self, text: str | None = None) -> Any:
         self.gate.check(self.device.id, Scope.CLIPBOARD)
         if text is None:
             return self.leg.get_clipboard()

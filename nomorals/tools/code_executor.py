@@ -28,17 +28,17 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
-from ..core.logging_setup import get_logger
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.logging_setup import get_logger
 
 # Deferred: EditLoop is instantiated in __init__ only, and EditResult /
 # TestResult appear only in annotations. Importing edit_loop at module top
 # pulled `nomorals.agents.coding` (via the old eager import) during tool
 # registration at boot.
 if TYPE_CHECKING:  # pragma: no cover
-    from ..tools.edit_loop import EditLoop, EditResult, TestResult
+    from ..tools.edit_loop import EditResult, TestResult
 
 __all__ = [
     "CodeExecutor",
@@ -189,7 +189,7 @@ class ExecutionResult:
     steps_completed: int = 0
     steps_total: int = 0
     edit_results: list[EditResult] = field(default_factory=list)
-    test_result: Optional[TestResult] = None
+    test_result: TestResult | None = None
     error: str = ""
     duration: float = 0.0
     changes_made: list[str] = field(default_factory=list)
@@ -843,7 +843,6 @@ _PLAN_ACTIONS = frozenset({
 def _run_async(coro: Any) -> Any:
     """Drive a coroutine from sync tool code, even inside a running loop."""
     import asyncio
-    import concurrent.futures
 
     try:
         asyncio.get_running_loop()

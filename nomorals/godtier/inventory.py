@@ -15,8 +15,11 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
+from .records import (
+    MARKER_RE as _MARKER_RE,
+)
 from .records import (
     SKIP_DIRS as _SKIP_DIRS,
 )
@@ -24,9 +27,6 @@ from .records import (
     ClassInfo,
     ModuleFacts,
     layer_for,
-)
-from .records import (
-    MARKER_RE as _MARKER_RE,
 )
 
 __all__ = ["InventoryDepartment", "inspect_chunk", "iter_py_files"]
@@ -80,7 +80,7 @@ def _base_name(node: ast.expr) -> str:
     return type(node).__name__
 
 
-def _literal_str_list(node: Optional[ast.AST]) -> list[str]:
+def _literal_str_list(node: ast.AST | None) -> list[str]:
     """String list from an ``__all__`` literal, else empty."""
     if isinstance(node, (ast.List, ast.Tuple)):
         return [elt.value for elt in node.elts
@@ -185,7 +185,7 @@ class InventoryDepartment:
                        prefix: str,
                        test_index: dict[str, list[str]],
                        *,
-                       test_files_override: Optional[list[str]] = None,
+                       test_files_override: list[str] | None = None,
                        ) -> tuple[ModuleFacts, list[ClassInfo]]:
         """Parse one module into facts + class inventory. Never imports.
 
@@ -270,7 +270,7 @@ class InventoryDepartment:
         # function. Iterative, so deep ASTs cannot blow the stack.
         classes: list[ClassInfo] = []
         fn_has_error: dict[int, bool] = {}
-        stack: list[tuple[ast.AST, str, Optional[int]]] = [(tree, "", None)]
+        stack: list[tuple[ast.AST, str, int | None]] = [(tree, "", None)]
         while stack:
             node, qual, owner = stack.pop()
             if isinstance(node, ast.ClassDef):

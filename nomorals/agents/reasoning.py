@@ -33,7 +33,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from ..core.errors import ToolError
 from ..core.jsonutil import extract_json as _extract_json
@@ -288,7 +288,7 @@ class ReasoningEngine:
         self,
         context: Any,
         *,
-        tools: Optional[Callable[..., str]] = None,
+        tools: Callable[..., str] | None = None,
         max_llm_calls: int = 12,
         max_seconds: float = 120.0,
         system_note: str = "",

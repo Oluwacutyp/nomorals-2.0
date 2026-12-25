@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from .records import DISCLAIMER as _SCORECARD_DISCLAIMER
 
@@ -273,7 +273,7 @@ class DepartmentReport:
         return [{"rank": rank + 1, **item}
                 for rank, item in enumerate(items[:max(0, limit)])]
 
-    def find(self, name: str) -> Optional[DepartmentGrade]:
+    def find(self, name: str) -> DepartmentGrade | None:
         """Find a department by name or unique suffix."""
         for dept in self.departments:
             if dept.department == name:

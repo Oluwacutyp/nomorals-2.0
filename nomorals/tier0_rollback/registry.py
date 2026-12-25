@@ -14,9 +14,10 @@ import copy
 import threading
 import time
 from collections.abc import Mapping
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable
 
-from . import journal, state as _s
+from . import journal
+from . import state as _s
 from .journal import _emit
 from .state import record_outcome
 
@@ -36,9 +37,9 @@ def record_promotion(
     rollback_fn: Callable[[], None],
     *,
     description: str = "",
-    metadata: Optional[dict[str, Any]] = None,
+    metadata: dict[str, Any] | None = None,
     depends_on: Iterable[str] = (),
-    verify_rollback: Optional[Callable[[], Any]] = None,
+    verify_rollback: Callable[[], Any] | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
     """Record (or re-record) a promotion with its rollback function.
@@ -115,7 +116,7 @@ def promotions() -> list[dict[str, Any]]:
         return [_public(r) for r in _s._registry.values()]
 
 
-def promotion_status(name: str) -> Optional[dict[str, Any]]:
+def promotion_status(name: str) -> dict[str, Any] | None:
     """One promotion's record, or None when never recorded."""
     with _s._lock:
         record = _s._registry.get(name)

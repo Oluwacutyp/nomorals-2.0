@@ -56,8 +56,9 @@ import logging
 import os
 import threading
 import time
+from typing import Any, Callable, Iterable, Sequence
+
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from typing import Any, Callable, Iterable, Optional, Sequence
 
 __all__ = [
     "DEPARTMENT",
@@ -317,9 +318,17 @@ def probe_all(*, workers: int | None = None,
     teaching census). ``refresh=True`` drops probe caches first
     (recovery after a mid-session install).
     """
-    from . import (available, binaries, binary_version,
-                   feature_version, features, module_index,
-                   refresh_caches, suppress_learning, which)
+    from . import (
+        available,
+        binaries,
+        binary_version,
+        feature_version,
+        features,
+        module_index,
+        refresh_caches,
+        suppress_learning,
+        which,
+    )
 
     started = time.perf_counter()
     if refresh:
@@ -445,9 +454,17 @@ def compat_health() -> dict[str, Any]:
 
 def qa_self_check() -> dict[str, Any]:
     """QA gate: registry breadth, probing, loading, lanes, learning."""
-    from . import (Feature, available, binaries, detect_optional_dep,
-                   feature_version, features, load_optional, require,
-                   which)
+    from . import (
+        Feature,
+        available,
+        binaries,
+        detect_optional_dep,
+        feature_version,
+        features,
+        load_optional,
+        require,
+        which,
+    )
 
     checks: list[dict[str, Any]] = []
 
@@ -479,8 +496,7 @@ def qa_self_check() -> dict[str, Any]:
           and "version" in detected)
     check("version-absent-none",
           feature_version("nomorals_no_such_module_xyz") is None)
-    from . import (binary_version, load_optional_detailed,
-                   version_status)
+    from . import binary_version, load_optional_detailed, version_status
     check("probe-dotted-missing-parent",
           available("no_such_parent_xyz.sub") is False)
     check("version-status-shape",
@@ -525,11 +541,21 @@ def self_proof(*, rounds: int = 10) -> dict[str, Any]:
     report rendering, owner registration + cache recovery, QA gate
     and health. Raises on any failed step.
     """
-    from . import (Feature, available, binaries, feature_report,
-                   feature_version, features, refresh_caches,
-                   register_binary,
-                   register_feature, report_as_text, suppress_learning,
-                   unregister_binary, unregister_feature, which)
+    from . import (
+        Feature,
+        available,
+        binaries,
+        feature_report,
+        features,
+        refresh_caches,
+        register_binary,
+        register_feature,
+        report_as_text,
+        suppress_learning,
+        unregister_binary,
+        unregister_feature,
+        which,
+    )
 
     started = time.perf_counter()
     resolve_workers(items=len(features()) + len(binaries()))
@@ -635,7 +661,7 @@ def self_proof(*, rounds: int = 10) -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.compat [demo|doctor|health|json|report]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.compat",

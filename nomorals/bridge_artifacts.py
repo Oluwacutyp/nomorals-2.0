@@ -706,8 +706,7 @@ def _native_handshakes(root: Path, current_sources: dict[str, str],
         code, text = runner([str(path), "--version"])
         if bridge == "whatsapp":
             try:
-                from .social.chat.whatsapp_bridge_rebuild import (
-                    CAPABILITIES, parse_version_string)
+                from .social.chat.whatsapp_bridge_rebuild import CAPABILITIES, parse_version_string
                 shake = parse_version_string(text) \
                     if code == 0 else {}
                 caps = list(CAPABILITIES)

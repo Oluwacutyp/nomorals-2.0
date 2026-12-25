@@ -15,7 +15,7 @@ import contextvars
 import os
 import threading
 from collections import deque
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator
 
 from nomorals.core import failure_store as _failure_store
 from nomorals.core.limits import env_limit, tail
@@ -106,7 +106,7 @@ _last_save_ms = 0.0
 _last_save_ok = True
 
 
-_writer: Optional[threading.Thread] = None
+_writer: threading.Thread | None = None
 
 
 _writer_cond = threading.Condition()
@@ -165,8 +165,8 @@ def _ensure_loaded() -> None:
 
 
 def record_outcome(action: str, success: bool, *, detail: str = "",
-                   latency_ms: Optional[float] = None,
-                   status: Optional[str] = None) -> dict[str, Any]:
+                   latency_ms: float | None = None,
+                   status: str | None = None) -> dict[str, Any]:
     """Record one department outcome: local counters + shared learning."""
     with _lock:
         row = _counters.setdefault(action, {
@@ -185,8 +185,7 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
         return {"department": DEPARTMENT, "action": action,
                 "recorded": False, "suppressed": True}
     try:
-        from nomorals.core.department_learning import (
-            record_outcome as _shared)
+        from nomorals.core.department_learning import record_outcome as _shared
 
         return _shared(DEPARTMENT, action, success, detail=detail,
                        latency_ms=latency_ms, status=status)

@@ -18,10 +18,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
-from .common import (FakeTransport, GapError, GapTransport, require_id,
-                     require_text, response_id)
+from .common import FakeTransport, GapError, GapTransport, require_id, require_text, response_id
 
 __all__ = ["DiscordBotRoute", "SlashCommand", "CommandOption",
            "ComponentRow", "button", "select_menu", "modal",
@@ -207,7 +206,7 @@ def components_payload(rows: list[ComponentRow]) -> list[dict[str, Any]]:
 class DiscordBotRoute:
     """Bot-account route: commands/components/admin over REST shapes."""
 
-    def __init__(self, transport: Optional[GapTransport] = None, *,
+    def __init__(self, transport: GapTransport | None = None, *,
                  application_id: str = "",
                  bot_token_ref: str = "") -> None:
         self.transport = transport or FakeTransport()
@@ -224,7 +223,7 @@ class DiscordBotRoute:
 
     # slash / autocomplete / context menu ------------------------------
     def register_command(self, command: SlashCommand,
-                         handler: Optional[Callable] = None
+                         handler: Callable | None = None
                          ) -> SlashCommand:
         self.commands[command.name] = command
         if handler is not None:
@@ -235,7 +234,7 @@ class DiscordBotRoute:
                               handler: Callable[[str], list]) -> None:
         self._autocomplete[command_name] = handler
 
-    def sync_commands(self, guild_id: Optional[str] = None
+    def sync_commands(self, guild_id: str | None = None
                       ) -> dict[str, Any]:
         """Bulk-overwrite application commands (global or one guild)."""
         path = (f"PUT /applications/{self._app()}/guilds/{guild_id}"
@@ -323,7 +322,7 @@ class DiscordBotRoute:
 
     def send_webhook(self, webhook_id: str, webhook_token: str,
                      content: str, *, username: str = "",
-                     embeds: Optional[list[dict[str, Any]]] = None
+                     embeds: list[dict[str, Any]] | None = None
                      ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "content": require_text(content, "content", max_len=2000),
@@ -415,7 +414,7 @@ class DiscordBotRoute:
             {})
 
     # audit log ------------------------------------------------------------------
-    def fetch_audit_log(self, guild_id: str, *, action_type: Optional[int]
+    def fetch_audit_log(self, guild_id: str, *, action_type: int | None
                         = None, limit: int = 50) -> list[dict[str, Any]]:
         if not 1 <= limit <= 100:
             raise GapError("audit_log limit must be in [1, 100]")
@@ -442,7 +441,7 @@ class DiscordBotRoute:
 
     # roles & permission overwrites ------------------------------------------------
     def create_role(self, guild_id: str, name: str, *,
-                    permissions: Optional[list[str]] = None,
+                    permissions: list[str] | None = None,
                     color: int = 0, mentionable: bool = False
                     ) -> dict[str, Any]:
         resp = self.transport.request(f"POST /guilds/{guild_id}/roles", {
@@ -464,8 +463,8 @@ class DiscordBotRoute:
             {})
 
     def set_permission_overwrite(self, channel_id: str, target_id: str, *,
-                                 allow: Optional[list[str]] = None,
-                                 deny: Optional[list[str]] = None,
+                                 allow: list[str] | None = None,
+                                 deny: list[str] | None = None,
                                  target_type: int = 0) -> dict:
         """target_type 0 = role, 1 = member."""
         if target_type not in (0, 1):
@@ -547,7 +546,7 @@ class DiscordBotRoute:
     # promotes the row, exactly as wave-35 threads/embeds/polls.
 
     # slash / autocomplete / components lifecycle
-    def list_commands(self, guild_id: Optional[str] = None
+    def list_commands(self, guild_id: str | None = None
                       ) -> list[dict[str, Any]]:
         path = (f"GET /applications/{self._app()}/guilds/{guild_id}"
                 f"/commands" if guild_id else
@@ -557,7 +556,7 @@ class DiscordBotRoute:
         return cmds if isinstance(cmds, list) else []
 
     def delete_command(self, command_id: str, *,
-                       guild_id: Optional[str] = None) -> dict:
+                       guild_id: str | None = None) -> dict:
         path = (f"DELETE /applications/{self._app()}/guilds/"
                 f"{guild_id}/commands/{command_id}" if guild_id else
                 f"DELETE /applications/{self._app()}/commands/"
@@ -661,8 +660,8 @@ class DiscordBotRoute:
 
     def modify_automod_rule(self, guild_id: str, rule_id: str, *,
                             name: str = "",
-                            enabled: Optional[bool] = None,
-                            keywords: Optional[list[str]] = None
+                            enabled: bool | None = None,
+                            keywords: list[str] | None = None
                             ) -> dict:
         payload: dict[str, Any] = {}
         if name:
@@ -685,7 +684,7 @@ class DiscordBotRoute:
     def fetch_audit_log_page(self, guild_id: str, *,
                              before: str = "", after: str = "",
                              user_id: str = "",
-                             action_type: Optional[int] = None,
+                             action_type: int | None = None,
                              limit: int = 50) -> dict[str, Any]:
         if not 1 <= limit <= 100:
             raise GapError("audit_log limit must be in [1, 100]")
@@ -721,9 +720,9 @@ class DiscordBotRoute:
 
     def modify_role(self, guild_id: str, role_id: str, *,
                     name: str = "",
-                    permissions: Optional[list[str]] = None,
-                    color: Optional[int] = None,
-                    mentionable: Optional[bool] = None) -> dict:
+                    permissions: list[str] | None = None,
+                    color: int | None = None,
+                    mentionable: bool | None = None) -> dict:
         payload: dict[str, Any] = {}
         if name:
             payload["name"] = require_text(name, "name", max_len=100)
@@ -766,7 +765,7 @@ class DiscordBotRoute:
                                *, name: str = "",
                                starts_at: str = "",
                                ends_at: str = "",
-                               status: Optional[int] = None) -> dict:
+                               status: int | None = None) -> dict:
         payload: dict[str, Any] = {}
         if name:
             payload["name"] = require_text(name, "name", max_len=100)
@@ -813,8 +812,8 @@ class DiscordBotRoute:
     # forum / media lifecycle
     def modify_forum_channel(self, channel_id: str, *,
                              name: str = "", topic: str = "",
-                             tags: Optional[tuple[str, ...]] = None,
-                             default_sort_order: Optional[int] = None
+                             tags: tuple[str, ...] | None = None,
+                             default_sort_order: int | None = None
                              ) -> dict:
         payload: dict[str, Any] = {}
         if name:
@@ -849,7 +848,7 @@ class DiscordBotRoute:
 
     def modify_post(self, thread_id: str, *, archived: bool = False,
                     locked: bool = False,
-                    applied_tag_ids: Optional[tuple[str, ...]] = None
+                    applied_tag_ids: tuple[str, ...] | None = None
                     ) -> dict:
         payload: dict[str, Any] = {"archived": bool(archived),
                                    "locked": bool(locked)}
@@ -890,8 +889,8 @@ class DiscordBotRoute:
 
     def modify_channel(self, channel_id: str, *, name: str = "",
                        topic: str = "",
-                       nsfw: Optional[bool] = None,
-                       slowmode_s: Optional[int] = None) -> dict:
+                       nsfw: bool | None = None,
+                       slowmode_s: int | None = None) -> dict:
         payload: dict[str, Any] = {}
         if name:
             payload["name"] = require_text(name, "name", max_len=100)

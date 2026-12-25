@@ -22,11 +22,10 @@ tier that actually ran.
 
 from __future__ import annotations
 
-import os
 import tempfile
 import wave
 from array import array
-from typing import Any, Callable, Optional
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from . import rvc_bridge
@@ -183,7 +182,7 @@ def render_emotional(text: str, tts: Any, voice_name: str = "",
     if isinstance(direction, str):
         direction = parse_direction(direction)
     tag = direction.raw or ""
-    last_error: Optional[Exception] = None
+    last_error: Exception | None = None
     intensity = max(1, min(10, intensity))
     # the DSP tier reads Direction.intensity (1–5). A parsed adverb
     # ("very angry" → 4) wins; otherwise the caller's intensity maps

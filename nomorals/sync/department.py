@@ -56,7 +56,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Sequence
 
 __all__ = [
     "DEPARTMENT",
@@ -331,8 +331,7 @@ def learning_stats() -> dict[str, Any]:
     shared: dict[str, Any] = {"known": False}
     targets: list[dict[str, Any]] = []
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
 
         shared = department_learning_stats(DEPARTMENT)
         targets = evolution_targets(limit=10, department=DEPARTMENT)
@@ -711,7 +710,7 @@ def run_sync_department(action: str = "health") -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.sync [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.sync",

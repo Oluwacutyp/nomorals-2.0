@@ -65,7 +65,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 __all__ = [
     "ACTIONS",
@@ -1050,7 +1050,7 @@ def self_proof(*, audit_packages: int = 24) -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.studio [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.studio",

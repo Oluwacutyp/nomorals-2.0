@@ -38,15 +38,15 @@ from __future__ import annotations
 
 import csv
 import io
-from .failures import record_failure
 import json
 import os
 import time
 import urllib.request
-from dataclasses import asdict, dataclass, field
-from typing import Any, Callable, Optional
+from dataclasses import asdict, dataclass
+from typing import Any, Callable
 
 from .crash import CrashRound
+from .failures import record_failure
 
 __all__ = [
     "ProviderSpec", "SEED_PROVIDERS", "provider_by_id",
@@ -131,7 +131,7 @@ SEED_PROVIDERS: tuple[ProviderSpec, ...] = (
 )
 
 
-def provider_by_id(pid: str) -> Optional[ProviderSpec]:
+def provider_by_id(pid: str) -> ProviderSpec | None:
     for p in SEED_PROVIDERS:
         if p.id == pid:
             return p
@@ -353,7 +353,7 @@ def import_rounds_file(store: Any, path: str, provider: str,
         reader = csv.DictReader(io.StringIO(text))
         cols = {c.lower().strip(): c for c in (reader.fieldnames or [])}
 
-        def pick(*names: str) -> Optional[str]:
+        def pick(*names: str) -> str | None:
             for n in names:
                 if n in cols:
                     return cols[n]
@@ -418,8 +418,7 @@ def default_sports_fetchers(environ: Any = None) -> list:
     (keyless); the keyed fetchers only when their provisioned keys
     are in the environment (the fetchers read env per construction,
     so a key provisioned minutes ago is live with no restart)."""
-    from ..sports_bet import EspnFetcher, FootballDataFetcher, \
-        TheOddsApiFetcher
+    from ..sports_bet import EspnFetcher, FootballDataFetcher, TheOddsApiFetcher
     env = environ if environ is not None else os.environ
     fetchers: list = [EspnFetcher()]
     if str(env.get("ODDS_API_KEY", "") or "").strip():

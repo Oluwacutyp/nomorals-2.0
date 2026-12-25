@@ -36,10 +36,9 @@ import imaplib
 import json
 import smtplib
 import time
-from email.header import decode_header
 from email.message import EmailMessage
 from email.mime.text import MIMEText
-from typing import Any, Optional
+from typing import Any
 
 from ..accounts.manager import AccountManager
 from ..accounts.sessions import SessionManager
@@ -114,8 +113,8 @@ class EmailMessage:
 
 def _html_to_text(html: str) -> str:
     """Readable text from HTML: strip tags, keep line breaks."""
-    import re as _re
     import html as _html
+    import re as _re
     text = _re.sub(r"(?i)<(br|p|div|li|tr)[^>]*>", "\n", html)
     text = _re.sub(r"<[^>]+>", "", text)
     text = _html.unescape(text)
@@ -747,8 +746,7 @@ class EmailIntegration:
                 out.append(msg)
         return sorted(out, key=lambda m: m.date or 0)
 
-    def _message_from_full(self, data: dict, token: str) -> Optional[
-            "EmailMessage"]:
+    def _message_from_full(self, data: dict, token: str) -> "EmailMessage" | None:
         """Parse a full-format Gmail message dict (shared by get/thread)."""
         try:
             headers = {h["name"].lower(): h["value"]
@@ -892,8 +890,8 @@ class EmailIntegration:
         unread_only: bool,
     ) -> list[EmailMessage]:
         """Read inbox via Gmail API."""
-        import urllib.request
         import urllib.parse
+        import urllib.request
         
         # Get OAuth token
         cred = self.account_manager.get_credential("gmail_oauth", account)
@@ -939,7 +937,7 @@ class EmailIntegration:
         message_id: str,
         account: str,
         access_token: str,
-    ) -> Optional[EmailMessage]:
+    ) -> EmailMessage | None:
         """Fetch a single Gmail message (recursive MIME body extraction)."""
         import urllib.request
 
@@ -966,8 +964,8 @@ class EmailIntegration:
     ) -> list[EmailMessage]:
         """Search via Gmail API."""
         # Reuse read logic with custom query
-        import urllib.request
         import urllib.parse
+        import urllib.request
         
         cred = self.account_manager.get_credential("gmail_oauth", account)
         token_data = json.loads(cred.password)
@@ -1145,7 +1143,7 @@ class EmailIntegration:
             _log.error(f"Failed to read IMAP: {e}")
             return []
     
-    def _parse_imap_message(self, message_id: str, raw_email: bytes) -> Optional[EmailMessage]:
+    def _parse_imap_message(self, message_id: str, raw_email: bytes) -> EmailMessage | None:
         """Parse a raw IMAP message."""
         import email
         

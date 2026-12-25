@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 __all__ = [
     "FrameBudget", "SubmitWatchdog", "with_retry",
@@ -63,7 +63,7 @@ class SubmitWatchdog:
         with self._lock:
             self._started[int(seq)] = time.monotonic()
 
-    def release(self, seq: int) -> Optional[float]:
+    def release(self, seq: int) -> float | None:
         """Mark a lane finished; returns its runtime seconds."""
         with self._lock:
             started = self._started.pop(int(seq), None)

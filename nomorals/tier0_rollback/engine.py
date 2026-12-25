@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Optional
+from typing import Any
 
 from . import state as _s
 from .journal import _emit
@@ -24,7 +24,7 @@ from .state import record_outcome
 __all__ = ["rollback"]
 
 def rollback(name: str, *, cascade: bool = False,
-             timeout: Optional[float] = None,
+             timeout: float | None = None,
              force: bool = False) -> dict[str, Any]:
     """Roll a promotion back.  Idempotent; returns the record.
 

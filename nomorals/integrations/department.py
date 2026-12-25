@@ -56,7 +56,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "SPECIALISTS", "STUDIO", "TOOL_SPEC",
@@ -232,8 +232,7 @@ def learning_stats() -> dict[str, Any]:
     shared: dict[str, Any] = {}
     targets: list[dict[str, Any]] = []
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
 
         shared = department_learning_stats(DEPARTMENT)
         targets = evolution_targets(department=DEPARTMENT)
@@ -331,8 +330,7 @@ def dispatch_batch(items: Sequence[dict[str, Any]], *,
 
     results: list[dict[str, Any] | None] = [None] * len(jobs)
     try:
-        from ..core.lanes import (INTERACTIVE, STANDARD,
-                                  PriorityLaneExecutor)
+        from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
 
         lanes = PriorityLaneExecutor(
             workers=width, thread_name_prefix="integrations-batch", work_kind="unknown")
@@ -624,7 +622,7 @@ def register_tool(registry: Any) -> Any:
     return integrations_department
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Integrations department: demo|doctor|health|json")
     parser.add_argument("command", nargs="?", default="demo",

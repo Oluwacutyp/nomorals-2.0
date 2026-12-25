@@ -24,7 +24,7 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Iterator, Mapping
 
 __all__ = [
     "STORE_SCHEMA",
@@ -37,7 +37,7 @@ FEEDBACK_LABELS = ("scam", "legit", "unsure")
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome
@@ -136,7 +136,7 @@ class VerdictStore:
                 self._save_lists_locked()
             return removed
 
-    def list_verdict(self, indicator: str) -> Optional[str]:
+    def list_verdict(self, indicator: str) -> str | None:
         """``allow`` / ``block`` / None for an indicator."""
         key = self._key(indicator)
         with self._lock:

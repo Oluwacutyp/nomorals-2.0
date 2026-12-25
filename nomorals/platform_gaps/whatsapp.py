@@ -14,10 +14,17 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
-from .common import (FakeTransport, GapError, GapTransport, require_coords,
-                     require_id, require_text, response_id)
+from .common import (
+    FakeTransport,
+    GapError,
+    GapTransport,
+    require_coords,
+    require_id,
+    require_text,
+    response_id,
+)
 
 __all__ = ["WhatsAppGapService", "SavedReply", "BusinessAutomation",
            "LiveLocationSession", "GroupEvent", "Cart", "Order",
@@ -38,7 +45,7 @@ class SavedReply:
     body: str
     keywords: tuple[str, ...] = ()
 
-    def render(self, variables: Optional[dict[str, Any]] = None) -> str:
+    def render(self, variables: dict[str, Any] | None = None) -> str:
         variables = variables or {}
         missing = [n for n in _PLACEHOLDER.findall(self.body)
                    if n not in variables]
@@ -97,7 +104,7 @@ class GroupEvent:
     group_id: str
     title: str
     starts_at: float
-    ends_at: Optional[float] = None
+    ends_at: float | None = None
     location: str = ""
     description: str = ""
     cancelled: bool = False
@@ -179,7 +186,7 @@ def voice_speed_plan(duration_s: float, speed: float) -> dict[str, Any]:
 class WhatsAppGapService:
     """One department, six formerly-gap features, one transport seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None) -> None:
+    def __init__(self, transport: GapTransport | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.saved_replies: dict[str, SavedReply] = {}
         self.automation = BusinessAutomation()
@@ -230,7 +237,7 @@ class WhatsAppGapService:
                 if any(k.lower() in low for k in r.keywords)]
 
     def send_saved_reply(self, chat_id: str, shortcut: str,
-                         variables: Optional[dict[str, Any]] = None
+                         variables: dict[str, Any] | None = None
                          ) -> dict[str, Any]:
         key = shortcut if shortcut.startswith("/") else "/" + shortcut
         reply = self.saved_replies.get(key.lower())
@@ -248,7 +255,7 @@ class WhatsAppGapService:
         return self.automation
 
     def decide_auto_reply(self, chat_id: str, *, now: float,
-                          first_contact: bool = False) -> Optional[str]:
+                          first_contact: bool = False) -> str | None:
         """Which automation text (if any) an inbound message earns.
 
         Greeting wins for a first contact inside hours; away wins
@@ -265,8 +272,8 @@ class WhatsAppGapService:
             return cfg.greeting_message
         return None
 
-    def handle_inbound(self, chat_id: str, *, now: Optional[float] = None,
-                       first_contact: bool = False) -> Optional[str]:
+    def handle_inbound(self, chat_id: str, *, now: float | None = None,
+                       first_contact: bool = False) -> str | None:
         now = time.time() if now is None else now
         text = self.decide_auto_reply(chat_id, now=now,
                                       first_contact=first_contact)
@@ -285,7 +292,7 @@ class WhatsAppGapService:
     # --------------------------------------------------- live location
     def start_live_location(self, chat_id: str, latitude: float,
                             longitude: float, *, duration_s: float = 3600,
-                            now: Optional[float] = None
+                            now: float | None = None
                             ) -> LiveLocationSession:
         lat, lng = require_coords(latitude, longitude)
         if not 0 < duration_s <= MAX_LIVE_LOCATION_S:
@@ -307,7 +314,7 @@ class WhatsAppGapService:
 
     def update_live_location(self, session_id: str, latitude: float,
                              longitude: float, *,
-                             now: Optional[float] = None
+                             now: float | None = None
                              ) -> LiveLocationSession:
         session = self.live_sessions.get(session_id)
         if session is None:
@@ -344,7 +351,7 @@ class WhatsAppGapService:
 
     # ----------------------------------------------------- group events
     def create_event(self, group_id: str, title: str, starts_at: float, *,
-                     ends_at: Optional[float] = None, location: str = "",
+                     ends_at: float | None = None, location: str = "",
                      description: str = "") -> GroupEvent:
         if ends_at is not None and ends_at <= starts_at:
             raise GapError("event ends_at must be after starts_at")
@@ -365,7 +372,7 @@ class WhatsAppGapService:
         return event
 
     def rsvp_event(self, event_id: str, user_id: str, state: str,
-                   *, now: Optional[float] = None) -> GroupEvent:
+                   *, now: float | None = None) -> GroupEvent:
         event = self.events.get(event_id)
         if event is None:
             raise GapError(f"unknown group_event {event_id!r}")

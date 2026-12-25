@@ -22,7 +22,7 @@ import hashlib
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 from .devices import Device
 from .errors import ActionError
@@ -110,8 +110,7 @@ class Provisioner:
 
     def __init__(self, device: Device, host: HostEmbodiment,
                  gate: OwnerGate, *,
-                 route_legs: Optional[dict[ProvisionRoute,
-                                           Callable]] = None) -> None:
+                 route_legs: dict[ProvisionRoute, Callable] | None = None) -> None:
         self.device = device
         self.host = host
         self.gate = gate

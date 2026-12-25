@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Callable, Dict, List
 
 from .registry import MusicSource, all_sources, health_due
 
@@ -31,9 +31,9 @@ __all__ = ["HealthStatus", "HealthProber"]
 class HealthStatus:
     source_id: str
     status: str = "unchecked"  # up | down | unknown | unchecked
-    checked_ts: Optional[float] = None
+    checked_ts: float | None = None
     detail: str = ""
-    next_due_hours: Optional[int] = None
+    next_due_hours: int | None = None
 
 
 class HealthProber:
@@ -41,14 +41,14 @@ class HealthProber:
 
     def __init__(
         self,
-        ping_fn: Optional[Callable[[MusicSource], bool]] = None,
+        ping_fn: Callable[[MusicSource], bool] | None = None,
     ) -> None:
         self.ping_fn = ping_fn
         self.results: Dict[str, HealthStatus] = {}
         self._lock = threading.Lock()
 
     def probe(
-        self, source: MusicSource, *, now: Optional[float] = None,
+        self, source: MusicSource, *, now: float | None = None,
         force: bool = False,
     ) -> HealthStatus:
         """Probe one source (skipped when not due, unless ``force``)."""
@@ -108,9 +108,9 @@ class HealthProber:
                    status="pending")
 
     def probe_all(
-        self, sources: Optional[List[MusicSource]] = None, *,
-        now: Optional[float] = None, force: bool = False,
-        workers: Optional[int] = None, owner: bool = False,
+        self, sources: List[MusicSource] | None = None, *,
+        now: float | None = None, force: bool = False,
+        workers: int | None = None, owner: bool = False,
     ) -> List[HealthStatus]:
         """Probe every due source IN PARALLEL on priority lanes.
 

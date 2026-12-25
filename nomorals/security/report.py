@@ -10,14 +10,11 @@ implies completeness it doesn't have is the usual failure.
 """
 from __future__ import annotations
 
-from .limits import cap_seq as _cap_seq
-
 import json
-import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..core.errors import ToolError
 from ..core.logging_setup import get_logger
@@ -29,6 +26,7 @@ from .audit_report import (
     summarize,
 )
 from .evidence import verify_chain
+from .limits import cap_seq as _cap_seq
 
 _log = get_logger(__name__)
 __all__ = ["EngagementReport", "VERDICT_KIND", "build", "register"]
@@ -67,7 +65,7 @@ _METHOD = (
 @dataclass
 class Inventory:
     domain: str = ""
-    wildcard: Optional[str] = None
+    wildcard: str | None = None
     hosts: list[dict[str, Any]] = field(default_factory=list)
     axfr_zones: dict[str, int] = field(default_factory=dict)
     brute: dict[str, Any] = field(default_factory=dict)

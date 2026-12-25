@@ -51,7 +51,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Sequence
 
 from .models import Maturity, Signal, SignalKind
 
@@ -1716,8 +1716,8 @@ CATALOG: tuple[Feature, ...] = tuple(_ROWS)
 
 # ------------------------------------------------------------ queries
 
-def catalog(platform: Optional[str] = None,
-            status: Optional[str | ParityStatus] = None
+def catalog(platform: str | None = None,
+            status: str | ParityStatus | None = None
             ) -> tuple[Feature, ...]:
     """Catalog rows, optionally filtered by platform and/or status."""
     rows = CATALOG
@@ -1729,8 +1729,8 @@ def catalog(platform: Optional[str] = None,
     return rows
 
 
-def catalog_dict(platform: Optional[str] = None,
-                 status: Optional[str | ParityStatus] = None
+def catalog_dict(platform: str | None = None,
+                 status: str | ParityStatus | None = None
                  ) -> dict[str, Any]:
     """Machine-readable catalog: counts + feature rows."""
     rows = catalog(platform, status)
@@ -1765,7 +1765,7 @@ def gap_report(rows: Iterable[Feature] = CATALOG) -> dict[str, Any]:
             "open": [r.to_dict() for r in open_rows]}
 
 
-def render_markdown(report: Optional[dict[str, Any]] = None) -> str:
+def render_markdown(report: dict[str, Any] | None = None) -> str:
     """Human-readable gap report (markdown)."""
     report = report if report is not None else gap_report()
     c = report["counts"]
@@ -1798,11 +1798,11 @@ def render_markdown(report: Optional[dict[str, Any]] = None) -> str:
 # ------------------------------------------------------- radar signals
 
 def signals_for_gaps(rows: Iterable[Feature] = CATALOG, *,
-                     now: Optional[float] = None,
+                     now: float | None = None,
                      statuses: Sequence[ParityStatus] = (
                          ParityStatus.GAP, ParityStatus.PARTIAL,
                          ParityStatus.UNVERIFIED),
-                     limit: Optional[int] = None) -> list[Signal]:
+                     limit: int | None = None) -> list[Signal]:
     """Radar signals for open parity items, in the producer shape
     (``producers._signal``: raw producer/provenance pairs, source
     ``producer:<name>``, kind PLATFORM, stable external_id so the
@@ -1932,8 +1932,8 @@ class ParityAudit:
                 "signals": [s.id for s in self.signals]}
 
 
-def audit(root: Optional[str | Path] = None, *,
-          now: Optional[float] = None,
+def audit(root: str | Path | None = None, *,
+          now: float | None = None,
           rows: Iterable[Feature] = CATALOG) -> ParityAudit:
     """Full audit: counts + open items + (optional) evidence drift
     against ``root`` + gap signals."""
@@ -1948,7 +1948,7 @@ def audit(root: Optional[str | Path] = None, *,
 
 # ----------------------------------------------------------------- CLI
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="platform_parity",
         description="Devon vs WhatsApp/Telegram/Discord native "

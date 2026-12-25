@@ -50,7 +50,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Sequence
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "SPECIALISTS", "STUDIO", "TOOL_SPEC",
@@ -229,8 +229,7 @@ def learning_stats() -> dict[str, Any]:
     shared: dict[str, Any] = {}
     targets: list[dict[str, Any]] = []
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
 
         shared = department_learning_stats(DEPARTMENT)
         targets = evolution_targets(department=DEPARTMENT)
@@ -350,8 +349,7 @@ def dispatch_batch(items: Sequence[dict[str, Any]], *,
 
     results: list[dict[str, Any] | None] = [None] * len(jobs)
     try:
-        from ..core.lanes import (BACKGROUND, INTERACTIVE, STANDARD,
-                                  PriorityLaneExecutor)
+        from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
 
         lanes = PriorityLaneExecutor(
             workers=width, thread_name_prefix="cognition-batch", work_kind="unknown")
@@ -512,7 +510,8 @@ def self_proof() -> dict[str, Any]:
         from .calibration import CalibrationStore
         from .failure_digest import digest
         from .living_learning import grade_slices, record_action
-        from .strategies import promote_lesson, record_outcome as strat_out
+        from .strategies import promote_lesson
+        from .strategies import record_outcome as strat_out
         from .thinking import ThinkingStore
         from .trajectories import TrajectoryStore
 
@@ -672,7 +671,7 @@ def register_tool(registry: Any, context: Any = None) -> Any:
     return cognition_department
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Cognition department: demo|doctor|health|json")
     parser.add_argument("command", nargs="?", default="demo",

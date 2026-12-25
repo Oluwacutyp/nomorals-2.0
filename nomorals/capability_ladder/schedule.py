@@ -35,7 +35,7 @@ import shlex
 import sys
 import time
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Sequence
 
 from .evolution import DEFAULT_WINDOW_DAYS, default_state_dir
 from .runner import run_ladder
@@ -55,8 +55,8 @@ def _parse_tech_radar_payload(payload: Any) -> dict[str, Any]:
     ``{assumptions: [{status}], signals: [{maturity,
     available_days_ago, adopted}]}``.  Unknown/absent fields stay
     ``None`` -- inputs are never invented."""
-    stale: Optional[int] = None
-    lags: Optional[list[float]] = None
+    stale: int | None = None
+    lags: list[float] | None = None
     if not isinstance(payload, Mapping):
         return {"stale_assumptions": None, "adoption_lags_days": None}
     if payload.get("stale_assumptions") is not None:
@@ -78,9 +78,9 @@ def _parse_tech_radar_payload(payload: Any) -> dict[str, Any]:
 
 
 def tech_radar_candidate_paths(
-        explicit: Optional[Path | str] = None,
-        state_dir: Optional[Path | str] = None,
-        nm_home: Optional[Path | str] = None) -> list[Path]:
+        explicit: Path | str | None = None,
+        state_dir: Path | str | None = None,
+        nm_home: Path | str | None = None) -> list[Path]:
     if explicit:
         return [Path(explicit)]
     paths: list[Path] = []
@@ -95,9 +95,9 @@ def tech_radar_candidate_paths(
 
 
 def load_tech_radar_inputs(
-        explicit: Optional[Path | str] = None,
-        state_dir: Optional[Path | str] = None,
-        nm_home: Optional[Path | str] = None) -> dict[str, Any]:
+        explicit: Path | str | None = None,
+        state_dir: Path | str | None = None,
+        nm_home: Path | str | None = None) -> dict[str, Any]:
     """First present tech-radar inputs file wins; none present is a
     recorded absence (``present: False``), not zeroes."""
     candidates = tech_radar_candidate_paths(explicit, state_dir, nm_home)
@@ -122,10 +122,10 @@ def load_tech_radar_inputs(
 
 def build_daily_job_spec(*, seed: int = 17, hour: int = DEFAULT_HOUR,
                          minute: int = DEFAULT_MINUTE,
-                         state_dir: Optional[Path | str] = None,
-                         tech_radar_json: Optional[Path | str] = None,
-                         python: Optional[str] = None,
-                         repo_root: Optional[Path | str] = None,
+                         state_dir: Path | str | None = None,
+                         tech_radar_json: Path | str | None = None,
+                         python: str | None = None,
+                         repo_root: Path | str | None = None,
                          window_days: float = DEFAULT_WINDOW_DAYS,
                          ) -> dict[str, Any]:
     """The daily job, as data.  Building a spec installs nothing."""
@@ -207,7 +207,7 @@ def render_systemd_units(spec: Mapping[str, Any]) -> dict[str, str]:
 
 
 def install_schedule(spec: Mapping[str, Any], *,
-                     target_dir: Optional[Path | str] = None,
+                     target_dir: Path | str | None = None,
                      apply: bool = False) -> dict[str, Any]:
     """Installer plan.  Dry-run by default: writes nothing, invokes
     no scheduler.  ``apply=True`` requires an explicit target dir
@@ -258,13 +258,13 @@ def install_schedule(spec: Mapping[str, Any], *,
 # ------------------------------------------------------------ daily run
 
 def daily_run(*, seed: int = 17,
-              state_dir: Optional[Path | str] = None,
-              tech_radar_json: Optional[Path | str] = None,
+              state_dir: Path | str | None = None,
+              tech_radar_json: Path | str | None = None,
               window_days: float = DEFAULT_WINDOW_DAYS,
-              missions: Optional[Sequence[str]] = None,
-              root: Optional[Path | str] = None,
-              repo_root: Optional[Path | str] = None,
-              recorded_at: Optional[float] = None,
+              missions: Sequence[str] | None = None,
+              root: Path | str | None = None,
+              repo_root: Path | str | None = None,
+              recorded_at: float | None = None,
               ) -> tuple[dict[str, Any], int]:
     """Execute one scheduled run: ladder + record-history + velocity
     alert.  Returns ``(payload, exit_code)``; exit 2 on any alert

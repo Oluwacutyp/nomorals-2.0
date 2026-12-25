@@ -34,10 +34,9 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
-from .common import (FakeTransport, GapError, GapTransport, require_id,
-                     require_text, response_id)
+from .common import FakeTransport, GapError, GapTransport, require_id, require_text, response_id
 
 __all__ = ["WhatsAppExtendedGapService", "Annotation", "CollagePlan",
            "ChannelTier", "WhatsAppChannelSubscription", "FlowMessage", "FormField",
@@ -410,7 +409,7 @@ class CtwaReferral:
                 "welcome_message": self.welcome_message}
 
 
-def parse_ctwa_referral(message: dict[str, Any]) -> Optional[CtwaReferral]:
+def parse_ctwa_referral(message: dict[str, Any]) -> CtwaReferral | None:
     """Referral/context intake from a first message (ctwa row).
 
     Cloud webhook shape: ``referral{source_url, source_type,
@@ -444,7 +443,7 @@ def parse_ctwa_referral(message: dict[str, Any]) -> Optional[CtwaReferral]:
 class WhatsAppExtendedGapService:
     """Wave-32 WhatsApp rows over one transport seam."""
 
-    def __init__(self, transport: Optional[GapTransport] = None) -> None:
+    def __init__(self, transport: GapTransport | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.tiers: dict[tuple[str, str], ChannelTier] = {}
         self.subscriptions: dict[tuple[str, str], WhatsAppChannelSubscription] = {}
@@ -484,7 +483,7 @@ class WhatsAppExtendedGapService:
             caption=caption[:1024])
 
     def send_collage_status(self, plan: CollagePlan, *,
-                            audience: Optional[list[str]] = None
+                            audience: list[str] | None = None
                             ) -> dict[str, Any]:
         """Post the composed file via the bridges' ``status_send``."""
         resp = self.transport.request("wa.status_send", {
@@ -561,7 +560,7 @@ class WhatsAppExtendedGapService:
     def grant_subscription(self, member_id: str, channel_id: str,
                            tier_name: str, *,
                            payment_evidence_ref: str,
-                           now: Optional[float] = None) -> WhatsAppChannelSubscription:
+                           now: float | None = None) -> WhatsAppChannelSubscription:
         """Grant entitlement against external payment evidence.
 
         Devon never charges here: the caller names the receipt /
@@ -587,7 +586,7 @@ class WhatsAppExtendedGapService:
         return sub
 
     def entitlement(self, member_id: str, channel_id: str, *,
-                    now: Optional[float] = None) -> dict[str, Any]:
+                    now: float | None = None) -> dict[str, Any]:
         now = time.time() if now is None else now
         sub = self.subscriptions.get((str(member_id), channel_id))
         if sub is None:
@@ -615,7 +614,7 @@ class WhatsAppExtendedGapService:
         return True
 
     def expiring(self, *, within_s: float = 3 * 86400,
-                 now: Optional[float] = None) -> list[WhatsAppChannelSubscription]:
+                 now: float | None = None) -> list[WhatsAppChannelSubscription]:
         now = time.time() if now is None else now
         return sorted(
             (s for s in self.subscriptions.values()
@@ -660,8 +659,8 @@ class WhatsAppExtendedGapService:
     # ---------------------------------------------- click-to-WhatsApp
     def record_first_contact(self, chat_id: str,
                              message: dict[str, Any], *,
-                             now: Optional[float] = None
-                             ) -> Optional[dict[str, Any]]:
+                             now: float | None = None
+                             ) -> dict[str, Any] | None:
         """First-touch attribution; later messages never rewrite it."""
         chat_id = require_id(chat_id, "chat_id")
         if chat_id in self.attribution:
@@ -704,7 +703,7 @@ class WhatsAppExtendedGapService:
 
     def unlock_chat(self, chat_id: str, pin: str, *,
                     ttl_s: float = 300,
-                    now: Optional[float] = None) -> dict[str, Any]:
+                    now: float | None = None) -> dict[str, Any]:
         now = time.time() if now is None else now
         lock = self._locks.get(str(chat_id))
         if lock is None:
@@ -726,7 +725,7 @@ class WhatsAppExtendedGapService:
                 lock["unlocked_until"], "native_chat_lock": False}
 
     def chat_visible(self, chat_id: str, *,
-                     now: Optional[float] = None) -> bool:
+                     now: float | None = None) -> bool:
         """Locked chats are hidden from Devon surfaces until unlock."""
         lock = self._locks.get(str(chat_id))
         if lock is None:
@@ -735,7 +734,7 @@ class WhatsAppExtendedGapService:
         return now < lock["unlocked_until"]
 
     def remove_chat_lock(self, chat_id: str, pin: str, *,
-                         now: Optional[float] = None) -> bool:
+                         now: float | None = None) -> bool:
         self.unlock_chat(chat_id, pin, ttl_s=0, now=now)
         del self._locks[str(chat_id)]
         return True

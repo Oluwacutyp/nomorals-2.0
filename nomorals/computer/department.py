@@ -69,12 +69,14 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from ..core.department_learning import (
     department_learning_stats,
-    evolution_targets as _shared_evolution_targets,
     record_outcome,
+)
+from ..core.department_learning import (
+    evolution_targets as _shared_evolution_targets,
 )
 from ..core.lanes import (
     BACKGROUND,
@@ -813,8 +815,7 @@ def self_proof(*, sessions: int = 8, per_session: int = 6,
             home = Path(tmp)
             from . import loop as _loop
             from .protocol import DriverClient, DriverError
-            from .sessions import (ComputerSessionManager,
-                                   SessionRecord)
+            from .sessions import ComputerSessionManager, SessionRecord
             from .watch import ComputerWatchManager, StreamFrame
 
             manager = ComputerSessionManager(home=home)
@@ -1061,7 +1062,7 @@ def register_tool(registry: Any) -> Any:
     return decorator(computer_department)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.computer [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.computer",

@@ -63,16 +63,15 @@ import re
 import secrets as _secrets
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Protocol
+from typing import Any, Callable, Iterable, Protocol
 from urllib.parse import urlparse
 
+from ..core.farm_executor import FarmThreadPoolExecutor
 from .devices import DeviceKind, OSKind, sizing_for
-from .errors import (ActionError, DriverUnboundError, OwnerActiveError,
-                     TakeoverError)
+from .errors import ActionError, DriverUnboundError, OwnerActiveError, TakeoverError
 from .sovereignty import OwnerGate, Scope
 
 __all__ = [
@@ -888,7 +887,7 @@ class FakeBrowserHostDriver:
         self.fail_headless = False
         self.online = True
         self.crashed = False
-        self.plan: Optional[LaunchPlan] = None
+        self.plan: LaunchPlan | None = None
         self.tabs: dict[str, dict[str, Any]] = {}
         self.logged_in: dict[str, set[str]] = {}   # profile -> origins
         self.owner_inputs: list[dict[str, Any]] = []
@@ -1147,7 +1146,7 @@ class BrowserSession:
     downloads: list[DownloadRecord] = field(default_factory=list)
     fallback: dict[str, Any] = field(default_factory=dict)
     takeover: dict[str, Any] = field(default_factory=dict)
-    journal: Optional[SessionSnapshot] = None
+    journal: SessionSnapshot | None = None
     launched_at: float = field(default_factory=time.time)
     pending_extension_changes: list[str] = field(default_factory=list)
     driver: Any = field(default=None, repr=False)  # per-session leg
@@ -1196,8 +1195,8 @@ class BrowserHost:
                  probe: HostDisplayProbe,
                  kind: DeviceKind = DeviceKind.SERVER,
                  env_profile: str = "vps",
-                 registry: Optional[ProfileRegistry] = None,
-                 driver_factory: Optional[Callable[[], BrowserHostDriver]] = None,
+                 registry: ProfileRegistry | None = None,
+                 driver_factory: Callable[[], BrowserHostDriver] | None = None,
                  clock: Callable[[], float] = time.time,
                  lease_ttl_s: float = 300.0) -> None:
         self.host_id = host_id
@@ -1282,7 +1281,7 @@ class BrowserHost:
     # --------------------------------------------------------- launch
     def launch(self, profile_key: str, *,
                preference: str = "headed",
-               restore: Optional[SessionSnapshot] = None,
+               restore: SessionSnapshot | None = None,
                ) -> BrowserSession:
         """Headed first; display failure falls back to headless
         with the same profile and the reason on the session."""
@@ -1497,7 +1496,7 @@ class BrowserHost:
         by_tab: dict[str, list[tuple[int, str]]] = {}
         for idx, (tab_id, url) in ordered:
             by_tab.setdefault(tab_id, []).append((idx, url))
-        results: list[Optional[dict[str, Any]]] = [None] * len(jobs)
+        results: list[dict[str, Any] | None] = [None] * len(jobs)
 
         def run_tab(tab_id: str,
                     items: list[tuple[int, str]]) -> None:
@@ -1588,7 +1587,7 @@ class BrowserHost:
 
     def owner_input(self, session_id: str, *, token: str,
                     tab_id: str, kind: str,
-                    detail: Optional[dict[str, Any]] = None,
+                    detail: dict[str, Any] | None = None,
                     ) -> dict[str, Any]:
         session = self._live_session(session_id)
         self._assert_takeover(session, token)
@@ -1802,7 +1801,7 @@ class BrowserHost:
         return session
 
     def _session_for_profile(self, profile_key: str,
-                             ) -> Optional[BrowserSession]:
+                             ) -> BrowserSession | None:
         sid = self._by_profile.get(profile_key)
         return self._sessions.get(sid) if sid else None
 
@@ -1944,7 +1943,7 @@ class BrowserHost:
 
 def browser_capabilities(kind: DeviceKind = DeviceKind.SERVER,
                          env_profile: str = "vps",
-                         probe: Optional[HostDisplayProbe] = None,
+                         probe: HostDisplayProbe | None = None,
                          ) -> dict[str, dict[str, Any]]:
     """Capability invariant: every host kind/profile gets the full
     headed-browser set; only route + width move. A watch streams

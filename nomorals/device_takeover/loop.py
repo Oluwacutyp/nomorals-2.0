@@ -15,10 +15,10 @@ from __future__ import annotations
 import re
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
+from ..core.farm_executor import FarmThreadPoolExecutor
 from .apps import AppAutomator
 from .devices import Device, Sizing, sizing_for
 from .errors import StoppedError, TakeoverError
@@ -104,7 +104,7 @@ class TakeoverLoop:
         self.stuck_limit = stuck_limit
 
     def run(self, spec: TaskSpec, planner: Planner, *,
-            resume_from: Optional[dict[str, Any]] = None) -> TaskResult:
+            resume_from: dict[str, Any] | None = None) -> TaskResult:
         generation = self.gate.generation
         steps: list[StepRecord] = []
         history: list[dict[str, Any]] = []

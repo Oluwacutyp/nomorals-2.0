@@ -14,8 +14,6 @@ browser/provision.py.
 """
 from __future__ import annotations
 
-import json
-import os
 import random
 import re
 import shutil
@@ -24,7 +22,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..core.errors import ToolError
 from ..core.logging_setup import get_logger
@@ -190,7 +188,7 @@ def _wait_wall(page: Any, *, timeout: float = 90.0) -> None:
     raise Wall(seen or "unknown")
 
 
-def mint(url: str, *, root: Path, slot: int, proxy: Optional[str] = None,
+def mint(url: str, *, root: Path, slot: int, proxy: str | None = None,
          headless: bool = True, timeout: float = 90.0) -> MintedSession:
     """Open a persistent context, clear the wall, return its tokens.
 
@@ -198,9 +196,7 @@ def mint(url: str, *, root: Path, slot: int, proxy: Optional[str] = None,
     collide across slots.
     """
     ensure_browser()
-    from playwright.sync_api import sync_playwright
 
-    from ..browser.provision import browser_launch_guard
 
     # Truly fresh per mint (the docstring always promised it; the
     # slot profile silently reused fingerprints across mints).
@@ -214,7 +210,7 @@ def mint(url: str, *, root: Path, slot: int, proxy: Optional[str] = None,
 
 
 def _mint_in_profile(url: str, profile: Path, *,
-                     proxy: Optional[str], headless: bool,
+                     proxy: str | None, headless: bool,
                      timeout: float) -> MintedSession:
     from playwright.sync_api import sync_playwright
 
@@ -250,12 +246,13 @@ def _mint_in_profile(url: str, profile: Path, *,
             ctx.close()
 
 
-def with_page(url: str, *, root: Path, slot: int, proxy: Optional[str] = None,
+def with_page(url: str, *, root: Path, slot: int, proxy: str | None = None,
               headless: bool = True, timeout: float = 90.0,
               profile_key: str = ""):
     """Context manager yielding (page, ctx) with the wall already cleared."""
     ensure_browser()
     from contextlib import contextmanager
+
     from playwright.sync_api import sync_playwright
 
     from ..browser.provision import browser_launch_guard

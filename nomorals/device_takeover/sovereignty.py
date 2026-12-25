@@ -29,10 +29,15 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
-from .errors import (GrantExpiredError, NotGrantedError,
-                     OwnerActiveError, SovereigntyError, StoppedError)
+from .errors import (
+    GrantExpiredError,
+    NotGrantedError,
+    OwnerActiveError,
+    SovereigntyError,
+    StoppedError,
+)
 
 __all__ = ["Scope", "Grant", "OwnerGate", "AuditLedger",
            "SENSITIVE_SCOPES"]
@@ -84,8 +89,8 @@ class AuditLedger:
         self._entries: list[dict[str, Any]] = []
 
     def append(self, event: str, *, device_id: str = "", actor: str = "",
-               detail: Optional[dict[str, Any]] = None,
-               now: Optional[float] = None) -> dict[str, Any]:
+               detail: dict[str, Any] | None = None,
+               now: float | None = None) -> dict[str, Any]:
         prev = self._entries[-1]["hash"] if self._entries else "genesis"
         entry: dict[str, Any] = {
             "seq": len(self._entries), "event": event,
@@ -180,7 +185,7 @@ class OwnerGate:
                           now=self._clock())
         return True
 
-    def grant_for(self, device_id: str) -> Optional[Grant]:
+    def grant_for(self, device_id: str) -> Grant | None:
         return self._grants.get(device_id)
 
     # ------------------------------------------------------------ stop
@@ -272,7 +277,7 @@ class OwnerGate:
 
     # -------------------------------------------------------- take-back
     def owner_took_over(self, device_id: str, *, yield_s: float = 30.0,
-                        now: Optional[float] = None) -> dict[str, Any]:
+                        now: float | None = None) -> dict[str, Any]:
         """Owner touched their own device: Devon yields instantly."""
         t = self._clock() if now is None else now
         st = self._state(device_id)
@@ -292,7 +297,7 @@ class OwnerGate:
         return {"device_id": device_id, "yielded": False}
 
     def owner_active(self, device_id: str,
-                     now: Optional[float] = None) -> bool:
+                     now: float | None = None) -> bool:
         st = self._states.get(device_id)
         if not st:
             return False
@@ -301,7 +306,7 @@ class OwnerGate:
 
     # ------------------------------------------------------------ check
     def check(self, device_id: str, scope: Scope, *,
-              now: Optional[float] = None) -> Grant:
+              now: float | None = None) -> Grant:
         """Gate one operation. Raises typed sovereignty errors."""
         t = self._clock() if now is None else now
         if self.is_stopped(device_id):

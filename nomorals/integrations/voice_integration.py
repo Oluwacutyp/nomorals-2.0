@@ -25,14 +25,13 @@ Usage:
 
 from __future__ import annotations
 
-import io
 import json
 import subprocess
 import tempfile
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..core.logging_setup import get_logger
 
@@ -52,7 +51,7 @@ class VoiceMessage:
     """Represents a voice message."""
     
     text: str
-    audio_path: Optional[str] = None
+    audio_path: str | None = None
     duration_seconds: float = 0.0
     language: str = "en"
     voice: str = "default"
@@ -529,7 +528,7 @@ class VoiceIntegration:
         *,
         voice: str = "default",
         rate: str = "+0%",
-    ) -> Optional[str]:
+    ) -> str | None:
         """Send a voice message to a chat.
 
         The synthesized audio (edge-tts MP3 by default) is converted
@@ -631,7 +630,7 @@ class VoiceIntegration:
         audio_path: str,
         *,
         language: str = "en",
-    ) -> Optional[VoiceCommand]:
+    ) -> VoiceCommand | None:
         """Recognize a voice command.
         
         Args:

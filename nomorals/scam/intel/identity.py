@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Sequence
 
 __all__ = [
     "BRAND_DOMAINS",
@@ -58,7 +58,7 @@ _CONFUSABLES = {
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome
@@ -98,7 +98,7 @@ def _registrable(host: str) -> str:
 
 
 def assess_domain(domain: str, *,
-                  brands: Optional[Mapping[str, Sequence[str]]]
+                  brands: Mapping[str, Sequence[str]] | None
                   = None) -> dict[str, Any]:
     """Impersonation analysis of one domain/host.
 
@@ -232,7 +232,7 @@ def _header_domain(value: str) -> str:
 
 
 def assess_email_headers(headers: Mapping[str, str], *,
-                         brands: Optional[Mapping[str, Sequence[str]]]
+                         brands: Mapping[str, Sequence[str]] | None
                          = None) -> dict[str, Any]:
     """Authentication + impersonation analysis of email headers.
 

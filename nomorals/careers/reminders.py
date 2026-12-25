@@ -28,7 +28,7 @@ import json
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Sequence
 
 from .store import Application, CareerStore
 
@@ -185,7 +185,7 @@ def doctor() -> dict[str, Any]:
             "kinds": ["overdue", "offer_decision", "due_soon", "stale"]}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Standalone CLI: demo | doctor | json (hermetic proof)."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.careers.reminders",

@@ -41,21 +41,26 @@ from __future__ import annotations
 
 import hashlib
 import time
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .common import FakeTransport, GapError, GapTransport, require_id, require_text, response_id
 from .next_partial import NATIVE_INSIGHTS_ABSENT, WhatsAppNextService
-from .remaining import (DiscordRemainingGapService,
-                        TelegramRemainingGapService,
-                        WhatsAppRemainingGapService, parse_avatar_message,
-                        parse_clyde_message, parse_live_story,
-                        parse_message_effect, parse_monoforum_chat)
-from .telegram_more import TelegramExtendedGapService, parse_fact_check
-from .unverified_partial import (WhatsAppUnverifiedService,
-                                 audit_jid_assumptions,
-                                 validate_wa_username)
-from .whatsapp_more import (Annotation, ChannelTier,
-                            WhatsAppExtendedGapService)
+from .remaining import (
+    DiscordRemainingGapService,
+    TelegramRemainingGapService,
+    WhatsAppRemainingGapService,
+    parse_avatar_message,
+    parse_live_story,
+    parse_message_effect,
+    parse_monoforum_chat,
+)
+from .telegram_more import TelegramExtendedGapService
+from .unverified_partial import (
+    WhatsAppUnverifiedService,
+    audit_jid_assumptions,
+    validate_wa_username,
+)
+from .whatsapp_more import Annotation, ChannelTier, WhatsAppExtendedGapService
 
 __all__ = [
     "WAVE45_FEATURES", "WAVE45_STILL_PARTIAL",
@@ -103,7 +108,7 @@ def _result(resp: Any) -> dict[str, Any]:
     return resp if isinstance(resp, dict) else {}
 
 
-def _count(value: Any) -> Optional[int]:
+def _count(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return int(value) if value >= 0 else None
@@ -139,11 +144,11 @@ def parse_channel_insights(payload: Any) -> dict[str, Any]:
 class WhatsAppWave45Service:
     """wa.* wave-45 rows, composing the earlier WA services."""
 
-    def __init__(self, transport: Optional[GapTransport] = None,
-                 *, renderer: Optional[Callable] = None,
-                 payment_verifier: Optional[Callable] = None,
-                 insights_leg: Optional[Callable] = None,
-                 username_leg: Optional[Any] = None) -> None:
+    def __init__(self, transport: GapTransport | None = None,
+                 *, renderer: Callable | None = None,
+                 payment_verifier: Callable | None = None,
+                 insights_leg: Callable | None = None,
+                 username_leg: Any | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.renderer = renderer
         self.payment_verifier = payment_verifier
@@ -199,7 +204,7 @@ class WhatsAppWave45Service:
     # -- wa.channel_stats --------------------------------------------
     def channel_stats_report(self, tenant_id: str, chat_id: str, *,
                              post_limit: int = 20,
-                             now: Optional[float] = None
+                             now: float | None = None
                              ) -> dict[str, Any]:
         """Honest counts + snapshot trend + injected insights leg.
 
@@ -224,7 +229,7 @@ class WhatsAppWave45Service:
         history.append(snapshot)
         trend = None
         if previous is not None:
-            def delta(name: str) -> Optional[int]:
+            def delta(name: str) -> int | None:
                 cur, prev = snapshot.get(name), previous.get(name)
                 if cur is None or prev is None:
                     return None
@@ -257,7 +262,7 @@ class WhatsAppWave45Service:
     def intake_payment_evidence(
             self, tenant_id: str, member_id: str, channel_id: str,
             tier_name: str, *, evidence: Mapping[str, Any],
-            now: Optional[float] = None) -> dict[str, Any]:
+            now: float | None = None) -> dict[str, Any]:
         """Verified payment-evidence intake -> subscription grant.
 
         Wave 32 could grant against a bare evidence ref; the
@@ -323,7 +328,7 @@ class WhatsAppWave45Service:
                 **record}
 
     def entitlement(self, member_id: str, channel_id: str, *,
-                    now: Optional[float] = None) -> dict[str, Any]:
+                    now: float | None = None) -> dict[str, Any]:
         return self.extended.entitlement(member_id, channel_id,
                                          now=now)
 
@@ -422,7 +427,7 @@ class WhatsAppWave45Service:
     def render_persona_stickers(
             self, tenant_id: str, name: str, *, base_path: str,
             emotions: Sequence[str], description: str = "",
-            traits: Optional[list[str]] = None) -> dict[str, Any]:
+            traits: list[str] | None = None) -> dict[str, Any]:
         """Render leg -> persona card with a sticker per emotion.
 
         The Devon persona surface is the labelled equivalent of
@@ -465,7 +470,7 @@ class WhatsAppWave45Service:
 
     def record_avatar_message(self, tenant_id: str,
                               message: dict[str, Any]
-                              ) -> Optional[dict[str, Any]]:
+                              ) -> dict[str, Any] | None:
         """Native avatar/Meta-AI intake, deduped per tenant."""
         tenant = _tenant(tenant_id)
         parsed = parse_avatar_message(message)
@@ -482,7 +487,7 @@ class WhatsAppWave45Service:
 
 # ================================================================ Telegram
 
-def parse_monoforum_update(update: Any) -> Optional[dict[str, Any]]:
+def parse_monoforum_update(update: Any) -> dict[str, Any] | None:
     """Monoforum (direct-messages channel) update -> intake row.
 
     A non-monoforum chat or a message-less update returns None:
@@ -519,8 +524,8 @@ def parse_monoforum_update(update: Any) -> Optional[dict[str, Any]]:
 class TelegramWave45Service:
     """tg.* wave-45 rows, composing the earlier TG services."""
 
-    def __init__(self, transport: Optional[GapTransport] = None,
-                 *, live_story_leg: Optional[Any] = None) -> None:
+    def __init__(self, transport: GapTransport | None = None,
+                 *, live_story_leg: Any | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.live_story_leg = live_story_leg
         self.remaining = TelegramRemainingGapService(self.transport)
@@ -599,7 +604,7 @@ class TelegramWave45Service:
 
     def record_live_story(self, tenant_id: str,
                           payload: dict[str, Any]
-                          ) -> Optional[dict[str, Any]]:
+                          ) -> dict[str, Any] | None:
         """Native live-story intake: deduped, viewer updates fold
         into the known story instead of spawning sightings."""
         tenant = _tenant(tenant_id)
@@ -619,7 +624,7 @@ class TelegramWave45Service:
 
     # -- tg.direct_messages_channel ----------------------------------
     def ingest_direct_message(self, tenant_id: str, update: Any, *,
-                              now: Optional[float] = None
+                              now: float | None = None
                               ) -> dict[str, Any]:
         """Monoforum update intake with exactly-once queueing."""
         tenant = _tenant(tenant_id)
@@ -683,7 +688,7 @@ class TelegramWave45Service:
                          "chat; live routing proof owed"}
 
     def direct_message_report(self, tenant_id: str, *,
-                              now: Optional[float] = None
+                              now: float | None = None
                               ) -> dict[str, Any]:
         tenant = _tenant(tenant_id)
         now = time.time() if now is None else now
@@ -706,7 +711,7 @@ class TelegramWave45Service:
     # -- tg.fact_check -------------------------------------------------
     def record_fact_check(self, tenant_id: str,
                           message: dict[str, Any]
-                          ) -> Optional[dict[str, Any]]:
+                          ) -> dict[str, Any] | None:
         """Native label intake (recognition, as before)."""
         _tenant(tenant_id)
         sighting = self.extended.record_fact_check(message)
@@ -790,9 +795,9 @@ class TelegramWave45Service:
 class DiscordWave45Service:
     """dc.* wave-45 rows, composing the earlier DC service."""
 
-    def __init__(self, transport: Optional[GapTransport] = None,
-                 *, effect_leg: Optional[Callable] = None,
-                 llm: Optional[Callable] = None) -> None:
+    def __init__(self, transport: GapTransport | None = None,
+                 *, effect_leg: Callable | None = None,
+                 llm: Callable | None = None) -> None:
         self.transport = transport or FakeTransport()
         self.effect_leg = effect_leg
         self.llm = llm
@@ -840,7 +845,7 @@ class DiscordWave45Service:
 
     def record_message_effect(self, tenant_id: str,
                               message: dict[str, Any]
-                              ) -> Optional[dict[str, Any]]:
+                              ) -> dict[str, Any] | None:
         tenant = _tenant(tenant_id)
         parsed = parse_message_effect(message)
         if parsed is None:
@@ -856,7 +861,7 @@ class DiscordWave45Service:
     # -- dc.clyde_ai ---------------------------------------------------
     def record_clyde_message(self, tenant_id: str,
                              message: dict[str, Any]
-                             ) -> Optional[dict[str, Any]]:
+                             ) -> dict[str, Any] | None:
         _tenant(tenant_id)
         return self.remaining.record_clyde_message(message)
 
@@ -898,9 +903,9 @@ class DiscordWave45Service:
 
 
 def build_wave45_services(
-        whatsapp: Optional[GapTransport] = None,
-        telegram: Optional[GapTransport] = None,
-        discord: Optional[GapTransport] = None,
+        whatsapp: GapTransport | None = None,
+        telegram: GapTransport | None = None,
+        discord: GapTransport | None = None,
         **legs: Any) -> dict[str, Any]:
     """Assemble the wave-45 services over fake-able transports.
 

@@ -21,13 +21,12 @@ from __future__ import annotations
 import random
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from .devices import Device, DeviceKind
 from .drivers import FakeDeviceDriver, VirtualApp
 from .errors import OwnerActiveError, StoppedError
-from .inputs import (Action, GamepadInput, InputExecutor, KeyPress,
-                     TouchTap)
+from .inputs import Action, GamepadInput, InputExecutor, KeyPress, TouchTap
 from .sovereignty import OwnerGate, Scope
 from .vision import Element, Rect
 
@@ -259,7 +258,7 @@ class SkillMemory:
         cell["mean"] += (reward - cell["mean"]) / cell["n"]
 
     def best_intent(self, state_key: str,
-                    action_space: tuple[str, ...]) -> Optional[str]:
+                    action_space: tuple[str, ...]) -> str | None:
         scored = [(self.values[(state_key, i)]["mean"], i)
                   for i in action_space
                   if (state_key, i) in self.values
@@ -317,8 +316,8 @@ class GameLoop:
 
     def __init__(self, device: Device, driver: Any, gate: OwnerGate,
                  profile: GameProfile, *,
-                 policy: Optional[Policy] = None,
-                 memory: Optional[SkillMemory] = None) -> None:
+                 policy: Policy | None = None,
+                 memory: SkillMemory | None = None) -> None:
         self.device = device
         self.driver = driver
         self.gate = gate
@@ -344,7 +343,7 @@ class GameLoop:
         if self.profile.app in getattr(self.driver, "apps", {}):
             self.driver.launch_app(self.profile.app)
         generation = self.gate.generation
-        world: Optional[FakeGameWorld] = getattr(
+        world: FakeGameWorld | None = getattr(
             self.driver, "game_state", {}).get("world")
         state = self._perceive_fake() if world else GameState()
         actions: list[str] = []

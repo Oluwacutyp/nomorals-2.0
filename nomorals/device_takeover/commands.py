@@ -79,18 +79,17 @@ import hashlib
 import re
 import shlex
 import time
-from urllib.parse import quote_plus
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
+from urllib.parse import quote_plus
 
 from .apps import AppAutomator
 from .devices import CAPABILITIES, Device, capability_plan
-from .errors import (ActionError, DriverUnboundError,
-                     NotGrantedError, SovereigntyError)
+from .errors import ActionError, DriverUnboundError, NotGrantedError, SovereigntyError
 from .host import HostEmbodiment
-from .provision import Provisioner
 from .inputs import InputExecutor, KeyPress
+from .provision import Provisioner
 from .sovereignty import OwnerGate, Scope
 
 __all__ = [
@@ -239,7 +238,7 @@ class DiscoveredItem:
     detail: dict[str, Any] = field(default_factory=dict)
     verbs: tuple[str, ...] = ()
     scope: Scope = Scope.OBSERVE
-    handler: Optional[Callable] = None   # extra-source items only
+    handler: Callable | None = None   # extra-source items only
 
     def to_dict(self) -> dict[str, Any]:
         return {"kind": self.kind, "id": self.id, "name": self.name,
@@ -349,7 +348,7 @@ class HostDiscovery:
     """
 
     def __init__(self, device: Device, driver: Any, gate: OwnerGate,
-                 *, host: Optional[HostEmbodiment] = None,
+                 *, host: HostEmbodiment | None = None,
                  browser_leg: Any = None) -> None:
         self.device = device
         self.driver = driver
@@ -636,7 +635,7 @@ class FakeBrowserLeg:
                                              "AdBlock", False)]),
         ]
         self.running = False
-        self.headed: Optional[bool] = None
+        self.headed: bool | None = None
         self.profile_name = ""
         self.route = ""
         self._tabs: list[BrowserTab] = []
@@ -1158,7 +1157,7 @@ class ParsedCommand:
     spec: CommandSpec
     args: list[str] = field(default_factory=list)
     flags: dict[str, Any] = field(default_factory=dict)
-    target: Optional[DiscoveredItem] = None
+    target: DiscoveredItem | None = None
     raw: str = ""
 
     @property
@@ -1591,7 +1590,7 @@ _TOOL_INTENTS = (
 
 
 def detect_host_profile(device: Device,
-                        hints: Optional[dict] = None) -> dict:
+                        hints: dict | None = None) -> dict:
     """What is this host, exactly — detected by Devon, never
     asked of the user. Kali/server flavours refine the OS."""
     hints = hints or {}
@@ -1644,12 +1643,12 @@ class AutoProvisioner:
 
     def __init__(self, device: Device, host: HostEmbodiment,
                  gate: OwnerGate,
-                 hints: Optional[dict] = None) -> None:
+                 hints: dict | None = None) -> None:
         self.device = device
         self.gate = gate
         self.profile = detect_host_profile(device, hints)
         self.provisioner = Provisioner(device, host, gate)
-        self.stack_report: Optional[dict[str, Any]] = None
+        self.stack_report: dict[str, Any] | None = None
 
     def ensure_tool(self, name: str,
                     purpose: str = "") -> dict[str, Any]:
@@ -1697,8 +1696,8 @@ class HostCommandSurface:
     def __init__(self, device: Device, driver: Any, gate: OwnerGate,
                  *, owner_id: str = "", host: Any = None,
                  browser_leg: Any = None,
-                 browser_leg_factory: Optional[Callable] = None,
-                 hints: Optional[dict] = None,
+                 browser_leg_factory: Callable | None = None,
+                 hints: dict | None = None,
                  auto_provision: bool = True) -> None:
         self.device = device
         self.driver = driver
@@ -1963,7 +1962,7 @@ class HostCommandSurface:
         return {"queued": text, "depth": len(self.queue)}
 
     def run_queue(self, *, max_commands: int = 100,
-                  on_result: Optional[Callable] = None) -> dict:
+                  on_result: Callable | None = None) -> dict:
         """Owner lane semantics: stop drains the queue outright;
         a stop landing mid-run aborts before the next command."""
         generation = self.gate.generation

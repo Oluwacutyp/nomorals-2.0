@@ -15,7 +15,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import threading
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator
 
 __all__ = ["DEPARTMENT", "SPECIALISTS", "record_outcome"]
 
@@ -89,7 +89,7 @@ _suppressed: contextvars.ContextVar[int] = contextvars.ContextVar(
     "tier0_learning_suppressed", default=0)
 
 
-_journal_override: contextvars.ContextVar[Optional[str]] = \
+_journal_override: contextvars.ContextVar[str | None] = \
     contextvars.ContextVar("tier0_journal_override", default=None)
 
 
@@ -110,8 +110,8 @@ def _suppress_learning() -> Iterator[None]:
 
 
 def record_outcome(action: str, success: bool, *, detail: str = "",
-                   latency_ms: Optional[float] = None,
-                   status: Optional[str] = None) -> dict[str, Any]:
+                   latency_ms: float | None = None,
+                   status: str | None = None) -> dict[str, Any]:
     """True-label department learning, fail-open, never imports upward."""
     with _lock:
         row = _counters.setdefault(action, {

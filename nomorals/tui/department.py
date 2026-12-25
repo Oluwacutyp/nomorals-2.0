@@ -51,9 +51,10 @@ import os
 import tempfile
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
@@ -207,8 +208,7 @@ def learning_stats() -> dict[str, Any]:
     shared: dict[str, Any] = {}
     targets: list[dict[str, Any]] = []
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
 
         shared = department_learning_stats(DEPARTMENT)
         targets = [t for t in evolution_targets()
@@ -442,12 +442,9 @@ def _domain_checks(check):
         count = loaded.load_history(path)
         check("history-atomic-roundtrip",
               saved and count == 2 and loaded.history[-1] == "beta")
-    from .keybindings import (bindings_from_notation,
-                              find_conflicts, merge_bindings,
-                              parse_notation)
+    from .keybindings import bindings_from_notation, find_conflicts, merge_bindings, parse_notation
     from .model import KeyAction
-    from .session import (export_transcript, load_session,
-                          save_session, search_transcript)
+    from .session import export_transcript, load_session, save_session, search_transcript
     from .textwidth import display_width as _dw
     from .themes import available_themes, resolve_theme
     check("textwidth-ansi-zwj",
@@ -596,7 +593,7 @@ def self_proof() -> dict[str, Any]:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.tui [demo|doctor|health|json|metrics|learning|specialists|themes]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.tui",

@@ -33,8 +33,8 @@ import os
 import random
 import time
 import urllib.request
-from dataclasses import dataclass, field, asdict
-from typing import Any, Optional
+from dataclasses import asdict, dataclass
+from typing import Any
 
 __all__ = [
     "Fixture", "OddsSnapshot", "Analysis", "BacktestResult",
@@ -58,18 +58,18 @@ class Fixture:
     away: str
     league: str = "GEN"
     date: str = ""
-    home_goals: Optional[int] = None
-    away_goals: Optional[int] = None
+    home_goals: int | None = None
+    away_goals: int | None = None
     home_rest: int = 7      # days since home team's last match
     away_rest: int = 7
-    closing: Optional[tuple] = None  # (home, draw, away) closing odds for CLV
+    closing: tuple | None = None  # (home, draw, away) closing odds for CLV
 
     @property
     def played(self) -> bool:
         return self.home_goals is not None and self.away_goals is not None
 
     @property
-    def outcome(self) -> Optional[int]:
+    def outcome(self) -> int | None:
         """0 = home win, 1 = draw, 2 = away win."""
         if not self.played:
             return None
@@ -100,8 +100,8 @@ class Analysis:
     model_probs: dict          # model name -> (pH, pD, pA)
     ensemble: tuple            # (pH, pD, pA)
     fair_odds: tuple           # 1/p for ensemble
-    market: Optional[tuple]    # de-vigged market (pH, pD, pA)
-    best_odds: Optional[tuple] # best available (h, d, a)
+    market: tuple | None    # de-vigged market (pH, pD, pA)
+    best_odds: tuple | None # best available (h, d, a)
     edges: list                # [(selection, model_p, odds, ev), ...] sorted
     kelly: dict                # selection -> fraction of bankroll
     briers: dict               # model name -> rolling Brier (lower better)
@@ -120,7 +120,7 @@ class BacktestResult:
     hit_rate: float
     brier: dict
     max_drawdown: float
-    clv: Optional[float]       # avg closing-line value where available
+    clv: float | None       # avg closing-line value where available
     final_bankroll: float
 
 
@@ -389,7 +389,7 @@ class PoissonPredictor(_Base):
 
     def probs(self, home: str, away: str, ctx: dict) -> tuple:
         pm: PoissonModel = ctx["poisson"]
-        fx: Optional[Fixture] = ctx.get("fixture")
+        fx: Fixture | None = ctx.get("fixture")
         hr = fx.home_rest if fx else 7
         ar = fx.away_rest if fx else 7
         return pm.predict(home, away, hr, ar)["1x2"]
@@ -562,7 +562,7 @@ class EnsembleAnalyst:
         self.poisson.fit([f for f in fixtures if f.played])
 
     def _h2h(self, fixtures: list, home: str, away: str,
-             n: int = 5) -> Optional[tuple]:
+             n: int = 5) -> tuple | None:
         hw = d = aw = 0
         seen = 0
         for f in reversed(fixtures):
@@ -589,7 +589,7 @@ class EnsembleAnalyst:
         return (hw, d, aw) if seen else None
 
     def _ctx(self, home: str, away: str, fixtures: list,
-             odds: list, fixture: Optional[Fixture] = None) -> dict:
+             odds: list, fixture: Fixture | None = None) -> dict:
         return {
             "elo": self.elo, "form": self.form, "poisson": self.poisson,
             "odds": odds, "draw_rate": self.draw_rate,
@@ -599,7 +599,7 @@ class EnsembleAnalyst:
 
     def model_probs(self, home: str, away: str, fixtures: list,
                     odds: list,
-                    fixture: Optional[Fixture] = None) -> dict:
+                    fixture: Fixture | None = None) -> dict:
         ctx = self._ctx(home, away, fixtures, odds, fixture)
         return {m.name: m().probs(home, away, ctx) for m in BASE_MODELS}
 
@@ -640,9 +640,9 @@ class EnsembleAnalyst:
 
     # -- analysis --------------------------------------------------------------
     def analyze(self, home: str, away: str, league: str = "GEN",
-                odds: Optional[list] = None,
-                fixtures: Optional[list] = None,
-                fixture: Optional[Fixture] = None,
+                odds: list | None = None,
+                fixtures: list | None = None,
+                fixture: Fixture | None = None,
                 min_edge: float = 0.04, kelly_frac: float = 0.5,
                 kelly_cap: float = 0.05) -> Analysis:
         odds = odds or []
@@ -754,7 +754,7 @@ class BetStore:
                             if k in Fixture.__dataclass_fields__})
                 for h in self.history]
 
-    def record(self, fixture: Fixture, odds: Optional[list] = None) -> None:
+    def record(self, fixture: Fixture, odds: list | None = None) -> None:
         self.history.append({
             "fixture": asdict(fixture),
             "odds": [asdict(o) for o in (odds or [])],
@@ -791,10 +791,10 @@ class ManualFetcher(OddsFetcher):
     """Hand-entered fixtures/odds — works day one, no keys."""
     name = "manual"
 
-    def __init__(self, entries: Optional[list] = None):
+    def __init__(self, entries: list | None = None):
         self.entries = entries or []
 
-    def add(self, fixture: Fixture, odds: Optional[list] = None) -> None:
+    def add(self, fixture: Fixture, odds: list | None = None) -> None:
         self.entries.append((fixture, odds or []))
 
     def fetch(self, league: str = "", limit: int = 20) -> list:
@@ -803,7 +803,7 @@ class ManualFetcher(OddsFetcher):
         return out[:limit]
 
 
-def _http_json(url: str, headers: Optional[dict] = None,
+def _http_json(url: str, headers: dict | None = None,
                timeout: int = 15) -> Any:
     req = urllib.request.Request(url, headers=headers or
                                  {"User-Agent": "nomorals-bet/1.0"})
@@ -880,7 +880,7 @@ class FootballDataFetcher(OddsFetcher):
         return out
 
 
-def _american_to_decimal(raw: Any) -> Optional[float]:
+def _american_to_decimal(raw: Any) -> float | None:
     """Convert American moneyline odds to decimal.  '+650' -> 7.5.
 
     Returns None on missing/garbage input so callers can skip the
@@ -902,7 +902,7 @@ def _american_to_decimal(raw: Any) -> Optional[float]:
     return 1.0 + 100.0 / abs(v)
 
 
-def _espn_moneyline_odds(moneyline: dict, side: str) -> Optional[float]:
+def _espn_moneyline_odds(moneyline: dict, side: str) -> float | None:
     """Decimal odds for home/away/draw from an ESPN moneyline block."""
     side_d = moneyline.get(side) or {}
     for key in ("close", "open"):
@@ -946,7 +946,7 @@ class EspnFetcher(OddsFetcher):
             .replace("_", "").replace(".", "")
 
     @classmethod
-    def resolve_league(cls, text: str) -> Optional[str]:
+    def resolve_league(cls, text: str) -> str | None:
         """Map a friendly league name/alias to an ESPN code, else None."""
         t = cls._norm(text)
         if not t:
@@ -970,7 +970,7 @@ class EspnFetcher(OddsFetcher):
         return _http_json(f"{self.BASE}/{code}/scoreboard")
 
     @staticmethod
-    def _parse_event(ev: dict, league_display: str) -> Optional[tuple]:
+    def _parse_event(ev: dict, league_display: str) -> tuple | None:
         """Parse one ESPN event -> (Fixture, [OddsSnapshot]) or None."""
         state = ((ev.get("status") or {}).get("type") or {}).get("state", "")
         if state and state != "pre":

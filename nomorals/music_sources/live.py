@@ -36,7 +36,7 @@ would re-create the very defect this module exists to fix.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 from .downloader import DownloadResult
 from .downloader import download as _plan_download
@@ -55,7 +55,7 @@ _FETCH_CLASSES = ("open", "artist_enabled")
 _NO_AUTOFETCH_CLASSES = ("purchase", "pool")
 
 
-def _registry_id_for_kind(kind: str) -> Optional[str]:
+def _registry_id_for_kind(kind: str) -> str | None:
     """The registry source a resolver candidate kind names, if any.
 
     Exact id match only, and never a purchase/pool row: those
@@ -75,7 +75,7 @@ class _LiveJourney:
 
     def __init__(self, context: Any) -> None:
         self.context = context
-        self._candidates: Optional[List[Any]] = None
+        self._candidates: List[Any] | None = None
         self._engine: Any = None
 
     # ── search step ──────────────────────────────────────────────
@@ -217,8 +217,8 @@ class _LiveJourney:
 
 def live_collaborators(
     context: Any,
-) -> Tuple[Optional[Callable[[str], Any]],
-           Optional[Callable[[MusicSource, str], DownloadResult]]]:
+) -> Tuple[Callable[[str], Any] | None,
+           Callable[[MusicSource, str], DownloadResult] | None]:
     """Build the (search_fn, download_fn) pair ``play_via_registry``
     consumes, wired to the real resolver/downloader services for
     ``context``.  A fresh pair per invocation — the closures share

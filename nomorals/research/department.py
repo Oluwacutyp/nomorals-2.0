@@ -45,7 +45,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "MODULES", "CAPABILITIES", "SPECIALISTS",
@@ -285,8 +285,7 @@ def learning_stats() -> dict[str, Any]:
     out: dict[str, Any] = {"department": DEPARTMENT,
                            "local_metrics": metrics()}
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
         out["shared"] = department_learning_stats(DEPARTMENT)
         out["evolution_targets"] = evolution_targets(department=DEPARTMENT)
         out["shared_available"] = True
@@ -546,7 +545,7 @@ def run_research_department(action: str, args: str = "",
                 "error": f"{type(exc).__name__}: {exc}"}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: python -m nomorals.research.department <action>."""
     args = list(sys.argv[1:] if argv is None else argv)
     action = args[0] if args else "self-test"

@@ -9,17 +9,16 @@ Budget costs N per wave, so a 20-way wave is 20 from the governor.
 """
 from __future__ import annotations
 
-import concurrent.futures
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
-from ..core.http import HttpClient
-from ..core.policy import Capability
-from ..core.logging_setup import get_logger
-from .scope import Governor
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.http import HttpClient
+from ..core.logging_setup import get_logger
+from ..core.policy import Capability
+from .scope import Governor
 
 _log = get_logger(__name__)
 __all__ = ["RaceResult", "wave", "register"]
@@ -50,7 +49,7 @@ def wave(url: str, *, governor: Governor, method: str = "POST",
     request carries a distinct value.
     """
     result = RaceResult(url=url, sent=count)
-    payloads: list[Optional[str]] = []
+    payloads: list[str | None] = []
     for i in range(count):
         if not body_template:
             payloads.append(None)
@@ -58,7 +57,7 @@ def wave(url: str, *, governor: Governor, method: str = "POST",
             payloads.append(body_template.replace("{n}", str(i)).replace(
                 "{u}", uuid.uuid4().hex[:12]))
 
-    def fire(payload: Optional[str]) -> tuple[int, str]:
+    def fire(payload: str | None) -> tuple[int, str]:
         client = HttpClient(timeout=timeout)
         governor.spend(url)
         started = time.monotonic()

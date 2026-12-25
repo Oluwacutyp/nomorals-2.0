@@ -43,12 +43,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sqlite3
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 if __package__ in (None, ""):  # standalone script: bootstrap the tree
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -99,8 +98,8 @@ def metrics() -> dict[str, Any]:
 # ── department learning (shared contract, true labels, fail-open) ────
 def _record_outcome(action: str, success: bool, *,
                     detail: str = "",
-                    latency_ms: Optional[float] = None,
-                    status: Optional[str] = None) -> dict[str, Any]:
+                    latency_ms: float | None = None,
+                    status: str | None = None) -> dict[str, Any]:
     """Record one organs outcome; learning never breaks the bus."""
     if os.environ.get("NM_ORGANS_LEARNING") == "0":
         return {"recorded": False, "error": "learning disabled by env"}
@@ -1372,7 +1371,7 @@ def self_proof(topics: int = 6, per_topic: int = 6,
 self_test = self_proof
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``health|selftest|qa`` — standalone, in-memory proof."""
     parser = argparse.ArgumentParser(
         prog="nm organs",

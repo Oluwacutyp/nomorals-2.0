@@ -50,7 +50,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 from urllib.parse import urljoin, urlsplit
 
 from ..core.limits import register_cap, tail
@@ -305,7 +305,7 @@ def _default_fetch_links(url: str) -> list:
 
 def verify_candidate(opp: Any,
                      fetch_text: Callable[[str], str],
-                     fetch_links: Optional[Callable[[str], list]] = None
+                     fetch_links: Callable[[str], list] | None = None
                      ) -> dict[str, Any]:
     """Vet ONE candidate against its own source page — and, when the
     page names no payout rail, against the payout docs it links to.
@@ -427,8 +427,8 @@ class WeeklyOpportunityHunt:
     """
 
     def __init__(self, settings: Any = None, hunter: Any = None,
-                 fetch_text: Optional[Callable[[str], str]] = None,
-                 fetch_links: Optional[Callable[[str], list]] = None,
+                 fetch_text: Callable[[str], str] | None = None,
+                 fetch_links: Callable[[str], list] | None = None,
                  now_fn: Callable[[], float] = time.time) -> None:
         self.settings = settings
         if hunter is None:
@@ -438,7 +438,7 @@ class WeeklyOpportunityHunt:
         self.hunter = hunter
         self._fetch = fetch_text or _default_fetch
         if fetch_links is not None:
-            self._fetch_links: Optional[Callable[[str], list]] = \
+            self._fetch_links: Callable[[str], list] | None = \
                 fetch_links
         elif fetch_text is None:
             self._fetch_links = _default_fetch_links
@@ -510,7 +510,7 @@ class WeeklyOpportunityHunt:
         self.state_path.write_text(
             json.dumps(state, indent=1), encoding="utf-8")
 
-    def latest(self) -> Optional[dict[str, Any]]:
+    def latest(self) -> dict[str, Any] | None:
         return self.load_state().get("latest")
 
     def status(self) -> dict[str, Any]:
@@ -533,7 +533,7 @@ class WeeklyOpportunityHunt:
         }
 
     # -- the run --------------------------------------------------------
-    def run(self, now: Optional[float] = None) -> dict[str, Any]:
+    def run(self, now: float | None = None) -> dict[str, Any]:
         """Execute one weekly hunt and store its shortlist.
 
         Never raises: a scan failure is recorded as a failed run

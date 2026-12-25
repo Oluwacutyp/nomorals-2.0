@@ -33,16 +33,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from typing import Any, Callable
 from urllib.parse import urlparse
-from typing import Any, Callable, Optional
 
 from ...core.limits import register_cap
-
 from . import chain
 from .sources import DEX_PROFILES, FRONTEND_API, PUMPPORTAL_WS, SOLANA_PUBLIC_RPC
-from .wsclient import (
-    TRANSPORT_DENIED_CLASS, TransportDeniedError, WebSocketClient,
-    WSClosed)
+from .wsclient import TRANSPORT_DENIED_CLASS, TransportDeniedError, WebSocketClient, WSClosed
 
 __all__ = [
     "PUMPPORTAL_WS", "Prefilter", "frontend_candidate",
@@ -111,7 +108,7 @@ class Prefilter:
 FRONTEND_MIN_CURVE_PCT = 0.25
 
 
-def frontend_candidate(row: dict[str, Any]) -> Optional[dict[str, Any]]:
+def frontend_candidate(row: dict[str, Any]) -> dict[str, Any] | None:
     """Normalize one frontend-API coin row into a launch-shaped
     record when it passes the candidate gate; None otherwise."""
     try:
@@ -215,7 +212,7 @@ COIN_SCAN_PAGES = 4
 
 def fetch_coin_row(http_get: Callable, mint: str,
                    pages: int = COIN_SCAN_PAGES,
-                   page_size: int = 50) -> Optional[dict[str, Any]]:
+                   page_size: int = 50) -> dict[str, Any] | None:
     """The frontend API's current coin row for one mint (reply
     count, declared socials, creation time), or None when the
     mint is not in the scanned pages."""
@@ -551,7 +548,7 @@ class Firehose:
         self._factory = client_factory
         self._jitter = jitter or (lambda: random.uniform(0.5, 1.0))
         self.ctl = _Control()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.stats = {"connects": 0, "drops": 0, "events": 0,
                       "backend": "", "last_event_at": 0.0,

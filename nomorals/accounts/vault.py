@@ -49,7 +49,7 @@ import os
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..core.cipher import CipherError, aes_decrypt, aes_encrypt, derive_key
 from ..core.errors import NotFound, StorageError
@@ -124,8 +124,8 @@ class Credential:
     metadata: dict[str, Any] = field(default_factory=dict)
     created_at: float = 0.0
     updated_at: float = 0.0
-    expires_at: Optional[float] = None
-    last_used: Optional[float] = None
+    expires_at: float | None = None
+    last_used: float | None = None
     use_count: int = 0
     is_active: bool = True
     
@@ -185,7 +185,7 @@ class AccountProfile:
     credentials: list[Credential] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
     
-    def get_credential(self, service: str) -> Optional[Credential]:
+    def get_credential(self, service: str) -> Credential | None:
         """Get the first active credential for a service."""
         for cred in self.credentials:
             if cred.service == service and cred.is_active and not cred.is_expired():
@@ -1249,8 +1249,9 @@ class CredentialVault:
         A row that fails authentication is a legacy plaintext row and is
         skipped, as before.
         """
-        from ..core.cipher import (CipherError as _CipherError,
-                                   aes_decrypt as _dec, aes_encrypt as _enc)
+        from ..core.cipher import CipherError as _CipherError
+        from ..core.cipher import aes_decrypt as _dec
+        from ..core.cipher import aes_encrypt as _enc
         if not self.db.table_exists(table):
             return []  # table may not exist (e.g. no sessions stored yet)
         cols = ", ".join(key_column)
@@ -1365,8 +1366,8 @@ class CredentialVault:
             CipherError: Wrong passphrase or tampered backup
             ValueError: Not a vault backup file
         """
-        from ..core.cipher import (CipherError as _CipherError,
-                                   aes_decrypt as _dec)
+        from ..core.cipher import CipherError as _CipherError
+        from ..core.cipher import aes_decrypt as _dec
         with open(path, encoding="utf-8") as fh:
             blob = fh.read()
         key = derive_key(

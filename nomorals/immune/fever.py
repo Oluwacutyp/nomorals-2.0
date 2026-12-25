@@ -22,8 +22,8 @@ from __future__ import annotations
 import math
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Callable, Optional
+from dataclasses import dataclass
+from typing import Callable
 
 from ..core.limits import env_limit
 
@@ -50,7 +50,7 @@ class Fever:
     def __init__(self, announce_fn: Callable[[str], None] | None = None) -> None:
         self.announce_fn = announce_fn
         self.active: bool = False
-        self.started_ts: Optional[float] = None
+        self.started_ts: float | None = None
         self.max_seconds: float = 0.0
         self.reason: str = ""
         self.actions_throttled: int = 0

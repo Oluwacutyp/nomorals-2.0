@@ -18,7 +18,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 __all__ = [
     "SESSION_SCHEMA", "export_transcript", "load_session",
@@ -196,7 +196,7 @@ def export_transcript(state: Any, *, fmt: str = "plain") -> str:
 
 
 def search_transcript(state: Any, query: str, *,
-                      limit: Optional[int] = None) -> dict[str, Any]:
+                      limit: int | None = None) -> dict[str, Any]:
     """Case-insensitive scrollback search with match context."""
     if limit is not None and (isinstance(limit, bool)
                                or not isinstance(limit, int)

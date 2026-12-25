@@ -15,7 +15,7 @@ auditable evidence table: what fired, how strong, what was
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Mapping, Sequence
 
 __all__ = [
     "assess_batch",
@@ -26,7 +26,7 @@ __all__ = [
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome
@@ -37,11 +37,10 @@ def _record(action: str, success: bool, *, detail: str = "",
 
 
 def enrich_assessment(text: str,
-                      result: Optional[Mapping[str, Any]] = None,
+                      result: Mapping[str, Any] | None = None,
                       *, store: Any = None) -> dict[str, Any]:
     """One assessment + identity evidence + indicators (+ lists)."""
     from ..signals import assess
-
     from .identity import assess_domain, extract_indicators
 
     verdict = dict(result) if result is not None else assess(text)
@@ -63,7 +62,7 @@ def enrich_assessment(text: str,
 
 
 def assess_batch(texts: Sequence[str], *,
-                 workers: Optional[int] = None,
+                 workers: int | None = None,
                  store: Any = None) -> list[dict[str, Any]]:
     """Assess many messages on parallel lanes, order preserved.
 

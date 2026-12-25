@@ -33,10 +33,10 @@ from __future__ import annotations
 
 import hashlib
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
+from ..core.farm_executor import FarmThreadPoolExecutor
 from .devices import Device, sizing_for
 from .errors import ActionError
 from .host import HostEmbodiment, native_presence_plan
@@ -93,7 +93,7 @@ class Deployer:
 
     def __init__(self, device: Device, host: HostEmbodiment,
                  gate: OwnerGate,
-                 provisioner: Optional[Provisioner] = None) -> None:
+                 provisioner: Provisioner | None = None) -> None:
         self.device = device
         self.host = host
         self.gate = gate
@@ -219,7 +219,7 @@ class PerfectRecall:
         self._entries: list[dict[str, Any]] = []
 
     def record(self, kind: str, device_id: str, summary: str, *,
-               detail: Optional[dict[str, Any]] = None) -> dict:
+               detail: dict[str, Any] | None = None) -> dict:
         entry = {"seq": len(self._entries), "kind": kind,
                  "device_id": device_id, "summary": summary,
                  "detail": detail or {}, "ts": time.time()}
@@ -250,7 +250,7 @@ class ManyHands:
         self.sizing = sizing_for(device.kind, profile)
         self.sessions: list[dict[str, Any]] = []
 
-    def open_sessions(self, count: Optional[int] = None
+    def open_sessions(self, count: int | None = None
                       ) -> list[dict[str, Any]]:
         n = count or self.sizing.parallel_sessions
         self.sessions = [

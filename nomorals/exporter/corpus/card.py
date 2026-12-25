@@ -17,7 +17,7 @@ import json
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Sequence
 
 __all__ = [
     "CARD_SCHEMA",
@@ -31,7 +31,7 @@ CARD_SCHEMA = 1
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Department-learning hook, fail-open, true labels."""
     try:
         from ..department import record_outcome
@@ -64,10 +64,10 @@ def card_checksum(examples: Iterable[Any]) -> str:
 
 def build_dataset_card(examples: Sequence[Any], *,
                        name: str,
-                       sources: Optional[Sequence[str]] = None,
-                       split: Optional[dict[str, Any]] = None,
-                       hygiene: Optional[dict[str, Any]] = None,
-                       lineage: Optional[dict[str, Any]] = None,
+                       sources: Sequence[str] | None = None,
+                       split: dict[str, Any] | None = None,
+                       hygiene: dict[str, Any] | None = None,
+                       lineage: dict[str, Any] | None = None,
                        limitations: Sequence[str] = (),
                        ) -> dict[str, Any]:
     """Build the dataset card record for ``examples``.

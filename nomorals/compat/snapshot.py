@@ -29,9 +29,10 @@ import json
 import os
 import tempfile
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT", "SCHEMA", "SNAPSHOT_SCHEMA", "capture_snapshot",
@@ -52,7 +53,7 @@ _METRICS: dict[str, Any] = {
 
 
 def _record(action: str, success: bool, *, detail: str = "",
-            status: Optional[str] = None) -> None:
+            status: str | None = None) -> None:
     """Record one snapshot outcome, true labels, fail-open."""
     try:
         from . import record_outcome
@@ -183,7 +184,7 @@ def _census_rows(census: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def capture_snapshot(path: str | Path | None = None, *,
-                     census: Optional[dict[str, Any]] = None,
+                     census: dict[str, Any] | None = None,
                      label: str = "", keep: int = _DEFAULT_KEEP,
                      record: bool = True) -> dict[str, Any]:
     """Capture the live census (or an injected one) into history.
@@ -233,8 +234,8 @@ def capture_snapshot(path: str | Path | None = None, *,
                 (time.perf_counter() - started) * 1000.0, 3)}
 
 
-def diff_snapshots(old: Optional[dict[str, Any]],
-                   new: Optional[dict[str, Any]]) -> dict[str, Any]:
+def diff_snapshots(old: dict[str, Any] | None,
+                   new: dict[str, Any] | None) -> dict[str, Any]:
     """Structural diff: gained / lost / version- / verdict-changed."""
     old_rows = dict((old or {}).get("rows") or {})
     new_rows = dict((new or {}).get("rows") or {})
@@ -266,9 +267,9 @@ def diff_snapshots(old: Optional[dict[str, Any]],
             "ok": not lost}
 
 
-def diff_many(pairs: Sequence[tuple[Optional[dict[str, Any]],
-                                    Optional[dict[str, Any]]]], *,
-              workers: Optional[int] = None) -> list[dict[str, Any]]:
+def diff_many(pairs: Sequence[tuple[dict[str, Any] | None,
+                                    dict[str, Any] | None]], *,
+              workers: int | None = None) -> list[dict[str, Any]]:
     """Diff many snapshot pairs on parallel lanes, order preserved.
 
     Lane width: explicit ``workers`` (owner override, ``0`` =
@@ -393,7 +394,7 @@ def self_proof() -> dict[str, Any]:
     return proof
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.compat.snapshot [action]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.compat.snapshot",

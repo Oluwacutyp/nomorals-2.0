@@ -12,7 +12,7 @@ silently replaced by defaults.
 from __future__ import annotations
 
 import threading
-from typing import Any, Optional
+from typing import Any
 
 __all__ = [
     "COLOR_NAMES", "KINDS", "available_themes", "register_theme",
@@ -103,7 +103,7 @@ def theme_colors(name: str = "default") -> dict[str, str]:
     return dict(theme)
 
 
-def resolve_theme(theme: Optional[dict[str, Any]] = None, *,
+def resolve_theme(theme: dict[str, Any] | None = None, *,
                   name: str = "default",
                   curses_module: Any = None) -> dict[str, int]:
     """Resolve a theme to kind -> curses colour number.

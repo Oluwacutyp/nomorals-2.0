@@ -12,10 +12,9 @@ write-through override (``NM_MUSEUM_FAILURES_SYNC=1``) remains.
 from __future__ import annotations
 
 import atexit
-import os
 import threading
 import time
-from typing import Any, Optional
+from typing import Any
 
 from . import state as _s
 
@@ -114,7 +113,7 @@ def _mark_dirty() -> None:
         _kick_writer()
 
 
-def flush(timeout: Optional[float] = 10.0) -> bool:
+def flush(timeout: float | None = 10.0) -> bool:
     """Durability barrier: wait until every record so far is saved.
 
     Returns True when durable, False on timeout or a failed save

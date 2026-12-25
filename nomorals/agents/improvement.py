@@ -31,7 +31,7 @@ import json
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
@@ -115,9 +115,9 @@ _NO_SCORE_SENTINEL = frozenset({
 class CycleRecord:
     id: str
     dimension: str
-    before_score: Optional[float]
-    after_score: Optional[float]
-    delta: Optional[float]
+    before_score: float | None
+    after_score: float | None
+    delta: float | None
     proposal_id: str
     action: str
     rationale: str
@@ -514,8 +514,8 @@ class ImprovementLoop:
         return row is not None
 
     def _record(self, cycle_id: str, dimension: str,
-                before: Optional[float], after: Optional[float],
-                delta: Optional[float], proposal_id: str, action: str,
+                before: float | None, after: float | None,
+                delta: float | None, proposal_id: str, action: str,
                 rationale: str, edit_summary: str, status: str,
                 details: dict[str, Any]) -> CycleRecord:
         dimension = dimension or ""  # NOT NULL column; empty = auto-selected

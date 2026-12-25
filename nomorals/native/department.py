@@ -62,9 +62,10 @@ import os
 import tempfile
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
@@ -309,8 +310,7 @@ def record_outcome(department: str, action: str, success: bool, *,
         return {"department": department, "action": action,
                 "recorded": False, "suppressed": True}
     try:
-        from ..core.department_learning import (
-            record_outcome as _shared_record_outcome)
+        from ..core.department_learning import record_outcome as _shared_record_outcome
 
         return _shared_record_outcome(
             department, action, success, detail=detail,
@@ -946,7 +946,7 @@ def register_tool(registry: Any) -> Any:
     return decorator(native_department)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.native
     [demo|doctor|health|json|verify]`` (demo/json run full proof)."""
     parser = argparse.ArgumentParser(

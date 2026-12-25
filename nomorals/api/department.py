@@ -86,9 +86,10 @@ import os
 import tempfile
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
@@ -658,8 +659,7 @@ def dispatch_batch(server: Any, requests: Sequence[dict[str, Any]],
 
     results: list[dict[str, Any] | None] = [None] * len(items)
     try:
-        from ..core.lanes import BACKGROUND, INTERACTIVE, \
-            PriorityLaneExecutor
+        from ..core.lanes import BACKGROUND, INTERACTIVE, PriorityLaneExecutor
 
         lanes = PriorityLaneExecutor(
             workers=width, thread_name_prefix="api-batch", work_kind="unknown")
@@ -1258,7 +1258,7 @@ def self_proof() -> dict[str, Any]:
             "checks": checks, "health": api_health(server)}
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.api [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.api",

@@ -20,8 +20,6 @@ live page (`signer="browser"`). Python never pretends to compute X-Bogus.
 """
 from __future__ import annotations
 
-from .limits import cap_seq as _cap_seq
-
 import base64
 import json
 import random
@@ -30,12 +28,13 @@ import string
 import time
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
-from ..core.http import HttpClient
 from ..core.errors import ToolError
-from ..core.policy import Capability
+from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
+from .limits import cap_seq as _cap_seq
 from .scope import Governor
 
 _log = get_logger(__name__)
@@ -280,7 +279,7 @@ def _classify(status: int, text: str, *, success: str, dupe: str,
 
 def replay(url: str, body: dict[str, Any], spec: Mutation, *, count: int,
            governor: Governor, success: str = "", dupe: str = "",
-           id_field: str = "", pool: Optional[Any] = None,
+           id_field: str = "", pool: Any | None = None,
            method: str = "POST", stop_after_dupes: int = 5,
            delay: float = 1.4, timeout: float = 25.0,
            signer_url: str = "", progress: bool = True,
@@ -295,7 +294,7 @@ def replay(url: str, body: dict[str, Any], spec: Mutation, *, count: int,
     seen: set[str] = set()
     rows: list[dict[str, Any]] = []
     dupes = 0
-    signer: Optional[Any] = None
+    signer: Any | None = None
     if spec.signer == "browser":
         if not signer_url:
             raise ToolError("signer='browser' needs signer_url")
@@ -413,7 +412,7 @@ def register(registry: Any) -> None:
                     "scope": "str — scope file (optional)",
                     "case": "str — case name (optional)"})
     def replay_run(url: str, body: dict[str, Any], *, count: str = "20",
-                   kinds: Optional[dict[str, str]] = None,
+                   kinds: dict[str, str] | None = None,
                    signer: str = "none", signer_url: str = "",
                    success: str = "", dupe: str = "",
                    id_field: str = "", scope: str = "",

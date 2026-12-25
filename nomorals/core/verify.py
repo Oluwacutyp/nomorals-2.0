@@ -29,7 +29,7 @@ import subprocess
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from .failures import record_failure
 from .logging_setup import get_logger, redact
@@ -101,7 +101,7 @@ class VerificationResult:
 class LiveVerifier:
     """Verifies all external dependencies are properly configured."""
     
-    def __init__(self, config: Optional[Any] = None) -> None:
+    def __init__(self, config: Any | None = None) -> None:
         self.config = config
         self._custom_checks: list[tuple[str, Any]] = []
         _log.info("Live verifier initialized")
@@ -417,7 +417,7 @@ class LiveVerifier:
                 message=f"Bridge unreachable at {host}:{port} - {e}",
             )
     
-    def _storage_settings(self) -> Optional[Any]:
+    def _storage_settings(self) -> Any | None:
         """The install's StorageSettings, from config or process settings."""
         cfg = self.config
         storage = getattr(cfg, "storage", None) if cfg is not None else None
@@ -446,7 +446,7 @@ class LiveVerifier:
         storage = self._storage_settings()
         backend = str(getattr(storage, "backend", "sqlite") or "sqlite").lower()
 
-        sqlite_check: Optional[VerificationCheck] = None
+        sqlite_check: VerificationCheck | None = None
         if not db_path.exists():
             sqlite_check = VerificationCheck(
                 name="Database",

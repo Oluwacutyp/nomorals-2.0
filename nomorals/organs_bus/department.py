@@ -57,7 +57,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 from .lanes import LaneFull, TopicLaneExecutor, resolve_lane_workers
 
@@ -750,7 +750,7 @@ def register_tool(registry: Any) -> Any:
     return decorator(organs_bus)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.organs_bus [demo|doctor|health|json]``."""
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.organs_bus",

@@ -34,7 +34,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .evolution import default_state_dir, load_history
 from .schedule import DEFAULT_HOUR, DEFAULT_MINUTE, daily_run
@@ -65,8 +65,7 @@ def ensure_daily_ladder_job(scheduler: Any, *,
     under pressure, never drop), skip-on-overlap (two daily runs must
     never record history concurrently), 30-minute wall.
     """
-    from nomorals.scheduler.ensure import (ensure_job,
-                                           is_canonical_scheduler)
+    from nomorals.scheduler.ensure import ensure_job, is_canonical_scheduler
     if not is_canonical_scheduler(scheduler):
         return {"name": DAILY_JOB, "scheduled": False,
                 "already_scheduled": False,
@@ -150,7 +149,7 @@ def _append_failure_learning(state: Path,
     return path
 
 
-def _regressed_missions(previous: Optional[Mapping[str, Any]],
+def _regressed_missions(previous: Mapping[str, Any] | None,
                         payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     if not previous:
         return []
@@ -167,17 +166,17 @@ def _regressed_missions(previous: Optional[Mapping[str, Any]],
 
 
 def run_daily_tick(*, seed: int = 17,
-                   state_dir: Optional[Path | str] = None,
-                   nm_home: Optional[Path | str] = None,
-                   repo_root: Optional[Path | str] = None,
-                   missions: Optional[Sequence[str]] = None,
+                   state_dir: Path | str | None = None,
+                   nm_home: Path | str | None = None,
+                   repo_root: Path | str | None = None,
+                   missions: Sequence[str] | None = None,
                    owner_override: bool = False,
                    unlimited: bool = False,
                    run_producers_first: bool = True,
-                   producer_budget: Optional[int] = 200,
-                   recorded_at: Optional[float] = None,
-                   daily_runner: Optional[Callable[..., Any]] = None,
-                   producer_runner: Optional[Callable[..., Any]] = None,
+                   producer_budget: int | None = 200,
+                   recorded_at: float | None = None,
+                   daily_runner: Callable[..., Any] | None = None,
+                   producer_runner: Callable[..., Any] | None = None,
                    ) -> dict[str, Any]:
     """One daily firing, end to end.
 

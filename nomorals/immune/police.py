@@ -40,7 +40,7 @@ from __future__ import annotations
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List
 
 from ..core.limits import cap_value, register_cap
 
@@ -183,7 +183,7 @@ class Police:
     @staticmethod
     def _receipt(
         rung: int, action: str, target: str, reason: str, *, reversible: bool = True,
-        details: Optional[Dict[str, Any]] = None,
+        details: Dict[str, Any] | None = None,
     ) -> Receipt:
         return Receipt(
             rung=rung, action=action, target=str(target or ""),
