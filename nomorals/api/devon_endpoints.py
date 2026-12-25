@@ -1274,6 +1274,41 @@ class DevonEndpoints:
              "total": out["total"], "has_more": out["has_more"]})
 
     def h_devon_removebg(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json() if request.raw[:1] in (b"{",) else {}
+        action = str(body.get("action") or "").strip()
+        if action:
+            # Wave-104 query composition on the existing route
+            # (zero census); no action keeps the legacy shape.
+            # tiers/status need no image upload.
+            from nomorals.tools.removebg import removebg_query
+
+            image = None
+            if action.lower() == "remove":
+                image, _src = self._input_image(request)
+            out = removebg_query(
+                action, image=image,
+                tier=str(body.get("tier") or "auto"),
+                margin=body.get("margin", 0.06),
+                feather=body.get("feather", 2),
+                limit=body.get("limit", 20),
+                offset=body.get("offset", 0))
+            if not out.get("ok"):
+                if out.get("error_kind") == "unavailable":
+                    raise Unavailable(
+                        "removebg_unavailable",
+                        str(out.get("error") or "")[:400],
+                        "install Pillow (pip install Pillow) — "
+                        "background removal is local, no key, "
+                        "no network") from None
+                raise HttpError(
+                    400, "bad_input",
+                    str(out.get("error") or "bad removebg query")[:400])
+            if action.lower() == "remove":
+                dest = self.jobs.media_dir / \
+                    f"removebg_{secrets.token_hex(8)}.png"
+                dest.write_bytes(bytes(out.pop("png")))
+                return self._media_response(dest)
+            return 200, "application/json", _json_bytes(out)
         data, _src = self._input_image(request)
         out_bytes, _receipt = self._backend_call(
             "removebg", data, unavailable_code="removebg_unavailable")
