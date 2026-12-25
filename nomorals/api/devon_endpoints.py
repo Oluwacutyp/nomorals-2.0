@@ -463,6 +463,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/cadcraft", "devon_cadcraft"),
     ("GET", "/v1/devon/songrecon", "devon_songrecon"),
     ("POST", "/v1/devon/songrecon", "devon_songrecon"),
+    ("GET", "/v1/devon/soundcraft", "devon_soundcraft"),
+    ("POST", "/v1/devon/soundcraft", "devon_soundcraft"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -598,6 +600,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/cadcraft": "Cadcraft status/home/actions/kinds/constraints/commands/inspect/entities/layers/blocks/text/dof/parity/attribution paged (?action=entities&source=draw.cadcraft&limit=5&offset=5; workspace-confined drawing reads)",
     "GET /v1/devon/songrecon": "SongRecon status/home/actions/stages/catalog paged (?action=stages&limit=2&offset=2; no audio/catalog touch on status)",
     "POST /v1/devon/songrecon": "SongRecon identify/match/lineage/enroll + reads (JSON {action, audio, title, artist, limit, offset}; audio-bearing actions POST-only, paths confined to the workspace, enroll is the only write)",
+    "GET /v1/devon/soundcraft": "SoundCraft status/home/actions/kinds/hosts/inspect/buses/sources/mix/parity/attribution paged (?action=buses&path=song.scraft&limit=5&offset=5; workspace-confined .scraft reads)",
+    "POST /v1/devon/soundcraft": "SoundCraft create/add/set/automate/plugin/render/realtime + reads (JSON {action, path, output, title, kind, name, track, node, source, start, duration, pitch, velocity, value, param, points, host, target, bus, limit, offset}; writes POST-only, paths confined to the workspace)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -5391,6 +5395,78 @@ class DevonEndpoints:
                                 or "songrecon_failed"),
                             str(out.get("error")
                                 or "songrecon failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_soundcraft(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 163: composed soundcraft query; GET reads only,
+        # writes/plugin/realtime POST-only, workspace-confined.
+        from nomorals.tools.soundcraft import soundcraft_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "kinds", "hosts",
+                 "inspect", "buses", "sources", "mix", "parity",
+                 "attribution")
+        writes = ("create", "add", "set", "automate", "plugin",
+                  "render", "realtime")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown soundcraft action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("track", 0), ("node", 0),
+                               ("bus", 0), ("start", 0),
+                               ("duration", 0), ("pitch", 69)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        floats = {}
+        for name_, default in (("velocity", 0.8), ("value", 0.0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                floats[name_] = float(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number") from None
+        text = {}
+        for name_ in ("path", "output", "title", "kind", "name",
+                      "source", "param", "points", "host", "target"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["param"]:
+            text["param"] = "gain_db"
+        if not text["host"]:
+            text["host"] = "clap"
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = soundcraft_query(action=action, home=home,
+                               **text, **nums, **floats)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "soundcraft_failed"),
+                            str(out.get("error")
+                                or "soundcraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
