@@ -284,7 +284,8 @@ def _perf_for(profile: str | None) -> dict[str, Any]:
         from ...core.profile import cpu_count
 
         budget = cpu_count()
-    except Exception:  # noqa: BLE001 - sizing hint only
+    except Exception as exc:  # sizing hint only, but never silent
+        record_failure("render._perf_for:cpu_count", exc)
         budget = 0
     if budget and budget <= 2:
         perf["preset"] = "ultrafast"

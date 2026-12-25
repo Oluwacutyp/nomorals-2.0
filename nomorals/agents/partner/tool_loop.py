@@ -511,6 +511,14 @@ class ToolCallingLoop:
         dumping the full set: bounded, core tools always visible,
         and the model asks ``tools_list`` for the rest.
         """
+        if self.registry is None:
+            # A context built without tools (with_tools=False) is a
+            # legitimate no-tools turn, not a crash: the loop still
+            # answers, it just has nothing to call. Previously this
+            # fell through ranked/grouped (AttributeError, caught) to
+            # prompt_listing (unguarded) and killed the whole loop,
+            # forcing the brain's single-shot fallback every turn.
+            return "(no tools available to you in this context)"
         if not query or not query.strip():
             query = "general"
         if query:
@@ -538,7 +546,12 @@ class ToolCallingLoop:
                 listing = self.registry.prompt_listing(
                     capabilities=capabilities)
             except TypeError:
-                listing = self.registry.prompt_listing()
+                try:
+                    listing = self.registry.prompt_listing()
+                except Exception:  # noqa: BLE001 - no listing surface
+                    listing = ""
+            except Exception:  # noqa: BLE001 - no listing surface
+                listing = ""
         if not listing.strip():
             return "(no tools available to you in this context)"
         return listing
@@ -1241,7 +1254,12 @@ class ToolCallingLoop:
             schemas = self.registry.schemas(capabilities=capabilities)
             listed = {s.get("name", "") for s in schemas}
         except TypeError:
-            schemas = self.registry.schemas()
+            try:
+                schemas = self.registry.schemas()
+            except Exception as exc:
+                return {"total": len(names), "listed": 0,
+                        "missing": sorted(names),
+                        "error": f"schemas unreadable: {exc}"}
             listed = {s.get("name", "") for s in schemas}
         except Exception as exc:
             return {"total": len(names), "listed": 0, "missing": sorted(names),

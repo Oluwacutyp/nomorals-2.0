@@ -628,7 +628,11 @@ def _ffmpeg_thread_args() -> list[str]:
         from ...core.profile import cpu_count
 
         budget = cpu_count()
-    except Exception:  # noqa: BLE001 - sizing hint only
+    except Exception as exc:  # sizing hint only, but never silent
+        from ...core.failures import record_failure
+
+        record_failure(
+            "videogen.comparison._ffmpeg_thread_args:cpu_count", exc)
         budget = 2
     lanes = max(1, int(getattr(_PARALLEL_LOCAL, "workers", 1) or 1))
     return ["-threads", str(max(1, budget // lanes))]
@@ -656,7 +660,10 @@ def _parallel(fn, items):
         from ...core.profile import cpu_count
 
         workers = min(cpu_count(), 3)
-    except Exception:  # noqa: BLE001 - sizing hint only
+    except Exception as exc:  # sizing hint only, but never silent
+        from ...core.failures import record_failure
+
+        record_failure("videogen.comparison._parallel:cpu_count", exc)
         workers = 2
     from ...core.farm_executor import FarmThreadPoolExecutor
 

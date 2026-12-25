@@ -146,7 +146,8 @@ def _par_map(fn, items):
         from ...core.profile import cpu_count
 
         workers = min(cpu_count(), 3)
-    except Exception:  # noqa: BLE001 - sizing hint only
+    except Exception as exc:  # sizing hint only, but never silent
+        record_failure("qc._par_map:cpu_count", exc)
         workers = 2
     if workers <= 1:
         return [fn(item) for item in items]

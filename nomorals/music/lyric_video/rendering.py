@@ -46,7 +46,11 @@ def _ffmpeg_thread_args(lanes: int = 1) -> list[str]:
         from ...core.profile import cpu_count
 
         budget = cpu_count()
-    except Exception:  # noqa: BLE001 - sizing hint only
+    except Exception as exc:  # sizing hint only, but never silent
+        from ...core.failures import record_failure
+
+        record_failure(
+            "lyric_video.rendering._ffmpeg_thread_args:cpu_count", exc)
         budget = 2
     return ["-threads", str(max(1, budget // max(1, lanes)))]
 
@@ -301,7 +305,12 @@ class RenderingDept:
                 from ...core.profile import cpu_count
 
                 workers = cpu_count()
-            except Exception:  # noqa: BLE001 - sizing hint only
+            except Exception as exc:  # sizing hint only, never silent
+                from ...core.failures import record_failure
+
+                record_failure(
+                    "lyric_video.rendering.render_python_segmented"
+                    ":cpu_count", exc)
                 workers = 2
         w, h, fps, crf = QUALITY_TIERS[job.quality]
         n_seg = max(1, math.ceil(duration_s / segment_s))

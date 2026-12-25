@@ -464,6 +464,12 @@ class PartnerResponder:
         #: wiring.  Built on first use so a router swapped after
         #: construction is still honored until then.
         self._brain: Any = None
+        #: Lazily built memory-delivery scorer (recall_decisions /
+        #: _score_delivery). Must exist from construction: both paths
+        #: test ``is None`` before building, and a missing attribute
+        #: raised AttributeError that the recall guard swallowed as
+        #: "memory recall failed", silently dropping every memory.
+        self._delivery_scorer: Any = None
 
     def _prompt_budget(self) -> int | None:
         """Prompt budget derived from the serving rung's real window.

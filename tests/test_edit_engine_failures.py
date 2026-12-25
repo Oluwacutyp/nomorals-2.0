@@ -97,9 +97,15 @@ def test_direct_import_surface_and_all_unchanged():
     # measure_motion_smoothness, ocr_engine_name, ocr_image), 211 after
     # the feat/codevideo-beatsync slice (+ the 5 beat-cut names:
     # beat_grid, snap_to_beat, plan_beat_cuts, beat_cut_segments,
-    # cut_to_beats).
+    # cut_to_beats), 212 after Wave 72 (+ ensure_renderers_registered,
+    # the idempotent bootstrap-rung re-registration the chat creation
+    # path calls before rendering so reset_renderers() cannot strand
+    # a long-lived process without its rungs — a deliberate export
+    # that landed without bumping this pin; the pin, not the export,
+    # was the stale side).
     assert "failures" not in edit_engine_all
-    assert len(edit_engine_all) == 211
+    assert "ensure_renderers_registered" in edit_engine_all
+    assert len(edit_engine_all) == 212
 
 
 # --- document.duration / timeline.duration --------------------------------

@@ -11,13 +11,13 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-73 working tree
-- **Test files:** 2,947 (`tests/test_*.py`)
-- **Test functions:** 59,866 test functions (`def test_` in
+- **Test files:** 2,948 (`tests/test_*.py`)
+- **Test functions:** 59,868 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,798,017 non-blank, non-comment lines across 7,032 files (1,878,889 lines in `nomorals/` across 4,042 files)
+- **Python in repo :** 2,798,191 non-blank, non-comment lines across 7,033 files (1,878,922 lines in `nomorals/` across 4,042 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -150,7 +150,7 @@ added the 7 missing strategy blurbs, and recorded this measured
 runtime instead of inventing a "minutes" claim.
 
 
-## Campaign — current state (2026-12-25, wave 74)
+## Campaign — current state (2026-12-25, wave 75)
 
 Status: **NOT GREEN — extended campaign complete 204/204 chunks.**
 Per-wave reports are not kept in the repo; this is the living record.
@@ -189,6 +189,23 @@ in-campaign). Campaign totals now: executed 61,832, passed
 failed chunks/nodes beyond the selected set still queued
 for resume. Full-suite green still owed, not claimed.
 
+Wave 75: targeted audit of the 44 recorded nodes in the 20
+smallest-failure remaining chunks (<=4 nodes each) — 40 pass
+isolated, 4 root-fixed in tree (curator commit-marker ordering
++ responder/tool-loop siblings, edit_engine export pin, silent
+cpu_count sizing fallbacks now ledger-recorded). In-campaign
+re-run of those 20 chunks (base `c9ab12a7` + wave-75 fixes
+snapshot, parallel 3): 17 passed, 3 failed 1 node each
+(context data-dir teardown, browser owner/agent state,
+sandbox kill-switch count — all 3 pass isolated, chunk-order
+pollution queued), failure nodes 44 -> 3 in those chunks.
+Campaign totals now: executed 61,840, passed 60,144,
+failed 587, errors 44, skipped 1,065. Synced disjoint onto
+team main `5a25039d` (PR #2 registry measurement) before push;
+its new test file is post-campaign-plan. Remaining failed
+chunks/nodes still queued for resume. Full-suite green still
+owed, not claimed.
+
 Drill guards: 27 mechanisms, **26 proven / 1 proven-with-gap /
 0 failed** fake legs (deploy handshake closed wave 64; clock:
 duration-shaped time.time() sites tree-wide 420 -> 182 (wave 65)
@@ -204,7 +221,7 @@ low-disk watcher, sparse/shallow route — `/storage disk`. Repo audit:
 tracked 384.7 MB, `.git` pack 742 MB (bridge binary churn in history;
 history rewrite is an owner decision, not done).
 
-Census 59,866 test functions / 2,947 test files; commands 1015
+Census 59,868 test functions / 2,948 test files; commands 1015
 (566 public), parity missing 0. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed (RDP disk verdict/
 cleanup/sparse, drill tick, WA/TG surfaces).

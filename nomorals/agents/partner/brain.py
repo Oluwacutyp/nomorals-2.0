@@ -2567,18 +2567,26 @@ class PartnerBrain:
 
         summary = str(data.get("summary") or "").strip()
         written: dict[str, Any] = {"curated": bool(summary), "summary": summary[:200]}
-        if summary:
-            try:
-                self.context.memory.remember(summary, kind="episode", source=f"curate:{chat_key}")
-            except Exception as exc:  # noqa: BLE001
-                _log.warning("curator memory write failed: %s", exc)
-        for fact in (data.get("facts") or [])[:8]:
+        # The summary memory is written LAST, as the segment's commit
+        # marker: facts, milestone, open loops and the relationship
+        # save land first, so any observer that sees the curate:*
+        # memory row sees the whole distilled segment, never a
+        # summary whose facts are still in flight (wave 75: the
+        # memory row was visible ~1s before its fact row, so
+        # recall/tests reading on the marker found no fact).
+        _facts = data.get("facts")
+        for fact in (_facts if isinstance(_facts, list) else [])[:8]:
             if not isinstance(fact, dict):
                 continue
             subject = str(fact.get("subject") or "user").lower()
             predicate = str(fact.get("predicate") or "").strip()
             object_ = str(fact.get("object") or "").strip()
-            confidence = max(0.0, min(1.0, float(fact.get("confidence") or 0.7)))
+            try:
+                confidence = max(0.0, min(1.0, float(
+                    fact.get("confidence") or 0.7)))
+            except (TypeError, ValueError):
+                # A model emitting "high" must not abort the segment.
+                confidence = 0.7
             if subject == "user" and predicate and object_:
                 try:
                     self.relationship.note_user_fact(predicate, object_)
@@ -2605,6 +2613,12 @@ class PartnerBrain:
             self.relationship.save(db)
         except Exception as e:
             record_failure("brain.PartnerBrain.curate:1213", e)
+        if summary:
+            try:
+                self.context.memory.remember(summary, kind="episode", source=f"curate:{chat_key}")
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("curator memory write failed: %s", exc)
+                written["curated"] = False
         return written
 
     def _merge_open_loops(self, new_loops: Any, chat_key: str) -> list[str]:
