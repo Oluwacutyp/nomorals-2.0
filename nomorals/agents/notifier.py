@@ -2105,9 +2105,19 @@ class Notifier:
                     surface=outcome.delivered_surface)
             elif getattr(result, "delivery_unknown", False) \
                     or getattr(result, "queued", False):
-                # Wave 81: may already be live / queued for its
-                # one delivery — leave the claim in flight, no
-                # failover copy on the next surface.
+                # Wave 81/82: may already be live / queued for
+                # its one delivery — mark UNKNOWN with a
+                # reconciliation deadline, no failover copy on
+                # the next surface, and no lease takeover
+                # duplicating it later.
+                _ledger.mark_unknown(
+                    _claim, error=str(
+                        getattr(result, "error", "") or ""),
+                    kind=("queued" if getattr(result, "queued",
+                                              False)
+                          and not getattr(
+                              result, "delivery_unknown", False)
+                          else "delivery_unknown"))
                 attempt["state"] = "uncertain"
                 attempt["error"] = str(
                     getattr(result, "error", "")

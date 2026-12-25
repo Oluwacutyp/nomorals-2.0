@@ -1601,6 +1601,7 @@ class ChatGateway:
         origin_command: str | None = None,
         mentions: list[str] | None = None,
         buttons_form: str = "",
+        intent_id: str = "",
     ) -> tuple[SendResult, int]:
         """Send one already-sized chunk. Returns ``(result, attempts)``.
 
@@ -1663,6 +1664,8 @@ class ChatGateway:
             buttons_form and _send_accepts(adapter, "buttons_form"))
         adapter_accepts_mentions = bool(
             mentions and _send_accepts(adapter, "mentions"))
+        adapter_accepts_intent = bool(
+            intent_id and _send_accepts(adapter, "intent_id"))
         attempts = 0
 
         def _call() -> SendResult:
@@ -1685,6 +1688,11 @@ class ChatGateway:
             if adapter_accepts_buttons_form:
                 call_kwargs = {**call_kwargs,
                                "buttons_form": buttons_form}
+            if adapter_accepts_intent:
+                # Wave 82: intent identity reaches the adapter
+                # (its offline outbox dedupes on it, not payload).
+                call_kwargs = {**call_kwargs,
+                               "intent_id": intent_id}
             result = adapter.send(chat, chunk, **call_kwargs)
             if result.ok:
                 self.touch(chat)
@@ -1932,6 +1940,7 @@ class ChatGateway:
         origin_command: str | None = None,
         mentions: list[str] | None = None,
         buttons_form: str = "",
+        intent_id: str = "",
     ) -> SendResult:
         """Synchronous path: chunk, then send chunk-by-chunk in order.
         Stops at the first failed chunk — later chunks must never overtake
@@ -1971,6 +1980,11 @@ class ChatGateway:
                     # @-text it pings lives there, like reply_to.
                     mentions=mentions if i == 0 else None,
                     buttons_form=buttons_form if is_last else "",
+                    # Per-chunk intent: chunk 2 of one send is a
+                    # distinct delivery from chunk 1, and a retry
+                    # of either dedupes against itself only.
+                    intent_id=(f"{intent_id}:{i}/{total}"
+                               if intent_id else ""),
                 )
                 if not result.ok:
                     # Wave 81: the chunk verdict's exactly-once
@@ -2012,6 +2026,7 @@ class ChatGateway:
         system_notification: bool = False,
         notification_event_id: str = "",
         notification_class: str = "",
+        intent_id: str = "",
     ) -> SendResult:
         """Durable path: every chunk becomes a row, then the chat's queue
         drains in order. Returns the delivery verdict when
@@ -2036,7 +2051,14 @@ class ChatGateway:
         assert self.outbox is not None  # noqa: S101 - caller checked
         chunks = self._chunked(chat, text, formatted=bool(parse_mode))
         total = len(chunks)
-        group_id = new_id("send")
+        # Wave 82 intent identity: a named send keeps ONE group
+        # and per-chunk idempotency keys across retries — a
+        # re-submit of the same intent returns the original rows
+        # (stored verdict included) instead of queueing twins
+        # with a fresh group id, which payload identity could
+        # never recognise once rendering differed.
+        group_id = (f"intent:{intent_id}" if intent_id
+                    else new_id("send"))
 
         def _submit() -> list[str]:
             job_ids: list[str] = []
@@ -2051,6 +2073,9 @@ class ChatGateway:
                     # _send_direct) — the drain sends each row as-is.
                     parse_mode=parse_mode,
                     durable_kind=durable_kind, group_id=group_id,
+                    idempotency_key=(
+                        f"intent:{intent_id}:{i}/{total}"
+                        if intent_id else ""),
                     fresh=fresh,
                     output_kind=output_kind if is_last else None,
                     output_meta=output_meta if is_last else None,
@@ -2298,9 +2323,18 @@ class ChatGateway:
         if dedupe is not None:
             with self._outbox_lane_lock:
                 seen = self._outbox_seen.get(dedupe)
-                if seen is not None:
+                if seen is not None and not seen.done():
+                    # Concurrent duplicate of an in-flight intent:
+                    # share the one send. A COMPLETED intent is
+                    # not replayed from the lane cache (wave 82):
+                    # re-entry must meet the claim ledger's current
+                    # state — deduped, delivery_unknown, or the
+                    # one reconciliation after expiry — never a
+                    # stale verdict frozen at first send.
                     self._outbox_lane_stats["deduped"] += 1
                     return seen
+                if seen is not None:
+                    self._outbox_seen.pop(dedupe, None)
         executor = self._outbox_lane_executor()
         if executor is None:
             return None
@@ -2757,7 +2791,12 @@ class ChatGateway:
 
             _future = self._submit_outbox_lane(
                 chat, _ordered_send,
-                send_id=send_id, priority=priority)
+                # Wave 82 intent identity: the producer's event
+                # id names this logical send just as send_id
+                # does — lane dedupe must not depend on which
+                # field the producer used.
+                send_id=send_id or notification_event_id,
+                priority=priority)
             if _future is not None:
                 return _future.result()
         # Outbound exactly-once guard (wave 17): a system notification
@@ -2822,7 +2861,8 @@ class ChatGateway:
                 mentions=mentions,
                 system_notification=_is_notification_send,
                 notification_event_id=notification_event_id,
-                notification_class=notification_class)
+                notification_class=notification_class,
+                intent_id=send_id or notification_event_id)
         elif use_durable and self.outbox is None:
             _log.warning(
                 "gateway.send: durable requested for %s but no outbox "
@@ -2833,7 +2873,8 @@ class ChatGateway:
                 parse_mode=parse_mode, fresh=fresh,
                 output_kind=output_kind, output_meta=output_meta,
                 origin_command=origin_command, mentions=mentions,
-                buttons_form=buttons_form)
+                buttons_form=buttons_form,
+                intent_id=send_id or notification_event_id)
             result.delivery_degraded = True
         else:
             result = self._send_direct(
@@ -2842,7 +2883,8 @@ class ChatGateway:
                 parse_mode=parse_mode, fresh=fresh,
                 output_kind=output_kind, output_meta=output_meta,
                 origin_command=origin_command, mentions=mentions,
-                buttons_form=buttons_form)
+                buttons_form=buttons_form,
+                intent_id=send_id or notification_event_id)
         if buttons_form and use_durable and self.outbox is not None:
             # The durable row cannot carry the form override; the
             # send above rode the account policy. Named on the
@@ -2861,16 +2903,26 @@ class ChatGateway:
                     surface=str(chat.platform or ""))
             elif getattr(result, "delivery_unknown", False) \
                     or getattr(result, "queued", False):
-                # Wave 81: not a clean failure. The dispatch may
-                # already be live (unknown) or sits in the
+                # Wave 81/82: not a clean failure. The dispatch
+                # may already be live (unknown) or sits in the
                 # adapter's durable outbox for its one delivery
-                # (queued) — leave the claim IN FLIGHT; marking
-                # it failed opens the one failover and the
-                # person gets a second copy. Lease expiry is the
-                # reconciliation path.
+                # (queued) — marking it failed opens the one
+                # failover and the person gets a second copy.
+                # Mark it UNKNOWN with a reconciliation deadline:
+                # failover withheld until expiry/evidence, and
+                # the claim lease can no longer let a takeover
+                # duplicate it after 120s.
+                _ledger.mark_unknown(
+                    _notif_claim,
+                    error=str(result.error or ""),
+                    kind=("queued" if getattr(result, "queued",
+                                              False)
+                          and not getattr(
+                              result, "delivery_unknown", False)
+                          else "delivery_unknown"))
                 _log.info(
-                    "gateway.send: %s for %s — claim left in "
-                    "flight, no failover",
+                    "gateway.send: %s for %s — claim unknown, "
+                    "no failover until reconciliation",
                     "delivery unknown" if getattr(
                         result, "delivery_unknown", False)
                     else "queued in adapter outbox", chat.key)

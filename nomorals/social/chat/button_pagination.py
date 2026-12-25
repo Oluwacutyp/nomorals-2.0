@@ -108,6 +108,7 @@ __all__ = [
     "normalize_overflow",
     "nav_data",
     "parse_nav_data",
+    "parse_plain_nav",
     "is_nav_data",
     "strip_nav_buttons",
     "scrub_nav_tokens",
@@ -313,6 +314,40 @@ def parse_nav_data(text: Any) -> tuple[str, int] | None:
     if page < 1:
         return None
     return (match.group(1), page)
+
+
+#: Plain words that move a paged menu (wave 82): Stephanie speaks
+#: plain words, never tokens — "next" / "back" / "page 3" typed in
+#: the chat must walk the same session the Next/Back rows walk.
+#: Only these exact short forms parse; a sentence containing
+#: "next" is conversation, never navigation.
+_PLAIN_NEXT = frozenset({
+    "next", "next page", "more", "show more", "continue", "›", "»",
+    "next›", "next ›"})
+_PLAIN_BACK = frozenset({
+    "back", "previous", "prev", "previous page", "back page",
+    "go back", "‹", "«", "‹ back"})
+_PLAIN_PAGE_RE = re.compile(
+    r"^(?:go to\s+)?page\s+(\d{1,3})$")
+
+
+def parse_plain_nav(text: Any) -> tuple[str, int] | None:
+    """``("next"|"back"|"page", n)`` from a plain-word page move,
+    or None. ``n`` is the absolute page for "page", 0 otherwise.
+    A leading slash is tolerated ("/next" typed as a command)."""
+    if text is None:
+        return None
+    cleaned = re.sub(r"\s+", " ",
+                     str(text).strip().lower()).strip(" .!").lstrip("/")
+    if cleaned in _PLAIN_NEXT:
+        return ("next", 0)
+    if cleaned in _PLAIN_BACK:
+        return ("back", 0)
+    match = _PLAIN_PAGE_RE.match(cleaned)
+    if match:
+        page = int(match.group(1))
+        return ("page", page) if page >= 1 else None
+    return None
 
 
 def is_nav_data(data: Any) -> bool:

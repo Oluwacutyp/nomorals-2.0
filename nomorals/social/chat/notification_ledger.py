@@ -92,6 +92,8 @@ __all__ = [
     "STATE_DELIVERED",
     "STATE_FAILED",
     "STATE_EXHAUSTED",
+    "STATE_UNKNOWN",
+    "DEFAULT_UNKNOWN_TTL_SECONDS",
 ]
 
 _log = get_logger(__name__)
@@ -100,6 +102,8 @@ STATE_CLAIMED = "claimed"
 STATE_DELIVERED = "delivered"
 STATE_FAILED = "failed"          # one real failure; one failover may claim
 STATE_EXHAUSTED = "exhausted"    # preferred + failover both failed this pass
+STATE_UNKNOWN = "unknown"        # dispatched, ack lost / adapter-queued:
+                                 # may already be live (wave 82)
 
 #: Notification classes the preference/fan-out policy distinguishes.
 #: Producers may pass any class string; these are the ones with
@@ -135,6 +139,19 @@ DEFAULT_FINGERPRINT_WINDOW_SECONDS = 600.0
 DEFAULT_OUTBOUND_WINDOW_SECONDS = 180.0
 #: A claim whose sender died mid-send may be taken over after this.
 DEFAULT_CLAIM_LEASE_SECONDS = 120.0
+#: How long a delivery-unknown claim withholds failover before it
+#: EXPIRES into reconciliation (wave 82). Wave 81 left such claims
+#: merely "in flight": the 120s claim lease then let any re-claim
+#: take over and send the duplicate the unknown state exists to
+#: prevent — or, with no re-claim, the row sat claimed forever and
+#: the event was silently never resolved. Now unknown is its own
+#: state with its own deadline: inside it, re-claims are told
+#: ``delivery_unknown`` (no copy); past it, exactly one
+#: reconciliation send may claim (attempts < 2), and a second
+#: unknown expiry exhausts the pass instead of looping forever.
+#: Evidence (a bridge record / inbound echo) reconciles earlier
+#: via :meth:`NotificationLedger.reconcile_unknown`.
+DEFAULT_UNKNOWN_TTL_SECONDS = 900.0
 #: After preferred+failover both fail, a fresh pass may claim after this
 #: (the notifier's own redelivery backoff is >= 60s, so this never
 #: blocks a legitimate redelivery while still stopping surface ping-pong).
@@ -774,6 +791,59 @@ class NotificationLedger:
                     claimed=False, reason="in_flight", state=state,
                     surface=str(row.get("surface") or ""),
                     event_key=event_key, person_key=person_key)
+            if state == STATE_UNKNOWN:
+                deadline = float(row.get("retry_after") or 0)
+                if moment < deadline:
+                    return ClaimResult(
+                        claimed=False, reason="delivery_unknown",
+                        state=state,
+                        surface=str(row.get("surface") or ""),
+                        attempts=int(row.get("attempts") or 0),
+                        event_key=event_key, person_key=person_key)
+                if int(row.get("attempts") or 0) >= 2:
+                    # The reconciliation send ALSO went unknown and
+                    # its deadline passed: exhaust, never loop
+                    # unknown -> resend -> unknown forever.
+                    self._execute(
+                        f"UPDATE {_TABLE} SET state=?, retry_after=?, "
+                        "updated_at=? WHERE person_key=? "
+                        "AND event_key=? AND state=? "
+                        "AND retry_after=?",
+                        (STATE_EXHAUSTED,
+                         moment + DEFAULT_EXHAUSTED_RETRY_SECONDS,
+                         moment, person_key, event_key,
+                         STATE_UNKNOWN, deadline))
+                    return ClaimResult(
+                        claimed=False, reason="exhausted",
+                        state=STATE_EXHAUSTED,
+                        surface=str(row.get("surface") or ""),
+                        attempts=int(row.get("attempts") or 0),
+                        event_key=event_key, person_key=person_key)
+                # Deadline passed with no evidence either way:
+                # exactly ONE reconciliation claim (CAS on the
+                # deadline read), labelled failover so its own
+                # failure exhausts rather than ping-ponging.
+                won = self._execute(
+                    f"UPDATE {_TABLE} SET state=?, surface=?, "
+                    "chat_key=?, claim_token=?, claimed_at=?, "
+                    "attempts=attempts+1, retry_after=0, "
+                    "updated_at=? WHERE person_key=? "
+                    "AND event_key=? AND state=? AND retry_after=?",
+                    (STATE_CLAIMED, surface, chat_key, token,
+                     moment, moment, person_key, event_key,
+                     STATE_UNKNOWN, deadline))
+                if won:
+                    return ClaimResult(
+                        claimed=True, reason="claimed", token=token,
+                        state=STATE_CLAIMED, surface=surface,
+                        attempts=int(row.get("attempts") or 0) + 1,
+                        failover=True,
+                        event_key=event_key, person_key=person_key)
+                return ClaimResult(
+                    claimed=False, reason="delivery_unknown",
+                    state=state,
+                    surface=str(row.get("surface") or ""),
+                    event_key=event_key, person_key=person_key)
             if state == STATE_FAILED:
                 # The ONE failover: CAS failed -> claimed.  Whoever
                 # wins is the failover sender; everyone else stands down.
@@ -891,6 +961,109 @@ class NotificationLedger:
         except Exception as exc:  # noqa: BLE001
             _log.warning("notification ledger mark_failed failed: %s", exc)
             return ""
+
+    def mark_unknown(
+        self, claim: ClaimResult, *, error: str = "",
+        kind: str = "delivery_unknown",
+        ttl_seconds: float = DEFAULT_UNKNOWN_TTL_SECONDS,
+        now: float | None = None,
+    ) -> str:
+        """Record a dispatched-but-unconfirmed send (wave 82).
+
+        The claim leaves ``claimed`` for ``unknown`` with a
+        reconciliation deadline (``retry_after``): failover is
+        withheld until the deadline — the copy may already be
+        live — and the state is visible/expirable instead of a
+        claim that looks merely in flight until its 120s lease
+        lets a takeover duplicate it. Token-checked like the
+        other marks. Returns the new state or ""."""
+        if not claim.token:
+            return ""
+        moment = self._clock() if now is None else float(now)
+        label = str(kind or "delivery_unknown").strip() \
+            or "delivery_unknown"
+        try:
+            self._ensure()
+            won = self._execute(
+                f"UPDATE {_TABLE} SET state=?, error=?, "
+                "retry_after=?, updated_at=? WHERE person_key=? "
+                "AND event_key=? AND claim_token=? AND state=?",
+                (STATE_UNKNOWN,
+                 f"{label}: {str(error or '')}"[:300],
+                 moment + max(0.0, float(ttl_seconds)), moment,
+                 claim.person_key, claim.event_key, claim.token,
+                 STATE_CLAIMED))
+            return STATE_UNKNOWN if won else ""
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("notification ledger mark_unknown "
+                         "failed: %s", exc)
+            return ""
+
+    def reconcile_unknown(
+        self, *, person: str, event_key: str, delivered: bool,
+        message_id: str = "", surface: str = "",
+        now: float | None = None,
+    ) -> str:
+        """Resolve an ``unknown`` claim from EVIDENCE (wave 82):
+        a bridge record / inbound echo proving delivery, or a
+        definitive no-trace verdict. ``delivered`` lands the row
+        terminal; not-delivered opens the ONE failover
+        (``failed``) immediately instead of waiting out the
+        deadline. CAS on the unknown state — a row already
+        reconciled/expired is untouched. Returns the new state
+        or "" when there was no unknown row to resolve."""
+        moment = self._clock() if now is None else float(now)
+        new_state = STATE_DELIVERED if delivered else STATE_FAILED
+        try:
+            self._ensure()
+            won = self._execute(
+                f"UPDATE {_TABLE} SET state=?, delivered_at=?, "
+                "message_id=CASE WHEN ? != '' THEN ? "
+                "ELSE message_id END, "
+                "surface=CASE WHEN ? != '' THEN ? ELSE surface END, "
+                "retry_after=0, updated_at=? WHERE person_key=? "
+                "AND event_key=? AND state=?",
+                (new_state, moment if delivered else 0.0,
+                 str(message_id or ""), str(message_id or ""),
+                 surface, surface, moment,
+                 str(person or ""), str(event_key or ""),
+                 STATE_UNKNOWN))
+            return new_state if won else ""
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("notification ledger reconcile_unknown "
+                         "failed: %s", exc)
+            return ""
+
+    def sweep_expired_unknown(
+        self, *, now: float | None = None,
+    ) -> dict[str, int]:
+        """Expire every ``unknown`` row past its deadline (wave
+        82) even when nobody re-claims the event: first unknowns
+        become ``failed`` (the one reconciliation failover may
+        claim), second unknowns become ``exhausted``. Without
+        the sweep an un-re-claimed unknown sat unresolved
+        forever — neither delivered, failed, nor visible as
+        expired. Returns counts by landing state."""
+        moment = self._clock() if now is None else float(now)
+        counts = {"failed": 0, "exhausted": 0}
+        try:
+            self._ensure()
+            counts["failed"] = self._execute(
+                f"UPDATE {_TABLE} SET state=?, retry_after=0, "
+                "updated_at=? WHERE state=? AND retry_after > 0 "
+                "AND retry_after <= ? AND attempts < 2",
+                (STATE_FAILED, moment, STATE_UNKNOWN, moment))
+            counts["exhausted"] = self._execute(
+                f"UPDATE {_TABLE} SET state=?, retry_after=?, "
+                "updated_at=? WHERE state=? AND retry_after > 0 "
+                "AND retry_after <= ? AND attempts >= 2",
+                (STATE_EXHAUSTED,
+                 moment + DEFAULT_EXHAUSTED_RETRY_SECONDS,
+                 moment, STATE_UNKNOWN, moment))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("notification ledger sweep_expired_"
+                         "unknown failed: %s", exc)
+        return counts
 
     # -- group aggregate scope --
     def claim_group_summary(
@@ -1237,6 +1410,10 @@ class NotificationLedger:
         """Drop rows past retention (fingerprint rows past expiry,
         event-id rows past :data:`RETENTION_SECONDS`)."""
         moment = self._clock() if now is None else float(now)
+        # Wave 82: hygiene also expires delivery-unknown rows
+        # past their reconciliation deadline, so expiry is real
+        # even for events nobody ever re-claims.
+        self.sweep_expired_unknown(now=moment)
         try:
             self._ensure()
             return self._execute(
@@ -1309,7 +1486,8 @@ class NotificationLedger:
                 chat_key=chat_key, window_seconds=window_seconds, now=now)
             if not claim.claimed:
                 result.suppressed = claim.reason in (
-                    "already_delivered", "in_flight")
+                    "already_delivered", "in_flight",
+                    "delivery_unknown")
                 result.surface = claim.surface
                 result.message_id = claim.message_id
                 result.error = claim.reason
@@ -1333,12 +1511,21 @@ class NotificationLedger:
                 or getattr(sent, "uncertain", False)
                 or getattr(sent, "queued", False)))
             if unknown:
-                # Wave 22/81: delivery unknown — and an adapter-
-                # queued send that will land exactly once — is
-                # NOT a real failure. Marking failed opened the
-                # one failover and the person got the notification
-                # twice. Leave the claim in flight (lease expiry
-                # is the reconciliation path) and stop the fan-out.
+                # Wave 22/81/82: delivery unknown — and an
+                # adapter-queued send that will land exactly
+                # once — is NOT a real failure. Marking failed
+                # opened the one failover and the person got the
+                # notification twice. Mark it UNKNOWN with a
+                # reconciliation deadline (not merely in flight:
+                # the claim lease must not let a takeover
+                # duplicate it) and stop the fan-out.
+                self.mark_unknown(
+                    claim, error=error,
+                    kind=("queued" if getattr(sent, "queued", False)
+                          and not getattr(
+                              sent, "delivery_unknown", False)
+                          else "delivery_unknown"),
+                    now=now)
                 result.suppressed = True
                 result.surface = surface_l
                 result.error = (

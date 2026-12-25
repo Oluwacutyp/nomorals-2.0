@@ -126,6 +126,7 @@ from .button_pagination import (
     flatten_buttons,
     list_unverified_threshold_from_env,
     parse_nav_data,
+    parse_plain_nav,
     plan_pages,
     scrub_nav_tokens,
     strip_nav_buttons,
@@ -340,13 +341,42 @@ class Outbox:
     _DEDUPE_IGNORE = frozenset({
         "enqueued_at", "dispatched_at", "held", "held_reason",
         "_dispatched_text", "_outcome_known"})
+    #: Fields that may carry the send's INTENT identity — the
+    #: producer's name for this one logical send, as opposed to
+    #: its rendered payload (wave 82).
+    _INTENT_FIELDS = ("intent_id", "send_id", "idempotency_key",
+                      "notification_event_id")
+
+    @classmethod
+    def intent_of(cls, entry: dict[str, Any]) -> str:
+        for field in cls._INTENT_FIELDS:
+            value = str((entry or {}).get(field) or "").strip()
+            if value:
+                return value
+        return ""
 
     @classmethod
     def dedupe_key(cls, entry: dict[str, Any]) -> str:
-        """Canonical identity of one queued send (wave 81): the
-        whole payload minus flush bookkeeping, so a retry layer
-        re-entering the identical bridge-down send recognises
-        the row already queued instead of queueing a twin."""
+        """Canonical identity of one queued send. INTENT first
+        (wave 82): when the producer named the logical send
+        (intent_id / send_id / idempotency_key /
+        notification_event_id), that name scoped to the chat IS
+        the identity — a retry that re-renders the payload
+        (different buttons form, origin, wording) still dedupes,
+        and two DISTINCT intents with byte-identical payloads
+        (two identical claim cards, two short replies) both
+        queue instead of one silently eating the other, which
+        wave 81's payload-only key did. Without an intent name,
+        identity is the whole payload minus flush bookkeeping,
+        so a retry layer re-entering the identical bridge-down
+        send recognises the row already queued."""
+        intent = cls.intent_of(entry)
+        if intent:
+            return json.dumps(
+                {"intent": intent,
+                 "chat_id": str((entry or {}).get("chat_id") or ""),
+                 "kind": str((entry or {}).get("kind") or "")},
+                sort_keys=True, separators=(",", ":"))
         payload = {k: v for k, v in (entry or {}).items()
                    if k not in cls._DEDUPE_IGNORE}
         return json.dumps(payload, sort_keys=True,
@@ -903,6 +933,11 @@ class WhatsAppAdapter(ChatAdapter):
         #: adaptive_buttons_for), exactly like the bot adapter.
         self._last_command: dict[str, str] = {}
         self._last_inbound_was_command: dict[str, bool] = {}
+        #: chat_id -> freshest inbound sender (wave 82 nav
+        #: isolation): a page session opened for one member's
+        #: menu must not be walkable by another member of the
+        #: same group tapping/typing its key.
+        self._last_sender: dict[str, str] = {}
         #: The interactive form this account's button sends use:
         #: "" = NativeFlow quick_reply (the default), "list" = a
         #: ListMessage, "text" = the whole keyboard as copyable
@@ -1039,6 +1074,15 @@ class WhatsAppAdapter(ChatAdapter):
                 or "")
             if not chat_id:
                 return
+            sender = str(getattr(message, "sender_id", "")
+                         or "").strip()
+            if sender:
+                last_sender = getattr(self, "_last_sender", None)
+                if last_sender is None:
+                    last_sender = self._last_sender = {}
+                last_sender[chat_id] = sender
+                if len(last_sender) > 256:
+                    last_sender.pop(next(iter(last_sender)), None)
             text = str(getattr(message, "text", "") or "").strip()
             if text.startswith("/"):
                 self._last_inbound_was_command[chat_id] = True
@@ -1641,7 +1685,7 @@ class WhatsAppAdapter(ChatAdapter):
                 sessions = self._load_button_pages_locked()
                 key = ""
                 for _ in range(8):
-                    candidate = secrets.token_hex(4)
+                    candidate = secrets.token_hex(6)
                     if candidate not in sessions:
                         key = candidate
                         break
@@ -1654,6 +1698,17 @@ class WhatsAppAdapter(ChatAdapter):
                         break
                 sessions[key] = {
                     "chat_id": self._jid(chat),
+                    # Wave 82 nav isolation: the member whose turn
+                    # opened this menu. A tap/typed key from a
+                    # different member of the same group does not
+                    # walk (or read) this session. "" when the
+                    # opener is unknown (proactive send) — legacy
+                    # sessions likewise stay walkable.
+                    "owner_sender": str(
+                        (getattr(self, "_last_sender", None)
+                         or {}).get(str(chat.chat_id or ""), "")),
+                    "current_page": 1,
+                    "updated": time.time(),
                     "title": title,
                     "body": str(text or ""),
                     "buttons": [[str(label), str(data)]
@@ -1682,7 +1737,8 @@ class WhatsAppAdapter(ChatAdapter):
             return ""
 
     def _send_button_page(self, chat: ChatRef, key: str,
-                          page: int) -> bool:
+                          page: int, *,
+                          sender_id: str = "") -> bool:
         """Render page ``page`` of a stored session into the chat:
         the screen's own body on page 1, its title plus the
         ``continued i/n`` line after, and that page's buttons
@@ -1701,6 +1757,14 @@ class WhatsAppAdapter(ChatAdapter):
                 if not isinstance(session, dict):
                     return False
                 if str(session.get("chat_id") or "") != self._jid(chat):
+                    return False
+                owner = str(session.get("owner_sender") or "")
+                if owner and sender_id and \
+                        _jid_user_part(owner) != \
+                        _jid_user_part(sender_id):
+                    # Another member's menu (wave 82): not theirs
+                    # to walk — fall through as an unknown turn,
+                    # never render the owner's screen for them.
                     return False
                 ttl = self._button_page_ttl_s()
                 try:
@@ -1745,6 +1809,27 @@ class WhatsAppAdapter(ChatAdapter):
                 output_kind="wa_page_nav",
                 buttons_form=("list" if form == "list"
                               else "quick"))
+            if result.ok or getattr(result, "queued", False) \
+                    or getattr(result, "delivery_unknown", False):
+                # The page dispatched (landed, queued for its one
+                # delivery, or unconfirmed): it IS the session's
+                # current page now, so a plain-word "next"/"back"
+                # continues from here (wave 82).
+                try:
+                    with self._button_pages_guard():
+                        sessions = self._load_button_pages_locked()
+                        live = sessions.get(key)
+                        if isinstance(live, dict):
+                            live["current_page"] = page
+                            live["updated"] = time.time()
+                            if sender_id and not live.get(
+                                    "owner_sender"):
+                                live["owner_sender"] = sender_id
+                            self._save_button_pages(sessions)
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "whatsapp.WhatsAppAdapter"
+                        "._send_button_page.state", exc)
             if result.ok:
                 # The nav tap was a walk, not a command — it must
                 # not lend its text as the origin of the next
@@ -1875,6 +1960,75 @@ class WhatsAppAdapter(ChatAdapter):
                 record_failure(
                     "whatsapp.WhatsAppAdapter.stop.nav", exc)
 
+    #: How long after a menu was last walked plain words still
+    #: move it. Past this, "next" is conversation again.
+    _PLAIN_NAV_WINDOW_S = 1800.0
+
+    def _resolve_plain_nav(
+            self, chat: ChatRef, sender_id: str,
+            plain: tuple[str, int]) -> tuple[str, int] | None:
+        """``(key, page)`` a plain-word move targets, or None.
+
+        The freshest session in this chat that this sender may
+        walk (their own, or an ownerless legacy/proactive one —
+        but in a group an ownerless session is NOT claimed by a
+        plain word: any member typing "next" would walk a menu
+        meant for whoever it was sent to; ownerless plain-word
+        walking is DM-only, where the chat itself is the
+        isolation). The target page must exist."""
+        try:
+            with self._button_pages_guard():
+                sessions = self._load_button_pages_locked()
+            now = time.time()
+            best: tuple[float, str, dict[str, Any]] | None = None
+            for key, session in sessions.items():
+                if not isinstance(session, dict):
+                    continue
+                if str(session.get("chat_id") or "") != \
+                        self._jid(chat):
+                    continue
+                owner = str(session.get("owner_sender") or "")
+                if owner:
+                    if not sender_id or _jid_user_part(owner) != \
+                            _jid_user_part(sender_id):
+                        continue
+                elif str(getattr(chat, "kind", "") or "") == \
+                        str(ChatKind.GROUP):
+                    continue
+                stamp = float(session.get("updated")
+                              or session.get("created") or 0)
+                if stamp and now - stamp > self._PLAIN_NAV_WINDOW_S:
+                    continue
+                if best is None or stamp > best[0]:
+                    best = (stamp, str(key), session)
+            if best is None:
+                return None
+            _stamp, key, session = best
+            form = str(session.get("form") or "list")
+            try:
+                page_size = int(session.get("page_size") or 0)
+            except (TypeError, ValueError):
+                page_size = 0
+            pages = plan_pages(
+                session.get("buttons") or [], form,
+                page_size=page_size or None,
+                overflow="paginate", nav=True, nav_key=key)
+            try:
+                current = int(session.get("current_page") or 1)
+            except (TypeError, ValueError):
+                current = 1
+            move, absolute = plain
+            target = (current + 1 if move == "next"
+                      else current - 1 if move == "back"
+                      else absolute)
+            if target < 1 or target > len(pages):
+                return None
+            return (key, target)
+        except Exception as exc:  # noqa: BLE001 - nav never breaks intake
+            record_failure(
+                "whatsapp.WhatsAppAdapter._resolve_plain_nav", exc)
+            return None
+
     def _handle_page_nav(self, message: Any,
                          handler: Any = None) -> bool:
         """Consume a next/back navigation tap: queue the
@@ -1891,16 +2045,36 @@ class WhatsAppAdapter(ChatAdapter):
         try:
             text = str(getattr(message, "text", "") or "")
             parsed = parse_nav_data(text)
-            if parsed is None:
-                return False
             chat = getattr(message, "chat", None)
             if chat is None:
                 return False
+            sender_id = str(getattr(message, "sender_id", "")
+                            or "")
+            if parsed is None:
+                # Plain words walk the menu too (wave 82):
+                # "next" / "back" / "page 3" typed in the chat
+                # move the freshest page session THIS member
+                # owns in THIS chat — never another member's,
+                # never a stale one (30-minute plain-word
+                # window; the rows themselves live by the
+                # session TTL). No live session, or the move
+                # leaves the page range: not navigation, the
+                # turn is conversation and falls through.
+                plain = parse_plain_nav(text)
+                if plain is None:
+                    return False
+                resolved = self._resolve_plain_nav(
+                    chat, sender_id, plain)
+                if resolved is None:
+                    return False
+                parsed = resolved
             key, page = parsed
 
             def _job() -> None:
                 try:
-                    if self._send_button_page(chat, key, page):
+                    if self._send_button_page(
+                            chat, key, page,
+                            sender_id=sender_id):
                         return
                 except Exception as exc:  # noqa: BLE001
                     record_failure(
@@ -4377,7 +4551,8 @@ class WhatsAppAdapter(ChatAdapter):
              output_kind: str | None = None,
              output_meta: dict[str, Any] | None = None,
              origin_command: str | None = None,
-             buttons_form: str = "") -> SendResult:
+             buttons_form: str = "",
+             intent_id: str = "") -> SendResult:
         """``output_kind`` / ``output_meta`` name the output being
         sent (the producer's own classification — a game move, a
         search result) for the kind keyboards the Telegram bot
@@ -4425,6 +4600,9 @@ class WhatsAppAdapter(ChatAdapter):
                 # authored form ride the queue, not lost to it.
                 "origin_command": origin_command or "",
                 "buttons_form": buttons_form or "",
+                # Wave 82: the producer's intent name rides the
+                # queued row — dedupe keys on it, not payload.
+                "intent_id": str(intent_id or ""),
             })
             # A queued send's form is unknown until the flush —
             # the journal still names what was queued, so the
@@ -4650,6 +4828,7 @@ class WhatsAppAdapter(ChatAdapter):
                    output_kind: str | None = None,
                    output_meta: dict[str, Any] | None = None,
                    buttons_form: str = "",
+                   intent_id: str = "",
                    ) -> SendResult:
         """Send a photo/video/audio/document via the bridge's send_media.
 
@@ -4797,6 +4976,7 @@ class WhatsAppAdapter(ChatAdapter):
                 "view_once": view_once,
                 "origin_command": origin_command or "",
                 "buttons_form": buttons_form or "",
+                "intent_id": str(intent_id or ""),
             }
             if audio_path:
                 entry["audio_path"] = audio_path
