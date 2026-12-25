@@ -229,12 +229,9 @@ def _result_field(result: Any, name: str) -> Any:
     return getattr(result, name, None)
 
 
-# Suppression reasons that mean the message may or may not have
-# landed: unresolved, never delivered, never minting evidence.
-_UNRESOLVED_REASONS = frozenset({
-    "delivery_unknown", "delivery_unknown_escalated", "queued",
-    "queued_escalated", "in_flight", "exhausted", "unknown_reason",
-})
+# Suppression reasons other than already_delivered mean the
+# message may or may not have landed: unresolved, never
+# delivered, never minting evidence (see _is_unresolved).
 
 
 def _classify_probe_send(result: Any) -> str:
@@ -540,10 +537,24 @@ def _buttons_runner(context: Any, config: ProbeRunnerConfig, *,
         from ..social.chat import interactive as ix
         from ..social.chat.base import ChatKind, ChatRef
 
+        # Zero result still carries per-kind blocks for every
+        # requested kind (failed, sent=false): the route ack
+        # validates kind_blocks against kinds, and an empty
+        # dict would read malformed instead of an honest
+        # nothing-sent failure.
         zero = {"sent": False, "render": "none", "route": "",
                 "tap_received": False, "dispatched_once": False,
                 "duplicate_dispatches": 0, "kinds_tapped": [],
-                "kind_blocks": {},
+                "kind_blocks": {
+                    kind_name: {
+                        "sent": False,
+                        "classification": "failed",
+                        "render": "",
+                        "tap_received": False,
+                        "dispatched_once": False,
+                    }
+                    for kind_name in kinds
+                    if kind_name in _BUTTON_FORM},
                 "unresolved_sends": 0,
                 "dispatch_scope": "probe_handler_registry",
                 "runtime_dispatch_proven": False}

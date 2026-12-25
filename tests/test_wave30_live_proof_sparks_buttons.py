@@ -81,7 +81,9 @@ SPARKS_FIRST_OK = {"ok": True, "verdict": "ok",
                    "duplicates": 0,
                    "own_account_bulk_dm": 0, "phone_exposed": False,
                    "pending_queued": 2, "start_bot_button": True}
-SPARKS_SECOND_OK = {"deduped": True, "new_sends": 0,
+SPARKS_SECOND_OK = {"ok": True, "verdict": "ok",
+                    "schema": "nomorals.probe/v2",
+                    "deduped": True, "new_sends": 0,
                     "evidence":
                     "endpoint_cache_replay_not_retick"}
 
@@ -118,7 +120,15 @@ START_FIRST_OK = {"ok": True, "verdict": "ok",
                   "start_received": True,
                   "deep_link_valid": True, "pending_delivered": 1,
                   "menu_dispatched": True}
-START_SECOND_OK = {"pending_delivered": 0}
+START_SECOND_OK = {"ok": True, "verdict": "ok",
+                   "schema": "nomorals.probe/v2",
+                   "bypass_attempted_by_runner": False,
+                   "bypass_observed_deployment_wide": "unknown",
+                   "unresolved_sends": 0,
+                   "start_received": True,
+                   "deep_link_valid": True,
+                   "pending_delivered": 0,
+                   "menu_dispatched": True}
 
 
 # ---------------------------------------------------------------------------
@@ -193,8 +203,18 @@ def test_sparks_exactly_once_success_same_event_id():
      SPARKS_SECOND_OK, "phone_exposed"),
     ({**SPARKS_FIRST_OK, "start_bot_button": False},
      SPARKS_SECOND_OK, "Start-bot button"),
-    (SPARKS_FIRST_OK, {"deduped": False, "new_sends": 3},
+    (SPARKS_FIRST_OK, {**SPARKS_SECOND_OK, "deduped": False,
+                       "new_sends": 3},
      "not deduped"),
+    # Replay ack schema/verdict gate: mixed deploy or non-ok
+    # replay mints nothing, same as the first ack.
+    (SPARKS_FIRST_OK, {**SPARKS_SECOND_OK,
+                       "schema": "nomorals.probe/v1"}, "schema"),
+    (SPARKS_FIRST_OK, {**SPARKS_SECOND_OK, "verdict": "unresolved",
+                       "ok": False}, "verdict"),
+    (SPARKS_FIRST_OK, {**SPARKS_SECOND_OK,
+                       "verdict": "inconclusive", "ok": False},
+     "verdict"),
     (SPARKS_FIRST_OK, {**SPARKS_SECOND_OK, "new_sends": 1},
      "new message"),
     ({"triggered": True}, SPARKS_SECOND_OK, "schema"),
@@ -273,7 +293,27 @@ def test_sparks_start_bot_success_exactly_once():
      START_SECOND_OK, "no queued card"),
     ({**START_FIRST_OK, "menu_dispatched": False},
      START_SECOND_OK, "menu turn"),
-    (START_FIRST_OK, {"pending_delivered": 1}, "not exactly-once"),
+    (START_FIRST_OK, {**START_SECOND_OK, "pending_delivered": 1},
+     "not exactly-once"),
+    # Second phase mint gate, per shape: verdict/schema/
+    # unresolved/bypass-scope each mint nothing on their own.
+    (START_FIRST_OK, {**START_SECOND_OK, "verdict": "unresolved",
+                      "ok": False, "unresolved_sends": 1}, "verdict"),
+    (START_FIRST_OK, {**START_SECOND_OK,
+                      "verdict": "inconclusive", "ok": False},
+     "verdict"),
+    (START_FIRST_OK, {**START_SECOND_OK, "verdict": "failed",
+                      "ok": False}, "verdict"),
+    (START_FIRST_OK, {**START_SECOND_OK,
+                      "schema": "nomorals.probe/v1"}, "schema"),
+    (START_FIRST_OK, {**START_SECOND_OK, "unresolved_sends": 1},
+     "unresolved"),
+    (START_FIRST_OK,
+     {**START_SECOND_OK, "bypass_attempted_by_runner": True},
+     "bypass_attempted"),
+    (START_FIRST_OK,
+     {**START_SECOND_OK,
+      "bypass_observed_deployment_wide": False}, "scope bypass"),
 ])
 def test_sparks_start_bot_failures_mint_nothing(first, second, match):
     transport = FakeTransport((200, first), (200, second))

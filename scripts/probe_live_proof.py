@@ -1344,6 +1344,9 @@ def _live_sparks_exactly_once(env: Mapping[str, str],
     second, raw2, latency2 = _probe_post(
         env, "LIVE_PROOF_SPARKS_PROBE_URL", "LIVE_PROOF_SPARKS_BEARER",
         payload, transport, "sparks-exactly-once")
+    # Replay ack carries the same schema/verdict contract: a
+    # mixed-deploy or non-ok replay mints nothing either.
+    _require_verdict_ok(second, "sparks-exactly-once replay")
     if second.get("deduped") is not True:
         raise ProbeFailure(
             "re-triggering the same probe event was not deduped -- "
@@ -1507,6 +1510,24 @@ def _live_sparks_start_bot(env: Mapping[str, str],
         "LIVE_PROOF_START_BOT_BEARER",
         {"probe": "sparks-start-bot", "phase": "await_start_again"},
         transport, "sparks-start-bot")
+    # Second phase mints too: same gate as the first ack --
+    # verdict ok under v2, zero unresolved, bypass scoped.
+    _require_verdict_ok(second, "sparks-start-bot second phase")
+    if _ack_int(second, "unresolved_sends",
+                "sparks-start-bot") != 0:
+        raise ProbeFailure(
+            "second /start left unresolved sends -- delivery "
+            "unknown/queued is not exactly-once proof")
+    if second.get("bypass_attempted_by_runner") is not False:
+        raise ProbeFailure(
+            "second-phase ack does not confirm "
+            "bypass_attempted_by_runner=false -- this probe "
+            "proves the legitimate Start route only")
+    if second.get("bypass_observed_deployment_wide") != "unknown":
+        raise ProbeFailure(
+            "second-phase ack does not scope bypass honestly "
+            "(deployment-wide unknown) -- runner scope must "
+            "never read as a deployment claim")
     again = _ack_int(second, "pending_delivered", "sparks-start-bot")
     if again != 0:
         raise ProbeFailure(

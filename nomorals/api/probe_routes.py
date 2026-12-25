@@ -152,7 +152,6 @@ __all__ = [
 # (by_runner + deployment-wide unknown).  Old-shape runner
 # results are malformed, never ok.
 SCHEMA = "nomorals.probe/v2"
-_VERDICTS = ("ok", "failed", "unresolved", "inconclusive")
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _EVENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
@@ -539,10 +538,20 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
                     r"|suppressed:[a-z][a-z0-9_]{0,63})$",
                     classification):
             raise _Malformed("kind_blocks.classification")
+        block_render = block.get("render")
+        if block_render is None:
+            block_render = ""
+        # Empty render is the suppressed/never-sent shape; any
+        # non-empty render must be a named form, never free
+        # text a hostile runner can launder into the ack.
+        if not isinstance(block_render, str) or (
+                block_render
+                and not _RENDER_RE.match(block_render)):
+            raise _Malformed("kind_blocks.render")
         kind_blocks[kind_name] = {
             "sent": _req_bool(block, "sent"),
             "classification": classification,
-            "render": str(block.get("render") or ""),
+            "render": block_render,
             "tap_received": _req_bool(block, "tap_received"),
             "dispatched_once": _req_bool(
                 block, "dispatched_once"),
@@ -553,6 +562,18 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
             raise _Malformed("kind_blocks.sent")
     if set(kind_blocks) != set(kinds):
         raise _Malformed("kind_blocks")
+    # Unresolved count is derived evidence, not runner say-so:
+    # it must equal the blocks classified unresolved
+    # (delivery_unknown/queued, or suppressed for any reason
+    # other than already_delivered stand-down).
+    derived_unresolved = sum(
+        1 for b in kind_blocks.values()
+        if b["classification"] in ("delivery_unknown", "queued")
+        or (b["classification"].startswith("suppressed:")
+            and b["classification"]
+            != "suppressed:already_delivered"))
+    if unresolved != derived_unresolved:
+        raise _Malformed("unresolved_sends")
     if tap and not any(b["sent"] for b in kind_blocks.values()):
         raise _Malformed("tap_received")
     route_known = route in _BUTTON_ROUTES
@@ -565,8 +586,17 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
           and all(b["sent"] and b["tap_received"]
                   and b["dispatched_once"]
                   for b in kind_blocks.values()))
+    # Stand-down alignment with sparks: already_delivered
+    # with nothing delivered by this probe is inconclusive,
+    # never ok and never a plain failure.
+    stand_down = any(
+        b["classification"] == "suppressed:already_delivered"
+        for b in kind_blocks.values())
+    delivered_any = any(b["sent"] for b in kind_blocks.values())
     verdict = ("ok" if ok else
-               "unresolved" if unresolved else "failed")
+               "unresolved" if unresolved else
+               "inconclusive" if stand_down and not delivered_any
+               else "failed")
     ack: dict[str, Any] = {
         "ok": ok,
         "verdict": verdict,
@@ -594,6 +624,8 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
     if not ok:
         ack["error_code"] = (
             "delivery_unresolved" if unresolved else
+            "already_delivered_before_probe"
+            if verdict == "inconclusive" else
             "not_sent" if not sent else
             "render_not_native" if render != "native" else
             "route_unknown" if not route_known else

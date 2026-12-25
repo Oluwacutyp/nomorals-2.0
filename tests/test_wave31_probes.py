@@ -847,3 +847,73 @@ def test_docs_pin_contract_auth_and_honest_gates():
     for spec in PROBE_SPECS.values():
         assert spec["path"] in doc
         assert spec["bearer_env"] in doc
+
+
+def test_buttons_kind_block_render_hostile_is_malformed():
+    blocks = {k: dict(v) for k, v in BUTTONS_OK["kind_blocks"].items()}
+    blocks["list"] = {**blocks["list"],
+                      "render": "Native! <script>alert(1)</script>"}
+    server = make_server(buttons=lambda *a: {
+        **BUTTONS_OK, "kind_blocks": blocks})
+    status, ack = dispatch(server, "/probe/buttons", buttons_body(),
+                           bearer=BUTTONS_BEARER)
+    assert status == 502
+    assert ack["error_code"] == "malformed_runner_ack"
+
+
+def test_buttons_kind_block_render_empty_allowed_when_suppressed():
+    blocks = {k: dict(v) for k, v in BUTTONS_OK["kind_blocks"].items()}
+    blocks["list"] = {**blocks["list"], "sent": False, "render": "",
+                      "classification": "suppressed:queued",
+                      "tap_received": False,
+                      "dispatched_once": False}
+    server = make_server(buttons=lambda *a: {
+        **BUTTONS_OK, "sent": False, "kind_blocks": blocks,
+        "unresolved_sends": 1})
+    status, ack = dispatch(server, "/probe/buttons", buttons_body(),
+                           bearer=BUTTONS_BEARER)
+    assert status == 200 and ack["verdict"] == "unresolved"
+    assert ack["kind_blocks"]["list"]["render"] == ""
+
+
+def test_buttons_unresolved_count_mismatch_is_malformed():
+    # Runner claims zero unresolved while a block classifies
+    # delivery_unknown: derived count wins, ack is malformed.
+    blocks = {k: dict(v) for k, v in BUTTONS_OK["kind_blocks"].items()}
+    blocks["list"] = {**blocks["list"], "sent": False,
+                      "classification": "delivery_unknown",
+                      "tap_received": False,
+                      "dispatched_once": False}
+    server = make_server(buttons=lambda *a: {
+        **BUTTONS_OK, "sent": False, "kind_blocks": blocks,
+        "unresolved_sends": 0})
+    status, ack = dispatch(server, "/probe/buttons", buttons_body(),
+                           bearer=BUTTONS_BEARER)
+    assert status == 502
+    assert ack["error_code"] == "malformed_runner_ack"
+    # And the reverse: inflated count over delivered blocks.
+    server = make_server(buttons=lambda *a: {
+        **BUTTONS_OK, "unresolved_sends": 2})
+    status, ack = dispatch(server, "/probe/buttons", buttons_body(),
+                           bearer=BUTTONS_BEARER)
+    assert status == 502
+    assert ack["error_code"] == "malformed_runner_ack"
+
+
+def test_buttons_already_delivered_stand_down_inconclusive():
+    blocks = {k: {**v, "sent": False, "render": "",
+                  "classification":
+                  "suppressed:already_delivered",
+                  "tap_received": False,
+                  "dispatched_once": False}
+              for k, v in BUTTONS_OK["kind_blocks"].items()}
+    result = {**BUTTONS_OK, "sent": False, "tap_received": False,
+              "dispatched_once": False, "kinds_tapped": [],
+              "kind_blocks": blocks, "unresolved_sends": 0}
+    del result["kind_tapped"]
+    server = make_server(buttons=lambda *a: result)
+    status, ack = dispatch(server, "/probe/buttons", buttons_body(),
+                           bearer=BUTTONS_BEARER)
+    assert status == 200 and ack["ok"] is False
+    assert ack["verdict"] == "inconclusive"
+    assert ack["error_code"] == "already_delivered_before_probe"

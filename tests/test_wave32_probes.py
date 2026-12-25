@@ -589,3 +589,19 @@ def test_buttons_runner_deduped_ok_card_not_sent():
     assert ack["kind_blocks"]["list"]["sent"] is False
     assert ack["kind_blocks"]["list"]["classification"] == \
         "suppressed:queued_escalated"
+
+
+def test_buttons_runner_zero_result_builds_kind_blocks():
+    # Unusable chat: zero result, but per-kind blocks for the
+    # requested kinds (failed/sent=false), never an empty dict
+    # the route would read as malformed.
+    ack = _buttons(FakeGateway(),
+                   NM_PROBE_BUTTONS_CHAT="telegram:123").buttons(
+        ("quick_reply", "list"), 0.2)
+    assert ack["sent"] is False
+    assert ack["unresolved_sends"] == 0
+    assert set(ack["kind_blocks"]) == {"quick_reply", "list"}
+    for block in ack["kind_blocks"].values():
+        assert block["sent"] is False
+        assert block["classification"] == "failed"
+        assert block["render"] == ""
