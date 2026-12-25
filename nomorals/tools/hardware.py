@@ -24,7 +24,9 @@ from typing import Any
 
 from ..core.policy import Capability
 
-__all__ = ["register", "hardware", "hardware_sync"]
+__all__ = ["register", "hardware", "hardware_sync",
+           "hardware_query", "format_hardware_query",
+           "HARDWARE_QUERY_ACTIONS"]
 
 _ACTIONS = ("status", "probe", "kinect", "robot")
 
@@ -140,3 +142,153 @@ def register(registry: Any) -> None:
     def hardware_tool(action: str = "status",
                       params: dict | None = None) -> dict[str, Any]:
         return hardware_sync(action, params=params)
+
+# --- Wave 141: composed parity query ---
+HARDWARE_QUERY_ACTIONS = (
+    "status", "home", "subsystems", "probe", "kinect", "robot",
+    "robots", "serial", "present", "missing")
+_HQ_SOURCE = ("hardware organ exactly (hardware/kinect_sync/"
+              "robot_sync/_serial_ports); real box state, "
+              "missing hardware reported, never faked")
+_HQ_SUBSYSTEMS = (
+    {"name": "host", "action": "status",
+     "does": "OS/release/machine/node of the box Devon runs on"},
+    {"name": "kinect", "action": "kinect",
+     "does": "Azure Kinect SDK/device probe, no camera start"},
+    {"name": "robot", "action": "robots",
+     "does": "robot daemons, attached vs simulated, paged"},
+    {"name": "serial", "action": "serial",
+     "does": "serial ports enumerated, or why they cannot be"},
+    {"name": "present", "action": "present",
+     "does": "what hardware is present, paged"},
+    {"name": "missing", "action": "missing",
+     "does": "what hardware is missing + enablement step, paged"},
+)
+
+
+def _hq_err(msg, kind="bad_input", action=""):
+    return {"ok": False, "action": action, "error": msg,
+            "error_kind": kind, "source": _HQ_SOURCE}
+
+
+def _hq_page(rows, limit, offset):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def hardware_query(action="status", *, frames=0, limit=20, offset=0,
+                   organ=None):
+    """Composed surface over the hardware organ exactly; validation
+    before any probe/enumeration touch, no second hardware layer.
+    Missing SDK/device/bus stays an honest report, never a fake
+    reading; driving/recording stay on their own organs."""
+    action = str(action or "status").strip().lower()
+    if action not in HARDWARE_QUERY_ACTIONS:
+        return _hq_err(
+            f"unknown hardware action {action!r} — one of "
+            f"{', '.join(HARDWARE_QUERY_ACTIONS)}", action=action)
+    for n, v in (("limit", limit), ("offset", offset),
+                 ("frames", frames)):
+        if isinstance(v, bool) or not isinstance(v, int):
+            return _hq_err(f"{n} must be an integer", action=action)
+    if limit < 1 or offset < 0:
+        return _hq_err("limit must be >= 1 and offset >= 0",
+                       action=action)
+    if frames < 0:
+        return _hq_err("frames must be >= 0", action=action)
+    if frames and action != "probe":
+        return _hq_err("frames only applies to probe", action=action)
+    if organ is not None and not callable(organ):
+        return _hq_err("organ must be callable", action=action)
+    run = organ or (lambda a, params=None: hardware(a, params=params))
+    base = {"ok": True, "action": action,
+            "actions": list(HARDWARE_QUERY_ACTIONS),
+            "source": _HQ_SOURCE, "write": False}
+    try:
+        if action in ("home", "subsystems"):
+            page, meta = _hq_page([dict(s) for s in _HQ_SUBSYSTEMS],
+                                  limit, offset)
+            return {**base, "subsystems": page, **meta,
+                    "note": "status/probe read the whole box; "
+                            "probe frames>0 starts a real capture "
+                            "probe; driving stays on robot"}
+        if action == "serial":
+            serial = _serial_ports()
+            page, meta = _hq_page(list(serial.get("ports") or []),
+                                  limit, offset)
+            return {**base, "available": bool(serial.get("available")),
+                    "note": serial.get("note") or "",
+                    "ports": page, **meta}
+        if action in ("robot", "robots"):
+            out = run("robot")
+            if not out.get("ok", True):
+                return _hq_err(str(out.get("error") or "robot failed"),
+                               kind="upstream", action=action)
+            robots = list((out.get("robots") or {}).get("robots")
+                          or [])
+            page, meta = _hq_page(robots, limit, offset)
+            return {**base, "host": out.get("host"),
+                    "robots": page, **meta}
+        if action == "kinect":
+            out = run("kinect")
+            if not out.get("ok", True):
+                return _hq_err(str(out.get("error") or "kinect failed"),
+                               kind="upstream", action=action)
+            return {**base, "host": out.get("host"),
+                    "kinect": out.get("kinect")}
+        out = run("probe" if action == "probe" else "status",
+                  params={"frames": frames} if action == "probe"
+                  else None)
+        if not out.get("ok", True):
+            return _hq_err(str(out.get("error") or "hardware failed"),
+                           kind="upstream", action=action)
+        if action in ("present", "missing"):
+            rows = list(out.get(action) or [])
+            page, meta = _hq_page(rows, limit, offset)
+            return {**base, "host": out.get("host"),
+                    action: page, "summary": out.get("summary", ""),
+                    **meta}
+        robots = list((out.get("robots") or {}).get("robots") or [])
+        page, meta = _hq_page(robots, limit, offset)
+        return {**base, "host": out.get("host"),
+                "kinect": out.get("kinect"), "robots": page,
+                "serial": out.get("serial"),
+                "present": out.get("present") or [],
+                "missing": out.get("missing") or [],
+                "summary": out.get("summary", ""), **meta}
+    except Exception as exc:  # noqa: BLE001 - honest upstream
+        return _hq_err(f"{type(exc).__name__}: {exc}",
+                       kind="upstream", action=action)
+
+
+def format_hardware_query(out):
+    if not out.get("ok"):
+        return f"Hardware: {out.get('error', 'failed')}"
+    a = out.get("action")
+    if a in ("home", "subsystems"):
+        return "\n".join(f"{s['name']} — {s['does']}"
+                         for s in out["subsystems"])
+    if a == "serial":
+        if not out["ports"]:
+            return out.get("note") or "No serial ports found."
+        return "\n".join(
+            f"{p.get('device')}: {p.get('description') or ''}".rstrip()
+            for p in out["ports"])
+    if a in ("robot", "robots"):
+        if not out["robots"]:
+            return "No robot daemons yet."
+        return "\n".join(
+            f"{r.get('name') or r.get('node') or 'robot'}"
+            f"{' (simulated)' if r.get('simulated', True) else ''}"
+            for r in out["robots"])
+    if a == "kinect":
+        k = out.get("kinect") or {}
+        if k.get("sdk_present") and k.get("device_count"):
+            return f"Kinect: {k['device_count']} device(s)."
+        return "Kinect missing" + (
+            f" — {k['sdk_error']}" if k.get("sdk_error") else ".")
+    if a in ("present", "missing"):
+        rows = out.get(a) or []
+        return "\n".join(rows) or f"Nothing {a}."
+    return out.get("summary") or "Hardware status read."
