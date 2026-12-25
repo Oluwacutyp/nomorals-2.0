@@ -457,6 +457,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/regex-lab", "devon_regex_lab"),
     ("GET", "/v1/devon/wordcraft", "devon_wordcraft"),
     ("POST", "/v1/devon/wordcraft", "devon_wordcraft"),
+    ("GET", "/v1/devon/deckcraft", "devon_deckcraft"),
+    ("POST", "/v1/devon/deckcraft", "devon_deckcraft"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -587,6 +589,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/regex-lab": "Regex lab explain/match/substitute/test/trace/code/verify/generate/session/link + reads (JSON {action, pattern, flavour, flags, text, texts, replacement, tests, description, positives, negatives, lang, code_lang, code, expected, session_id, link, trace_text, budget, limit, offset}; pattern/text POST-only so they never ride the query string; python runs in-process, other flavours named not verifiable without a code runner)",
     "GET /v1/devon/wordcraft": "Wordcraft status/home/actions/kinds/inspect/paragraphs/outline/tables/styles/parts/text/parity/attribution paged (?action=paragraphs&source=doc.docx&limit=5&offset=5; workspace-confined .docx reads)",
     "POST /v1/devon/wordcraft": "Wordcraft create/replace/style/add/table/metadata + reads (JSON {action, source, output, text, new_text, first_only, para, run, bold, italic, color, size, style_name, kind, level, ordered, headers, rows, title, author, limit, offset}; writes POST-only, source/output confined to the workspace)",
+    "GET /v1/devon/deckcraft": "Deckcraft status/home/actions/kinds/layouts/inspect/slides/shapes/notes/tables/images/parts/text/parity/attribution paged (?action=slides&source=deck.pptx&limit=5&offset=5; workspace-confined .pptx reads)",
+    "POST /v1/devon/deckcraft": "Deckcraft create/replace/style/add/table/image/set_notes/render/reorder/remove/metadata + reads (JSON {action, source, output, image, text, new_text, first_only, slide, shape, para, run, bold, italic, color, size, kind, layout, headers, rows, title, author, to, width, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
 
@@ -5141,6 +5145,100 @@ class DevonEndpoints:
                                 or "wordcraft_failed"),
                             str(out.get("error")
                                 or "wordcraft failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_deckcraft(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 160: composed deckcraft query; GET reads, deck
+        # writes/render POST-only, paths confined to workspace.
+        from nomorals.tools.deckcraft import deckcraft_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "kinds", "layouts",
+                 "inspect", "slides", "shapes", "notes", "tables",
+                 "images", "parts", "text", "parity", "attribution")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in (
+                    "create", "replace", "style", "add", "table",
+                    "image", "set_notes", "render", "reorder",
+                    "remove", "metadata")
+                else f"unknown deckcraft action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("slide", 0), ("shape", 0),
+                               ("para", 0), ("run", 0),
+                               ("size", 0), ("to", 0),
+                               ("width", 960)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        text = {}
+        for name_ in ("source", "output", "image", "text",
+                      "new_text", "color", "kind", "layout",
+                      "title", "author"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["kind"]:
+            text["kind"] = "slide"
+        if not text["layout"]:
+            text["layout"] = "content"
+        bools = {}
+        raw = src.get("first_only")
+        if raw is None:
+            bools["first_only"] = False
+        elif isinstance(raw, bool):
+            bools["first_only"] = raw
+        elif isinstance(raw, str) and raw.lower() in (
+                "true", "false"):
+            bools["first_only"] = raw.lower() == "true"
+        else:
+            raise HttpError(400, "bad_input",
+                            "first_only must be a boolean")
+        for name_ in ("bold", "italic"):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                bools[name_] = None
+            elif isinstance(raw, bool):
+                bools[name_] = raw
+            elif isinstance(raw, str) and raw.lower() in (
+                    "true", "false"):
+                bools[name_] = raw.lower() == "true"
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a boolean")
+        lists = {}
+        for name_ in ("headers", "rows"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, (str, list)):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string or list")
+            lists[name_] = raw
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = deckcraft_query(action=action, home=home,
+                              **text, **bools, **lists, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "deckcraft_failed"),
+                            str(out.get("error")
+                                or "deckcraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
