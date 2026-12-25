@@ -3330,6 +3330,9 @@ class ToolRegistry:
         """Register a tool, usable directly or as a decorator."""
 
         def _register_locked(func: Callable[..., Any]) -> Callable[..., Any]:
+            # A blank override reason is no override at all: it must
+            # fall through to duplicate handling, never replace.
+            _override_reason = (override_reason or "").strip() or None
             _annotations = dict(annotations or {})
             if read_only is not None:
                 _annotations["read_only"] = bool(read_only)
@@ -3438,9 +3441,9 @@ class ToolRegistry:
             if name in self._tools and self._tools[name].fn is func:
                 self._tools[name] = spec
                 return func
-            if name in self._tools and override_reason:
+            if name in self._tools and _override_reason:
                 self._record_incident(
-                    "override", name, override_reason,
+                    "override", name, _override_reason,
                     existing=self._fn_identity(self._tools[name].fn),
                     incoming=self._fn_identity(func))
                 self._tools[name] = spec
@@ -3465,7 +3468,7 @@ class ToolRegistry:
                 if self.duplicate_mode == "refuse":
                     raise ValidationError(
                         f"duplicate tool name {name!r}")
-                if self.duplicate_mode == "allow" and override_reason:
+                if self.duplicate_mode == "allow" and _override_reason:
                     self._tools[name] = spec
                 return func
             self._tools[name] = spec
