@@ -690,7 +690,7 @@ def register(registry: Any) -> None:
             "proposal_approve|weakness_approve|congestion|logistics|"
             "distill. Read-mostly; proposal_approve hands the fix to "
             "the upgrade queue."),
-        capability="memory.read",
+        capability="mem.read",
         parameters={
             "action": "str — see description",
             "limit": "str — max rows",
