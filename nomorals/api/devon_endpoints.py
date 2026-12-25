@@ -375,6 +375,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/finance", "devon_finance"),
     ("GET", "/v1/devon/travel", "devon_travel"),
     ("POST", "/v1/devon/travel", "devon_travel"),
+    ("GET", "/v1/devon/flight", "devon_flight"),
+    ("POST", "/v1/devon/flight", "devon_flight"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -422,6 +424,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/finance": "Finance price/sources/health/analyze/signal/backtest/macro/status paged sources (?symbol=BTC | ?action=sources&limit=5&offset=5 | ?action=signal&symbol=XAUUSD&market=forex | ?action=status; freshness + source named)",
     "GET /v1/devon/travel": "Travel visa/airport/airports/watches/trips/clients/templates/status paged lines (?action=visa&origin=NG&destination=GH&passport=NG | ?action=airport&code=LOS | ?action=watches&limit=5&offset=5 | ?action=status; prices advisory, visa curated-only unknown stays unknown)",
     "POST /v1/devon/travel": "Travel watch/grid/check/trip/client mutations (JSON {action, sub, origin, destination, date, id, text, name, kind, limit, offset})",
+    "GET /v1/devon/flight": "Flight track/area/watches/feed/status live ADS-B paged (?flight=BA249 | ?action=area&near=LOS&limit=5&offset=5 | ?action=status; never schedule-filled)",
+    "POST /v1/devon/flight": "Flight watch/unwatch mutations (JSON {action, flight, destination, expect_at, limit, offset})",
     "GET /v1/devon/map": "Devon Atlas packs/find/near/route/view/overlays/overlay/marks/status paged tickets with receipts (?action=find&q=Ilawe | ?action=near&point=7.62,5.22 | ?action=route&start=Ilawe&end=Ado+Ekiti&limit=5&offset=5 | ?action=status; local packs, federation owner-gated)",
 }
 
@@ -2330,6 +2334,67 @@ class DevonEndpoints:
             code = str(out.get("error_kind") or "travel_failed")
             raise HttpError(status, code,
                             str(out.get("error") or "travel failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_flight(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 119: composed flight query over the ADS-B organ.
+        from nomorals.tools.flight_track import flight_query
+
+        if request.handler.command == "POST":
+            body = request.json()
+            q = {k: body.get(k) for k in
+                 ("action", "flight", "destination", "near",
+                  "lat_min", "lon_min", "lat_max", "lon_max",
+                  "expect_at", "map", "limit", "offset")}
+        else:
+            q = dict(request.query)
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 10), ("offset", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        floats: dict[str, float | None] = {}
+        for name in ("lat_min", "lon_min", "lat_max", "lon_max",
+                     "expect_at"):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number")
+            try:
+                floats[name] = float(raw) if raw not in (None, "") \
+                    else None
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number") from None
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        action = str(q.get("action") or
+                     ("track" if q.get("flight") else "status"))
+        out = flight_query(
+            action=action, flight=str(q.get("flight") or ""),
+            destination=str(q.get("destination") or ""),
+            near=str(q.get("near") or ""),
+            lat_min=floats["lat_min"], lon_min=floats["lon_min"],
+            lat_max=floats["lat_max"], lon_max=floats["lon_max"],
+            expect_at=floats["expect_at"],
+            map=q.get("map") in (True, "true", "1"),
+            limit=numbers["limit"], offset=numbers["offset"],
+            home=home)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind") or "flight_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "flight failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
