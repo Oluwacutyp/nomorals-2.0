@@ -363,6 +363,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/tempmail", "devon_tempmail"),
     ("GET", "/v1/devon/tempnumber", "devon_tempnumber"),
     ("GET", "/v1/devon/sports", "devon_sports"),
+    ("GET", "/v1/devon/card-arena", "devon_card_arena"),
+    ("POST", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/translate", "devon_translate"),
 ]
 
@@ -400,6 +402,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/tempmail": "Disposable receive-only inbox (JSON body action=create|inbox|message|delete|domains; password in body, never query)",
     "GET /v1/devon/tempnumber": "Public temp phone numbers + SMS inbox (?action=list&country=us | ?action=inbox&number=+1...)",
     "GET /v1/devon/sports": "Football/cricket scores, fixtures, tables (?sport=cricket&league=ipl&action=live | ?action=team&query=Arsenal, q= also accepted)",
+    "GET /v1/devon/card-arena": "Anime card arena search/card/collection/profile (?action=search&q=Luffy | ?action=profile&player=Anu)",
+    "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
 }
 
@@ -1708,6 +1712,46 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "sports failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_card_arena(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import card_arena as arena_tool
+
+        # GET carries the read actions in the query string; POST
+        # carries pack/trade in a JSON body. Player identity is the
+        # caller's word, same trust as every other /v1/devon route
+        # behind this service's token/loopback gate.
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update({k: str(v) for k, v in request.json().items()})
+        # No seed parameter: the pack draw is server-seeded only,
+        # a caller-chosen seed would be a pack-farming exploit.
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 8),):
+            raw = params.get(name)
+            try:
+                numbers[name] = int(raw) if raw else default
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}") from None
+        out = arena_tool.card_arena(
+            action=(params.get("action") or "search").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            ref=(params.get("ref") or "").strip(),
+            player=(params.get("player") or "").strip(),
+            partner=(params.get("partner") or "").strip(),
+            sub=(params.get("sub") or "list").strip(),
+            give=(params.get("give") or "").strip(),
+            want=(params.get("want") or "").strip(),
+            trade_id=(params.get("trade_id") or "").strip(),
+            limit=numbers["limit"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403}.get(str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "card_arena_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "card arena failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:

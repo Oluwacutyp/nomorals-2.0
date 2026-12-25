@@ -3430,6 +3430,10 @@ class ToolRegistry:
         # pass read_only=True, so register() must accept it
         # (wave 16: it raised TypeError instead).
         read_only: bool | None = None,
+        # Author metadata (e.g. metadata["graph"] declarations the
+        # graph census reads) — ToolSpec carried the field, but
+        # register() never accepted it, so no author could declare.
+        metadata: dict[str, Any] | None = None,
         override_reason: str | None = None,
     ) -> Callable[..., Any]:
         """Register a tool, usable directly or as a decorator."""
@@ -3529,6 +3533,7 @@ class ToolRegistry:
                 parameters=parameters or _infer_parameters(func),
                 confirm=confirm,
                 kind=kind,
+                metadata=dict(metadata or {}),
                 version=version,
                 deprecated=deprecated,
                 replaced_by=replaced_by,
@@ -4008,6 +4013,7 @@ class ToolRegistry:
             "streaming",  # film/show/drama discovery + lawful sources, provenance-named (Wave-1 parity)
             "temp_comms",  # disposable tempmail inbox + public tempnumber SMS (Wave-1 parity)
             "sports",  # football/cricket live scores, fixtures, tables (Wave-1 parity)
+            "card_arena",  # native anime card game: packs/collection/trades/profile (Wave-1 shoob parity)
             "federated_search",  # federated search + retrieval spine brain tools
             "webgames",  # autonomous web-game farming — Life Sim runner (craft-webgames round)
             "webnav",  # non-visual DOM driver (browser-nav slice C)
