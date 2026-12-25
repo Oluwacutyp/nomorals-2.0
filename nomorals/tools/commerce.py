@@ -331,7 +331,7 @@ def register(registry: Any) -> None:
             "besttimes (best posting times from the shop's own metrics, "
             "honest when there is no data yet). "
             "action=..."),
-        capability="network",
+        capability="net.out",
         parameters={
             "action": "str — stores|store|provision|recovery_stats|"
                       "recovery_report|cart_webhook|run_due_steps|status|"
