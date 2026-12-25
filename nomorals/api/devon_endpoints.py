@@ -465,6 +465,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/songrecon", "devon_songrecon"),
     ("GET", "/v1/devon/soundcraft", "devon_soundcraft"),
     ("POST", "/v1/devon/soundcraft", "devon_soundcraft"),
+    ("GET", "/v1/devon/anicraft", "devon_anicraft"),
+    ("POST", "/v1/devon/anicraft", "devon_anicraft"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -602,6 +604,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/songrecon": "SongRecon identify/match/lineage/enroll + reads (JSON {action, audio, title, artist, limit, offset}; audio-bearing actions POST-only, paths confined to the workspace, enroll is the only write)",
     "GET /v1/devon/soundcraft": "SoundCraft status/home/actions/kinds/hosts/inspect/buses/sources/mix/parity/attribution paged (?action=buses&path=song.scraft&limit=5&offset=5; workspace-confined .scraft reads)",
     "POST /v1/devon/soundcraft": "SoundCraft create/add/set/automate/plugin/render/realtime + reads (JSON {action, path, output, title, kind, name, track, node, source, start, duration, pitch, velocity, value, param, points, host, target, bus, limit, offset}; writes POST-only, paths confined to the workspace)",
+    "GET /v1/devon/anicraft": "AniCraft status/home/actions/kinds/formats/presets/easings/inspect/layers/scenes/symbols/library/parity/attribution paged (?action=layers&path=anim.acraft&limit=5&offset=5; workspace-confined .acraft reads)",
+    "POST /v1/devon/anicraft": "AniCraft create/add/tween/set/play/render/publish/preset/suggest/import/export + reads (JSON {action, path, output, title, kind, value, command, node, frame, x, y, amount, flag, params, limit, offset}; writes POST-only, paths confined to the workspace)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -5467,6 +5471,84 @@ class DevonEndpoints:
                                 or "soundcraft_failed"),
                             str(out.get("error")
                                 or "soundcraft failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_anicraft(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 164: composed anicraft query; GET reads only,
+        # writes/play/suggest POST-only, workspace-confined.
+        from nomorals.tools.anicraft import anicraft_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "kinds", "formats",
+                 "presets", "easings", "inspect", "layers",
+                 "scenes", "symbols", "library", "parity",
+                 "attribution")
+        writes = ("create", "add", "tween", "set", "play",
+                  "render", "publish", "preset", "suggest",
+                  "import", "export")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown anicraft action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("node", 0), ("frame", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        floats = {}
+        for name_ in ("x", "y", "amount"):
+            raw = src.get(name_)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                floats[name_] = float(raw) if raw not in (None, "") \
+                    else 0.0
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number") from None
+        text = {}
+        for name_ in ("path", "output", "title", "kind", "value",
+                      "command"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        flag = src.get("flag", True)
+        if isinstance(flag, str):
+            flag = flag.strip().lower() not in ("false", "0", "no")
+        if not isinstance(flag, bool):
+            raise HttpError(400, "bad_input",
+                            "flag must be a boolean")
+        params = src.get("params")
+        if params is not None and not isinstance(params, dict):
+            raise HttpError(400, "bad_input",
+                            "params must be an object")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = anicraft_query(action=action, home=home, flag=flag,
+                             params=params, **text, **nums, **floats)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "anicraft_failed"),
+                            str(out.get("error")
+                                or "anicraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
