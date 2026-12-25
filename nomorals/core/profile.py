@@ -333,7 +333,12 @@ def detect_profile(*, cpu: int | None = None, mem_mb: int | None = None,
     detected the same way — cached unless ``refresh_antivirus``
     re-probes, so an installed/uninstalled engine is noticed too.
     """
-    ncpu = cpu if cpu is not None else cpu_count()
+    # Host identity, not lane sizing (wave 73): cpu_count() is the
+    # usable-CPU sizing input (affinity/quota/NM_CPU_BUDGET lane
+    # cap); a parallel lane budgeted 1 CPU on a 4-vCPU host must
+    # not reclassify the host as embedded.  Detection reads the
+    # host's logical CPUs; pools still size via cpu_count().
+    ncpu = cpu if cpu is not None else max(1, int(os.cpu_count() or 2))
     mem = mem_mb if mem_mb is not None else memory_mb()
     system = system or _platform.system()
     machine = machine or _platform.machine() or ""

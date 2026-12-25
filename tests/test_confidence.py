@@ -146,6 +146,10 @@ def _run_loop(response_text, **loop_kw):
     llm = _FakeLLM([{"action": "respond", "response": response_text,
                      "thought": "done"}])
     adapter = ToolAdapter(reg)
+    # These pins exercise the JSON-decision loop's confidence UX;
+    # pin the protocol so a Termux host (code-mode default) cannot
+    # flip the fake's wire format out from under them.
+    loop_kw.setdefault("code_mode", False)
     loop = AgenticLoop(llm, adapter, step_budget=3, **loop_kw)
     return loop.run("test question")
 
@@ -185,10 +189,37 @@ def test_loop_high_confidence_unchanged():
          "thought": "done"},
     ])
     adapter = ToolAdapter(reg)
-    loop = AgenticLoop(llm, adapter, step_budget=3)
+    loop = AgenticLoop(llm, adapter, step_budget=3, code_mode=False)
     result = loop.run("how many capabilities?")
     assert result.confidence["level"] == "high"
     assert result.response == "The repo has 936 capabilities [1] [2]."
+
+
+def test_cpu_lane_budget_never_flips_loop_to_code_mode(monkeypatch):
+    # Regression (wave 73, shard0-chunk019): the suite campaign sets
+    # NM_CPU_BUDGET=1 per lane; cpu_count() then reports 1, detection
+    # lands on "embedded", and the tuning kind folds embedded into
+    # "termux" — which used to default the loop into code mode, so a
+    # JSON-speaking model burned all 3 steps ("ran out of steps…
+    # 3 failed") and confidence read low. Sizing must never change
+    # the wire protocol: no code_mode arg here, on purpose.
+    monkeypatch.setenv("NM_CPU_BUDGET", "1")
+    monkeypatch.delenv("NM_PROFILE", raising=False)
+    monkeypatch.delenv("TERMUX_VERSION", raising=False)
+    monkeypatch.setenv("PREFIX", "/usr")
+    resp = "The meeting is tomorrow afternoon at the usual place downtown."
+    reg = _FakeRegistry()
+    llm = _FakeLLM([{"action": "respond", "response": resp,
+                     "thought": "done"}])
+    loop = AgenticLoop(llm, ToolAdapter(reg), step_budget=3)
+    assert loop.code_mode is False
+    result = loop.run("test question")
+    assert result.confidence["level"] == "medium"
+    assert "double-check" in result.response
+    # The owner's explicit termux pin still defaults code mode on.
+    monkeypatch.setenv("NM_PROFILE", "termux")
+    pinned = AgenticLoop(llm, ToolAdapter(reg), step_budget=3)
+    assert pinned.code_mode is True
 
 
 def test_loop_opt_out_returns_raw_response():

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -142,9 +143,23 @@ class AgenticLoop:
         self.sampling = sampling or SamplingParams(temperature=0.2, max_tokens=_max_tok)
         # code-first tool calls: default ON for termux (fewer round-trips =
         # less battery/latency), available everywhere.  Explicit arg wins.
+        # The tuning kind alone must not flip the wire protocol: it folds
+        # embedded/mobile into "termux", and a 1-CPU lane budget
+        # (NM_CPU_BUDGET=1, the suite campaign) detects as embedded — so
+        # sizing silently switched the loop from JSON decisions to code
+        # blocks and every JSON-speaking model/fake burned its budget.
+        # Only an actual Termux host, or the owner's explicit
+        # NM_PROFILE=termux pin, defaults code mode on; profile sizing
+        # adapts widths, never the protocol (capability is identical
+        # across profiles).
         if code_mode is None:
             try:
-                code_mode = get_profile_kind() == "termux"
+                from ...core.profile import is_termux
+
+                pinned = os.environ.get(
+                    "NM_PROFILE", "").strip().lower()
+                code_mode = get_profile_kind() == "termux" and (
+                    pinned == "termux" or is_termux())
             except Exception:  # noqa: BLE001
                 code_mode = False
         self.code_mode = bool(code_mode)

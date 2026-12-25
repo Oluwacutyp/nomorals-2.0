@@ -23,6 +23,20 @@ confused again: ``detected_kind`` (what the machine is),
 ``configured_kind`` (what config pinned, if anything — the value
 ``nm doctor`` used to print as if it were the detection).
 
+Identity vs sizing (wave 73): the detected kind is a property of
+the *host* — host logical CPUs and total RAM. Transient contention
+signals must never reclassify it: a lane CPU budget
+(``NM_CPU_BUDGET``, set per parallel suite-campaign lane), a
+narrowed affinity mask, a cgroup quota share, or low *free* RAM
+under load are sizing/pressure inputs (pools and shed adapt to
+them; capability is identical either way), not evidence that a
+4-vCPU / 8 GB VPS turned into an embedded/Termux box. Assembly
+therefore feeds ``detect_profile`` explicit host signals instead
+of letting its default ``cpu_count()`` lane-budget sizing input
+double as host identity, and derives ``tuning_kind`` from that
+detected kind (or the config pin) through the facade instead of
+re-detecting under the lane budget.
+
 Everything here is best-effort and honest: a section that cannot be
 read is present with ``available: False`` and a ``gap`` naming the
 reason, never a faked zero. Use :func:`detect_system_profile` for a
@@ -151,6 +165,64 @@ def _sample_resources(sample: Any = None) -> dict[str, Any]:
                                            f"{type(exc).__name__}: {exc}"}
 
 
+def _host_cpu_count() -> int:
+    """Host logical CPUs — machine identity, not lane sizing.
+
+    Deliberately ignores the affinity mask, cgroup CPU quota and
+    ``NM_CPU_BUDGET``: those say what share of the host this
+    process/lane may *use* right now (``core.profile.cpu_count``
+    is the sizing input for pools), not what machine this is.
+    Feeding the budgeted count into kind detection reclassified a
+    contended VPS as ``embedded`` (1 budgeted CPU) in parallel
+    suite campaigns. A genuinely 1-CPU host still reports 1 here,
+    so real embedded boxes still detect as embedded.
+    """
+    try:
+        return max(1, int(os.cpu_count() or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _host_memory_mb() -> int:
+    """Total physical RAM in MB (0 = unreadable) — never free RAM.
+
+    Free/available memory collapses under contention (0.3–1.0 GB
+    free on an 8 GB box mid-campaign); that is live pressure for
+    the memory section/shed, not host identity. Classification
+    reads the total, via the one existing probe.
+    """
+    try:
+        from ..core.profile import memory_mb
+
+        return max(0, int(memory_mb() or 0))
+    except Exception:  # noqa: BLE001 - profile never raises
+        return 0
+
+
+def _tuning_kind(detected_kind: str, configured: str | None) -> str:
+    """Tuning knob set for the detected kind / config pin.
+
+    Maps through the ``core.profiles`` facade (no second mapping
+    table here) but never calls its bare ``get_profile_kind()``,
+    which re-detects via the lane-budgeted ``cpu_count()`` and so
+    reported ``termux`` tuning for a contended VPS. Precedence
+    mirrors the facade: a known config pin wins, then the Termux
+    ``PREFIX`` heuristic, then the host-detected kind. An unknown
+    pin is ignored (facade behaviour) and falls back to the
+    detected kind rather than to a budgeted re-detection.
+    """
+    from ..core.profile import known_profiles
+    from ..core.profiles import PROFILES, get_profile_kind
+
+    pin = (configured or "").strip().lower()
+    if pin and (pin in PROFILES or pin in known_profiles()):
+        return get_profile_kind(pinned=pin)
+    if not pin and os.environ.get(
+            "PREFIX", "").startswith("/data/data/com.termux"):
+        return "termux"
+    return get_profile_kind(pinned=detected_kind)
+
+
 def _power_status() -> dict[str, Any]:
     """Battery/thermal/degradation via the real sampler (never the
     sampler-less fail-open monitor — that is the bug the census
@@ -197,14 +269,22 @@ def detect_system_profile(
     from ..core.platform import detect_platform
     from ..core.profile import detect_profile
     from ..core.profile_visible import profile_visible_line
-    from ..core.profiles import get_profile, get_profile_kind
+    from ..core.profiles import get_profile
     from ..os.resources import detect_environment
     from .department import probe_lanes, record_outcome
 
     started = time.perf_counter()
     try:
         probes: dict[str, Any] = {
+            # Host identity inputs (see module docstring): host
+            # CPUs + total RAM, never the lane CPU budget /
+            # affinity / quota share or free RAM under contention.
+            # mem_mb=None when the total is unreadable, so the
+            # detector's own total-RAM probe still gets its chance
+            # (unknown RAM is not small-box evidence there either).
             "env_profile": lambda: detect_profile(
+                cpu=_host_cpu_count(),
+                mem_mb=_host_memory_mb() or None,
                 refresh_gpu=refresh_gpu,
                 refresh_antivirus=refresh_antivirus),
             "resources": lambda: _sample_resources(sample),
@@ -226,11 +306,11 @@ def detect_system_profile(
         if isinstance(env_profile, dict):  # env probe itself failed
             raise RuntimeError(env_profile.get("gap")
                                or "environment probe failed")
-        tuning_kind = get_profile_kind()
         configured = (configured_kind or "").strip().lower() or None
         if configured is None:
             pinned = (os.environ.get("NM_PROFILE") or "").strip().lower()
             configured = pinned or None
+        tuning_kind = _tuning_kind(env_profile.kind, configured)
 
         resources = results["resources"]
         if not isinstance(resources, dict):

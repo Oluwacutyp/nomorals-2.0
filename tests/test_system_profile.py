@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import socket
 import sys
@@ -25,6 +26,7 @@ from nomorals.system_profile import (
     format_system_profile,
 )
 from nomorals.system_profile import detect as det
+from nomorals.system_profile import profile as sysprof_profile
 
 OS_RELEASE = """NAME="Ubuntu"
 VERSION="24.04.1 LTS (Noble Numbat)"
@@ -287,16 +289,94 @@ def test_format_system_profile_names_sections_and_gaps():
         assert "gaps (honest, not faked):" in text
 
 
-def test_reconciliation_single_source_of_truth():
+def test_reconciliation_single_source_of_truth(monkeypatch):
     """core.profile is the detector; core.profiles is the tuning
-    facade over it; system_profile assembles both, adds no third."""
-    from nomorals.core.profile import detect_profile
+    facade over it; system_profile assembles both, adds no third.
+
+    The detector is fed host identity (host CPUs + total RAM), so
+    reconciliation is against that same host-signal detection —
+    not a bare ``detect_profile()``, whose default CPU input is
+    the lane-budgeted sizing count and flips to ``embedded``
+    under a parallel campaign lane (wave 73)."""
+    from nomorals.core.profile import detect_profile, memory_mb
     from nomorals.core.profiles import get_profile_kind
 
+    monkeypatch.delenv("NM_PROFILE", raising=False)
     prof = detect_system_profile(include_public_ip=False)
-    assert prof.detected_kind == detect_profile().kind
-    assert prof.tuning_kind == get_profile_kind()
+    host = detect_profile(cpu=os.cpu_count() or 1,
+                          mem_mb=memory_mb() or None)
+    assert prof.detected_kind == host.kind
+    assert prof.tuning_kind == get_profile_kind(
+        pinned=prof.detected_kind)
     assert prof.tuning["threads"] is not None
+
+
+# ── identity vs sizing: contention must not reclassify the host ──────
+#
+# Wave 73 live failure (shard2-chunk024, parallel-3 campaign): every
+# vps assertion got 'embedded (tuning: termux) 1 vcpu 0.3-1.0GB
+# free'. The campaign sets NM_CPU_BUDGET=1 per lane; that lane
+# sizing budget (plus affinity/quota share and low free RAM under
+# load) was doubling as host identity in detection. Sizing adapts
+# to the lane; what machine this is does not.
+
+def _contended_sample():
+    # 8 GB host, almost nothing free: live pressure, honestly kept.
+    return {"mem_total_mb": 8192, "mem_available_mb": 300,
+            "mem_percent": 96.0, "swap_used_percent": 30.0,
+            "effective_mem_mb": 8192}
+
+
+def test_lane_budget_and_low_free_ram_do_not_reclassify_vps(
+        monkeypatch):
+    from nomorals.core.profile import cpu_count
+
+    monkeypatch.setattr(sysprof_profile, "_host_cpu_count", lambda: 4)
+    monkeypatch.setattr(sysprof_profile, "_host_memory_mb",
+                        lambda: 8192)
+    monkeypatch.setenv("NM_CPU_BUDGET", "1")
+    monkeypatch.delenv("NM_PROFILE", raising=False)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0},
+                        raising=False)
+    # Sizing still adapts to the lane share — that part is right.
+    assert cpu_count() == 1
+    prof = detect_system_profile(include_public_ip=False,
+                                 sample=_contended_sample())
+    assert prof.detected_kind == "vps"
+    assert prof.tuning_kind == "laptop"
+    assert prof.line.startswith("vps")
+    # Pressure stays honest in the memory section; it just does
+    # not rewrite the host kind.
+    assert prof.memory["total_mb"] == 8192
+    assert prof.memory["available_mb"] == 300
+
+
+def test_genuine_embedded_host_still_detects_embedded(monkeypatch):
+    # The host-signal fix must not mask a real small box: 1 host
+    # CPU and 512 MB total RAM is embedded, lane budget or not.
+    monkeypatch.setattr(sysprof_profile, "_host_cpu_count", lambda: 1)
+    monkeypatch.setattr(sysprof_profile, "_host_memory_mb",
+                        lambda: 512)
+    monkeypatch.setenv("NM_CPU_BUDGET", "1")
+    monkeypatch.delenv("NM_PROFILE", raising=False)
+    prof = detect_system_profile(include_public_ip=False,
+                                 sample=_contended_sample())
+    assert prof.detected_kind == "embedded"
+    assert prof.tuning_kind == "termux"
+
+
+def test_config_pin_tuning_survives_lane_budget(monkeypatch):
+    monkeypatch.setattr(sysprof_profile, "_host_cpu_count", lambda: 4)
+    monkeypatch.setattr(sysprof_profile, "_host_memory_mb",
+                        lambda: 8192)
+    monkeypatch.setenv("NM_CPU_BUDGET", "1")
+    monkeypatch.delenv("NM_PROFILE", raising=False)
+    prof = detect_system_profile(configured_kind="workstation",
+                                 include_public_ip=False,
+                                 sample=_contended_sample())
+    assert prof.detected_kind == "vps"  # detection is not the pin
+    assert prof.configured_kind == "workstation"
+    assert prof.tuning_kind == "workstation"
 
 
 # ── live watcher ──────────────────────────────────────────────────────
