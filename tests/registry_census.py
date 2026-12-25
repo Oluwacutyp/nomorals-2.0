@@ -117,7 +117,9 @@ from __future__ import annotations
 #: integrator: 1180 tools, 0 failed modules).
 #: 1182 after Wave-1 faith parity (prayer_times + quran tools,
 #: neither derives needs-brain — both declared False).
-TOOL_CENSUS = 1182
+#: 1183 after Wave-1 media/streaming parity (+ streaming tool,
+#: declared needs_brain=False).
+TOOL_CENSUS = 1183
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -159,8 +161,10 @@ NEEDS_BRAIN_CENSUS = 83
 #: Rebased onto 590a399 (census 1182): prayer_times + quran both
 #: declare needs_brain=False, so declared-False 5 -> 7 and the
 #: undeclared ceiling is unchanged (1182 - 8 - 7 = 1167).
+#: Streaming parity: +1 declared-False (7 -> 8), undeclared
+#: ceiling unchanged (1183 - 8 - 8 = 1167).
 NEEDS_BRAIN_DECLARED_TRUE = 8
-NEEDS_BRAIN_DECLARED_FALSE = 7
+NEEDS_BRAIN_DECLARED_FALSE = 8
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 

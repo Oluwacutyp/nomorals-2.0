@@ -11,15 +11,15 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-76 working tree
-- **Test files:** 2,957 (`tests/test_*.py`)
-- **Test functions:** 59,993 test functions (`def test_` in
+- **Test files:** 2,958 (`tests/test_*.py`)
+- **Test functions:** 60,019 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,804,260 non-blank, non-comment lines across 7,044 files (1,882,373 lines in `nomorals/` across 4,044 files)
-- **Tool census:** 1182 tools (measured live 2026-12-23 wave-29
-  integrator, isolated venv): 1182 names, 0 failed
+- **Python in repo :** 2,805,169 non-blank, non-comment lines across 7,046 files (1,882,963 lines in `nomorals/` across 4,045 files)
+- **Tool census:** 1183 tools (measured live 2026-12-23 wave-29
+  integrator, isolated venv): 1183 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
   commands / 131 aliases; 1016 chat commands (566 public) — pinned in
   `tests/registry_census.py`, proven live by
@@ -289,10 +289,10 @@ fontstock margin/autostock, per-home download-failure ledger
 + legacy `_ledger` live view). `--extend-plan` appended 10
 post-plan files as 1 new chunk; in-campaign re-run of the 11
 failed chunks + new chunk (snapshot, parallel 3):
-**VERDICT GREEN — 205/205 chunks, 2,957/2,957 files,
+**VERDICT GREEN — 205/205 chunks, 2,958/2,958 files,
 executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 59,993 test functions / 2,957 test files; commands 1016
+Census 60,019 test functions / 2,958 test files; commands 1016
 (566 public), parity missing 0.
