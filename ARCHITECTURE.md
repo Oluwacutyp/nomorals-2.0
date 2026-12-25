@@ -31,7 +31,7 @@ single model vendor.
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
 Diagram regenerated 2026-12-23 (wave-34 suite builder A) from
-`tests/test_layering.py` (`LAYERS`: 135 packages, 182 `MODULE_PINS`,
+`tests/test_layering.py` (`LAYERS`: 135 packages, 183 `MODULE_PINS`,
 71 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
 Command census (2026-12-24, wave-57): 254 `nm` CLI commands with
@@ -81,7 +81,7 @@ commands (566 public, all 1016 listed) in
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Per-module pins (`MODULE_PINS`, 182 entries) place individual modules
+Per-module pins (`MODULE_PINS`, 183 entries) place individual modules
 at their true layer when the package is too coarse a unit (e.g.
 `nomorals.agency.sourcehealth` at L3, `nomorals.agency.wiring` at L5).
 Grandfathered upward imports (`KNOWN_VIOLATIONS`, 71 pairs) each carry

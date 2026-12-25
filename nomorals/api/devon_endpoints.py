@@ -435,6 +435,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/software", "devon_software"),
     ("GET", "/v1/devon/recruitment", "devon_recruitment"),
     ("POST", "/v1/devon/recruitment", "devon_recruitment"),
+    ("GET", "/v1/devon/backup", "devon_backup"),
+    ("POST", "/v1/devon/backup", "devon_backup"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -543,6 +545,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/software": "Software refresh (live AlternativeTo fetch+merge) + reads (JSON {action, target, platform, license_tier, category, open_source, limit, offset}; refresh POST-only)",
     "GET /v1/devon/recruitment": "Recruitment status/home/actions/list/vacancy/candidates/shortlist/funnel/tier/explain/audit/duplicates/health/doctor/integrity/learning paged (?action=list&limit=5&offset=5 | ?action=shortlist&vacancy=<ref>; one store every surface, CV text counted never echoed)",
     "POST /v1/devon/recruitment": "Recruitment add/candidate/stage/note/scrape/scrape-all/retier/remove-candidate + reads (JSON {action, vacancy, candidate, title, employer, source_url, source_kind, skills, min_years, deadline, location, name, email, phone, years, cv, stage, note, query, tier, vacancy_status, limit, offset}; writes POST-only)",
+    "GET /v1/devon/backup": "Backup status/home/actions/systems/list/storage/check/verify paged, both systems labelled (?action=list&system=local&limit=5&offset=5 | ?action=verify&system=local; reads never migrate or create a database)",
+    "POST /v1/devon/backup": "Backup now/drill/vacuum/prune + reads (JSON {action, system, label, backup_id, full, dry_run, limit, offset}; writes POST-only, prune dry_run by default)",
 }
 
 
@@ -4271,6 +4275,67 @@ class DevonEndpoints:
                                 or "recruitment_failed"),
                             str(out.get("error")
                                 or "recruitment failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_backup(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 149: composed backup query; GET reads, every write
+        # (now/drill/vacuum/prune) POST-only.  Settings home is
+        # NM_HOME so endpoint, brain tools and /backup share one
+        # backup dir and database.
+        from types import SimpleNamespace
+
+        from nomorals.core.config import Settings
+        from nomorals.tools.backup import backup_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        bools = {}
+        for name, default in (("full", False), ("dry_run", True)):
+            raw = src.get(name)
+            if raw in (None, ""):
+                bools[name] = default
+            elif isinstance(raw, bool):
+                bools[name] = raw
+            elif str(raw).strip().lower() in ("true", "1", "yes"):
+                bools[name] = True
+            elif str(raw).strip().lower() in ("false", "0", "no"):
+                bools[name] = False
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a boolean")
+        if not is_post and action in (
+                "now", "drill", "vacuum", "prune"):
+            raise HttpError(400, "bad_input",
+                            f"{action} is POST-only")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(settings=Settings(home=home))
+        text = {name: str(src.get(name) or "") for name in (
+            "system", "backup_id")}
+        label = str(src.get("label") or "manual")
+        out = backup_query(action=action, context=context,
+                           label=label, **text, **bools, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "backup_failed"),
+                            str(out.get("error")
+                                or "backup failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
