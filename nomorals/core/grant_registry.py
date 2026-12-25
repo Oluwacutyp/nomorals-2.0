@@ -76,14 +76,16 @@ def _canonical_patterns(patterns: Any) -> list[str]:
     """Canonical capability names for persisted grant patterns.
 
     A grant recorded before the 2026-12-25 alias migration may
-    carry a legacy name (``network``, ``memory.write``, …); reads
-    canonicalize it to the capability it always meant and writes
-    store only the canonical name. Imported lazily: policy.py
-    imports this module lazily in return.
+    carry a legacy name or pattern (``network``, ``memory.*``,
+    …); reads expand it to the canonical capabilities it always
+    meant (``memory.*`` → ``mem.read`` + ``mem.write``) and
+    writes store only canonical names. Imported lazily:
+    policy.py imports this module lazily in return.
     """
-    from .policy import canonical_capability
+    from .policy import canonical_capability_patterns
 
-    return sorted({canonical_capability(str(p)) for p in (patterns or [])})
+    return sorted({c for p in (patterns or [])
+                   for c in canonical_capability_patterns(str(p))})
 
 
 class GrantNotFound(KeyError):
