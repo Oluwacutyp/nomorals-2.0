@@ -36,6 +36,13 @@ version reports `toolchain_drift` instead of a verdict. If ruff is not
 installed the check reports `ruff_installed: false` — an explicit
 "cannot measure", never a silent pass.
 
+**Placement (claim #20):** the ratchet runs in its own `lint-ratchet`
+job in `shared-ci.yml`, decoupled from the suite shards. It previously
+ran as an early step in every shard, so its standing failure skipped
+layering/error-scan/collection/suite entirely. The verdict remains
+blocking and honest (no `continue-on-error`, ceilings unchanged);
+decoupling only stops it from hiding the suite's verdict.
+
 **Paying debt down:** fix findings, then re-record and commit the
 tightened ratchet with the fixes:
 

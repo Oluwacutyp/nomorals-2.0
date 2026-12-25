@@ -17,7 +17,9 @@
 #     plain-function tests; pytest executes both populations.)
 #
 # Gates (block): the ruff lint-debt RATCHET (ruff-ratchet.json — per-code
-# ceilings that may only decrease) and the committed-secret scan
+# ceilings that may only decrease; its OWN job, decoupled from the suite
+# shards so a red ratchet can never skip layering/error/collection/suite
+# again — claim #20) and the committed-secret scan
 # (nomorals.tools.secret_scan over the repo's own pattern battery, with
 # .secret-scan-allowlist.json excusing adjudicated non-secrets by exact
 # value hash). Both were advisory until Wave 8; see docs/CI_GATES.md.
@@ -116,26 +118,6 @@ jobs:
       # or leaks a secret into run text.
       - name: CI thin-caller contract
         run: python3 -m nomorals.tools.ci_contract check .github/workflows
-
-      # Lint debt is RATCHETED (Wave 8): ruff-ratchet.json records the
-      # per-code ceilings measured with the pinned ruff (0.17.3). The gate
-      # fails when any code's count rises above its ceiling, when a new
-      # code appears, or when a ceiling is stale (debt paid down but the
-      # ratchet not tightened). Pay debt down, then re-record with
-      # `python3 -m nomorals.tools.ruff_ratchet --update`. See
-      # docs/CI_GATES.md.
-      # H-36: a `--update` commit must show a net DECREASE per code (or
-      # carry a second reviewer's approval) — enforced by CODEOWNERS on
-      # ruff-ratchet.json + branch protection requiring code-owner
-      # review; the ratchet tool itself only enforces "no increase".
-      # H-36: a missing lint tool must FAIL in CI, never silently skip.
-      - name: Lint tool present (H-36 — missing tool fails CI)
-        run: |
-          python3 -c "import ruff" || { echo "ruff not installed in CI — failing (H-36)"; exit 1; }
-          python3 -m ruff --version
-
-      - name: Lint ratchet (ruff — debt may only decrease)
-        run: python3 -m nomorals.tools.ruff_ratchet
 
       - name: Layering contract
         run: python3 -m pytest tests/test_layering.py
@@ -270,6 +252,47 @@ jobs:
             /tmp/junit.xml
             /tmp/suite.log
           if-no-files-found: ignore
+
+  # ── Lint ratchet GATE, decoupled (claim #20): previously this ran as an
+  # early step inside every suite shard, so its (standing, honest) failure
+  # skipped layering/error-scan/collection/suite in all 4 shards and CI
+  # proved nothing about the suite. It now runs ONCE in its own job: the
+  # verdict stays blocking and visible (no continue-on-error, ceilings
+  # unchanged), and the suite shards execute regardless of its colour.
+  # Re-tighten/paydown tranches proceed against this job's verdict.
+  lint-ratchet:
+    name: "lint-ratchet (gate)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: ./.github/actions/ci-setup
+        with:
+          python-version: "3.11"
+          dev-deps: "true"
+          with-ffmpeg: "false"
+
+      # Lint debt is RATCHETED (Wave 8): ruff-ratchet.json records the
+      # per-code ceilings measured with the pinned ruff (0.17.3). The gate
+      # fails when any code's count rises above its ceiling, when a new
+      # code appears, or when a ceiling is stale (debt paid down but the
+      # ratchet not tightened). Pay debt down, then re-record with
+      # `python3 -m nomorals.tools.ruff_ratchet --update`. See
+      # docs/CI_GATES.md.
+      # H-36: a `--update` commit must show a net DECREASE per code (or
+      # carry a second reviewer's approval) — enforced by CODEOWNERS on
+      # ruff-ratchet.json + branch protection requiring code-owner
+      # review; the ratchet tool itself only enforces "no increase".
+      # H-36: a missing lint tool must FAIL in CI, never silently skip.
+      - name: Lint tool present (H-36 — missing tool fails CI)
+        run: |
+          python3 -c "import ruff" || { echo "ruff not installed in CI — failing (H-36)"; exit 1; }
+          python3 -m ruff --version
+
+      - name: Lint ratchet (ruff — debt may only decrease)
+        run: python3 -m nomorals.tools.ruff_ratchet
 
   # ── Committed-secret GATE (Wave 8): runs the repo's own secret-pattern
   # battery (nomorals.security.audit_patterns) over every tracked file and
