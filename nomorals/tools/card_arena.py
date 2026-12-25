@@ -35,7 +35,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-__all__ = ["register", "card_arena", "search_cards", "card_detail",
+__all__ = ["register", "card_arena", "card_arena_query",
+           "format_card_arena_query", "search_cards", "card_detail",
            "open_pack", "collection", "trade", "profile"]
 
 _ANILIST = "https://graphql.anilist.co"
@@ -676,6 +677,214 @@ def card_arena(action: str = "search", query: str = "", ref: str = "",
                      want=want, trade_id=trade_id, store_path=store_path)
     return _err("bad_input",
                 "action must be search|card|pack|collection|trade|profile")
+
+# --- Wave-113 query composition ------------------------------------
+# Last uncomposed endpoint, composed like waves 83-112: paged
+# search/collection/trades/tiers, no-network status/home/tiers,
+# validation before any network or store touch, rung error kinds
+# preserved (bad_input/not_found/refused) vs upstream, AniList
+# provenance on every card, plain-words rendering for TG/WA parity.
+# Pack/trade stay exactly the organ's atomic store operations; the
+# query layer adds no second economy and no caller seed.
+
+CARD_ARENA_QUERY_ACTIONS = (
+    "search", "card", "pack", "collection", "trades", "trade",
+    "profile", "tiers", "status", "home")
+_SOURCE = ("AniList public character index (catalog); collections, "
+           "coins and trades are Devon's own local store")
+
+
+def _qerr(message, kind="bad_input"):
+    return {"ok": False, "error": message, "error_kind": kind}
+
+
+def _qint(name, value):
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be an integer") from None
+
+
+def _qpage(rows, limit, offset, total=None):
+    page = rows[offset:offset + limit]
+    known = len(rows) if total is None else total
+    return page, {"count": len(page), "total": known,
+                  "has_more": offset + len(page) < known,
+                  "limit": limit, "offset": offset}
+
+
+class _CardArenaService:
+    """Default adapter over this module's own rungs (injectable)."""
+
+    def __init__(self, fetcher=None, store_path=""):
+        self.fetcher = fetcher
+        self.store_path = store_path
+
+    def search(self, query, limit):
+        return search_cards(query=query, limit=limit,
+                            fetcher=self.fetcher)
+
+    def card(self, ref):
+        return card_detail(ref=ref, fetcher=self.fetcher)
+
+    def pack(self, player):
+        return open_pack(player=player, fetcher=self.fetcher,
+                         store_path=self.store_path)
+
+    def collection(self, player, limit):
+        return collection(player=player, limit=limit,
+                          store_path=self.store_path)
+
+    def profile(self, player):
+        return profile(player=player, store_path=self.store_path)
+
+    def trade(self, player, sub, partner, give, want, trade_id):
+        return trade(player=player, sub=sub, partner=partner,
+                     give=give, want=want, trade_id=trade_id,
+                     store_path=self.store_path)
+
+
+def _unwrap(out, action):
+    if not out.get("ok"):
+        kind = str(out.get("error_kind") or "upstream")
+        if kind == "rung_failed":
+            kind = "upstream"
+        return _qerr(str(out.get("error") or "card arena rung "
+                         "failed"), kind=kind)
+    result = {k: v for k, v in out.items()
+              if k not in ("ok", "action")}
+    return {"ok": True, "action": action, **result}
+
+
+def card_arena_query(action="status", *, query="", ref="", player="",
+                     partner="", sub="list", give="", want="",
+                     trade_id="", limit=8, offset=0, service=None,
+                     fetcher=None, store_path=""):
+    """Compose the card arena organ. ``service`` injectable."""
+    action = str(action or "").strip().lower()
+    if action not in CARD_ARENA_QUERY_ACTIONS:
+        return _qerr(f"unknown action {action!r} — one of "
+                     f"{', '.join(CARD_ARENA_QUERY_ACTIONS)}")
+    try:
+        limit = _qint("limit", limit)
+        offset = _qint("offset", offset)
+    except ValueError as exc:
+        return _qerr(str(exc))
+    if not 1 <= limit <= 100 or offset < 0:
+        return _qerr("limit must be 1..100 and offset >= 0")
+    if action in ("status", "home"):
+        return {"ok": True, "action": action,
+                "actions": list(CARD_ARENA_QUERY_ACTIONS),
+                "starting_coins": STARTING_COINS,
+                "pack_cost_coins": PACK_COST, "pack_size": PACK_SIZE,
+                "source": _SOURCE}
+    if action == "tiers":
+        rows = [{"tier": tier, "rarity": rarity,
+                 "min_favourites": floor, "value_coins": value,
+                 "pack_weight": _TIER_WEIGHTS[tier]}
+                for floor, tier, rarity, value in _TIERS]
+        page, meta = _qpage(rows, limit, offset)
+        return {"ok": True, "action": action, "tiers": page,
+                "source": _SOURCE, **meta}
+    # Validation before any network or store touch.
+    query = str(query or "").strip()
+    ref = str(ref or "").strip()
+    sub = str(sub or "list").strip().lower()
+    if action == "search" and not query:
+        return _qerr("query is required — which character?")
+    if action == "card" and not ref.removeprefix("anilist:").isdigit():
+        return _qerr("ref must be a card id from search, "
+                     "e.g. anilist:40")
+    if action in ("pack", "collection", "trades", "trade",
+                  "profile"):
+        name = _player_name(player)
+        if isinstance(name, dict):
+            return _qerr(name["error"])
+        player = name
+    if action == "trade":
+        if sub not in {"offer", "accept", "cancel", "list"}:
+            return _qerr("trade sub must be offer|accept|cancel|list")
+        if sub == "offer" and not (str(partner or "").strip()
+                                   and str(give or "").strip()
+                                   and str(want or "").strip()):
+            return _qerr("partner, give and want instance ids are "
+                         "required for an offer")
+        if sub in ("accept", "cancel") \
+                and not str(trade_id or "").strip():
+            return _qerr("trade_id is required to accept/cancel")
+
+    svc = service if service is not None else _CardArenaService(
+        fetcher=fetcher, store_path=store_path)
+    if action == "search":
+        fetch = min(offset + limit + 1, 25)  # rung cap; probe row
+        out = _unwrap(svc.search(query, fetch), action)
+        if not out["ok"]:
+            return out
+        rows = out.pop("cards", [])
+        page, meta = _qpage(rows, limit, offset)
+        return {**out, "cards": page, **meta,
+                "total_is_floor": meta["has_more"]}
+    if action == "card":
+        return _unwrap(svc.card(ref), action)
+    if action == "pack":
+        return _unwrap(svc.pack(player), action)
+    if action == "collection":
+        out = _unwrap(svc.collection(player, 100), action)
+        if not out["ok"]:
+            return out
+        rows = out.pop("cards", [])
+        total = out.pop("total", len(rows))
+        page, meta = _qpage(rows, limit, offset, total=total)
+        return {**out, "cards": page, **meta,
+                "total_is_floor": total > len(rows)}
+    if action == "profile":
+        return _unwrap(svc.profile(player), action)
+    if action == "trades":
+        out = _unwrap(svc.trade(player, "list", "", "", "", ""),
+                      action)
+        if not out["ok"]:
+            return out
+        rows = out.pop("trades", [])
+        page, meta = _qpage(rows, limit, offset)
+        return {**out, "trades": page, **meta}
+    return _unwrap(svc.trade(player, sub, partner, give, want,
+                             trade_id), action)
+
+
+def format_card_arena_query(out):
+    """Plain-words rendering, same on TG and WA."""
+    if not out.get("ok"):
+        return str(out.get("error") or "that didn't work")
+    action = out.get("action")
+    if action in ("search", "collection", "pack"):
+        if out.get("text") and action != "collection":
+            return str(out["text"])
+        lines = [f"{out.get('count', 0)} of {out.get('total', 0)} "
+                 f"card(s)"]
+        lines += [f"  {c.get('name')} — tier {c.get('tier')} "
+                  f"{c.get('rarity')} "
+                  f"[{c.get('instance_id') or c.get('card_id')}]"
+                  for c in out.get("cards", [])]
+        return "\n".join(lines)
+    if action == "tiers":
+        return "\n".join(
+            f"tier {t['tier']} {t['rarity']}: "
+            f"{t['min_favourites']}+ favourites, "
+            f"{t['value_coins']} coins"
+            for t in out.get("tiers", []))
+    if action == "trades":
+        rows = out.get("trades", [])
+        if not rows:
+            return f"{out.get('player')} has no open trades"
+        return "\n".join(
+            f"  {t.get('give_name')} for {t.get('want_name')} "
+            f"[trade {t.get('trade_id')}]" for t in rows)
+    if out.get("text"):
+        return str(out["text"])
+    return (f"Card arena: {', '.join(out.get('actions', []))} — "
+            f"{out.get('source', '')}")
 
 
 def register(registry: Any) -> None:

@@ -406,8 +406,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/sports": "Football/cricket scores, fixtures, tables (?sport=cricket&league=ipl&action=live | ?action=team&query=Arsenal, q= also accepted)",
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
-    "GET /v1/devon/card-arena": "Anime card arena search/card/collection/profile (?action=search&q=Luffy | ?action=profile&player=Anu)",
-    "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id})",
+    "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
+    "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
 }
 
@@ -2092,7 +2092,7 @@ class DevonEndpoints:
         # No seed parameter: the pack draw is server-seeded only,
         # a caller-chosen seed would be a pack-farming exploit.
         numbers: dict[str, int] = {}
-        for name, default in (("limit", 8),):
+        for name, default in (("limit", 8), ("offset", 0)):
             raw = params.get(name)
             try:
                 numbers[name] = int(raw) if raw else default
@@ -2100,7 +2100,10 @@ class DevonEndpoints:
                 raise HttpError(
                     400, "bad_input",
                     f"{name} must be an integer, got {raw!r}") from None
-        out = arena_tool.card_arena(
+        # Wave 113: composed query surface (paged search/
+        # collection/trades/tiers, status/home); legacy action
+        # shapes and text ride through unchanged.
+        out = arena_tool.card_arena_query(
             action=(params.get("action") or "search").strip(),
             query=(params.get("q") or params.get("query") or "").strip(),
             ref=(params.get("ref") or "").strip(),
@@ -2110,7 +2113,7 @@ class DevonEndpoints:
             give=(params.get("give") or "").strip(),
             want=(params.get("want") or "").strip(),
             trade_id=(params.get("trade_id") or "").strip(),
-            limit=numbers["limit"])
+            limit=numbers["limit"], offset=numbers["offset"])
         if not out.get("ok"):
             status = {"bad_input": 400, "not_found": 404,
                       "refused": 403}.get(str(out.get("error_kind")), 502)
