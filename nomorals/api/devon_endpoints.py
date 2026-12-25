@@ -372,6 +372,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/shows", "devon_shows"),
     ("POST", "/v1/devon/shows", "devon_shows"),
     ("GET", "/v1/devon/map", "devon_map"),
+    ("GET", "/v1/devon/finance", "devon_finance"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -416,6 +417,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
     "POST /v1/devon/shows": "Devon shows create/episode/publish/delete/remove/schedule/tick (JSON {action, target, title, text, approve, limit, offset}; publish needs approve=true)",
+    "GET /v1/devon/finance": "Finance price/sources/health/analyze/signal/backtest/macro/status paged sources (?symbol=BTC | ?action=sources&limit=5&offset=5 | ?action=signal&symbol=XAUUSD&market=forex | ?action=status; freshness + source named)",
     "GET /v1/devon/map": "Devon Atlas packs/find/near/route/view/overlays/overlay/marks/status paged tickets with receipts (?action=find&q=Ilawe | ?action=near&point=7.62,5.22 | ?action=route&start=Ilawe&end=Ado+Ekiti&limit=5&offset=5 | ?action=status; local packs, federation owner-gated)",
 }
 
@@ -2245,6 +2247,42 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "map_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "map failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_finance(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 117: composed finance query surface over the
+        # price chain + FinancialExpert brain tools.
+        from types import SimpleNamespace
+
+        from nomorals.tools.finance import finance_query
+
+        q = request.query
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 10), ("offset", 0)):
+            raw = q.get(name)
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        home = os.environ.get("NM_HOME") or os.path.expanduser("~/.nomorals")
+        context = SimpleNamespace(
+            settings=SimpleNamespace(home_path=home))
+        action = str(q.get("action") or
+                     ("price" if q.get("symbol") else "status"))
+        out = finance_query(
+            action=action, symbol=str(q.get("symbol") or ""),
+            market=str(q.get("market") or "crypto"),
+            timeframe=str(q.get("timeframe") or "1h"),
+            strategy=str(q.get("strategy") or "trend"),
+            limit=numbers["limit"], offset=numbers["offset"],
+            context=context)
+        if not out.get("ok"):
+            status = 400 if out.get("error_kind") == "bad_input" else 502
+            code = "bad_input" if status == 400 else "finance_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "finance failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:

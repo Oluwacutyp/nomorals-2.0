@@ -13,7 +13,7 @@ import importlib
 import inspect
 from typing import Any
 
-__all__ = ["register"]
+__all__ = ["register", "finance_query", "format_finance_query"]
 
 
 def _expert_class() -> Any:
@@ -114,6 +114,145 @@ class _ContextBoundRegistry:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
+
+_QUERY_ACTIONS = ("price", "sources", "health", "analyze", "signal",
+                  "backtest", "macro", "status", "home")
+_MARKETS = ("crypto", "forex", "stock", "commodities")
+_TIMEFRAMES = ("1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w")
+
+
+def _page(rows, limit, offset):
+    chunk = rows[offset:offset + limit]
+    return {"rows": chunk, "count": len(chunk), "total": len(rows),
+            "has_more": offset + len(chunk) < len(rows),
+            "limit": limit, "offset": offset}
+
+
+def finance_query(action="status", *, symbol="", market="crypto",
+                  timeframe="1h", strategy="trend", limit=10,
+                  offset=0, context=None, market_data=None,
+                  expert=None):
+    """Composed finance surface over the same price chain and
+    FinancialExpert the brain tools call — provenance/freshness
+    preserved, stale never dressed as fresh, validation before
+    any network. status/home touch nothing. Journal mutations and
+    expense/budget state stay on their owner chat surfaces."""
+    action = (action or "status").lower().strip()
+    symbol = (symbol or "").strip().upper()
+    market = (market or "crypto").lower().strip()
+    timeframe = (timeframe or "1h").lower().strip()
+    strategy = (strategy or "trend").strip()
+
+    def bad(msg):
+        return {"ok": False, "action": action,
+                "error_kind": "bad_input", "error": msg,
+                "source": "Devon finance (price chain + expert)"}
+
+    if action not in _QUERY_ACTIONS:
+        return bad(f"unknown finance action {action!r} — "
+                   + " | ".join(_QUERY_ACTIONS))
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or not 1 <= limit <= 100:
+        return bad("limit must be an integer 1-100")
+    if isinstance(offset, bool) or not isinstance(offset, int) \
+            or offset < 0:
+        return bad("offset must be a non-negative integer")
+    if market not in _MARKETS:
+        return bad("market must be " + " | ".join(_MARKETS))
+    if timeframe not in _TIMEFRAMES:
+        return bad("timeframe must be " + " | ".join(_TIMEFRAMES))
+    if action in ("price", "analyze", "signal", "backtest") \
+            and not symbol:
+        return bad(f"finance {action} needs a symbol (e.g. BTC, "
+                   "XAUUSD, AAPL)")
+    if action == "backtest" and not strategy:
+        return bad("finance backtest needs a strategy name")
+
+    base = {"ok": True, "action": action,
+            "source": "Devon finance (price chain + expert)"}
+    if action in ("status", "home"):
+        return {**base, "actions": list(_QUERY_ACTIONS),
+                "markets": list(_MARKETS),
+                "timeframes": list(_TIMEFRAMES),
+                "chains": "crypto Binance→CoinGecko, stock "
+                          "Yahoo→Stooq, forex Frankfurter; "
+                          "learned order + freshness on sources",
+                "owner_state": "journal repair/restore and "
+                               "expense/budget state stay on "
+                               "owner chat surfaces"}
+    try:
+        if action in ("price", "sources", "health"):
+            md = market_data
+            if md is None:
+                md = importlib.import_module(
+                    "nomorals.integrations.market_data")
+                _bind_price_store(context, md)
+            if action == "price":
+                out = dict(md.quote(symbol, market=market) or {})
+            elif action == "sources":
+                out = dict(md.price_source_status() or {})
+                rows = out.get("sources") or []
+                page = _page(list(rows), limit, offset)
+                out["sources"] = page["rows"]
+                return {**base, "result": out, "sources": page}
+            else:
+                out = dict(md.verify_price_sources() or {})
+        else:
+            exp = expert if expert is not None \
+                else _expert_class()(context)
+            if action == "analyze":
+                rep = exp.analyze(symbol, market=market,
+                                  timeframe=timeframe)
+            elif action == "signal":
+                rep = exp.signal(symbol, market=market,
+                                 timeframe=timeframe)
+            elif action == "backtest":
+                rep = exp.backtest(symbol, market=market,
+                                   timeframe=timeframe,
+                                   strategy=strategy)
+            else:
+                rep = exp.macro_report()
+            out = rep.to_dict() if hasattr(rep, "to_dict") \
+                else dict(rep or {})
+    except Exception as exc:  # noqa: BLE001 - named upstream
+        return {**base, "ok": False, "error_kind": "upstream",
+                "error": str(exc)[:400]}
+    if out.get("error"):
+        return {**base, "ok": False, "error_kind": "upstream",
+                "error": str(out["error"])[:400], "result": out}
+    return {**base, "result": out}
+
+
+def format_finance_query(out):
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return str(out.get("error") or "finance failed")
+    action = out.get("action")
+    if action in ("status", "home"):
+        return ("Finance: " + " | ".join(out["actions"])
+                + f"\n{out['chains']}")
+    result = out.get("result") or {}
+    if action == "price":
+        line = (f"{result.get('symbol')}: {result.get('price')} "
+                f"{result.get('currency') or ''}").strip()
+        if result.get("change_pct_24h") is not None:
+            line += f" ({result['change_pct_24h']:+.2f}% 24h)"
+        return (line + f"\nsource: {result.get('source')}, "
+                f"freshness: {result.get('freshness') or 'unknown'}")
+    if action == "sources":
+        page = out["sources"]
+        lines = [f"price sources ({page['count']} of "
+                 f"{page['total']}):"]
+        lines += [f"  {r.get('source')} — {r.get('health')} "
+                  f"(ok {r.get('ok')}, fail {r.get('fail')}, "
+                  f"stale {r.get('stale')})"
+                  for r in page["rows"]]
+        return "\n".join(lines)
+    if action == "signal":
+        return (f"signal: {result.get('direction') or result} "
+                f"confidence {result.get('confidence')}")
+    return str(result.get("summary") or result.get("bias")
+               or result)[:800]
 
 
 def register(registry: Any) -> None:
