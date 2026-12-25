@@ -479,6 +479,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/figcraft", "devon_figcraft"),
     ("GET", "/v1/devon/materialcraft", "devon_materialcraft"),
     ("POST", "/v1/devon/materialcraft", "devon_materialcraft"),
+    ("GET", "/v1/devon/texturecraft", "devon_texturecraft"),
+    ("POST", "/v1/devon/texturecraft", "devon_texturecraft"),
     ("GET", "/v1/devon/filmcraft", "devon_filmcraft"),
     ("POST", "/v1/devon/filmcraft", "devon_filmcraft"),
 ]
@@ -632,6 +634,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/figcraft": "FigCraft create/add/set/style/text/component/instance/prototype/render/collab + reads (JSON {action, source, output, node, parent, source_id, page, destination, kind, name, text, fill, title, trigger, interaction, x, y, width, height, opacity, corner_radius, limit, offset}; writes/render/collab POST-only, paths confined to the workspace)",
     "GET /v1/devon/materialcraft": "MaterialCraft status/home/actions/catalog/channels/library/inspect/nodes/connections/outputs/parity/attribution paged (?action=nodes&source=brick.mcraft&limit=5&offset=5; workspace-confined .mcraft reads)",
     "POST /v1/devon/materialcraft": "MaterialCraft create/preset/add/connect/disconnect/remove/move/set/cook/render/export/import + reads (JSON {action, source, output, kind, node, nodes, from_port, to_port, x, y, value, params, title, query, limit, offset}; writes/cook/render POST-only, paths confined to the workspace)",
+    "GET /v1/devon/texturecraft": "TextureCraft status/home/actions/patterns/blend_modes/channels/filters/inspect/sets/layers/compose/mipmap/parity/attribution paged (?action=layers&source=skin.tcraft&limit=5&offset=5; workspace-confined .tcraft reads)",
+    "POST /v1/devon/texturecraft": "TextureCraft create/add/paint/fill/pattern/blend/render/normal/dilate/filter/resize/undo + reads (JSON {action, source, output, title, width, height, set, kind, name, layer, channel, fill, pattern, seed, scale, mode, opacity, color, points, size, level, max_dist, strength, value, limit, offset}; writes/render POST-only, paths confined to the workspace, source untouched unless output is the source)",
     "GET /v1/devon/filmcraft": "FilmCraft status/home/actions/projects/show/tracks/clips/transitions/markers/validate/effects/compositions/comp_show/layers/probe_aep paged (?action=clips&name=demo&limit=5&offset=5; workspace-confined media reads)",
     "POST /v1/devon/filmcraft": "FilmCraft create/add_clip/insert/split/trim/lift/extract/ripple_delete/transition/title/caption/marker/grade/duck/export_srt/render/delete/comp_create/comp_add_layer/comp_keyframe/comp_expression/comp_effect/comp_camera/comp_preview/comp_render/comp_delete + reads (JSON {action, name, track, source, at, duration, kind, clip, edge, delta, from_id, to_id, text, words, time, label, lift, gamma, gain, saturation, duck_gain, out, width, height, fps, layer, color, image_path, size, blend, opacity, property, value, easing, expr, effect, params, position, rotation, fov_y, limit, offset}; writes POST-only, media confined to the workspace)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
@@ -5940,6 +5944,93 @@ class DevonEndpoints:
                                 or "materialcraft_failed"),
                             str(out.get("error")
                                 or "materialcraft failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+
+    def h_devon_texturecraft(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 172: composed texturecraft query; GET reads only,
+        # writes/render POST-only, workspace-confined.
+        from nomorals.tools.texturecraft import texturecraft_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "patterns",
+                 "blend_modes", "channels", "filters", "inspect",
+                 "sets", "layers", "compose", "mipmap", "parity",
+                 "attribution")
+        writes = ("create", "add", "paint", "fill", "pattern",
+                  "blend", "render", "normal", "dilate", "filter",
+                  "resize", "undo")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown texturecraft action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("width", 128), ("height", 128),
+                               ("layer", 0), ("seed", 1),
+                               ("level", 0), ("max_dist", 8)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        floats = {}
+        for name_, default in (("scale", 4.0), ("opacity", 1.0),
+                               ("size", 16.0), ("strength", 1.0),
+                               ("value", 0.0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                floats[name_] = float(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number") from None
+        text = {}
+        for name_ in ("source", "output", "title", "kind", "name",
+                      "channel", "fill", "pattern", "mode",
+                      "color", "points"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["channel"]:
+            text["channel"] = "base_color"
+        if not text["mode"]:
+            text["mode"] = "normal"
+        set_name = src.get("set_name", src.get("set"))
+        if set_name is not None and not isinstance(set_name, str):
+            raise HttpError(400, "bad_input",
+                            "set must be a string")
+        points = text.pop("points") or src.get("path_points") or ""
+        if not isinstance(points, str):
+            raise HttpError(400, "bad_input",
+                            "points must be a string")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = texturecraft_query(
+            action=action, home=home, set_name=set_name or "",
+            points=points, **text, **nums, **floats)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "texturecraft_failed"),
+                            str(out.get("error")
+                                or "texturecraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:
