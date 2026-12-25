@@ -78,8 +78,12 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # lists), diff the name list against the previous artifact to prove
 # exactly the intended change, then update these pins in the same
 # reviewed change that renames/adds/removes the tool.
-EXPECTED_TOOL_NAMES_SHA256 = "BOOTSTRAP"
-EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = "BOOTSTRAP"
+# Measured 2026-12-25, run 51779423067 on 3ad3216 (main b93a689
+# registry): 1180 tool names, 83 needs-brain names.
+EXPECTED_TOOL_NAMES_SHA256 = (
+    "befbb784de0057ad5bb5fee50612f52cb789aa59184bf18f68bfb44b00e62977")
+EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
+    "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 
 
 def _names_sha256(names) -> str:
@@ -141,6 +145,7 @@ class RegistryMeasurementTests(unittest.TestCase):
                 "needs_brain_names:",
                 *needs_brain_names,
                 "",
+                "",
             ]))
         self.assertEqual(len(reg._tools), TOOL_CENSUS)
         self.assertEqual(counted, NEEDS_BRAIN_CENSUS)
@@ -153,13 +158,11 @@ class RegistryMeasurementTests(unittest.TestCase):
             "EXPECTED_TOOL_NAMES_SHA256 / "
             "EXPECTED_NEEDS_BRAIN_NAMES_SHA256 in this file in the "
             "same reviewed change.")
-        if EXPECTED_TOOL_NAMES_SHA256 != "BOOTSTRAP":
-            self.assertEqual(tool_names_hash,
-                             EXPECTED_TOOL_NAMES_SHA256, identity_msg)
-        if EXPECTED_NEEDS_BRAIN_NAMES_SHA256 != "BOOTSTRAP":
-            self.assertEqual(needs_brain_hash,
-                             EXPECTED_NEEDS_BRAIN_NAMES_SHA256,
-                             identity_msg)
+        self.assertEqual(tool_names_hash,
+                         EXPECTED_TOOL_NAMES_SHA256, identity_msg)
+        self.assertEqual(needs_brain_hash,
+                         EXPECTED_NEEDS_BRAIN_NAMES_SHA256,
+                         identity_msg)
         self.assertEqual(reg.failed_modules(), [])
         self.assertEqual(reg.incidents(), ())
         self.assertEqual(set(self.capture.duplicates),
