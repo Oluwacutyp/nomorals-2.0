@@ -652,8 +652,8 @@ class ToolCallingLoop:
             ) or call.name in ("games",)
         ):
             try:
-                from ...partner.social_gate import check_tool_call, grant_for
                 from ...partner.group_roles import resolve_group_role
+                from ...partner.social_gate import check_tool_call, grant_for
                 ctx = loop_ctx or {}
                 chat_kind = ctx.get("chat_kind", "dm")
                 group_role = "member"
@@ -916,8 +916,9 @@ class ToolCallingLoop:
         weakness system clusters on.
         """
         try:
-            from ...autonomy.weakness import report_weakness
             import time as _t
+
+            from ...autonomy.weakness import report_weakness
             db = getattr(getattr(self.registry, "context", None),
                          "db", None)
             if db is None:
@@ -1036,7 +1037,6 @@ class ToolCallingLoop:
             new_request_id,
             new_run_id,
         )
-        from ...llm.base import Message
 
         request_id = request_id or new_request_id()
         run_id = run_id or new_run_id()
@@ -1276,7 +1276,7 @@ def render_transcript(result: ToolLoopResult, *, max_obs_chars: int = 300) -> st
     with truncated observations. Designed for chat display — this is what
     the user sees when they ask "what did you do?".
     """
-    from ..render import ICONS, banner, bar, bullets, kv, truncate
+    from ..render import ICONS, banner, kv, truncate
 
     lines = [banner("Tool loop", ICONS["tool"])]
     head = {

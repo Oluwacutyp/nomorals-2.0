@@ -177,7 +177,6 @@ from .sources import (  # noqa: E402
     MUSIC_SOURCE_DOMAINS,
     PINNED_CHAIN_SOURCES,
 )
-from .sources import MUSIC_SEARCH_SOURCES as PLAY_TEXT_STRATEGY_NAMES  # noqa: E402
 
 _AUDIO_EXTS = (
     ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".opus",

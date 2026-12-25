@@ -10,10 +10,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
+
 from .failures import record_failure
 from .frametime import FrameGrid
 from .keyframes import KeyframeTrack
-
 
 #: pipeline/scene effect spellings → canonical effect names.
 #: Naming normalization is engine business (not style).
@@ -412,8 +412,8 @@ class Timeline:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Timeline":
-        from .text import TextLayer
         from .audio import AudioMix
+        from .text import TextLayer
         layers = [TextLayer.from_dict(l)
                   for l in data.get("text_layers", [])]
         am = data.get("audio_mix")

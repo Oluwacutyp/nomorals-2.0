@@ -24,10 +24,12 @@ Content kwargs for :func:`build_spec`:
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
+from ....core.logging_setup import get_logger
+from ....media_edit import captions as _captions
+from ....media_edit.videos import MediaEditError
 from ...edit_engine import (
     AudioLayer,
     AudioMix,
@@ -37,10 +39,7 @@ from ...edit_engine import (
     TextLayer,
 )
 from ...edit_engine.text import as_words, words_to_ass
-from ....media_edit import captions as _captions
-from ....media_edit.videos import MediaEditError
 from ..beats import detect_beats_full
-from ....core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 

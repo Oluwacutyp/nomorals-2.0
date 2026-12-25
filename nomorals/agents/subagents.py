@@ -76,14 +76,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.ids import new_short_id
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
-from ..llm.base import Message, SamplingParams
 from ..tools.edit_loop import EditConflictError, EditLoop
 from ..tools.pytest_runner import run_tests
 from .role_specs import BUILTIN_ROLES, RoleSpec, role_routing
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "ROSTER",

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ...core.logging_setup import get_logger
 from .capabilities import (
     WAN_MIN_VRAM_GB,
     VideogenError,
@@ -29,7 +30,6 @@ from .capabilities import (
     neural_capability,
     torch_cuda_available,
 )
-from ...core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 

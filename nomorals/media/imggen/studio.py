@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import ImgGenError, TORCH_AVAILABLE, checkpoint_dir
+from . import TORCH_AVAILABLE, ImgGenError, checkpoint_dir
 from .failures import record_failure
 
 __all__ = [

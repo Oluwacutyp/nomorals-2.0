@@ -36,8 +36,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from ..llm.brain import brain_for
 from ..core.logging_setup import get_logger
+from ..llm.brain import brain_for
 
 _log = get_logger(__name__)
 

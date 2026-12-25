@@ -21,13 +21,13 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
-from ..llm.brain import brain_for
 from ..core.errors import categorize, failure_fingerprint, redact_secrets  # noqa: F401 — re-exported (T1.6: defined in core.errors)
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
+from ..llm.brain import brain_for
 from .skills import SkillLibrary
 
 _log = get_logger(__name__)
@@ -301,7 +301,8 @@ class FailureAnalyzer:
         With no evidence every hypothesis stays unresolved — the report
         says so honestly instead of inventing a cause.
         """
-        from .diagnose import diagnose as _diagnose, format_report as _fmt
+        from .diagnose import diagnose as _diagnose
+        from .diagnose import format_report as _fmt
         result = _diagnose(case.summary or "the reported failure",
                            evidence=evidence, error=case.error,
                            source=case.source)

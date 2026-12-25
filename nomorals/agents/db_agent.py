@@ -51,12 +51,12 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import as_completed
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any
 
 from ..core.errors import TaskCancelled
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.ids import new_id
 from ..core.limits import register_cap, trim_inplace
 from ..core.logging_setup import get_logger

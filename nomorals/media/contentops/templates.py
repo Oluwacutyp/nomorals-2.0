@@ -30,8 +30,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .niches import get as _get_niche
 from ..caps import max_topics_per_apply
+from .niches import get as _get_niche
 from .studio import StudioStore
 
 __all__ = [

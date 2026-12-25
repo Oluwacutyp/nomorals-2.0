@@ -56,7 +56,6 @@ def _audio_energy_curve(src: str, sr: int = 22050) -> list[float]:
              "-ac", "1", "-ar", str(sr), "-f", "wav", wav],
             check=True, capture_output=True, timeout=600)
         import wave
-        import struct
         with wave.open(wav, "rb") as w:
             n = w.getnframes()
             raw = w.readframes(n)
@@ -405,9 +404,9 @@ def score_segments(src: str, segments: list[tuple[float, float]],
     mlp = None
     if use_learned:
         try:
-            from ..highlight_model.model import (
-                HighlightMLP, default_weights_path)
             import os as _os
+
+            from ..highlight_model.model import HighlightMLP, default_weights_path
             wp = default_weights_path()
             if _os.path.exists(wp):
                 mlp = HighlightMLP(wp)

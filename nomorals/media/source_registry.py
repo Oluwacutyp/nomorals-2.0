@@ -300,7 +300,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -2187,8 +2187,7 @@ class SourceRegistry:
         #90 ddgs precedent), plus grown image sources and image
         candidates still pending.  Never raises."""
         try:
-            from ..tools.imagedb import (
-                IMAGE_ENGINE_DOMAINS, IMAGE_LINK_ONLY_DOMAINS)
+            from ..tools.imagedb import IMAGE_ENGINE_DOMAINS, IMAGE_LINK_ONLY_DOMAINS
 
             def row(engine: str, domain: str) -> dict[str, Any]:
                 desc = self.for_domain(domain)
@@ -2293,8 +2292,7 @@ class SourceRegistry:
         sources the health loop promoted and the film candidates
         still pending.  Never raises."""
         try:
-            from .film_sources import (
-                FILM_SEARCH_SOURCES, FILM_SOURCE_DOMAINS)
+            from .film_sources import FILM_SEARCH_SOURCES, FILM_SOURCE_DOMAINS
 
             def row(source: str, domain: str) -> dict[str, Any]:
                 desc = self.for_domain(domain)

@@ -10,8 +10,7 @@ mask + direction + strength, applied per frame by the caller.
 
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 MOVES = ("dolly", "pan", "orbit", "crane", "push-in", "pull-out", "tilt", "static")

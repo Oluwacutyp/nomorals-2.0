@@ -45,9 +45,9 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
+
 # (timezone resolution lives in nomorals.core.tz.safe_zoneinfo — it never
 # raises, even when the tz database is absent, e.g. Termux without tzdata)
-
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -1384,7 +1384,7 @@ class KnowledgeFeed:
 # ── briefing providers ───────────────────────────────────────────────────
 
 try:
-    from .morning_briefing import _Provider, BriefingSection
+    from .morning_briefing import BriefingSection, _Provider
 except Exception:  # noqa: BLE001 — standalone use without the briefing
     class _Provider:  # type: ignore[no-redef]
         name = "base"

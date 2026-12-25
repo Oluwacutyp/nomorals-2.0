@@ -23,8 +23,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from .errors import CloudCamError
 from ..caps import max_points_per_frame
+from .errors import CloudCamError
 from .protocol import CloudCamPoint
 
 __all__ = ["PointCloudFrame", "RingBuffer"]

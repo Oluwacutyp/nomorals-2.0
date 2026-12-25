@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
@@ -13,6 +12,7 @@ from ...core.logging_setup import get_logger
 from ...storage.kv import KVStore
 from .approvals import _key_set
 from .failures import record_failure
+
 _log = get_logger(__name__)
 
 
@@ -2592,8 +2592,7 @@ class RuntimeMetaMixin:
              + (f"set ({fingerprint})" if fingerprint else "not set")),
         ]
         try:
-            from ...visuals.standalone import (format_status_text,
-                                                visuals_status)
+            from ...visuals.standalone import format_status_text, visuals_status
             lines.append(format_status_text(visuals_status(home)))
         except Exception as exc:  # noqa: BLE001 - named, not silent
             lines.append(f"visuals status unavailable: {exc}")
@@ -4433,9 +4432,17 @@ class RuntimeMetaMixin:
         Voice off is text-replies-only: voice notes still transcribe.
         """
         from ...partner.chat_modes import (
-            FEATURES, MODE_GAMES_OFF, MODE_GAMES_ONLY, MODE_NORMAL,
-            MODE_QUIET, get_chat_settings, list_chat_settings,
-            set_chat_mode, set_feature, set_game)
+            FEATURES,
+            MODE_GAMES_OFF,
+            MODE_GAMES_ONLY,
+            MODE_NORMAL,
+            MODE_QUIET,
+            get_chat_settings,
+            list_chat_settings,
+            set_chat_mode,
+            set_feature,
+            set_game,
+        )
 
         usage = ("usage: /chatmode [games-only|games-off|games-on|quiet|"
                  "normal|status|list] [target]  ·  /chatmode feature "
@@ -4693,8 +4700,11 @@ class RuntimeMetaMixin:
             try:
                 from ...core.command_inventory import inventory
                 from ...social.chat.control import (
-                    CONTROL_COMMANDS, GAME_COMMANDS, LIST_GROUPS,
-                    PUBLIC_COMMANDS)
+                    CONTROL_COMMANDS,
+                    GAME_COMMANDS,
+                    LIST_GROUPS,
+                    PUBLIC_COMMANDS,
+                )
                 classified = {name for _group, names in LIST_GROUPS
                               for name in names}
                 # Slice 114: the CLI verb names are injected at boot
@@ -4751,8 +4761,7 @@ class RuntimeMetaMixin:
     def _control_context(self, tail: str):
         """``/context`` — context assembly inspection (owner-only)."""
         from ...social.chat.tgbot_buttons import actionable
-        from ...tools.core_surfaces import (context_data,
-                                            format_context_reply)
+        from ...tools.core_surfaces import context_data, format_context_reply
 
         parts = (tail or "").strip().split(None, 1)
         verb = parts[0].lower() if parts else "budget"
@@ -4871,8 +4880,7 @@ class RuntimeMetaMixin:
         if str(tail or "").strip().lower() in (
                 "sparks", "sparks-proof", "sparks_proof"):
             try:
-                from ...community.sparks_proof import (
-                    render_sparks_proof, run_sparks_live_proof)
+                from ...community.sparks_proof import render_sparks_proof, run_sparks_live_proof
 
                 live_ledger = getattr(
                     getattr(self, "gateway", None),
@@ -4881,8 +4889,7 @@ class RuntimeMetaMixin:
                     db = getattr(getattr(self, "context", None),
                                  "db", None)
                     if db is not None:
-                        from ...social.chat.notification_ledger \
-                            import notification_ledger_for
+                        from ...social.chat.notification_ledger import notification_ledger_for
 
                         live_ledger = notification_ledger_for(db)
                 return render_sparks_proof(run_sparks_live_proof(
@@ -4902,7 +4909,11 @@ class RuntimeMetaMixin:
         import re
 
         from ...social.chat.control import (
-            COMMAND_DETAILS, CONTROL_COMMANDS, LIST_GROUPS, LIST_ONELINERS)
+            COMMAND_DETAILS,
+            CONTROL_COMMANDS,
+            LIST_GROUPS,
+            LIST_ONELINERS,
+        )
 
         results: list[tuple[bool, str]] = []
 
@@ -5168,8 +5179,13 @@ class RuntimeMetaMixin:
         """
         from ...partner.style import style_for_chat
         from ...partner.style_overrides import (
-            FIELDS, clear_overrides, get_overrides, get_overrides_detailed,
-            list_scopes, set_override)
+            FIELDS,
+            clear_overrides,
+            get_overrides,
+            get_overrides_detailed,
+            list_scopes,
+            set_override,
+        )
 
         usage = ("usage: /style  ·  /style <emoji_cap|target_chars|max_chars|"
                  "sections|lists|markup> <value> [target]  ·  "
@@ -5527,13 +5543,12 @@ class RuntimeMetaMixin:
         and translates the last error into an actionable hint: bad key,
         dead model id, rate limit, or network.
         """
-        from ...core.farm_executor import (
-            FarmThreadPoolExecutor as ThreadPoolExecutor)
         from ...core.errors import (
             is_auth_error,
             is_not_found_error,
             is_rate_limited_error,
         )
+        from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         router = getattr(self.context, "router", None)
         if router is None:
@@ -6053,8 +6068,7 @@ class RuntimeMetaMixin:
 
     def _tour_probe(self, kind: str, chat_key: str) -> dict:
         """One safe probe of a command. Never raises. Returns a result dict."""
-        from ...social.chat.control import (
-            CONTROL_COMMANDS, GAME_START_COMMANDS, detailed_help)
+        from ...social.chat.control import CONTROL_COMMANDS, GAME_START_COMMANDS, detailed_help
 
         spec = CONTROL_COMMANDS.get(kind)
         if spec is None:
@@ -6255,12 +6269,12 @@ class RuntimeMetaMixin:
         /heal --dry — show what WOULD be fixed without changing anything.
         /heal <command> — heal just one command.
         """
-        from ...core.self_heal import heal_all, heal_one
         # The learning loop closes here: every heal runs against the
         # SHARED persistent EI instance, so verified fixes (and failed
         # attempts) are learned once and consulted on the next failure
         # anywhere in the system — never a fresh throwaway instance.
         from ...core.error_intelligence import shared_intelligence
+        from ...core.self_heal import heal_all, heal_one
 
         intelligence = shared_intelligence()
 
@@ -6462,8 +6476,7 @@ class RuntimeMetaMixin:
     def _control_jobs(self, tail: str, chat_key: str = "") -> str:
         """Background chat jobs: list / status / cancel / collect."""
         from ...core.jobs import shared_registry
-        from .chat_jobs import (
-            CHAT_JOB_OWNER, format_job_detail, format_job_line)
+        from .chat_jobs import CHAT_JOB_OWNER, format_job_detail, format_job_line
 
         registry = shared_registry()
         runner = getattr(self, "_chat_job_runner_obj", None)

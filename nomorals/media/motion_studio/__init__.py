@@ -11,9 +11,18 @@ Neural video generation (LTX-Video / Wan, workstation-gated) lives in
 and the honest fallback when the GPU isn't there.
 """
 
+from . import (
+    diagram3d,
+    explainers,
+    grading,
+    kenburns,
+    montage,
+    project,
+    studio,
+    typography,
+    visualizer,
+)
 from ._core import MotionStudioError, profile_defaults
-from . import kenburns, visualizer, typography, montage, grading, studio
-from . import diagram3d, explainers, project
 from .project import MotionProject, MotionSegment, PropertyTrack
 
 __all__ = [

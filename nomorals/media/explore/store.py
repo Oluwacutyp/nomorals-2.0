@@ -78,16 +78,18 @@ import time
 from typing import Any
 
 from ...core.logging_setup import get_logger
-from ..caps import (max_explore_store_claim_outcomes,
-                    max_explore_store_claims,
-                    max_explore_store_candidates,
-                    max_explore_store_delivery_log,
-                    max_explore_store_eliminated_branches,
-                    max_explore_store_evidence_per_candidate,
-                    max_explore_store_niche_proposals,
-                    max_explore_store_observations,
-                    max_explore_store_shed,
-                    max_explore_store_sweeps)
+from ..caps import (
+    max_explore_store_candidates,
+    max_explore_store_claim_outcomes,
+    max_explore_store_claims,
+    max_explore_store_delivery_log,
+    max_explore_store_eliminated_branches,
+    max_explore_store_evidence_per_candidate,
+    max_explore_store_niche_proposals,
+    max_explore_store_observations,
+    max_explore_store_shed,
+    max_explore_store_sweeps,
+)
 from ..failures import record_failure
 
 _log = get_logger(__name__)

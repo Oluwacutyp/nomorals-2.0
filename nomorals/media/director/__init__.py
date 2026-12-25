@@ -17,18 +17,23 @@ pacing, motion) — while :mod:`nomorals.media.director.qa` stays
 still-image judgment over sampled frames, and says so.
 """
 
-from .errors import DirectorError
-from .screenplay import Element, Scene, Screenplay, parse_screenplay
-from .coverage import Assessment, Coverage, cover_script
 from .breakdown import Shot, break_down, break_down_prose
+from .coverage import Assessment, Coverage, cover_script
 from .design import (
-    DesignSpec, CameraSpec, LightingSpec, STYLE_PACKS,
-    design_shot, get_style_pack, refine_design,
+    STYLE_PACKS,
+    CameraSpec,
+    DesignSpec,
+    LightingSpec,
+    design_shot,
+    get_style_pack,
+    refine_design,
 )
+from .errors import DirectorError
+from .production import Director, Production
 from .prompts import assemble_prompt
 from .qa import qa_shot
+from .screenplay import Element, Scene, Screenplay, parse_screenplay
 from .watchvideo import watch_video
-from .production import Director, Production
 
 __all__ = [
     "DirectorError",

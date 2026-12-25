@@ -35,7 +35,7 @@ def _require_numpy() -> None:
             "(pip install numpy)")
 
 
-from .motion_score import _BODY_IDX, _MAX_TRAVEL, _parse_phase, HAND_POSES, EASE_FUNCS
+from .motion_score import _BODY_IDX, EASE_FUNCS, HAND_POSES, _parse_phase
 from .pose_rig import BODY_NAMES, FINGERS, PoseTrack, rest_pose
 
 #: every easing the compiler understands (single source of truth)

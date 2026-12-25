@@ -46,9 +46,9 @@ from typing import Any
 from ....connectors._confirm import confirm_or_checkpoint
 from ....connectors.instagram import API_BASE, InstagramConnector
 from ....core.logging_setup import get_logger
+from ..failures import record_failure
 from . import CapabilityUnavailable, adapt_description
 from .ledger import PublishLedger
-from ..failures import record_failure
 
 __all__ = ["MetaPublisher"]
 

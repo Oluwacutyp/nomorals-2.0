@@ -441,8 +441,7 @@ class RuntimeProvisionMixin:
         # Wave 59 per-call owner word: /provision <svc> force-new
         # (additional account past the exactly-once shortcuts;
         # standing default in /account config force-new on|off).
-        from ...social.chat.owner_config_command import (
-            parse_provision_tail)
+        from ...social.chat.owner_config_command import parse_provision_tail
         _prov = parse_provision_tail(parts)
         if _prov["error"]:
             return f"⛔ {_prov['error']}"
@@ -686,8 +685,7 @@ class RuntimeProvisionMixin:
         The handoff is the owner's explicit instruction, so it wins
         over any running value; the bridge then covers the rest.
         Returns the env keys now set. The value is never logged."""
-        from ...accounts.provisioning import (
-            bridge_vault_credentials, validate_service_token)
+        from ...accounts.provisioning import bridge_vault_credentials, validate_service_token
 
         # Validate BEFORE storing: a rejected key is never vaulted;
         # inconclusive is reported as inconclusive, never success.
@@ -3429,8 +3427,7 @@ class RuntimeProvisionMixin:
         Owner-only (not a public command): pairing an account in is
         the owner's explicit act, and the pool is his accounts.
         """
-        from ...social.pairing import PairingStoreError, \
-            PairingUnavailable, label_state_line
+        from ...social.pairing import PairingStoreError, PairingUnavailable, label_state_line
 
         try:
             sup = self._pairing_supervisor()
@@ -4222,9 +4219,7 @@ class RuntimeProvisionMixin:
             return svc
         from pathlib import Path
 
-        from ...social.mass_actions import (MassArms, MassJournal,
-                                            MassRunner,
-                                            default_mass_root)
+        from ...social.mass_actions import MassArms, MassJournal, MassRunner, default_mass_root
 
         sup = self._pairing_supervisor()
         ws = Path(getattr(self.context.settings, "workspace_dir", "."))
@@ -4245,12 +4240,14 @@ class RuntimeProvisionMixin:
         registry doesn't already carry that same account.
         Bot adapters are never handles — mass tools act as him,
         never as the bot."""
-        from ...social.mass_actions import (TG_CAPABILITIES,
-                                            WA_CAPABILITIES,
-                                            GatewayAdapterActor,
-                                            MassAccount,
-                                            TelegramSessionActor,
-                                            WhatsAppBridgeActor)
+        from ...social.mass_actions import (
+            TG_CAPABILITIES,
+            WA_CAPABILITIES,
+            GatewayAdapterActor,
+            MassAccount,
+            TelegramSessionActor,
+            WhatsAppBridgeActor,
+        )
         from ...social.pairing import AccountRecord
 
         svc = self._mass_service()
@@ -4349,8 +4346,7 @@ class RuntimeProvisionMixin:
         chat's turn for its paced duration — the pacing is the
         safety control, and the reply when it lands IS the run
         report (the design's deliverable shape)."""
-        from ...social.mass_actions import (WARN_TEXT, MassRefusal,
-                                            parse_target, render_run)
+        from ...social.mass_actions import WARN_TEXT, MassRefusal, parse_target, render_run
 
         svc = self._mass_service()
         arms, journal, runner = svc["arms"], svc["journal"], \

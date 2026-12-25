@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from typing import Any
@@ -1708,11 +1707,8 @@ class RuntimeSystemMixin:
         # arsenal's honest status (census #16): designed frame,
         # individually copyable commands, buttons that land on
         # the exact view they name. Owner-only (not public).
-        from ...security.standalone import (FORMATTERS,
-                                            buttons_for,
-                                            security_status)
-        from ...social.chat.tgbot_buttons import (actionable,
-                                                 grid_layout)
+        from ...security.standalone import FORMATTERS, buttons_for, security_status
+        from ...social.chat.tgbot_buttons import actionable, grid_layout
         view = (tail or "status").strip().lower().split()[0] \
             if (tail or "").strip() else "status"
         if view not in FORMATTERS:
@@ -4039,7 +4035,7 @@ class RuntimeSystemMixin:
         """
         from pathlib import Path
 
-        from ...datasci import DataSciError, PLOT_KINDS, THEMES
+        from ...datasci import PLOT_KINDS, THEMES, DataSciError
         from ...datasci.workspace import (
             _frame_records,
             chat_rows_limit,
@@ -6519,8 +6515,7 @@ class RuntimeSystemMixin:
             if (tail or "").split() else "status"
         if verb in ("help", "?"):
             return text
-        from ...social.chat.tgbot_buttons import (
-            actionable, check_callback_data, grid_layout)
+        from ...social.chat.tgbot_buttons import actionable, check_callback_data, grid_layout
         from ...social.chat.typography import card_for_text
 
         text = card_for_text(text, "briefing", title="Webgame")
@@ -6559,8 +6554,7 @@ class RuntimeSystemMixin:
         # the package is L7 and this runtime surface is L5.
         from ...builders.scaffold import KINDS, describe, scaffold
         from ...builders.verify import build_and_verify
-        from ...social.chat.tgbot_buttons import (
-            actionable, check_callback_data, grid_layout)
+        from ...social.chat.tgbot_buttons import actionable, check_callback_data, grid_layout
         from ...social.chat.typography import card_for_text
 
         parts = (tail or "").split()
@@ -6982,8 +6976,7 @@ class RuntimeSystemMixin:
         nothing — the refusal is the answer, in its own words.
         """
         from ...craft.run import CraftRunError, run_goal
-        from ...social.chat.tgbot_buttons import (
-            actionable, check_callback_data, grid_layout)
+        from ...social.chat.tgbot_buttons import actionable, check_callback_data, grid_layout
         from ...social.chat.typography import card_for_text
 
         db = getattr(self.context, "db", None)
@@ -7118,8 +7111,7 @@ class RuntimeSystemMixin:
                 # nothing; reporting never breaks the landing.
                 if isinstance(result, dict) and result.get("error"):
                     try:
-                        from ..goldenswing_watch import (
-                            report_desk_bundle_failure)
+                        from ..goldenswing_watch import report_desk_bundle_failure
 
                         sup = None
                         extras = getattr(self.context, "extras", None)

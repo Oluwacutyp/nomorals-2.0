@@ -53,7 +53,7 @@ def relight_after_composite(img: Any, *, light_dir: str = "top-left",
     multiplies brightness on the lit side and darkens the far side,
     then a warm/cool tint is blended in. Approximate by design.
     """
-    from PIL import Image as _Image, ImageEnhance
+    from PIL import Image as _Image
 
     if intensity < 0 or intensity > 1:
         raise MediaEditError("relight intensity must be in [0, 1]")
@@ -71,7 +71,6 @@ def relight_after_composite(img: Any, *, light_dir: str = "top-left",
             f"unknown light_dir {light_dir!r}; use: {sorted(dirs)}")
     dx, dy = dirs[light_dir]
     # gradient map: 1 at light corner, 1-intensity at far corner
-    import math as _math
     grad = _Image.new("L", (w, h))
     px = grad.load()
     for y in range(h):
@@ -122,9 +121,11 @@ def pose_control_image(track: Any, *, frame: int = 0,
                        width: int | None = None,
                        height: int | None = None) -> Any:
     """One skeleton frame of a PoseTrack as a PIL control image."""
-    from PIL import Image as _Image, ImageDraw as _Draw
     import numpy as _np
-    from ..directed.pose_rig import BODY_LIMBS, HAND_LIMBS, N_BODY, N_HAND, R_HAND, L_HAND
+    from PIL import Image as _Image
+    from PIL import ImageDraw as _Draw
+
+    from ..directed.pose_rig import BODY_LIMBS, HAND_LIMBS, L_HAND, R_HAND
     w = int(width or track.width)
     h = int(height or track.height)
     img = _Image.new("RGB", (w, h), (0, 0, 0))

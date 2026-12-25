@@ -471,7 +471,6 @@ class RuntimeMediaMixin:
         from ...media.music import STYLES
         from ...media.vocals import (
             RVCVoiceRegistry,
-            VocalModelUnavailable,
             make_full_song,
             parse_full_request,
         )
@@ -771,7 +770,6 @@ class RuntimeMediaMixin:
         disclosure, checklist) — the USER clicks submit on the
         distributor. Splits are mandatory and must sum to 100.
         """
-        from ...finance.ledger import Ledger
         from ...media import distribute as _dist
 
         tail = (tail or "").strip()
@@ -1273,15 +1271,13 @@ class RuntimeMediaMixin:
                                         "share this title — reply with "
                                         "the number to play it.")
                             from ...core.ids import new_short_id
-                            from ...core.progress_events import (
-                                SEARCHING, ProgressTracker)
+                            from ...core.progress_events import SEARCHING, ProgressTracker
                             _amb_tracker = ProgressTracker(
                                 op_id=new_short_id("dl"), title=rest)
                             _amb_tracker.set_stage(
                                 SEARCHING,
                                 note="looking for the track")
-                            from ...media.music_card import (
-                                render_music_stage)
+                            from ...media.music_card import render_music_stage
                             return self._play_download_bg(
                                 chat, chat_key, render_music_stage(
                                     title_q or rest, artist_q,
@@ -1578,7 +1574,6 @@ class RuntimeMediaMixin:
         # album — the summary buttons re-render in another).
         # parse_variant strips the "+" joiner, so the combo
         # "slowed + reverb" parses as one variant, not two.
-        from ...music.variants import parse_variant
         variants: list[str] = []
         cleaned = raw
         while True:
@@ -1696,8 +1691,8 @@ class RuntimeMediaMixin:
         as its own message with the Another/Albums/variant buttons.
         Returns ("", True) when anything went out.  Never raises."""
         from ...core.jobs import report_progress
-        from ...media.play_album import format_album_summary
         from ...media.music_card import render_music_stage
+        from ...media.play_album import format_album_summary
 
         ordered = list(tracks)
         if order in ("shuffled", "shuffle"):
@@ -1768,7 +1763,6 @@ class RuntimeMediaMixin:
         from ...media.picklist import PickCache
 
         try:
-            from ...media.play_album import Album
             marker = {
                 "marker": "album_record",
                 "artist": str(artist or ""),
@@ -2367,7 +2361,7 @@ class RuntimeMediaMixin:
 
     def _play_forced_spotify(self, engine: Any, query: str) -> str:
         """`/play spotify:<query>` — Spotify only, honest when not linked."""
-        from ...connectors.wiring import spotify_connector, spotify_link_help, spotify_linked
+        from ...connectors.wiring import spotify_link_help, spotify_linked
         if not query:
             return "play spotify:<what> — give me a song or artist to search."
         if not spotify_linked(self.context):
@@ -5471,7 +5465,9 @@ class RuntimeMediaMixin:
         from ...media.picklist import PickCache  # noqa: F401  (re-export guard)
         from ...media.resolver import SourceResolver
         from ...music.ambiguous import (
-            RecentPlays, choose_ambiguous, format_alternatives,
+            RecentPlays,
+            choose_ambiguous,
+            format_alternatives,
             normalize_candidate,
         )
 
@@ -5816,8 +5812,7 @@ class RuntimeMediaMixin:
             pick = candidates[(idx + 1) % len(candidates)]
         elif verb == "discover":
             try:
-                from ...music.ambiguous import (
-                    RecentPlays, choose_ambiguous)
+                from ...music.ambiguous import RecentPlays, choose_ambiguous
                 home = getattr(
                     getattr(self.context, "settings", None),
                     "home", None)
@@ -6043,8 +6038,7 @@ class RuntimeMediaMixin:
             picked = normalize_candidate(choice.picked)
         if picked is None:
             try:
-                from ...music.search import (
-                    UnifiedSearch, default_sources)
+                from ...music.search import UnifiedSearch, default_sources
                 found = UnifiedSearch(
                     default_sources(self.context)).search(
                         artist or title, limit=10).tracks
@@ -6124,7 +6118,8 @@ class RuntimeMediaMixin:
         raises.
         """
         from ...music.mylist import (
-            PersonalListStore, ShuffleDeck, format_mylist,
+            PersonalListStore,
+            format_mylist,
             preview_for,
         )
 
@@ -6222,8 +6217,7 @@ class RuntimeMediaMixin:
             if chat is None:
                 return "shuffle needs a chat to send to."
             from ...core.ids import new_short_id
-            from ...core.progress_events import (
-                SEARCHING, ProgressTracker)
+            from ...core.progress_events import SEARCHING, ProgressTracker
             from ...media.music_card import render_music_stage
             tracker = ProgressTracker(
                 op_id=new_short_id("dl"), title="your list")
@@ -6244,8 +6238,7 @@ class RuntimeMediaMixin:
             if chat is None:
                 return "playing your list needs a chat to send to."
             from ...core.ids import new_short_id
-            from ...core.progress_events import (
-                SEARCHING, ProgressTracker)
+            from ...core.progress_events import SEARCHING, ProgressTracker
             from ...media.music_card import render_music_stage
             tracker = ProgressTracker(
                 op_id=new_short_id("dl"), title="your list")

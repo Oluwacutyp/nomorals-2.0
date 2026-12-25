@@ -25,9 +25,9 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from ..llm.brain import brain_for
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
+from ..llm.brain import brain_for
 from ..storage.kv import KVStore
 from .failures import record_failure
 from .skills import SkillLibrary

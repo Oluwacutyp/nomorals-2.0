@@ -31,7 +31,6 @@ Sources:
 from __future__ import annotations
 
 import re
-from typing import Any
 
 from ..core.logging_setup import get_logger
 

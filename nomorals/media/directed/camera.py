@@ -17,10 +17,9 @@ post-process, honestly labeled.
 from __future__ import annotations
 
 import math
-import os
 import subprocess
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
@@ -554,27 +553,6 @@ def dashcam_look(img: Image.Image, speed: str = "") -> Image.Image:
         d = ImageDraw.Draw(out)
         d.text((12, h - 28), speed, fill=(255, 255, 0))
     return out
-
-
-def cinema_look(img: Image.Image) -> Image.Image:
-    """Cinema: 2.39:1 letterbox, gentle S-curve, 24fps cadence handled upstream."""
-    w, h = img.size
-    target_h = int(w / 2.39)
-    y0 = (h - target_h) // 2
-    _require_pil()
-    out = img.crop((0, y0, w, y0 + target_h)).resize((w, h), Image.BICUBIC)
-    # letterbox bars
-    bar = int(h * 0.06)
-    d = ImageDraw.Draw(out)
-    d.rectangle([0, 0, w, bar], fill=(0, 0, 0))
-    d.rectangle([0, h - bar, w, h], fill=(0, 0, 0))
-    # S-curve grade (numpy LUT)
-    _require_numpy()
-    lut = (np.arange(256) / 255.0)
-    lut = np.clip(1 / (1 + np.exp(-8 * (lut - 0.5))) * 1.06 - 0.03, 0, 1)
-    lut = (lut * 255).astype(np.uint8)
-    a = np.array(out)
-    return Image.fromarray(lut[a])
 
 
 def cinema_look(img: Image.Image) -> Image.Image:

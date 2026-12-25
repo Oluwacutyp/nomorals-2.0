@@ -34,10 +34,9 @@ from typing import Any, Callable
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
 from ..llm.base import Message
-from ..storage.kv import KVStore
 from ..llm.brain import brain_for
-from .auditor import (INTEGRITY_KV_PREFIX, AuditorError, audit_project_step,
-                      get_integrity_mode)
+from ..storage.kv import KVStore
+from .auditor import INTEGRITY_KV_PREFIX, AuditorError, audit_project_step, get_integrity_mode
 from .failures import record_failure
 
 __all__ = ["Project", "ProjectStep", "ProjectManager", "register"]
@@ -162,8 +161,9 @@ class ProjectManager:
             return None
         if self._rooms_cache is None:
             try:
-                from ..workspace.rooms import RoomManager
                 from pathlib import Path
+
+                from ..workspace.rooms import RoomManager
                 root = Path(self.context.settings.workspace_dir)
                 self._rooms_cache = RoomManager(root=root, db=self.db)
             except Exception as exc:  # noqa: BLE001 — rooms are optional
@@ -910,9 +910,9 @@ class ProjectManager:
         red exit code so the project's self-correction (revise -> retry ->
         heal) kicks in exactly like any other failure.
         """
+        from ..tools.filesystem import safe_path
         from .coding import CodingAgent
         from .task_type import artifact_filename
-        from ..tools.filesystem import safe_path
 
         filename = artifact_filename(p.artifact)
         path = safe_path(self.context, filename)
@@ -1078,8 +1078,8 @@ class ProjectManager:
         cmds = self._prior_acceptance_cmds(p, exclude_step_id)
         if not cmds:
             return {"ok": True, "results": []}
-        from .coding import CodingAgent
         from ..tools.filesystem import safe_path
+        from .coding import CodingAgent
 
         runner = CodingAgent(self.context)
         results: list[dict[str, Any]] = []
@@ -1126,8 +1126,8 @@ class ProjectManager:
         if not latest:
             return {"ok": True, "results": [], "project_id": p.id,
                     "note": "no acceptance runs recorded"}
-        from .coding import CodingAgent
         from ..tools.filesystem import safe_path
+        from .coding import CodingAgent
 
         runner = CodingAgent(self.context)
         results: list[dict[str, Any]] = []

@@ -14,7 +14,7 @@ steers the LLM composer, the rhythm engine, and the mastering stage.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from typing import Any
 
 __all__ = ["SonicBible", "TrackDescriptor", "check_consistency",

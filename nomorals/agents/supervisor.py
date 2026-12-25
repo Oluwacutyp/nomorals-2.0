@@ -15,14 +15,14 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import as_completed
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..core.errors import BudgetExceeded, DeadlineExceeded, classify
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
-from .base import Agent, AgentResult, AgentState
 from ..core.tasks import Task, TaskGraph, TaskState
+from .base import Agent, AgentResult, AgentState
 
 __all__ = ["RestartPolicy", "Supervisor", "SupervisorEvent", "TeamResult"]
 

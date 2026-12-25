@@ -24,7 +24,6 @@ import json
 import logging
 import os
 import threading
-import time
 import urllib.request
 from typing import Any, Callable
 

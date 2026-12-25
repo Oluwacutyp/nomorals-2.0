@@ -18,9 +18,10 @@ one treat the block as unparsed instead of dying.
 from __future__ import annotations
 
 import struct
-from ..caps import max_photo_depth, max_photo_items
-from ...core.limits import register_cap
 from typing import Any
+
+from ...core.limits import register_cap
+from ..caps import max_photo_depth, max_photo_items
 
 __all__ = [
     "Desc",

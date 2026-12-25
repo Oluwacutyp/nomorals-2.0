@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from ...core.tasks import Task, TaskKind
+from ...llm.base import Message, SamplingParams
 from ..blackboard import Blackboard
 from ..orchestrator import (
     MasterOrchestrator,
@@ -34,7 +35,6 @@ from ..orchestrator import (
     OrchestratorPlanStep,
 )
 from ..runtime import HybridExecutor
-from ...llm.base import Message, SamplingParams
 from .tools import ToolAdapter
 
 _log = logging.getLogger(__name__)

@@ -21,12 +21,12 @@ from __future__ import annotations
 import json
 import random
 import re
-import time
 import threading
+import time
 from typing import Any, Sequence
 
-from ..llm.brain import brain_for
 from ..core.ids import min_unique_prefix_len, new_id, resolve_id_prefix
+from ..llm.brain import brain_for
 from .features import feature_enabled
 from .search.engine import SearchEngine
 

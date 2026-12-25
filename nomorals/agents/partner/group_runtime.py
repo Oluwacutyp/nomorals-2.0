@@ -45,16 +45,21 @@ import sys
 import threading
 import time
 import traceback
-from concurrent.futures import Future
-from typing import Any, Callable, Iterable
-
 from collections import deque
+from concurrent.futures import Future
 from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable
 
 from ...core.lanes import BACKGROUND, INTERACTIVE, STANDARD, PriorityLaneExecutor
 from .group_actors import (
-    ContextCache, DurableInbox, GroupMetrics, OutboxLanes, ProviderGate,
-    ShardRing, deserialize_message, serialize_message,
+    ContextCache,
+    DurableInbox,
+    GroupMetrics,
+    OutboxLanes,
+    ProviderGate,
+    ShardRing,
+    deserialize_message,
+    serialize_message,
 )
 
 _log = logging.getLogger(__name__)

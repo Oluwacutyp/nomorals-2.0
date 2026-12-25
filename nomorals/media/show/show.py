@@ -42,13 +42,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..caps import max_show_events, max_show_posed
 from ..cloudcam.errors import CloudCamError
 from ..facemcap import FaceTakePlayer
 from ..facemcap.registry import load_take as _load_face_take
 from ..mocap.errors import MocapError
 from ..mocap.kinect_bridge import _ensure_engine
 from ..rig.errors import RigError
-from ..caps import max_show_events, max_show_posed
 from .errors import ShowError
 from .player import TakePlayer
 from .plugins import (

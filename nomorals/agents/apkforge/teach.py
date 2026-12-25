@@ -20,11 +20,12 @@ is a structured side-by-side extract of the same pair.
 """
 
 from __future__ import annotations
-from .failures import record_failure
 
 import re
 from pathlib import Path
 from typing import Any
+
+from .failures import record_failure
 
 __all__ = ["teach_lesson", "factual_lesson", "TOPICS",
            "teach_code_lesson", "find_smali_path",

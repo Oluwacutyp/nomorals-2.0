@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import shutil
 import tempfile
@@ -48,8 +47,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
-from .source_registry import DEFAULT_REGISTRY, Licence, SourceRegistry
 from .download_kit_failures import record_failure
+from .source_registry import DEFAULT_REGISTRY, Licence, SourceRegistry
 
 _log = get_logger(__name__)
 

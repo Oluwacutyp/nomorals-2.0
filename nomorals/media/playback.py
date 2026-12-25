@@ -713,9 +713,10 @@ class PlaybackEngine:
         except ImportError:
             has_module = False
         if has_module:
-            import yt_dlp
             import contextlib
             import io
+
+            import yt_dlp
             try:
                 # Suppress yt-dlp's stderr — it writes "ERROR:" lines that
                 # pollute test output and CI logs. We raise ToolError on
@@ -808,9 +809,10 @@ class PlaybackEngine:
             has_module = False
         entries: list[dict[str, Any]] = []
         if has_module:
-            import yt_dlp
             import contextlib
             import io
+
+            import yt_dlp
             try:
                 from .cookies import ytdlp_cookie_opts_for as _cookie_opts_fn2
                 from .cookies import ytdlp_hardened_opts as _hardened_opts_fn2
@@ -986,8 +988,7 @@ class PlaybackEngine:
                 # sources (Pass #88 — registry-promoted discoveries)
                 # use the same WordPress shape via
                 # DiscoveredBlogSource, pointed at their own domain.
-                from .sources import (
-                    DiscoveredBlogSource, NetNaijaSource, SourceCandidate)
+                from .sources import DiscoveredBlogSource, NetNaijaSource, SourceCandidate
                 if kind.startswith("grown:"):
                     blog = DiscoveredBlogSource(kind.split(":", 1)[1])
                     label = blog.domain

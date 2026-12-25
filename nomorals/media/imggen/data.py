@@ -25,7 +25,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import ImgGenError, TORCH_AVAILABLE
+from . import TORCH_AVAILABLE, ImgGenError
 from .failures import record_failure
 
 __all__ = [

@@ -26,10 +26,21 @@ import os
 import time
 from typing import Any
 
-from ..core.cipher import (CipherError, aes_decrypt, aes_decrypt_cbc,
-                           aes_encrypt, aes_encrypt_cbc, atbash, b64_decode,
-                           b64_encode, caesar, derive_key, hmac_hex, vigenere,
-                           xor_cipher)
+from ..core.cipher import (
+    CipherError,
+    aes_decrypt,
+    aes_decrypt_cbc,
+    aes_encrypt,
+    aes_encrypt_cbc,
+    atbash,
+    b64_decode,
+    b64_encode,
+    caesar,
+    derive_key,
+    hmac_hex,
+    vigenere,
+    xor_cipher,
+)
 from ..core.errors import ToolError
 from ..core.policy import Capability
 from .base import Agent

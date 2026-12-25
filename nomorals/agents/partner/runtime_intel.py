@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import re
 import time
-from typing import Any, Callable
+from typing import Any
+
 from ...core.text import truncate
 from .failures import record_failure
-
 
 #: natural-language duration: "in the next 2 minutes", "for 1 hour", "next 30s"
 _NL_DURATION_RE = re.compile(
@@ -165,8 +165,7 @@ class RuntimeIntelMixin:
             lines.append("  · /decode show <id>")
             return "\n".join(lines)
         if tail.startswith("hash "):
-            from ...core.decoder import (identify_hash,
-                                        known_hash_lookup_chained)
+            from ...core.decoder import identify_hash, known_hash_lookup_chained
             digest = tail[5:].strip()
             cands = identify_hash(digest)
             known = (known_hash_lookup_chained(
@@ -653,8 +652,8 @@ class RuntimeIntelMixin:
             return ("usage: /cipher enc <data> with <passphrase>  |  "
                     "/cipher dec <blob> with <passphrase>  |  "
                     "/cipher vault put|get|list|rm …")
-        from ..cipher import CipherAgent
         from ...core.cipher import CipherError
+        from ..cipher import CipherAgent
 
         agent = CipherAgent(context=self.context, name="chat-cipher")
 

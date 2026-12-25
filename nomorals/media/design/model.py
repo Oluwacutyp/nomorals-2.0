@@ -30,8 +30,12 @@ import zipfile
 from copy import deepcopy
 from typing import Any
 
-from ..caps import (max_json_depth_design, max_nodes_design,
-                    max_package_bytes_design, max_part_bytes_design)
+from ..caps import (
+    max_json_depth_design,
+    max_nodes_design,
+    max_package_bytes_design,
+    max_part_bytes_design,
+)
 from .errors import DesignError
 
 __all__ = ["DesignDocument", "MAX_PACKAGE_BYTES", "MAX_PART_BYTES"]

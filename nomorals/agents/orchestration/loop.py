@@ -128,7 +128,7 @@ class AgenticLoop:
         db: Any = None,
         confidence_ux: bool = True,
     ) -> None:
-        from ...core.profiles import profile_value, get_profile_kind
+        from ...core.profiles import get_profile_kind, profile_value
         if step_budget is None:
             step_budget = int(profile_value("step_budget", DEFAULT_STEP_BUDGET))
         if step_budget < 1:

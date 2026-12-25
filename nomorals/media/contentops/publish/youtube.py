@@ -54,9 +54,9 @@ from ....connectors.youtube import (
     YouTubeError,
 )
 from ....core.logging_setup import get_logger
+from ..failures import record_failure
 from . import PLATFORM_LIMITS, adapt_description, adapt_title
 from .ledger import PublishLedger
-from ..failures import record_failure
 
 __all__ = ["YouTubePublisher", "QUOTA_COSTS"]
 

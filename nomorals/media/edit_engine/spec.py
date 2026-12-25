@@ -8,24 +8,21 @@ renders them.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ...media_edit.videos import MediaEditError
-from .audio import AudioLayer, AudioMix
+from .audio import AudioMix
 from .keyframes import KeyframeTrack
 from .render import (
     HEIGHT,
     WIDTH,
-    _materialize_stills,
-    assemble_segments,
     render_timeline,
 )
 from .text import TextLayer
 from .timeline import (
     Clip,
-    Effect,
     OverlayTrack,
     Timeline,
     Track,
