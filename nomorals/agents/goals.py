@@ -1177,7 +1177,7 @@ def register(registry: Any) -> None:
             "world graph for disruption alerts) | "
             "reflect (distill a finished goal's lessons into KG + skills)."
         ),
-        capability="memory.write",
+        capability="mem.write",
         parameters={
             "action": "str — create|advance|adapt|status|list|get|pause|resume|abandon|complete|tick|spawn_project|priority|depends|next|deadline|due|estimate|graph|reflect",
             "title": "str — goal title (create)",
