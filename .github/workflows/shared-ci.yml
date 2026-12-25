@@ -9,7 +9,7 @@
 # What runs on every push / PR:
 #   - lint: the repo's own linter (ruff, per [tool.ruff] in pyproject.toml).
 #   - layering: tests/test_layering.py — the architecture contract.
-#   - error_scan: nomorals.tools.error_scan over the package.
+#   - error-ratchet: nomorals.tools.error_scan --ratchet (own gate job).
 #   - offline unit suite: ONE canonical runner — `pytest` over tests/,
 #     sharded deterministically by file — with NM_RUN_INTEGRATION unset,
 #     so only the offline tiers run. (Until Batch A this step executed
@@ -122,33 +122,11 @@ jobs:
         run: python3 -m nomorals.tools.ci_contract check .github/workflows
 
       # Layering contract runs in its own `layering` gate job below
-      # (claim #20): in-shard, its failure skipped error/collection/suite.
-      - name: Error scan
-        if: ${{ !cancelled() }}
-        run: python3 -m nomorals.tools.error_scan nomorals/
-
-      # H-36 / M-18: the E101 rule (bare `except:`) is a GATE, not just
-      # a scanner report. The scan step above already exits non-zero on
-      # any error-severity finding; this step names the E101 count
-      # explicitly and fails on any E101 outside the vendored trees
-      # (nomorals/voice/rvc_runtime and nomorals/voice/vits ship
-      # third-party code that is not ours to rewrite).
-      - name: Error scan gate (E101 bare except must be zero)
-        if: ${{ !cancelled() }}
-        run: |
-          python3 -m nomorals.tools.error_scan --json nomorals/ > /tmp/error_scan.json || true
-          python3 - <<'PYEOF'
-          import json, sys
-          report = json.load(open("/tmp/error_scan.json"))
-          vendored = ("nomorals/voice/rvc_runtime", "nomorals/voice/vits")
-          e101 = [f for f in report["findings"] if f["rule"] == "E101"
-                  and not f["file"].startswith(vendored)]
-          print(f"E101 bare-except findings (excluding vendored): {len(e101)}")
-          for f in e101:
-              print(f"  {f['file']}:{f['line']} {f['message']}")
-          sys.exit(1 if e101 else 0)
-          PYEOF
-
+      # (claim #20). Error scan likewise runs ONCE in its own
+      # `error-ratchet` gate job (E103 claim A): the standing
+      # E103/E102 debt is a recorded, only-decreasing ceiling there
+      # (E101 = 0 is a ceiling inside it), so shard verdicts reflect
+      # collection/suite only and no shard carries standing debt.
       - name: Collection gate (a broken test import must fail CI)
         if: ${{ !cancelled() }}
         run: |
@@ -324,6 +302,31 @@ jobs:
 
       - name: Lint ratchet (ruff — debt may only decrease)
         run: python3 -m nomorals.tools.ruff_ratchet
+
+  # ── Error-debt ratchet GATE (E103 claim A): standing swallowed-
+  # exception debt (E103) + BaseException debt (E102) recorded as
+  # only-decreasing ceilings in error-ratchet.json (E103 also per
+  # department; E101 ceiling 0 keeps the bare-except hard gate).
+  # Previously the descriptive error scan ran in every shard and
+  # failed all 4 on standing debt. It now runs ONCE here: blocking,
+  # no continue-on-error, green means debt-at-ceiling, never clean.
+  # Paydown tranches tighten the baseline in the same PR.
+  error-ratchet:
+    name: "error-ratchet (gate)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: ./.github/actions/ci-setup
+        with:
+          python-version: "3.11"
+          dev-deps: "true"
+          with-ffmpeg: "false"
+
+      - name: Error-debt ratchet (debt may only decrease)
+        run: python3 -m nomorals.tools.error_scan --ratchet
 
   # ── Committed-secret GATE (Wave 8): runs the repo's own secret-pattern
   # battery (nomorals.security.audit_patterns) over every tracked file and

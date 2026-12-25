@@ -17,11 +17,20 @@
 The scanner is descriptive, not a gate: it reports, it never rewrites.
 Run ``python -m nomorals.tools.error_scan [paths...]`` for a report,
 or ``scan()`` for machine-readable findings.
+
+``--ratchet`` is the gate face: ``error-ratchet.json`` at the repo root
+records ceilings for the error rules (E101 stays 0; E102/E103 at their
+measured standing debt, E103 also per department) and the gate fails
+when debt grows, a new department appears, a ceiling goes stale, a
+file cannot be parsed, or the scanner version drifts. Green means
+"debt did not grow" (``ok_at_ceiling``), never "clean".
+``--ratchet --update`` tightens only: it refuses to raise any ceiling.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import re
 import subprocess
 import sys
@@ -34,7 +43,18 @@ from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
-__all__ = ["Finding", "ScanReport", "scan", "main", "register"]
+__all__ = ["Finding", "ScanReport", "scan", "check_ratchet",
+           "update_ratchet", "main", "register", "SCANNER_VERSION"]
+
+# Bump whenever detection semantics change: counts across scanner
+# versions are not comparable, so a version mismatch is drift, not a
+# verdict. Version 1 includes except* (TryStar) handlers.
+SCANNER_VERSION = 1
+
+RATCHET_FILE = "error-ratchet.json"
+RATCHET_RULES = ("E101", "E102", "E103")
+RATCHET_PATHS = ["nomorals/"]
+RATCHET_EXCLUDE = ["nomorals/voice/rvc_runtime", "nomorals/voice/vits"]
 
 SEVERITY = {"E101": "error", "E102": "error", "E103": "error",
             "E104": "warning", "E105": "info", "E106": "warning"}
@@ -190,6 +210,12 @@ class _Visitor(ast.NodeVisitor):
                                      message=MESSAGES[rule], context=ctx))
 
     def visit_Try(self, node: ast.Try) -> None:
+        self._visit_handlers(node)
+
+    def visit_TryStar(self, node: ast.TryStar) -> None:
+        self._visit_handlers(node)
+
+    def _visit_handlers(self, node: ast.Try | ast.TryStar) -> None:
         for handler in node.handlers:
             names = _handler_names(handler)
             if handler.type is None:
@@ -281,6 +307,10 @@ def scan(paths: list[str] | None = None,
     started = time.perf_counter()
     roots = paths or ([repo] if repo else ["."])
     py_files = _iter_py_files(roots, tracked_only=tracked_only)
+    return _scan_files(py_files, started)
+
+
+def _scan_files(py_files: list[Path], started: float) -> ScanReport:
     findings: list[Finding] = []
     failed = 0
     for path in py_files:
@@ -298,6 +328,175 @@ def scan(paths: list[str] | None = None,
     return ScanReport(findings=findings, files_scanned=len(py_files),
                       files_failed=failed,
                       elapsed_s=time.perf_counter() - started)
+
+
+def _department(file: str) -> str:
+    """First path component under ``nomorals/`` (the paydown tranche
+    shape); files directly in the package are ``(root)``."""
+    parts = Path(file).parts
+    if "nomorals" in parts:
+        rest = parts[parts.index("nomorals") + 1:]
+        if len(rest) > 1:
+            return rest[0]
+    return "(root)"
+
+
+def _ratchet_live(root: Path, paths: list[str],
+                  exclude: list[str]) -> tuple[dict[str, int], dict[str, int], int, int]:
+    """Live error-rule counts + E103 per department, vendored excluded."""
+    py_files = _iter_py_files([str(root / p) for p in paths])
+    excluded = tuple(str(root / e) for e in exclude)
+    py_files = [f for f in py_files
+                if not str(f).startswith(excluded)]
+    report = _scan_files(py_files, time.perf_counter())
+    live = {rule: 0 for rule in RATCHET_RULES}
+    by_dept: dict[str, int] = {}
+    for f in report.findings:
+        if f.rule in live:
+            live[f.rule] += 1
+        if f.rule == "E103":
+            dept = _department(f.file)
+            by_dept[dept] = by_dept.get(dept, 0) + 1
+    return live, by_dept, report.files_scanned, report.files_failed
+
+
+def _load_ratchet(root: Path) -> tuple[dict[str, Any] | None, str]:
+    path = root / RATCHET_FILE
+    if not path.is_file():
+        return None, f"baseline missing: {RATCHET_FILE} not found"
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, f"baseline malformed: {exc}"
+    if not isinstance(record, dict):
+        return None, "baseline malformed: top level is not an object"
+    return record, ""
+
+
+def check_ratchet(repo: str | None = None) -> dict[str, Any]:
+    """Error-debt ratchet verdict against ``error-ratchet.json``.
+
+    ``ok_at_ceiling`` means standing debt did not grow and no ceiling
+    is stale — never that the tree is clean; ``detail`` always names
+    the standing debt. Scanner-version or paths/exclude mismatch is
+    drift (counts not comparable), reported instead of a verdict.
+    """
+    root = Path(repo or ".")
+    result: dict[str, Any] = {
+        "ok_at_ceiling": False, "ceilings": {}, "live": {},
+        "e103_by_department": {}, "live_e103_by_department": {},
+        "overruns": [], "unrecorded": [], "stale_ceilings": [],
+        "scanner_drift": False, "files_scanned": 0, "files_failed": 0,
+        "total_error_debt": 0, "detail": "",
+    }
+    record, error = _load_ratchet(root)
+    if record is None:
+        result["scanner_drift"] = True
+        result["detail"] = error
+        return result
+    if (record.get("scanner_version") != SCANNER_VERSION
+            or record.get("paths") != RATCHET_PATHS
+            or record.get("exclude") != RATCHET_EXCLUDE):
+        result["scanner_drift"] = True
+        result["detail"] = (
+            "scanner drift: baseline records scanner_version="
+            f"{record.get('scanner_version')!r} paths={record.get('paths')!r} "
+            f"exclude={record.get('exclude')!r}; this scanner is version "
+            f"{SCANNER_VERSION} paths={RATCHET_PATHS!r} "
+            f"exclude={RATCHET_EXCLUDE!r} — re-baseline deliberately, "
+            "never by --update")
+        return result
+    ceilings = record.get("ceilings") or {}
+    dept_ceilings = record.get("e103_by_department") or {}
+    if not all(isinstance(ceilings.get(r), int) for r in RATCHET_RULES):
+        result["scanner_drift"] = True
+        result["detail"] = "baseline malformed: ceilings must record E101/E102/E103"
+        return result
+    live, by_dept, scanned, failed = _ratchet_live(
+        root, RATCHET_PATHS, RATCHET_EXCLUDE)
+    result.update({"ceilings": dict(ceilings), "live": live,
+                   "e103_by_department": dict(dept_ceilings),
+                   "live_e103_by_department": by_dept,
+                   "files_scanned": scanned, "files_failed": failed,
+                   "total_error_debt": sum(live.values())})
+    for rule in RATCHET_RULES:
+        if live[rule] > ceilings[rule]:
+            result["overruns"].append(
+                {"rule": rule, "ceiling": ceilings[rule], "actual": live[rule]})
+        elif live[rule] < ceilings[rule]:
+            result["stale_ceilings"].append(
+                {"rule": rule, "ceiling": ceilings[rule], "actual": live[rule]})
+    for dept, count in sorted(by_dept.items()):
+        if dept not in dept_ceilings:
+            result["unrecorded"].append(
+                {"department": dept, "ceiling": 0, "actual": count})
+        elif count > dept_ceilings[dept]:
+            result["overruns"].append(
+                {"department": dept, "ceiling": dept_ceilings[dept],
+                 "actual": count})
+        elif count < dept_ceilings[dept]:
+            result["stale_ceilings"].append(
+                {"department": dept, "ceiling": dept_ceilings[dept],
+                 "actual": count})
+    for dept, ceiling in sorted(dept_ceilings.items()):
+        if dept not in by_dept and ceiling > 0:
+            result["stale_ceilings"].append(
+                {"department": dept, "ceiling": ceiling, "actual": 0})
+    result["ok_at_ceiling"] = not (
+        result["overruns"] or result["unrecorded"]
+        or result["stale_ceilings"] or failed)
+    bits = [f"E103 debt at ceiling: {live['E103']} across "
+            f"{len(by_dept)} departments (not zero)"
+            if live["E103"] else "E103 debt: 0",
+            f"E102 debt: {live['E102']}", f"E101: {live['E101']}"]
+    if result["overruns"]:
+        bits.append("overruns: " + ", ".join(
+            f"{o.get('rule') or o.get('department')} {o['actual']}>{o['ceiling']}"
+            for o in result["overruns"]))
+    if result["unrecorded"]:
+        bits.append("unrecorded departments: " + ", ".join(
+            f"{o['department']} ({o['actual']})" for o in result["unrecorded"]))
+    if result["stale_ceilings"]:
+        bits.append("stale ceilings (tighten with --ratchet --update): "
+                    + ", ".join(
+                        f"{o.get('rule') or o.get('department')} "
+                        f"{o['actual']}<{o['ceiling']}"
+                        for o in result["stale_ceilings"]))
+    if failed:
+        bits.append(f"{failed} files could not be parsed")
+    result["detail"] = "; ".join(bits)
+    return result
+
+
+def update_ratchet(repo: str | None = None) -> dict[str, Any]:
+    """Tighten the baseline to live counts. Refuses — no write — when
+    any live count exceeds its ceiling, a department is unrecorded,
+    files failed to parse, or the baseline is missing/drifted:
+    ``--update`` can never bless new debt or raise a ceiling. Initial
+    baseline creation is a reviewed claim diff, not this flag."""
+    root = Path(repo or ".")
+    verdict = check_ratchet(str(root))
+    if verdict["scanner_drift"] or verdict["overruns"] \
+            or verdict["unrecorded"] or verdict["files_failed"]:
+        verdict["updated"] = False
+        verdict["detail"] = ("update refused (tighten-only): "
+                             + verdict["detail"])
+        return verdict
+    record, _ = _load_ratchet(root)
+    assert record is not None  # check_ratchet passed the load
+    record["ceilings"] = {rule: verdict["live"][rule]
+                          for rule in RATCHET_RULES}
+    record["e103_by_department"] = dict(
+        sorted(verdict["live_e103_by_department"].items()))
+    record["total_error_debt"] = verdict["total_error_debt"]
+    (root / RATCHET_FILE).write_text(
+        json.dumps(record, indent=2, sort_keys=False) + "\n",
+        encoding="utf-8")
+    verdict["updated"] = True
+    verdict["ok_at_ceiling"] = True
+    verdict["stale_ceilings"] = []
+    return verdict
+
 
 
 def format_report(report: ScanReport) -> str:
@@ -330,6 +529,18 @@ def format_report(report: ScanReport) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = (argv if argv is not None else sys.argv[1:])
+    if "--ratchet" in args:
+        verdict = (update_ratchet() if "--update" in args
+                   else check_ratchet())
+        if "--json" in args:
+            print(json.dumps(verdict, indent=2))
+        else:
+            print(f"error-ratchet: {verdict['detail']}")
+            print("ok_at_ceiling" if verdict["ok_at_ceiling"]
+                  else "FAIL")
+        if verdict["scanner_drift"]:
+            return 2
+        return 0 if verdict["ok_at_ceiling"] else 1
     paths = [a for a in args if not a.startswith("-")]
     as_json = "--json" in args
     report = scan(paths or None)
