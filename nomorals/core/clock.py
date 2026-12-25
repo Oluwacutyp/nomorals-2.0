@@ -389,7 +389,81 @@ def _contains(parent: _ast.AST, node: _ast.AST) -> bool:
         return parent is node
 
 
-def _ast_wall_proven_lines(source: str) -> dict[int, int]:
+_CLASS_FIELDS_CACHE: dict[str, tuple[int, dict[str, list[str]]]] = {}
+
+
+def _class_fields(tree: _ast.AST) -> dict[str, list[str]]:
+    """Class name -> annotated field names in declaration order
+    (dataclass constructor positional order)."""
+    out: dict[str, list[str]] = {}
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.ClassDef):
+            fields = []
+            for stmt in node.body:
+                if isinstance(stmt, _ast.AnnAssign) \
+                        and isinstance(stmt.target, _ast.Name) \
+                        and "ClassVar" not in _ast.dump(stmt.annotation):
+                    fields.append(stmt.target.id)
+            if fields:
+                out[node.name] = fields
+    return out
+
+
+def _imported_class_fields(
+        tree: _ast.AST, path: _Path | None) -> dict[str, list[str]]:
+    """Fields of classes imported from sibling/package modules:
+    ``BlobInfo(..., time.time())`` in s3blob.py binds the
+    ``created_at`` field declared in blob.py — the import is the
+    provenance.  Unresolvable imports prove nothing."""
+    if path is None:
+        return {}
+    out: dict[str, list[str]] = {}
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.ImportFrom) or not node.module:
+            continue
+        parts = node.module.split(".")
+        if node.level:
+            base = path.parent
+            for _ in range(node.level - 1):
+                base = base.parent
+            cand = base.joinpath(*parts)
+        elif parts[0] == "nomorals":
+            root = next((p for p in path.parents
+                         if p.name == "nomorals"), None)
+            if root is None:
+                continue
+            cand = root.parent.joinpath(*parts)
+        else:
+            continue
+        target = cand.with_suffix(".py")
+        if not target.is_file():
+            target = cand / "__init__.py"
+        if not target.is_file():
+            continue
+        try:
+            mtime = target.stat().st_mtime_ns
+        except OSError:
+            continue
+        cached = _CLASS_FIELDS_CACHE.get(str(target))
+        if cached and cached[0] == mtime:
+            fields_by_class = cached[1]
+        else:
+            try:
+                fields_by_class = _class_fields(_ast.parse(
+                    target.read_text(encoding="utf-8",
+                                     errors="replace")))
+            except (OSError, SyntaxError):
+                continue
+            _CLASS_FIELDS_CACHE[str(target)] = (mtime, fields_by_class)
+        for alias in node.names:
+            if alias.name in fields_by_class:
+                out[alias.asname or alias.name] = \
+                    fields_by_class[alias.name]
+    return out
+
+
+def _ast_wall_proven_lines(
+        source: str, path: _Path | None = None) -> dict[int, int]:
     """Line -> count of ``time.time()`` reads the syntax tree
     proves are wall timestamps (persisted or compared against a
     stored epoch).  Unprovable reads are absent, never assumed."""
@@ -401,6 +475,19 @@ def _ast_wall_proven_lines(source: str) -> dict[int, int]:
     for node in _ast.walk(tree):
         for child in _ast.iter_child_nodes(node):
             parents[id(child)] = node
+    # Wave 109: same-file callee definitions and dataclass fields.
+    # f(..., time.time()) is proven when every same-file def of f
+    # names that positional parameter as an epoch (now/now_ts/
+    # after_ts/started_at/ts/...), and BlobInfo(..., time.time())
+    # when that positional field is epoch-named (created_at).
+    defs: dict[str, list[list[str]]] = {}
+    for node in _ast.walk(tree):
+        if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+            defs.setdefault(node.name, []).append(
+                [p.arg for p in
+                 node.args.posonlyargs + node.args.args])
+    class_fields = _class_fields(tree)
+    class_fields.update(_imported_class_fields(tree, path))
 
     def ancestors(node: _ast.AST) -> list[_ast.AST]:
         out, cur = [], parents.get(id(node))
@@ -496,7 +583,49 @@ def _ast_wall_proven_lines(source: str) -> dict[int, int]:
                             and _contains(kw.value, node):
                         ok = True
                         break
+                # Wave 109: positional epoch parameter / field.
+                # The wall read sits in a positional argument whose
+                # same-file callee parameter (now/after_ts/
+                # started_at/...) or dataclass field (created_at)
+                # is epoch-named in every definition of that name.
+                for index, arg in enumerate(anc.args):
+                    if not _contains(arg, node):
+                        continue
+                    fields = class_fields.get(fname)
+                    if fields and index < len(fields) \
+                            and _EPOCH_KEY.match(fields[index]):
+                        ok = True
+                        break
+                    signatures = defs.get(fname)
+                    if signatures:
+                        offset = 1 if isinstance(
+                            func, _ast.Attribute) else 0
+                        names = []
+                        for params in signatures:
+                            j = index + offset \
+                                if params and params[0] in (
+                                    "self", "cls") else index
+                            names.append(params[j]
+                                         if j < len(params) else "")
+                        if names and all(
+                                _EPOCH_KEY.match(n) for n in names):
+                            ok = True
+                            break
+                    # sibling epoch argument in the same call:
+                    # log(..., float(message.ts or 0), time.time())
+                    if any(other is not arg
+                           and not _contains(other, node)
+                           and _epoch_name(other)
+                           for other in anc.args):
+                        ok = True
+                        break
                 if ok:
+                    break
+            elif isinstance(anc, (_ast.Tuple, _ast.List)):
+                # sibling epoch element: (message.ts, time.time())
+                if any(not _contains(elt, node)
+                       and _epoch_name(elt) for elt in anc.elts):
+                    ok = True
                     break
             elif isinstance(anc, _ast.Dict):
                 for key, value in zip(anc.keys, anc.values):
@@ -622,7 +751,7 @@ def _scan_file(path: _Path, rel: str) -> tuple[ClockSite, ...]:
         (lineno, classify_clock_line(line))
         for lineno, line in enumerate(source.splitlines(), 1)
         if "time." in line or "datetime." in line]
-    proven = (_ast_wall_proven_lines(source)
+    proven = (_ast_wall_proven_lines(source, path)
               if any(cat == "wall_unshaped"
                      for _, cats in classified for _, cat in cats)
               else {})
