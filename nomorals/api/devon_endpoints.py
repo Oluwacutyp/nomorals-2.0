@@ -393,6 +393,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/documents", "devon_documents"),
     ("GET", "/v1/devon/music", "devon_music"),
     ("POST", "/v1/devon/music", "devon_music"),
+    ("GET", "/v1/devon/board", "devon_board"),
+    ("POST", "/v1/devon/board", "devon_board"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -458,6 +460,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/documents": "Documents status/formats/capabilities/read/summarize/compare/citations/contract/versions paged lines+provenance (?action=formats&limit=5&offset=5 | ?action=read&source=<path>&limit=20 | ?action=status; local stdlib parsers, offline)",
     "POST /v1/devon/documents": "Documents convert + version writes + reads (JSON {action, source, text, target, output, other, subaction, version, version_a, version_b, label, keep, contract_type, style, home, limit, offset})",
     "GET /v1/devon/music": "Music status/styles/grooves/sections/catalogue/notebook/taste_profile paged lines+provenance (?action=styles&limit=3&offset=3 | ?action=catalogue | ?action=status; Devon music studio)",
+    "GET /v1/devon/board": "Board status/themes/shapes/list/show paged shapes+bindings+provenance (?action=list&limit=5&offset=5 | ?action=show&board_id=<id> | ?action=status; Devon whiteboard organ)",
+    "POST /v1/devon/board": "Board create/add/move/update/remove/bind/unbind/undo/redo/delete/render/page + reads (JSON {action, board_id, title, theme, diagram, shape, shape_id, x, y, changes, from_shape, to_shape, label, binding_id, size, out, home, limit, offset})",
     "POST /v1/devon/music": "Music song/label/draft/revise/perform/freestyle/taste/album/video/collab/dj_mix + reads (JSON {action, text, style, n, session, home, limit, offset})",
 }
 
@@ -2988,6 +2992,79 @@ class DevonEndpoints:
                                 or "music_failed"),
                             str(out.get("error")
                                 or "music failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+
+    def h_devon_board(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 128: composed board query over the whiteboard organ.
+        # GET serves reads; edits/render/page writes are POST-only.
+        from nomorals.tools.board import board_query
+
+        fields = ("action", "board_id", "title", "theme", "diagram",
+                  "shape", "shape_id", "x", "y", "changes",
+                  "from_shape", "to_shape", "label", "binding_id",
+                  "size", "out", "home", "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+        else:
+            q = {k: request.query.get(k) for k in fields}
+        action = str(q.get("action") or "status").strip().lower()
+        if not is_post and action not in (
+                "status", "home", "themes", "shapes", "list",
+                "show"):
+            raise HttpError(400, "bad_input",
+                            "board writes are POST-only")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        coords: dict[str, float | None] = {}
+        for name in ("x", "y"):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number")
+            try:
+                coords[name] = float(raw) if raw not in (None, "") \
+                    else None
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number") from None
+        out = board_query(
+            action=action,
+            board_id=str(q.get("board_id") or ""),
+            title=str(q.get("title") or ""),
+            theme=str(q.get("theme") or ""),
+            diagram=q.get("diagram"), shape=q.get("shape"),
+            shape_id=str(q.get("shape_id") or ""),
+            x=coords["x"], y=coords["y"], changes=q.get("changes"),
+            from_shape=str(q.get("from_shape") or ""),
+            to_shape=str(q.get("to_shape") or ""),
+            label=str(q.get("label") or ""),
+            binding_id=str(q.get("binding_id") or ""),
+            size=str(q.get("size") or ""),
+            out=str(q.get("out") or ""),
+            home=str(q.get("home") or ""),
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "board_failed"),
+                            str(out.get("error")
+                                or "board failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
