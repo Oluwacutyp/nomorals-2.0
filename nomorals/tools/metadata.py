@@ -36,7 +36,8 @@ from ..core.policy import Capability
 
 _log = get_logger(__name__)
 
-__all__ = ["extract_metadata", "register"]
+__all__ = ["extract_metadata", "format_metadata_query",
+           "metadata_query", "register", "sniff_type"]
 
 _UA = "Mozilla/5.0 (compatible; NoMoralsMeta/1.0)"
 
@@ -606,6 +607,258 @@ def extract_metadata(context: Any, source: str) -> dict[str, Any]:
                 Path(temp_path).unlink(missing_ok=True)
             except OSError:  # noqa: E103 - temp file already gone
                 pass
+
+
+METADATA_QUERY_ACTIONS = (
+    "status", "home", "formats", "inspect", "extract", "fields",
+    "hash",
+)
+_METADATA_SOURCE = ("nomorals.tools.metadata organ "
+                    "(extract_metadata/_extract/sniff_type); "
+                    "offline local parse, zero dependencies")
+_METADATA_FORMATS = (
+    ("jpeg", "image", "_jpeg_exif",
+     ("format", "exif", "jif_version", "dpi")),
+    ("png", "image", "_png_meta",
+     ("format", "dimensions", "bit_depth", "color_type",
+      "<text chunk keys>")),
+    ("gif", "image", "_gif_meta", ("format", "dimensions", "comment")),
+    ("pdf", "document", "_pdf_meta",
+     ("format", "version", "encrypted", "pages", "info")),
+    ("ooxml", "document", "_office_meta",
+     ("format", "document_kind", "entries", "title", "creator",
+      "last_modified_by", "created", "modified", "description",
+      "application", "company", "pages", "words", "edit_time_min",
+      "error")),
+    ("zip", "archive", "_extract zip listing",
+     ("format", "entries", "first_entries", "error")),
+    ("mp3", "audio", "_mp3_meta",
+     ("format", "title", "artist", "album_artist", "album", "year",
+      "track", "genre", "comment", "title_v1", "artist_v1",
+      "album_v1", "year_v1")),
+    ("flac", "audio", "_flac_meta",
+     ("format", "sample_rate", "channels", "bits_per_sample",
+      "<vorbis comment keys>")),
+    ("wav", "audio", "_wav_meta",
+     ("format", "channels", "sample_rate", "bit_depth")),
+    ("email", "message", "_eml_meta",
+     ("format", "from", "to", "cc", "subject", "date", "message_id",
+      "reply_to", "sender", "x_originating_ip", "authentication",
+      "received_hops", "hop_chain", "first_hop_from", "last_hop_via",
+      "message_id_domain", "from_domain", "domain_match")),
+    ("gzip", "archive", "_extract format only", ("format",)),
+)
+_PROVENANCE_KEYS = ("source", "bytes", "sha256", "truncated")
+
+
+def _mq_err(message: str, kind: str = "bad_input",
+            action: str = "") -> dict[str, Any]:
+    out: dict[str, Any] = {"ok": False, "error": str(message)[:400],
+                           "error_kind": kind,
+                           "source": _METADATA_SOURCE}
+    if action:
+        out["action"] = action
+    return out
+
+
+def _mq_page(rows: list, limit: int, offset: int) -> tuple[list, dict]:
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows),
+                  "limit": limit, "offset": offset}
+
+
+def _mq_format_rows() -> list[dict[str, Any]]:
+    return [{"format": fmt, "kind": kind, "parser": parser,
+             "fields": list(fields)}
+            for fmt, kind, parser, fields in _METADATA_FORMATS]
+
+
+def _mq_flatten(meta: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+
+    def walk(path: str, value: Any) -> None:
+        if isinstance(value, dict):
+            if not value:
+                rows.append({"path": path, "value": {}})
+            for key, item in value.items():
+                walk(f"{path}.{key}" if path else str(key), item)
+        elif isinstance(value, (list, tuple)):
+            if not value:
+                rows.append({"path": path, "value": []})
+            for index, item in enumerate(value):
+                walk(f"{path}[{index}]", item)
+        else:
+            rows.append({"path": path, "value": value})
+
+    for key, value in meta.items():
+        if key not in _PROVENANCE_KEYS:
+            walk(str(key), value)
+    return rows
+
+
+def _mq_classify(exc: Exception) -> str:
+    from ..core.errors import NotFound, ValidationError
+
+    if isinstance(exc, NotFound):
+        return "not_found"
+    if isinstance(exc, ValidationError):
+        return "bad_input"
+    low = str(exc).lower()
+    if "no such path" in low or "no such file" in low:
+        return "not_found"
+    if ("escapes the workspace" in low or "is a symlink" in low
+            or "needs a path or url" in low):
+        return "bad_input"
+    return "upstream"
+
+
+def metadata_query(action: str = "status", *, source: Any = "",
+                   data: Any = None, context: Any = None,
+                   limit: Any = 20, offset: Any = 0) -> dict[str, Any]:
+    """Composed metadata surface over the organ exactly — no second
+    parser. ``data`` bytes are parsed by ``_extract`` (``source``
+    then only labels them); otherwise ``context`` + ``source``
+    (workspace path or http(s) URL) delegate to
+    ``extract_metadata``. Validation runs before any file or
+    network touch; provenance names the offline local parse, the
+    source, sha256, byte count and truncation on every read."""
+    action = str(action or "status").strip().lower()
+    if action not in METADATA_QUERY_ACTIONS:
+        return _mq_err(f"unknown metadata action {action!r} — one of "
+                       f"{', '.join(METADATA_QUERY_ACTIONS)}")
+    for name, value in (("limit", limit), ("offset", offset)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            return _mq_err(f"{name} must be an integer", action=action)
+    if limit < 1 or offset < 0:
+        return _mq_err("limit must be >= 1 and offset >= 0",
+                       action=action)
+    if source is not None and not isinstance(source, str):
+        return _mq_err("source must be a string", action=action)
+    source = (source or "").strip()
+    if data is not None and not isinstance(
+            data, (bytes, bytearray, memoryview)):
+        return _mq_err("data must be bytes", action=action)
+    if action in ("status", "home"):
+        return {"ok": True, "action": action,
+                "actions": list(METADATA_QUERY_ACTIONS),
+                "formats": [row["format"]
+                            for row in _mq_format_rows()],
+                "sniff_types": sorted({label for _o, _n, label
+                                       in _MAGIC} | {"email",
+                                                     "unknown"}),
+                "source": _METADATA_SOURCE,
+                "note": "send a file/photo or give a workspace path "
+                        "or URL, then inspect/extract/fields/hash; "
+                        "fields are only what the file carries"}
+    if action == "formats":
+        page, meta = _mq_page(_mq_format_rows(), limit, offset)
+        return {"ok": True, "action": action, "formats": page,
+                **meta, "source": _METADATA_SOURCE}
+    if data is None and not source:
+        return _mq_err(f"metadata {action} needs data bytes or a "
+                       "source path/URL", action=action)
+    if data is not None and len(data) == 0:
+        return _mq_err("data is empty", action=action)
+    try:
+        if data is not None:
+            raw = bytes(data)
+            meta = _extract(raw)
+            label = source or "<bytes>"
+            provenance = {
+                "engine": _METADATA_SOURCE, "source": label,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "bytes": len(raw), "truncated": False,
+                "sniff_type": sniff_type(raw),
+                "via": "_extract on supplied bytes"}
+        else:
+            meta = extract_metadata(context, source)
+            label = source
+            provenance = {
+                "engine": _METADATA_SOURCE, "source": label,
+                "sha256": meta.get("sha256"),
+                "bytes": meta.get("bytes"),
+                "truncated": bool(meta.get("truncated")),
+                "via": ("extract_metadata: downloaded, then "
+                        "parsed locally"
+                        if source.startswith(("http://", "https://"))
+                        else "extract_metadata on workspace file")}
+    except Exception as exc:  # noqa: BLE001 - named, never faked
+        return _mq_err(str(exc) or exc.__class__.__name__,
+                       kind=_mq_classify(exc), action=action)
+    if not isinstance(meta, dict) or not meta.get("format") \
+            or not provenance["sha256"] \
+            or not isinstance(provenance["bytes"], int):
+        return _mq_err("metadata organ returned no usable result",
+                       kind="upstream", action=action)
+    base = {"ok": True, "action": action, "format": meta["format"],
+            "source": label, "sha256": provenance["sha256"],
+            "bytes": provenance["bytes"],
+            "truncated": provenance["truncated"],
+            "provenance": provenance}
+    if "sniff_type" in provenance:
+        base["sniff_type"] = provenance["sniff_type"]
+    if action == "hash":
+        return base
+    if action == "inspect":
+        names = [key for key in meta if key not in _PROVENANCE_KEYS]
+        out = {**base, "field_names": names,
+               "field_count": len(_mq_flatten(meta))}
+        if meta.get("error"):
+            out["error"] = meta["error"]
+        return out
+    if action == "extract":
+        return {**base, "metadata": meta}
+    page, page_meta = _mq_page(_mq_flatten(meta), limit, offset)
+    return {**base, "fields": page, **page_meta}
+
+
+def format_metadata_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering, same on Telegram and WhatsApp; only
+    fields the organ actually returned are ever named."""
+    if not out.get("ok"):
+        return f"metadata: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    if action in ("status", "home"):
+        return ("Metadata ready — actions: "
+                f"{', '.join(out.get('actions', []))}\n"
+                f"Formats: {', '.join(out.get('formats', []))}\n"
+                "Send a file/photo or give a path/URL and ask for "
+                "its metadata, fields or hash.\n"
+                f"({out.get('source', '')})")
+    if action == "formats":
+        lines = [f"{row['format']} ({row['kind']}): "
+                 f"{', '.join(row['fields'])}"
+                 for row in out.get("formats", [])]
+        if out.get("has_more"):
+            lines.append(f"… {out['total'] - out['offset'] - out['count']}"
+                         " more formats — ask for the next page")
+        return "\n".join(lines)
+    head = (f"{out.get('source', '')}: {out.get('format', '?')}, "
+            f"{out.get('bytes', '?')} bytes, "
+            f"sha256 {str(out.get('sha256', ''))[:16]}…"
+            + (" (truncated)" if out.get("truncated") else ""))
+    if action == "hash":
+        return f"{head}\nsha256: {out.get('sha256', '')}"
+    if action == "inspect":
+        text = (f"{head}\nFields: "
+                f"{', '.join(out.get('field_names', []))} "
+                f"({out.get('field_count', 0)} values)")
+        if out.get("error"):
+            text += f"\nNote: {out['error']}"
+        return text
+    if action == "fields":
+        lines = [head] + [f"{row['path']}: {row['value']}"
+                          for row in out.get("fields", [])]
+        if out.get("has_more"):
+            lines.append(f"… {out['total'] - out['offset'] - out['count']}"
+                         " more fields — ask for the next page")
+        return "\n".join(lines)
+    if action == "extract":
+        rows = _mq_flatten(out.get("metadata") or {})
+        return "\n".join([head] + [f"{row['path']}: {row['value']}"
+                                   for row in rows])
+    return head
 
 
 def register(registry: Any) -> None:

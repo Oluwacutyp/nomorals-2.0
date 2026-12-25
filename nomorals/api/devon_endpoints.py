@@ -407,6 +407,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/location", "devon_location"),
     ("GET", "/v1/devon/smarthome", "devon_smarthome"),
     ("POST", "/v1/devon/smarthome", "devon_smarthome"),
+    ("GET", "/v1/devon/metadata", "devon_metadata"),
+    ("POST", "/v1/devon/metadata", "devon_metadata"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -487,6 +489,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/location": "Location grant/revoke/fence_add/fence_remove/remind/unremind/rearm/pin/share_start/share_stop + reads (JSON {action, sub, scope, shape, point, points, lat, lon, radius_m, label, ref, fence, fire_on, message, chat, minutes, precision, limit, offset}; share ceiling 0=unlimited)",
     "GET /v1/devon/smarthome": "Smarthome status/home/actions/backends/list/gate/health/subscriptions/events/device paged (?action=list&limit=5&offset=5 | ?action=status; reads open, control owner-gated)",
     "POST /v1/devon/smarthome": "Smarthome discover/on/off/toggle/brightness/enable/disable/subscribe + hub devices/rooms/scenes/routines/presence/energy/safety/away/control (JSON {action, op, device_id, name, room, role, principal_name, confirm_token, dry_run, value, sid, timeout_s, backend, limit, offset})",
+    "GET /v1/devon/metadata": "Metadata status/home/formats paged + source reads inspect/extract/fields/hash (?action=formats&limit=5&offset=5 | ?action=inspect&source=<workspace path or URL> | ?action=status; offline local parse, provenance+sha256 named)",
+    "POST /v1/devon/metadata": "Metadata inspect/extract/fields/hash + reads (JSON {action, source, data_b64, limit, offset}; data_b64 POST-only, never in a query string; source labels supplied bytes)",
 }
 
 
@@ -3542,6 +3546,81 @@ class DevonEndpoints:
                                 or "smarthome_failed"),
                             str(out.get("error")
                                 or "smarthome failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_metadata(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 135: composed metadata query over the offline
+        # forensics organ. GET serves status/home/formats and
+        # source reads; supplied bytes are POST-only (data_b64
+        # never rides a query string). Workspace matches the
+        # archive handler (<NM_HOME>/workspace).
+        import base64
+        from types import SimpleNamespace
+
+        from nomorals.tools.metadata import metadata_query
+
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in
+                 ("action", "source", "data_b64", "limit", "offset")}
+        else:
+            q = {k: request.query.get(k) for k in
+                 ("action", "source", "data_b64", "limit", "offset")}
+            if q.get("data_b64"):
+                raise HttpError(400, "bad_input",
+                                "data_b64 is POST-only")
+        action = str(q.get("action") or
+                     ("inspect" if q.get("source") else "status")
+                     ).strip().lower()
+        if not is_post and action not in (
+                "status", "home", "formats", "inspect", "extract",
+                "fields", "hash"):
+            raise HttpError(400, "bad_input",
+                            f"unknown metadata action {action!r}")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        source = q.get("source")
+        if source is not None and not isinstance(source, str):
+            raise HttpError(400, "bad_input",
+                            "source must be a string")
+        data = None
+        if q.get("data_b64") is not None:
+            if not isinstance(q["data_b64"], str):
+                raise HttpError(400, "bad_input",
+                                "data_b64 must be a base64 string")
+            try:
+                data = base64.b64decode(q["data_b64"], validate=True)
+            except Exception:
+                raise HttpError(400, "bad_input",
+                                "data_b64 is not valid base64") from None
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(
+            settings=SimpleNamespace(
+                workspace_dir=os.path.join(home, "workspace")))
+        out = metadata_query(
+            action=action, source=source or "", data=data,
+            context=context, limit=numbers["limit"],
+            offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404}.get(
+                str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "metadata_failed"),
+                            str(out.get("error")
+                                or "metadata failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
