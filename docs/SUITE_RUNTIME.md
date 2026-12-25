@@ -11,15 +11,15 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-76 working tree
-- **Test files:** 2,956 (`tests/test_*.py`)
-- **Test functions:** 59,970 test functions (`def test_` in
+- **Test files:** 2,957 (`tests/test_*.py`)
+- **Test functions:** 59,992 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,802,821 non-blank, non-comment lines across 7,042 files (1,881,285 lines in `nomorals/` across 4,043 files)
-- **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
-  integrator, isolated venv): 1180 names, 0 failed
+- **Python in repo :** 2,803,946 non-blank, non-comment lines across 7,044 files (1,882,112 lines in `nomorals/` across 4,044 files)
+- **Tool census:** 1182 tools (measured live 2026-12-23 wave-29
+  integrator, isolated venv): 1182 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
   commands / 131 aliases; 1016 chat commands (566 public) — pinned in
   `tests/registry_census.py`, proven live by
@@ -267,7 +267,7 @@ artifacts, registry `_failed_modules` drift; `shard1-chunk020`
 hung and was killed, needs clean re-run). Synced onto team
 main `7da24ed5` (PR #11) before push. NOT GREEN, incomplete.
 
-Census 59,970 test functions / 2,956 test files; commands 1016
+Census 59,992 test functions / 2,957 test files; commands 1016
 (566 public), parity missing 0. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed (RDP disk verdict/
 cleanup/sparse, drill tick, WA/TG surfaces).

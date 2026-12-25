@@ -19,7 +19,7 @@ packages: 135
 schema version: 97
 migrations: 97
 tables: 128 real (156 total incl. FTS shadow tables)
-tools: 1180 (83 needs-brain, 0 failed modules)
+tools: 1182 (83 needs-brain, 0 failed modules)
 cli commands: 254 (131 aliases)
 chat commands: 1016 (566 public, all listed)
 

@@ -69,8 +69,11 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # reviewed change that renames/adds/removes the tool.
 # Measured 2026-12-25, run 51779423067 on 3ad3216 (main b93a689
 # registry): 1180 tool names, 83 needs-brain names.
+# Wave-1 faith parity adds exactly prayer_times + quran: hash
+# recomputed from that measured 1180-name list plus the two new
+# names (diff = +prayer_times +quran, nothing else), 1182 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "befbb784de0057ad5bb5fee50612f52cb789aa59184bf18f68bfb44b00e62977")
+    "f971f050d80edd95f1e93980a52a96c06c3bb6bcba22f4dd5337c357a5192d02")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 
