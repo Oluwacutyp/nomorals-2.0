@@ -23,7 +23,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-__all__ = ["compress_file", "register"]
+__all__ = ["compress_file", "compress_query", "format_compress_query", "register"]
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 
@@ -82,7 +82,7 @@ def compress_file(path: str | Path, *, video_crf: int = 28,
     # NOTE: the compressed copy must never share the source path — ffmpeg
     # reads and writes concurrently, so an in-place "re-encode" would
     # truncate the input mid-read and destroy it.
-    dest = src.with_name(src.stem + ".compressed" + ext)
+    dest = src.with_name(src.stem + ".compressed" + (ext if ext in VIDEO_EXTS else ".zip"))
 
     method = ""
     ok = False
@@ -134,3 +134,78 @@ def register(registry: Any) -> None:
     )
     def compress(path: str) -> dict[str, Any]:
         return compress_file(path)
+
+# --- Wave 136: composed parity query ---
+COMPRESS_QUERY_ACTIONS = ("status", "home", "strategies", "plan", "compress")
+_PRESETS = ("ultrafast","superfast","veryfast","faster","fast","medium","slow","slower","veryslow")
+_ALREADY = {".jpg",".jpeg",".png",".zip",".gz",".7z",".webp",".mp3",".mp4"}
+def _cq_err(msg, kind="bad_input", action=""):
+    return {"ok": False, "action": action, "error": msg, "error_kind": kind,
+            "source": "local compressor organ (ffmpeg when installed, else zip deflate-9)"}
+def _cq_rows():
+    return [
+      {"strategy":"ffmpeg-video","extensions":sorted(VIDEO_EXTS),"available":_ffmpeg_available(),"detail":"H.264 CRF, capped 1280px wide, AAC audio, faststart"},
+      {"strategy":"zip-deflate","extensions":["* (other)"],"available":True,"detail":"zipfile ZIP_DEFLATED level 9, output .zip"},
+      {"strategy":"none-already-compressed","extensions":sorted(_ALREADY),"available":True,"detail":"honest no-op: wrapping would not help (video still tries ffmpeg first)"},
+    ]
+def _cq_resolve(source, context):
+    p = Path(source)
+    ws = None
+    try: ws = context.settings.workspace_dir
+    except Exception: ws = None
+    if ws:
+        root = Path(ws).resolve(); cand = p if p.is_absolute() else root/p
+        cand = cand.resolve()
+        if root != cand and root not in cand.parents:
+            return None, _cq_err("source escapes the workspace")
+        return cand, None
+    return p, None
+def compress_query(action="status", *, source="", context=None, limit=20, offset=0,
+                   video_crf=28, video_preset="veryfast", audio_bitrate="96k"):
+    """Composed surface over compress_file exactly; validation before file touch."""
+    action = str(action or "status").strip().lower()
+    if action not in COMPRESS_QUERY_ACTIONS:
+        return _cq_err(f"unknown compress action {action!r} — one of {', '.join(COMPRESS_QUERY_ACTIONS)}", action=action)
+    for n,v in (("limit",limit),("offset",offset),("video_crf",video_crf)):
+        if isinstance(v,bool) or not isinstance(v,int): return _cq_err(f"{n} must be an integer", action=action)
+    if limit<1 or offset<0: return _cq_err("limit must be >= 1 and offset >= 0", action=action)
+    if not 0<=video_crf<=51: return _cq_err("video_crf must be 0..51", action=action)
+    if video_preset not in _PRESETS: return _cq_err(f"video_preset must be one of {', '.join(_PRESETS)}", action=action)
+    import re
+    if not isinstance(audio_bitrate,str) or not re.fullmatch(r"[1-9]\d{0,3}k", audio_bitrate or ""):
+        return _cq_err("audio_bitrate must look like 96k", action=action)
+    if source is not None and not isinstance(source,str): return _cq_err("source must be a string", action=action)
+    source=(source or "").strip()
+    base={"ok":True,"action":action,"actions":list(COMPRESS_QUERY_ACTIONS),
+          "ffmpeg_available":_ffmpeg_available(),
+          "source":"local compressor organ (ffmpeg when installed, else zip deflate-9)"}
+    if action in ("status","home"):
+        return {**base,"strategies":[r["strategy"] for r in _cq_rows()],
+                "note":"give a workspace file, plan names the strategy, compress makes the sendable copy; original never overwritten"}
+    if action=="strategies":
+        rows=_cq_rows(); page=rows[offset:offset+limit]
+        return {**base,"strategies":page,"count":len(page),"total":len(rows),"has_more":offset+len(page)<len(rows)}
+    if not source: return _cq_err("source is required", action=action)
+    path,err=_cq_resolve(source,context)
+    if err: err["action"]=action; return err
+    if not path.exists() or not path.is_file():
+        return _cq_err(f"no such file: {source}", kind="not_found", action=action)
+    ext=path.suffix.lower(); size=path.stat().st_size
+    strategy = "ffmpeg-video" if ext in VIDEO_EXTS and _ffmpeg_available() else ("none-already-compressed" if ext in _ALREADY else "zip-deflate")
+    if action=="plan":
+        return {**base,"path":str(path),"extension":ext,"original_bytes":size,"strategy":strategy,
+                "ffmpeg_available":_ffmpeg_available(),
+                "note":("video without ffmpeg: no honest compression" if ext in VIDEO_EXTS and not _ffmpeg_available() else "plan only, nothing written")}
+    report=compress_file(path, video_crf=video_crf, video_preset=video_preset, audio_bitrate=audio_bitrate)
+    if not report.get("ok"):
+        return {**base,"ok":False,"error":report.get("reason") or report.get("error") or "compression did not help",
+                "error_kind":"unavailable","report":report}
+    return {**base,"report":report,"path":report["path"],"method":report["method"],
+            "original_bytes":report["original_bytes"],"new_bytes":report["new_bytes"],"ratio":report["ratio"]}
+def format_compress_query(out):
+    if not out.get("ok"): return f"Compress: {out.get('error','failed')}"
+    a=out.get("action")
+    if a in ("status","home"): return "Compress: "+", ".join(out["strategies"])+(f" (ffmpeg {'ready' if out['ffmpeg_available'] else 'not installed'})")
+    if a=="strategies": return "\n".join(f"{r['strategy']}: {r['detail']}" for r in out["strategies"])
+    if a=="plan": return f"{out['path']}: {out['original_bytes']} bytes → {out['strategy']}"
+    return f"Compressed via {out['method']}: {out['original_bytes']} → {out['new_bytes']} bytes ({out['ratio']}) at {out['path']}"

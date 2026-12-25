@@ -409,6 +409,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/smarthome", "devon_smarthome"),
     ("GET", "/v1/devon/metadata", "devon_metadata"),
     ("POST", "/v1/devon/metadata", "devon_metadata"),
+    ("GET", "/v1/devon/compress", "devon_compress"),
+    ("POST", "/v1/devon/compress", "devon_compress"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -491,6 +493,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/smarthome": "Smarthome discover/on/off/toggle/brightness/enable/disable/subscribe + hub devices/rooms/scenes/routines/presence/energy/safety/away/control (JSON {action, op, device_id, name, room, role, principal_name, confirm_token, dry_run, value, sid, timeout_s, backend, limit, offset})",
     "GET /v1/devon/metadata": "Metadata status/home/formats paged + source reads inspect/extract/fields/hash (?action=formats&limit=5&offset=5 | ?action=inspect&source=<workspace path or URL> | ?action=status; offline local parse, provenance+sha256 named)",
     "POST /v1/devon/metadata": "Metadata inspect/extract/fields/hash + reads (JSON {action, source, data_b64, limit, offset}; data_b64 POST-only, never in a query string; source labels supplied bytes)",
+    "GET /v1/devon/compress": "Compress status/home/strategies paged + plan (?action=strategies&limit=2 | ?action=plan&source=<workspace path> | ?action=status; local ffmpeg/zip, provenance named)",
+    "POST /v1/devon/compress": "Compress a workspace file + reads (JSON {action, source, video_crf, video_preset, audio_bitrate, limit, offset}; compress POST-only, original never overwritten)",
 }
 
 
@@ -3621,6 +3625,38 @@ class DevonEndpoints:
                                 or "metadata_failed"),
                             str(out.get("error")
                                 or "metadata failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_compress(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 136: composed compress query; GET reads/plan,
+        # compress POST-only. Workspace = <NM_HOME>/workspace.
+        from types import SimpleNamespace
+        from nomorals.tools.compress import compress_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        q = {k: src.get(k) for k in ("action","source","limit","offset","video_crf","video_preset","audio_bitrate")}
+        action = str(q.get("action") or ("plan" if q.get("source") else "status")).strip().lower()
+        if not is_post and action not in ("status","home","strategies","plan"):
+            raise HttpError(400, "bad_input", "compress is POST-only" if action=="compress" else f"unknown compress action {action!r}")
+        nums={}
+        for name, default in (("limit",20),("offset",0),("video_crf",28)):
+            raw=q.get(name)
+            if isinstance(raw,bool) or isinstance(raw,float):
+                raise HttpError(400,"bad_input",f"{name} must be an integer")
+            try: nums[name]=int(raw) if raw not in (None,"") else default
+            except (TypeError,ValueError): raise HttpError(400,"bad_input",f"{name} must be an integer") from None
+        for name in ("source","video_preset","audio_bitrate"):
+            if q.get(name) is not None and not isinstance(q[name],str):
+                raise HttpError(400,"bad_input",f"{name} must be a string")
+        home=os.environ.get("NM_HOME") or os.path.expanduser("~/.nomorals")
+        context=SimpleNamespace(settings=SimpleNamespace(workspace_dir=os.path.join(home,"workspace")))
+        out=compress_query(action=action, source=q.get("source") or "", context=context,
+                           limit=nums["limit"], offset=nums["offset"], video_crf=nums["video_crf"],
+                           video_preset=q.get("video_preset") or "veryfast",
+                           audio_bitrate=q.get("audio_bitrate") or "96k")
+        if not out.get("ok"):
+            status={"bad_input":400,"not_found":404,"unavailable":503}.get(str(out.get("error_kind")),502)
+            raise HttpError(status,str(out.get("error_kind") or "compress_failed"),str(out.get("error") or "compress failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
