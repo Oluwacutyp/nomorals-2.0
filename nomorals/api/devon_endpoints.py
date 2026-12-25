@@ -397,6 +397,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/board", "devon_board"),
     ("GET", "/v1/devon/research", "devon_research"),
     ("POST", "/v1/devon/research", "devon_research"),
+    ("GET", "/v1/devon/speedtest", "devon_speedtest"),
+    ("POST", "/v1/devon/speedtest", "devon_speedtest"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -467,6 +469,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/music": "Music song/label/draft/revise/perform/freestyle/taste/album/video/collab/dj_mix + reads (JSON {action, text, style, n, session, home, limit, offset})",
     "GET /v1/devon/research": "Research status/watches/gaps/gap_stats/weak_sources paged (?action=watches&limit=5&offset=5 | ?action=gaps | ?action=status; autonomous research organ)",
     "POST /v1/devon/research": "Research schedule/run/remove/gap/investigate/defaults/tick + reads (JSON {action, topic, queries, cadence_hours, goals, watch_id, question, gap_context, gap_id, home, limit, offset})",
+    "GET /v1/devon/speedtest": "Speedtest status/seeds/history/latest/baseline paged (?action=history&limit=5&offset=5 | ?action=baseline&target=cloudflare | ?action=status; throughput to named seeds from this host, vantage labelled)",
+    "POST /v1/devon/speedtest": "Speedtest run + reads (JSON {action, target, home, down_only, budget_mb, max_seconds, days, limit, offset}; public seeds need NM_NET_ALLOWED_TARGETS)",
 }
 
 
@@ -3148,6 +3152,82 @@ class DevonEndpoints:
                             str(out.get("error")
                                 or "research failed")[:400])
         return 200, "application/json", _json_bytes(out)
+
+    def h_devon_speedtest(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 130: composed speedtest query over the throughput
+        # organ. GET serves reads; measuring is POST-only. Home is
+        # the organ home (NM_HOME) so endpoint, brain tool and
+        # chat share one journaled history.
+        from nomorals.tools.speedtest import speedtest_query
+
+        fields = ("action", "target", "home", "down_only",
+                  "budget_mb", "max_seconds", "days",
+                  "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+        else:
+            q = {k: request.query.get(k) for k in fields}
+        action = str(q.get("action") or "status").strip().lower()
+        if not is_post and action not in (
+                "status", "home", "seeds", "history", "latest",
+                "baseline"):
+            raise HttpError(400, "bad_input",
+                            "speedtest run is POST-only")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("days", 14)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        floats: dict[str, float] = {}
+        for name in ("budget_mb", "max_seconds"):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number")
+            try:
+                floats[name] = float(raw) if raw not in (None, "") \
+                    else 0.0
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number") from None
+        down_only = q.get("down_only")
+        if isinstance(down_only, str):
+            down_only = down_only.strip().lower() in (
+                "1", "true", "yes")
+        home = str(q.get("home") or "") or \
+            os.environ.get("NM_HOME") or \
+            os.path.expanduser("~/.nomorals")
+        out = speedtest_query(
+            action=action, target=str(q.get("target") or ""),
+            home=home, limit=numbers["limit"],
+            offset=numbers["offset"],
+            down_only=bool(down_only),
+            budget_mb=floats["budget_mb"],
+            max_seconds=floats["max_seconds"], days=numbers["days"],
+            allowed_targets=os.environ.get(
+                "NM_NET_ALLOWED_TARGETS", ""))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "speedtest_failed"),
+                            str(out.get("error")
+                                or "speedtest failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 99: compose the translation ladder organ instead of a

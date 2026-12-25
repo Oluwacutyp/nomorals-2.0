@@ -59,6 +59,8 @@ __all__ = [
     "parse_fastcom_targets",
     "run_speed_test",
     "seed_for",
+    "speedtest_query",
+    "format_speedtest_query",
     "register",
 ]
 
@@ -830,3 +832,198 @@ def register(registry: Any) -> None:
             "degraded": degraded,
             "reply": reply,
         }
+
+
+# -- Wave 130: composed query surface over the speedtest organ -------
+_QUERY_ACTIONS = ("status", "home", "seeds", "history", "latest",
+                  "baseline", "run")
+_QUERY_READS = ("status", "home", "seeds", "history", "latest",
+                "baseline")
+_QUERY_SOURCE = ("Devon speedtest organ (own seed endpoints, "
+                 "journaled history, baseline watch)")
+
+
+def _qbad(msg: str) -> dict[str, Any]:
+    return {"ok": False, "error_kind": "bad_input", "error": msg,
+            "source": _QUERY_SOURCE}
+
+
+def _qpage(rows: list, limit: int, offset: int):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def _qnum(name: str, val: Any) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    out = float(val)
+    if out != out or out in (float("inf"), float("-inf")) or out < 0:
+        return None
+    return out
+
+
+def speedtest_query(action="status", *, target="", home="",
+                    limit=20, offset=0, down_only=False,
+                    budget_mb=0.0, max_seconds=0.0,
+                    days=BASELINE_DAYS, allowed_targets="",
+                    seeds=None):
+    """Composed speedtest surface: paged seeds/history, latest,
+    baseline/degraded, and run delegating to the organ exactly.
+    Validation before any network/store touch; provenance (target
+    + vantage) on every number; a failed run is named, never an
+    invented throughput. ``home`` isolates journaled history."""
+    action = str(action or "status").strip().lower()
+    if action not in _QUERY_ACTIONS:
+        return _qbad(f"unknown speedtest action {action!r}")
+    for name, val in (("limit", limit), ("offset", offset),
+                      ("days", days)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return _qbad(f"{name} must be an integer")
+    if limit < 1 or offset < 0 or days < 1:
+        return _qbad("limit >= 1, offset >= 0, days >= 1")
+    if not isinstance(down_only, bool):
+        return _qbad("down_only must be a boolean")
+    budget = _qnum("budget_mb", budget_mb)
+    seconds = _qnum("max_seconds", max_seconds)
+    if budget is None or seconds is None:
+        return _qbad("budget_mb/max_seconds must be finite numbers >= 0")
+    target = str(target or "").strip()
+    home = str(home or "").strip()
+    if action in ("status", "home"):
+        phone = is_termux()
+        max_bytes, max_secs = default_budgets(phone)
+        return {"ok": True, "action": action,
+                "actions": list(_QUERY_ACTIONS),
+                "reads": list(_QUERY_READS),
+                "seeds": [s.name for s in SEED_ENDPOINTS],
+                "profile": "phone" if phone else "desktop",
+                "budget_bytes": max_bytes, "budget_seconds": max_secs,
+                "baseline_days": BASELINE_DAYS,
+                "degraded_ratio": DEGRADED_RATIO,
+                "source": _QUERY_SOURCE,
+                "note": "throughput to these endpoints from this "
+                        "host; public seeds need "
+                        "NM_NET_ALLOWED_TARGETS, loopback/LAN pass; "
+                        "run is the only measuring action"}
+    if action == "seeds":
+        rows = [{"name": s.name, "host": s.host, "kind": s.kind,
+                 "upload": s.up_url is not None, "note": s.note}
+                for s in SEED_ENDPOINTS]
+        page, meta = _qpage(rows, limit, offset)
+        return {"ok": True, "action": action, "seeds": page,
+                **meta, "source": _QUERY_SOURCE}
+    if action in ("history", "latest", "baseline") and not home:
+        return {"ok": False, "error_kind": "unavailable",
+                "error": "speedtest history needs a home",
+                "source": _QUERY_SOURCE}
+    if action == "baseline" and not target:
+        return _qbad("speedtest baseline needs a target")
+    try:
+        if action in ("history", "latest", "baseline"):
+            store = SpeedHistoryStore(home)
+            if action == "history":
+                rows = [r.to_dict() for r in
+                        reversed(store.list(target or None))]
+                page, meta = _qpage(rows, limit, offset)
+                return {"ok": True, "action": action,
+                        "history": page, **meta,
+                        "target": target or None,
+                        "source": _QUERY_SOURCE}
+            if action == "latest":
+                latest = store.latest(target or None)
+                if latest is None:
+                    return {"ok": False, "error_kind": "not_found",
+                            "error": "no speed test recorded"
+                                     + (f" for {target}" if target
+                                        else ""),
+                            "source": _QUERY_SOURCE}
+                base = store.baseline(latest.target)
+                return {"ok": True, "action": action,
+                        **latest.to_dict(), "baseline_mbps": base,
+                        "degraded": is_degraded(latest.down_mbps,
+                                                base),
+                        "reply": format_speed_reply(latest, base),
+                        "source": _QUERY_SOURCE}
+            cutoff = time.time() - days * 86400.0
+            samples = [r for r in store.list(target)
+                       if r.ok and r.recorded_at >= cutoff
+                       and r.down_mbps > 0]
+            base = store.baseline(target, days=days)
+            latest = store.latest(target)
+            return {"ok": True, "action": action, "target": target,
+                    "baseline_mbps": base, "samples": len(samples),
+                    "days": days,
+                    "min_samples": BASELINE_MIN_SAMPLES,
+                    "latest_mbps": (latest.down_mbps
+                                    if latest else None),
+                    "degraded": bool(latest and is_degraded(
+                        latest.down_mbps, base)),
+                    "source": _QUERY_SOURCE,
+                    "note": (None if base is not None else
+                             "too few runs in window — no baseline "
+                             "invented")}
+        result = run_speed_test(
+            home=home or None, target=target, down_only=down_only,
+            budget_mb=budget, max_seconds=seconds,
+            allowed_targets=str(allowed_targets or ""), seeds=seeds)
+        base = None
+        if home and result.ok:
+            base = SpeedHistoryStore(home).baseline(result.target)
+        out = {"ok": result.ok, "action": action,
+               **result.to_dict(), "baseline_mbps": base,
+               "degraded": is_degraded(result.down_mbps, base),
+               "journaled": bool(home and result.ok),
+               "reply": format_speed_reply(result, base),
+               "source": _QUERY_SOURCE}
+        if not result.ok:
+            reason = result.reason or "speed test failed"
+            out["error"] = reason
+            out["error_kind"] = (
+                "bad_input" if reason.startswith("unknown target")
+                else "refused" if "NM_NET_ALLOWED_TARGETS" in reason
+                else "upstream")
+        return out
+    except Exception as exc:  # noqa: BLE001 — named, never faked
+        return {"ok": False, "error_kind": "upstream",
+                "error": f"speedtest {action} failed: {exc}"[:400],
+                "source": _QUERY_SOURCE}
+
+
+def format_speedtest_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"speedtest: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    if action in ("status", "home"):
+        return (f"Speedtest ready — seeds "
+                f"{', '.join(out.get('seeds') or [])}; "
+                f"{out.get('profile')} budget "
+                f"{(out.get('budget_bytes') or 0) / 1_000_000:.0f} MB / "
+                f"{out.get('budget_seconds') or 0:.0f} s. "
+                f"Say 'speed test' to measure.")
+    if action == "seeds":
+        lines = [f"speedtest seeds ({out.get('total', 0)})"]
+        lines += [f"- {s['name']} ({s['host']})"
+                  + (" +upload" if s.get("upload") else "")
+                  for s in out.get("seeds") or []]
+        return "\n".join(lines)
+    if action == "history":
+        rows = out.get("history") or []
+        if not rows:
+            return "no speed tests recorded yet"
+        lines = [f"speed history ({out.get('total', 0)}), newest first"]
+        lines += [f"- {r['target']}: {r['down_mbps']:.1f} Mbps down"
+                  f" from {r['vantage']}" for r in rows]
+        return "\n".join(lines)
+    if action == "baseline":
+        if out.get("baseline_mbps") is None:
+            return (f"no baseline for {out.get('target')} yet — "
+                    f"{out.get('samples', 0)} run(s) in "
+                    f"{out.get('days')} days")
+        return (f"baseline {out['target']}: "
+                f"{out['baseline_mbps']:.1f} Mbps over "
+                f"{out.get('samples')} runs"
+                + (" — latest is degraded" if out.get("degraded")
+                   else " — holding"))
+    return str(out.get("reply") or "speedtest done")
