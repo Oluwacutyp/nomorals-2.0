@@ -413,6 +413,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/compress", "devon_compress"),
     ("GET", "/v1/devon/decoder", "devon_decoder"),
     ("POST", "/v1/devon/decoder", "devon_decoder"),
+    ("GET", "/v1/devon/burn-note", "devon_burn_note"),
+    ("POST", "/v1/devon/burn-note", "devon_burn_note"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -499,6 +501,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/compress": "Compress a workspace file + reads (JSON {action, source, video_crf, video_preset, audio_bitrate, limit, offset}; compress POST-only, original never overwritten)",
     "GET /v1/devon/decoder": "Decoder status/home/decoders/limits paged (?action=decoders&limit=5&offset=5 | ?action=status; offline, decoded content inert, never executed)",
     "POST /v1/devon/decoder": "Decoder identify/analyze/decode/crack + reads (JSON {action, data, path, limit, offset, max_depth, auto_crack, algo, charset, min_len, max_len, max_candidates}; data POST-only, never in a query string)",
+    "GET /v1/devon/burn-note": "Burn-note status/home/expiries paged (?action=expiries&limit=2&offset=2 | ?action=status; metadata only, never note contents or keys)",
+    "POST /v1/devon/burn-note": "Burn-note seal/read/list/purge/burned/sweep + reads (JSON {action, text, code, expire, password, note_id, limit, offset}; text/code/password POST-only, never in a query string; first read burns)",
 }
 
 
@@ -3712,6 +3716,49 @@ class DevonEndpoints:
             raise HttpError(status,
                             str(out.get("error_kind") or "decoder_failed"),
                             str(out.get("error") or "decoder failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_burn_note(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 138: composed burn-note query; GET status/expiries
+        # only, everything carrying text/code/password POST-only.
+        from nomorals.tools.burn_note import burn_note_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        keys = ("action","text","code","expire","password","note_id",
+                "limit","offset")
+        q = {k: src.get(k) for k in keys}
+        action = str(q.get("action") or "status").strip().lower()
+        if not is_post and action not in ("status","home","expiries"):
+            raise HttpError(400, "bad_input",
+                            f"{action} is POST-only (secrets never ride a query string)"
+                            if action in ("seal","read","list","purge","burned","sweep")
+                            else f"unknown burn_note action {action!r}")
+        nums = {}
+        for name, default in (("limit",20),("offset",0)):
+            raw = q.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        for name in ("text","code","expire","password","note_id"):
+            if q.get(name) is not None and not isinstance(q[name], str):
+                raise HttpError(400, "bad_input", f"{name} must be a string")
+        home = os.environ.get("NM_HOME") or os.path.expanduser("~/.nomorals")
+        out = burn_note_query(action=action, text=q.get("text") or "",
+                              code=q.get("code") or "",
+                              expire=q.get("expire") or "",
+                              password=q.get("password") or "",
+                              note_id=q.get("note_id") or "",
+                              home=home, **nums)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,
+                      "unavailable":503}.get(str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind") or "burn_note_failed"),
+                            str(out.get("error") or "burn note failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
