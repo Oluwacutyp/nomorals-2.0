@@ -50,14 +50,14 @@ def _cached(platform: str, chat_key: str, user_id: str) -> str | None:
     if hit is None:
         return None
     role, ts = hit
-    if time.time() - ts > _CACHE_TTL_S:
+    if time.monotonic() - ts > _CACHE_TTL_S:
         _cache.pop(key, None)
         return None
     return role
 
 
 def _store(platform: str, chat_key: str, user_id: str, role: str) -> None:
-    _cache[(platform, chat_key, user_id)] = (role, time.time())
+    _cache[(platform, chat_key, user_id)] = (role, time.monotonic())
 
 
 def _telegram_bot_role(adapter: Any, chat_key: str, user_id: str) -> str:

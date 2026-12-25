@@ -699,7 +699,7 @@ class BrowserJobManager:
                 self._running += 1
             else:
                 self._pending.append((job, runner, effective,
-                                      time.time()))
+                                      time.monotonic()))  # queue order only
                 self._stats["queued_peak"] = max(
                     self._stats["queued_peak"], len(self._pending))
         self._record_job(job)

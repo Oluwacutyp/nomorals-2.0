@@ -178,7 +178,7 @@ def test_tree_wide_clock_ratchet():
     duration = cats.get("duration_anchor", 0) \
         + cats.get("duration_elapsed", 0)
     assert duration == 0, f"duration-shaped wall sites moved: {duration}"
-    assert cats.get("wall_unshaped", 0) == 20
+    assert cats.get("wall_unshaped", 0) == 0
     # Scheduling departments contribute none of the duration count.
     for dept in ("core", "scheduler", "anticipation"):
         bucket = inv["by_department"].get(dept, {})

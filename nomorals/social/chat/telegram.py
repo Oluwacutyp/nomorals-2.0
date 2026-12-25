@@ -8528,7 +8528,7 @@ class TelegramBotAdapter(ChatAdapter):
         # 5 minutes — it never redirects an unrelated later send.
         _tapped = msg.get("message_id", "")
         if _tapped != "" and _tapped is not None:
-            self._nav_edit[chat_id] = (str(_tapped), _cb_text, time.time())
+            self._nav_edit[chat_id] = (str(_tapped), _cb_text, time.monotonic())
         message = ChatMessage(
             chat=ChatRef(platform=self.name, chat_id=chat_id, kind=kind,
                          title=_title, peer=who),
@@ -9355,7 +9355,7 @@ class TelegramBotAdapter(ChatAdapter):
         # ↔ result ↔ help, Back included) always edit.
         _nav = self._nav_edit.pop(chat.chat_id, None)
         if (_nav is not None and not reply_keyboard and not parse_mode
-                and time.time() - _nav[2] < 300):
+                and time.monotonic() - _nav[2] < 300):
             _tapped_id, _nav_cmd, _ = _nav
             _fresh = (self._last_command.get(chat.chat_id, "")
                       if self._last_inbound_was_command.get(chat.chat_id)

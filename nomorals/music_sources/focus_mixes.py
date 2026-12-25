@@ -59,6 +59,7 @@ import re
 import threading
 import time
 import urllib.error
+import uuid
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -755,7 +756,7 @@ def assemble_mix(store: FocusMixStore, *,
     mix_title = title or (
         f"Focus mix — {mood}" if mood else "Focus mix")
     mix = FocusMix(
-        id=_slug("fm-", mix_title, str(time.time())),
+        id=_slug("fm-", mix_title, uuid.uuid4().hex),  # uniqueness, not a timestamp
         title=mix_title,
         curator=curator,
         tracks=list(ordered),

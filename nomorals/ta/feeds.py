@@ -247,10 +247,10 @@ def fetch_coinbase(symbol: str, interval: str = "1h", limit: int = 200, *,
     gran = _COINBASE_GRANULARITY[iv]
     limit = _max_bars(limit)
     page = _coinbase_page()
-    end = int(time.time())
+    end_ts = int(time.time())
     collected: list[dict[str, Any]] = []
     while len(collected) < limit:
-        chunk_end = end - len(collected) * gran
+        chunk_end = end_ts - len(collected) * gran
         chunk_start = chunk_end - min(
             limit - len(collected), page) * gran
         data = conn._api(

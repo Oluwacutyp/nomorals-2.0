@@ -215,12 +215,12 @@ class SourceTrust:
         if not host:
             return 0, 0
         cached = self._cache.get(host)
-        if cached is not None and time.time() - cached[2] < 30:
+        if cached is not None and time.monotonic() - cached[2] < 30:
             return cached[0], cached[1]
         data = self._load()
         entry = data.get(host) or {}
         ok, fail = int(entry.get("ok", 0)), int(entry.get("fail", 0))
-        self._cache[host] = (ok, fail, time.time())
+        self._cache[host] = (ok, fail, time.monotonic())  # in-process TTL
         return ok, fail
 
     # ── scoring ───────────────────────────────────────────────────────────

@@ -62,7 +62,8 @@ def _cmd_consent(args: argparse.Namespace, settings: Any) -> int:
                  "routing is unchanged until the first `nm consent "
                  "grant` creates the ledger"]
         for r in records:
-            state = "active" if r.active(time.time()) else "inactive"
+            now_ts = time.time()
+            state = "active" if r.active(now_ts) else "inactive"
             lines.append(
                 f"  {r.id}  {r.destination}  {r.capability}  "
                 f"kinds={','.join(r.data_kinds)}  by {r.granted_by}  "

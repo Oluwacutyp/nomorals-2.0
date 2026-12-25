@@ -147,7 +147,7 @@ class LookupWatchStore:
             except Exception as exc:  # noqa: BLE001
                 _log.debug("lookup watch dossier record failed: %s", exc)
                 self.db = None
-        self._dossiers[(group_key, user_id)] = time.time()
+        self._dossiers[(group_key, user_id)] = time.monotonic()  # presence only
 
 
 def _store_for(context: Any, store: Any = None) -> LookupWatchStore:

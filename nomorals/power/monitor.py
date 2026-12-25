@@ -576,7 +576,7 @@ class PowerMonitor:
             return
         try:
             self._history.append(
-                (time.time(), float(st.battery_pct), bool(st.charging)))
+                (time.monotonic(), float(st.battery_pct), bool(st.charging)))
         except (TypeError, ValueError):
             pass
         # Local forecast when the sampler didn't provide one.

@@ -2263,7 +2263,7 @@ class ConversationRouter:
                 with self._lock:
                     turn["_started"] = True
                     self._lane_started[lane] = (
-                        str(turn.get("kind") or ""), time.time())
+                        str(turn.get("kind") or ""), time.monotonic())
                 try:
                     if turn["future"].cancelled():
                         # Cancelled while queued: never execute its
@@ -2430,7 +2430,7 @@ class ConversationRouter:
             for (chat_key, sender), turns in self._queues.items():
                 per_chat[chat_key] = per_chat.get(chat_key, 0) + len(turns)
                 per_lane[f"{chat_key}|{sender or ''}"] = len(turns)
-            now = time.time()
+            now = time.monotonic()
             lanes_running = {
                 f"{c}|{s or ''}": round(now - started, 1)
                 for (c, s), (_kind, started) in self._lane_started.items()}

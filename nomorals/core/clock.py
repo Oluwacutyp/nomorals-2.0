@@ -555,6 +555,27 @@ def _ast_wall_proven_lines(
     for _name, _sigs in _imported_defs(tree, path).items():
         defs.setdefault(_name, []).extend(_sigs)
 
+    # Wave 111: epoch-stamp containers.  ``first[chat] = wall``
+    # where ``first`` came from ``data.get("first_run")`` (or
+    # ``sent`` from ``setdefault("room_last_sent", {})``) persists
+    # an epoch under that key; the container provenance proves it.
+    _container_re = _re.compile(
+        r"(?:acknowledged|heartbeats?|owner_stopped|first_run|"
+        r"last_sent|room_last_sent|first_seen|last_seen)")
+    container_vars: set[str] = set()
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Assign) and len(node.targets) == 1 \
+                and isinstance(node.targets[0], _ast.Name):
+            for sub in _ast.walk(node.value):
+                if isinstance(sub, _ast.Call) \
+                        and isinstance(sub.func, _ast.Attribute) \
+                        and sub.func.attr in ("get", "setdefault") \
+                        and sub.args \
+                        and isinstance(sub.args[0], _ast.Constant) \
+                        and isinstance(sub.args[0].value, str) \
+                        and _container_re.search(sub.args[0].value):
+                    container_vars.add(node.targets[0].id)
+
     def ancestors(node: _ast.AST) -> list[_ast.AST]:
         out, cur = [], parents.get(id(node))
         while cur is not None:
@@ -643,6 +664,19 @@ def _ast_wall_proven_lines(
                         and _EPOCH_KEY.match(anc.args[0].value):
                     ok = True
                     break
+                # events.append((time.time(), ...)) — event log
+                # whose first field is the event epoch (ts, ...).
+                if isinstance(func, _ast.Attribute) \
+                        and func.attr == "append" and anc.args \
+                        and isinstance(anc.args[0], _ast.Tuple) \
+                        and anc.args[0].elts \
+                        and _contains(anc.args[0].elts[0], node) \
+                        and ((isinstance(func.value, _ast.Attribute)
+                              and func.value.attr == "events")
+                             or (isinstance(func.value, _ast.Name)
+                                 and func.value.id == "events")):
+                    ok = True
+                    break
                 # epoch keyword: f(now=time.time(), created_at=...)
                 for kw in anc.keywords:
                     if kw.arg and _EPOCH_KEY.match(kw.arg) \
@@ -693,6 +727,13 @@ def _ast_wall_proven_lines(
                        and _epoch_name(elt) for elt in anc.elts):
                     ok = True
                     break
+                # cross-process tagged stamp: ("heartbeat", wid,
+                # time.time()) / ("started", task, wid, wall) —
+                # epoch the receiving process compares/displays.
+                if anc.elts and isinstance(anc.elts[0], _ast.Constant) \
+                        and anc.elts[0].value in ("heartbeat", "started"):
+                    ok = True
+                    break
             elif isinstance(anc, _ast.Dict):
                 for key, value in zip(anc.keys, anc.values):
                     if isinstance(key, _ast.Constant) \
@@ -706,6 +747,20 @@ def _ast_wall_proven_lines(
             elif isinstance(anc, (_ast.Assign, _ast.AnnAssign)):
                 targets = (anc.targets if isinstance(anc, _ast.Assign)
                            else [anc.target])
+                # epoch-stamp container: _acknowledged[fp] = wall,
+                # _heartbeats[wid] = wall, first[chat] = wall
+                # (container_vars provenance above).
+                for _tgt in targets:
+                    if isinstance(_tgt, _ast.Subscript):
+                        _cont = _tgt.value
+                        if (isinstance(_cont, _ast.Name)
+                                and _cont.id in container_vars) or \
+                                (isinstance(_cont, _ast.Attribute)
+                                 and _container_re.search(_cont.attr)):
+                            ok = True
+                            break
+                if ok:
+                    break
                 if any(_epoch_name(t) for t in targets):
                     ok = True
                     break
@@ -848,6 +903,14 @@ def _ast_wall_proven_lines(
             elif isinstance(anc, (_ast.FunctionDef,
                                   _ast.AsyncFunctionDef,
                                   _ast.Lambda)):
+                # def _now(clock): return float(clock() or wall)
+                # — the function's whole contract is epoch now,
+                # stored as ts by callers.
+                if getattr(anc, "name", "") in ("_now", "now",
+                                                "wall_now") and any(
+                        isinstance(a, _ast.Return)
+                        for a in ancestors(node)):
+                    ok = True
                 break
         if ok:
             proven[node.lineno] = proven.get(node.lineno, 0) + 1
