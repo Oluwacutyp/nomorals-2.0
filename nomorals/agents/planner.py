@@ -1046,10 +1046,13 @@ def register(registry: Any) -> None:
         ),
         # Max rung: a shopping goal arms the vault-backed browser
         # integration (cart + checkout to the payment step) —
-        # finance, not agent.plan. The pattern mirrors the
-        # handler's own shopping trigger words exactly, so the
-        # gate and the organ arm on the same goals; other goals
-        # keep agent.plan via the "*" fallback narrowing.
+        # finance, not agent.plan. The pattern is deliberately
+        # broader than the decomposition trigger (shop|buy|
+        # purchase): it also gates cart|checkout goals at
+        # finance, matching the words that arm the shopping
+        # integration in the handler below. Over-matching fails
+        # strong; other goals keep agent.plan via the "*"
+        # fallback narrowing.
         capability="finance",
         action_capabilities={
             "@goal~shop|buy|purchase|cart|checkout": "finance",

@@ -72,6 +72,20 @@ class RungGrammarTests(unittest.TestCase):
         self.assertEqual(spec.capability_for(
             {"goal": "plan a dinner party"}), "agent.plan")
 
+    def test_mixed_action_and_param_keys_refused(self):
+        from nomorals.core.errors import ValidationError
+        for bad in ({"pay": "net.out", "@publish": "social.post"},
+                    {"pay:charge": "finance",
+                     "@goal~shop": "finance"},
+                    {"pay": "net.out", "@publish": "social.post",
+                     "*": "media.gen"}):
+            with self.assertRaises(ValidationError):
+                _spec("t", "finance", bad)
+        # "*" fallback may accompany either dimension alone.
+        _spec("t", "social.post",
+              {"@publish": "social.post", "*": "media.gen"})
+        _spec("t", "finance", {"pay": "net.out", "*": "fs.read"})
+
     def test_malformed_keys_refused(self):
         from nomorals.core.errors import ValidationError
         for bad in ({"@": "fs.read"}, {"@goal~": "fs.read"},

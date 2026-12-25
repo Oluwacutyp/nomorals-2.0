@@ -414,6 +414,20 @@ class ToolSpec:
                     f"tool {self.name!r}: action_capabilities "
                     f"param keys must be '@param'; got {_action!r}")
             _ac[_a] = _c
+        # One keying dimension per tool: mixing action/action:sub
+        # rungs with @param rungs makes precedence ambiguous (an
+        # action rung would shadow a stronger param rung), so the
+        # declaration is refused rather than guessed. The "*"
+        # fallback narrowing may accompany either dimension.
+        _param_keys = [k for k in _ac if k.startswith("@")]
+        _action_keys = [k for k in _ac
+                        if not k.startswith("@") and k != "*"]
+        if _param_keys and _action_keys:
+            raise ValidationError(
+                f"tool {self.name!r}: action_capabilities must not "
+                f"mix action/action:sub keys {_action_keys!r} with "
+                f"@param keys {_param_keys!r}; declare rungs on one "
+                f"dimension ('*' fallback may accompany either)")
         self.action_capabilities = _ac
         # The cancellation + lease declarations are typed: malformed
         # declarations are refused at registration, never silently
