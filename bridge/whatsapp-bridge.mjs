@@ -2178,13 +2178,17 @@ async function cmdSendMedia(req) {
   // throws into an ok:false for a delivered media, which would
   // invite the caller's retry to duplicate it. The degradation
   // rides the reply as `degraded`, named, never silent.
-  const degradedFollow = (sent, form, err) => {
+  const degradedFollow = (sent, form, err, pages = 1,
+                          detail = '') => {
     if (sent) {
       sent.degraded = 'caption/buttons follow-up failed after '
-        + `media landed: ${err?.message || err}`;
+        + `media landed: ${err?.message || err}${detail}`;
     }
+    // Report the INTENDED page count, never a hardcoded 1:
+    // a failed continuation/list follow-up underreported the
+    // keyboard as one page in the journal.
     return attachButtonsMeta(
-      sent, form, 1, [sent?.key?.id || '']);
+      sent, form, pages, [sent?.key?.id || '']);
   };
   // After the header page lands, send any continuation pages
   // and stamp the verdict on the media message.
@@ -2204,7 +2208,10 @@ async function cmdSendMedia(req) {
         waMsg, 'interactive', nativeChunks.length,
         [waMsg?.key?.id || '', ...rest.ids]);
     } catch (err) {
-      return degradedFollow(waMsg, 'interactive', err);
+      return degradedFollow(
+        waMsg, 'interactive', err, nativeChunks.length,
+        `; ${nativeChunks.length - 1} continuation page(s) `
+        + 'unconfirmed');
     }
   };
   // The list-form follow-up, stamped on the media message.
@@ -2214,7 +2221,13 @@ async function cmdSendMedia(req) {
       return attachButtonsMeta(
         sent, r.form, r.pages, [sent?.key?.id || '', ...r.ids]);
     } catch (err) {
-      return degradedFollow(sent, 'list', err);
+      const pages = buttonOverflow(req) === 'text' ? 1
+        : Math.max(1, chunkButtons(
+          flat, buttonPageSize('list', req)).length);
+      return degradedFollow(
+        sent, 'list', err, pages,
+        `; ${flat.length} button(s) in ${pages} list `
+        + 'page(s) unconfirmed');
     }
   };
   // A text-lines follow-up, stamped on the media message.
@@ -2225,7 +2238,9 @@ async function cmdSendMedia(req) {
         sent, 'text', 1,
         [sent?.key?.id || '', follow?.key?.id || '']);
     } catch (err) {
-      return degradedFollow(sent, 'text', err);
+      return degradedFollow(
+        sent, 'text', err, 1,
+        `; dropped ${body.length} chars`);
     }
   };
   const isImage = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext);
@@ -2399,7 +2414,8 @@ async function cmdSendMedia(req) {
       } catch (err) {
         // B1: caption follow-up failed, media landed.
         sent.degraded = 'caption follow-up failed after '
-          + `media landed: ${err?.message || err}`;
+          + `media landed: ${err?.message || err}; dropped `
+          + `${follow.join('\n').length} chars`;
       }
     }
     return sent;

@@ -86,6 +86,8 @@ class CaptionPartialSuccessTests(unittest.TestCase):
         self.assertTrue(result.delivery_degraded)
         self.assertIn("caption remainder failed after media "
                       "landed", result.error)
+        self.assertIn("dropped ", result.error)
+        self.assertIn(" chars in ", result.error)
         self.assertEqual(result.message_id, "m1")
         self.assertEqual(len(adapter.media), 1)  # never re-sent
 
@@ -98,13 +100,16 @@ class CaptionPartialSuccessTests(unittest.TestCase):
             "kind": "chat_send_file",
             "media": {"path": path, "kind": "image",
                       "caption": "first"},
-            "caption_rest": ["remainder piece"],
+            "caption_rest": ["remainder piece", "second piece"],
         }
         result, attempts = gw._deliver_outbox_payload(payload)
         # ok -> outbox completes the row; no retry, no duplicate.
         self.assertTrue(result.ok)
         self.assertTrue(result.delivery_degraded)
         self.assertIn("caption remainder", result.error)
+        # Failed piece + the piece after it, amount named.
+        self.assertIn("dropped 27 chars in 2 caption piece(s)",
+                      result.error)
         self.assertEqual(len(adapter.media), 1)
         self.assertGreaterEqual(attempts, 1)
 

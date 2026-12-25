@@ -208,14 +208,19 @@ def _media_accepts(adapter: Any, name: str) -> bool:
                for param in params.values())
 
 
-def _caption_degraded(result: SendResult, error: str) -> SendResult:
+def _caption_degraded(
+        result: SendResult, error: str, *,
+        dropped_chars: int = 0,
+        dropped_pieces: int = 0) -> SendResult:
     """Media landed, a caption-remainder piece did not (B1).
 
     The verdict stays ok — reporting whole-send failure invites
     the outbox/caller retry to re-send the landed media — with
     the degradation named on the result, never silent."""
     note = ("caption remainder failed after media landed: "
-            f"{error or 'send failed'}")
+            f"{error or 'send failed'}; dropped "
+            f"{dropped_chars} chars in {dropped_pieces} "
+            "caption piece(s)")
     _log.warning("gateway: %s (platform %s, message %s)",
                  note, result.platform, result.message_id)
     result.delivery_degraded = True
@@ -1852,15 +1857,22 @@ class ChatGateway:
             # goes out as text, in order, as part of the same row.
             rest = payload.get("caption_rest") or []
             if result.ok and rest:
-                for piece in rest:
+                for index, piece in enumerate(rest):
                     piece_result, _ = self._send_one_chunk(
                         adapter, chat, str(piece), parse_mode=cap_mode)
                     if not piece_result.ok:
                         # B1: media landed — degraded-ok, so the
                         # outbox completes the row instead of
                         # retrying it into a duplicate media.
+                        # Name the dropped remainder amount: the
+                        # failed piece plus every piece after it.
+                        remaining = rest[index:]
                         return _caption_degraded(
-                            result, piece_result.error), attempts
+                            result, piece_result.error,
+                            dropped_chars=sum(
+                                len(str(item))
+                                for item in remaining),
+                            dropped_pieces=len(remaining)), attempts
             return result, attempts
         buttons_raw = payload.get("buttons")
         buttons: list[list[tuple[str, str]]] | None = None
@@ -3411,14 +3423,20 @@ class ChatGateway:
                 output_kind=output_kind, output_meta=output_meta)
             if not result.ok:
                 return result
-            for piece in caption_rest:
+            for index, piece in enumerate(caption_rest):
                 piece_result = self._send_direct(
                     platform, chat, piece, ordered=False)
                 if not piece_result.ok:
                     # B1: media landed — degraded-ok, never a
                     # whole-send failure inviting a resend.
+                    # Name the dropped remainder amount: the
+                    # failed piece plus every piece after it.
+                    remaining = caption_rest[index:]
                     return _caption_degraded(
-                        result, piece_result.error)
+                        result, piece_result.error,
+                        dropped_chars=sum(
+                            len(item) for item in remaining),
+                        dropped_pieces=len(remaining))
             return result
 
         with self._lock_for(chat):

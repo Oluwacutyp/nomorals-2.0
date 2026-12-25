@@ -2954,7 +2954,9 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 			// retry to duplicate it — reply ok with the
 			// degradation named instead.
 			degraded := "caption/buttons follow-up failed " +
-				"after media landed: " + err.Error()
+				"after media landed: " + err.Error() +
+				"; dropped " +
+				strconv.Itoa(len([]rune(follow))) + " chars"
 			if len(flat) > 0 {
 				out := buttonsReply(
 					[]string{string(resp.ID)}, "text", 1)
