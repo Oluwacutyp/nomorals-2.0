@@ -356,8 +356,13 @@ def _npm(query: str, fetcher: Any) -> dict[str, Any]:
     _seg = r"[a-z0-9](?:[a-z0-9_-]|\.(?=[a-z0-9]))*"
     if not re.fullmatch(r"(@" + _seg + r"/)?" + _seg, name):
         return _err("bad_input", "npm needs query=<package name>")
+    # Live proof 2026-12-25: the full packument for a popular
+    # package (react, @types/node) exceeds the 2MB fetch cap, so
+    # the rung failed for exactly the packages people ask about.
+    # The /latest version document is ~2KB and carries
+    # name/version/description/license.
     url = ("https://registry.npmjs.org/"
-           + urllib.parse.quote(name, safe="@"))
+           + urllib.parse.quote(name, safe="@") + "/latest")
     row = _fetch_json(url, fetcher)
     if not row.get("ok"):
         return row
@@ -366,7 +371,9 @@ def _npm(query: str, fetcher: Any) -> dict[str, Any]:
         return _err("rung_failed",
                     f"npm identity mismatch: asked {name!r}, rung "
                     f"returned {data.get('name')!r}")
-    latest = str((data.get("dist-tags") or {}).get("latest") or "")
+    latest = str(data.get("version")
+                 or (data.get("dist-tags") or {}).get("latest")
+                 or "")
     return _ok("npm", f"npm {name} latest {latest or 'unknown'}",
                name=name, latest=latest or None,
                description=data.get("description"),
@@ -1337,9 +1344,14 @@ def _tts(text: str, value: str) -> dict[str, Any]:
             return _err("rung_failed",
                         "edge-tts rung timed out after 120s")
         if proc.returncode != 0 or not os.path.exists(out_path):
+            # Live proof: stderr is a traceback whose cause is
+            # the LAST line; the first 300 chars named nothing.
+            tail = [ln.strip() for ln in
+                    (proc.stderr or "").splitlines() if ln.strip()]
+            cause = tail[-1] if tail else "no stderr"
             return _err("rung_failed",
                         _sanitize("edge-tts rung failed: "
-                                  + (proc.stderr or ""))[:300])
+                                  + cause)[:300])
         if os.path.getsize(out_path) > 4_000_000:
             return _err("rung_failed",
                         "edge-tts audio over the 4MB cap, refused")
