@@ -309,3 +309,177 @@ def register(registry: Any) -> None:
                               text=text, n=n,
                               suggest=_suggest(registry))
     return characters
+
+
+# --- Wave 146: composed parity query ---
+CHARACTERS_QUERY_ACTIONS = ("status", "home", "actions", "list",
+                            "presets", "cast", "talk", "direct",
+                            "scene", "podcast", "arc", "create",
+                            "failures", "learned", "department")
+_CQ_WRITES = ("talk", "direct", "scene", "podcast", "create")
+_CQ_SOURCE = ("characters organ exactly (nomorals.tools.characters "
+              "run_characters over characters store/graph/casting/"
+              "dialogue/ensemble); same bank every surface, model "
+              "hook absent named model-free, never a faked character")
+_CQ_CATALOGUE = (
+    {"name": "list", "action": "list",
+     "does": "character bank paged with roles/persona"},
+    {"name": "presets", "action": "presets",
+     "does": "casting role presets paged"},
+    {"name": "cast", "action": "cast",
+     "does": "pick character(s) for a purpose, reasons named"},
+    {"name": "talk", "action": "talk",
+     "does": "converse with a character (POST)"},
+    {"name": "direct", "action": "direct",
+     "does": "give a character a role + brief (POST)"},
+    {"name": "scene", "action": "scene",
+     "does": "multi-character scene transcript (POST)"},
+    {"name": "podcast", "action": "podcast",
+     "does": "cast host+guests, episode transcript (POST)"},
+    {"name": "arc", "action": "arc",
+     "does": "one character's growth story"},
+    {"name": "create", "action": "create",
+     "does": "bring a new character to life (POST)"},
+    {"name": "learned", "action": "learned",
+     "does": "what a character learned from graded lines"},
+    {"name": "failures", "action": "failures",
+     "does": "recorded character fallbacks"},
+    {"name": "department", "action": "department",
+     "does": "characters department health/qa/metrics surface"},
+)
+
+
+def _cq_err(msg, kind="bad_input", action="", **extra):
+    return {"ok": False, "action": action, "error": msg,
+            "error_kind": kind, "source": _CQ_SOURCE, **extra}
+
+
+def _cq_page(rows, limit, offset):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def characters_query(action="status", *, limit=20, offset=0,
+                     target="", text="", n=1, organ=None,
+                     context=None):
+    """Composed surface over the characters organ exactly;
+    validation before any store touch, no second bank."""
+    action = str(action or "status").strip().lower()
+    if action not in CHARACTERS_QUERY_ACTIONS:
+        return _cq_err(
+            f"unknown characters action {action!r} — one of "
+            f"{', '.join(CHARACTERS_QUERY_ACTIONS)}", action=action)
+    for name, v in (("limit", limit), ("offset", offset), ("n", n)):
+        if isinstance(v, bool) or not isinstance(v, int):
+            return _cq_err(f"{name} must be an integer",
+                           action=action)
+    if limit < 1 or offset < 0 or n < 1:
+        return _cq_err("limit/n must be >= 1 and offset >= 0",
+                       action=action)
+    for name, v in (("target", target), ("text", text)):
+        if not isinstance(v, str):
+            return _cq_err(f"{name} must be a string", action=action)
+    if action in ("talk", "direct", "arc", "create", "learned") \
+            and not target.strip():
+        return _cq_err(f"{action} needs a character name (target)",
+                       action=action)
+    if action == "scene" and len(
+            [w for w in target.split(",") if w.strip()]) < 2:
+        return _cq_err("scene needs at least 2 names in target "
+                       "(comma-separated)", action=action)
+    if organ is not None and not callable(organ):
+        return _cq_err("organ must be callable", action=action)
+
+    def run(act, tgt="", txt="", nn=1):
+        if organ is not None:
+            return organ(act, target=tgt, text=txt, n=nn)
+        return run_characters(context, action=act, target=tgt,
+                              text=txt, n=nn)
+
+    base = {"ok": True, "action": action,
+            "actions": list(CHARACTERS_QUERY_ACTIONS),
+            "source": _CQ_SOURCE, "write": action in _CQ_WRITES}
+    try:
+        if action in ("home", "actions"):
+            page, meta = _cq_page(
+                [dict(s) for s in _CQ_CATALOGUE], limit, offset)
+            return {**base, "catalogue": page, **meta,
+                    "writes": list(_CQ_WRITES)}
+        if action == "presets":
+            from ..characters.casting import ROLE_PRESETS
+            rows = [{"preset": k, **{kk: vv for kk, vv in v.items()}}
+                    for k, v in sorted(ROLE_PRESETS.items())]
+            page, meta = _cq_page(rows, limit, offset)
+            return {**base, "presets": page, **meta}
+        if action in ("status", "list"):
+            if organ is None:
+                chars = _store().all()
+                rows = [{"name": c.name,
+                         "roles": list(c.roles or []),
+                         "persona": sorted((c.persona or {}).keys())}
+                        for c in chars]
+            else:
+                out = str(run("list"))
+                if "empty" in out:
+                    rows = []
+                else:
+                    rows = [{"line": ln} for ln in out.splitlines()
+                            if ln.strip()]
+            page, meta = _cq_page(rows, limit, offset)
+            result = {**base, "characters": page, **meta,
+                      "bank_empty": not rows}
+            if action == "status":
+                result["catalogue"] = [dict(s)
+                                       for s in _CQ_CATALOGUE]
+            return result
+        tgt = target.strip()
+        if action == "department":
+            tgt = tgt or "health"
+        out = str(run(action, tgt, text, n))
+        low = out.lower()
+        if low.startswith("no character named"):
+            return _cq_err(out, kind="not_found", action=action)
+        if "bank is empty" in low or "no one fits" in low \
+                or "no one can host" in low:
+            return _cq_err(out, kind="unavailable", action=action)
+        if low.startswith("unknown action"):
+            return _cq_err(out, action=action)
+        if action == "cast":
+            rows = [{"line": ln.strip()} for ln in out.splitlines()
+                    if ln.strip().startswith("•")]
+            page, meta = _cq_page(rows, limit, offset)
+            return {**base, "picks": page, **meta, "text": out,
+                    "purpose": tgt or "conversation"}
+        return {**base, "text": out, "target": tgt}
+    except Exception as exc:  # noqa: BLE001 - honest upstream
+        return _cq_err(f"{type(exc).__name__}: {exc}",
+                       kind="upstream", action=action)
+
+
+def format_characters_query(out):
+    if not out.get("ok"):
+        return f"characters: {out.get('error', 'failed')}"
+    a = out.get("action")
+    if a in ("home", "actions"):
+        return "\n".join(f"{s['name']} — {s['does']}"
+                         for s in out["catalogue"])
+    if a == "presets":
+        return "\n".join(
+            f"{r['preset']}: role={r.get('role', '')}"
+            for r in out["presets"]) or "No casting presets."
+    if a in ("status", "list"):
+        lines = []
+        for r in out["characters"]:
+            if "line" in r:
+                lines.append(r["line"])
+            else:
+                roles = (f" [{', '.join(r['roles'][:3])}]"
+                         if r.get("roles") else "")
+                lines.append(f"🎭 {r['name']}{roles} — "
+                             f"{', '.join(r.get('persona', [])[:3])}")
+        if a == "status":
+            lines.insert(0, f"{out.get('total', 0)} character(s) "
+                            "in the bank")
+        return "\n".join(lines) or "the character bank is empty."
+    return str(out.get("text") or "")

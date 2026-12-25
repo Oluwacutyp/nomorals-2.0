@@ -429,6 +429,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/offline", "devon_offline"),
     ("GET", "/v1/devon/i18n", "devon_i18n"),
     ("POST", "/v1/devon/i18n", "devon_i18n"),
+    ("GET", "/v1/devon/characters", "devon_characters"),
+    ("POST", "/v1/devon/characters", "devon_characters"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -531,6 +533,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/offline": "Offline sync drain + reads (JSON {action, level, status, feature, limit, offset}; sync POST-only)",
     "GET /v1/devon/i18n": "i18n status/home/actions/locales/translate/plural/check/health/stats/format/bridge/mt paged (?action=locales&limit=5&offset=5 | ?action=translate&key=Welcome&locale=yo | ?action=format&kind=currency&value=1234.5&currency=NGN; pinned catalogs, served locale named)",
     "POST /v1/devon/i18n": "i18n batch + reads (JSON {action, key, locale, count, params, kind, value, currency, style, decimals, pack, keys, jobs, workers, limit, offset}; batch POST-only)",
+    "GET /v1/devon/characters": "Characters status/home/actions/list/presets/cast/arc/failures/learned/department paged (?action=list&limit=5&offset=5 | ?action=presets | ?action=cast&target=podcast_host&n=2; same bank every surface)",
+    "POST /v1/devon/characters": "Characters talk/direct/scene/podcast/create + reads (JSON {action, target, text, n, limit, offset}; writes POST-only)",
 }
 
 
@@ -4108,6 +4112,42 @@ class DevonEndpoints:
                                 or "i18n_failed"),
                             str(out.get("error")
                                 or "i18n failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_characters(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 146: composed characters query; GET reads, writes POST-only.
+        from nomorals.tools.characters import characters_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0), ("n", 1)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        if not is_post and action in ("talk", "direct", "scene",
+                                      "podcast", "create"):
+            raise HttpError(400, "bad_input",
+                            f"{action} is POST-only")
+        out = characters_query(
+            action=action, target=str(src.get("target") or ""),
+            text=str(src.get("text") or ""), **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "characters_failed"),
+                            str(out.get("error")
+                                or "characters failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
