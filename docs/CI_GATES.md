@@ -41,7 +41,12 @@ job in `shared-ci.yml`, decoupled from the suite shards. It previously
 ran as an early step in every shard, so its standing failure skipped
 layering/error-scan/collection/suite entirely. The verdict remains
 blocking and honest (no `continue-on-error`, ceilings unchanged);
-decoupling only stops it from hiding the suite's verdict.
+decoupling only stops it from hiding the suite's verdict. The layering
+contract is decoupled the same way into its own `layering` gate job
+(it was the next in-shard blocker once the ratchet split landed), and
+the remaining in-shard gates (error scan, E101, collection) carry
+`if: !cancelled()` so no gate failure can skip the offline suite; the
+shard still fails if any gate fails.
 
 **Paying debt down:** fix findings, then re-record and commit the
 tightened ratchet with the fixes:
