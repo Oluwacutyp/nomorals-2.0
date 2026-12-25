@@ -13,6 +13,7 @@ anywhere or keeps state, so its declared effects are none.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from ..core.policy import Capability
@@ -24,10 +25,18 @@ from ..craftlibs import pdf as _pdf
 from ..craftlibs.attribution import verify_attribution
 from ..craftlibs.parity import run_parity
 
-__all__ = ["craftlibs_action", "register", "run"]
+__all__ = ["CRAFTLIBS_QUERY_ACTIONS", "craftlibs_action",
+           "craftlibs_query", "format_craftlibs_query",
+           "register", "run"]
 
 _ACTIONS = ("noise", "codec", "pdf", "i18n", "ai", "parity",
             "attribution", "status")
+
+_NOISE_FUNCTIONS = ("point_value", "point_perlin", "point_fbm",
+                    "point_worley", "point_cellular",
+                    "grid_perlin", "grid_value_noise", "grid_fbm",
+                    "grid_worley")
+_NOISE_BASES = ("point_value", "point_perlin", "point_worley")
 
 #: The vendored upstream catalog set, loaded once per process.
 _I18N_UPSTREAM = None
@@ -271,20 +280,33 @@ def craftlibs_action(action: str = "status",
     if action == "noise":
         if not function:
             raise ValueError("craftlibs noise needs function=<name>")
-        fn = getattr(_noise, function, None)
-        if fn is None or not callable(fn):
-            raise ValueError(f"no noise function {function!r}")
-        if function == "point_fbm":
-            call_args = list(args or [])
-            if len(call_args) == 4 \
-                    and isinstance(call_args[3], str):
-                call_args[3] = getattr(_noise, call_args[3])
-            value = fn(*call_args)
-        else:
-            value = fn(*(args or []))
+        if function not in _NOISE_FUNCTIONS:
+            raise ValueError(
+                f"no noise function {function!r}; use one of "
+                f"{', '.join(_NOISE_FUNCTIONS)}")
+        fn = getattr(_noise, function)
+        try:
+            if function == "point_fbm":
+                call_args = list(args or [])
+                if len(call_args) == 4 \
+                        and isinstance(call_args[3], str):
+                    if call_args[3] not in _NOISE_BASES:
+                        raise ValueError(
+                            f"no noise base {call_args[3]!r}; "
+                            f"use one of {', '.join(_NOISE_BASES)}")
+                    call_args[3] = getattr(_noise, call_args[3])
+                value = fn(*call_args)
+            else:
+                value = fn(*(args or []))
+        except TypeError as exc:
+            raise ValueError(
+                f"craftlibs noise {function} args shape: {exc}"
+            ) from None
         return {"function": function, "value": _as_jsonable(value),
                 "reply": f"{function} = {_as_jsonable(value)}."}
     if action == "codec":
+        if document is not None and not isinstance(document, dict):
+            raise ValueError("craftlibs codec document must be a dict")
         doc = document or {"title": "craftlibs"}
         raw = json.dumps(doc, sort_keys=True).encode()
         package = _codec.write_package(
@@ -330,6 +352,14 @@ def craftlibs_action(action: str = "status",
                         "text": text,
                         "reply": f"{key!r} in {locale} is {text!r}."}
             if op == "plural":
+                if isinstance(count, bool) or (
+                        count is not None and (
+                            not isinstance(count, (int, float))
+                            or not math.isfinite(count)
+                            or count < 0)):
+                    raise ValueError(
+                        "craftlibs i18n plural count must be a "
+                        "finite number >= 0")
                 if not source or count is None:
                     raise ValueError(
                         "craftlibs i18n plural needs source=<one|other> "
@@ -364,6 +394,12 @@ def craftlibs_action(action: str = "status",
             return {"text": parse, "locale": locale, "value": value,
                     "reply": f"{parse!r} in {locale} is {value}."}
         if file_size is not None:
+            if isinstance(file_size, bool) \
+                    or not isinstance(file_size, int) \
+                    or file_size < 0:
+                raise ValueError(
+                    "craftlibs i18n file_size must be an "
+                    "integer >= 0")
             styles = {"binary": _i18n.FileSize.BINARY,
                       "decimal": _i18n.FileSize.DECIMAL,
                       "iec": _i18n.FileSize.IEC}
@@ -376,6 +412,17 @@ def craftlibs_action(action: str = "status",
             return {"bytes": int(file_size), "size": text,
                     "reply": f"{file_size} bytes is {text}."}
         if format is not None:
+            if isinstance(format, bool) \
+                    or not isinstance(format, (int, float)) \
+                    or not math.isfinite(format):
+                raise ValueError(
+                    "craftlibs i18n format must be a finite number")
+            if isinstance(decimals, bool) \
+                    or not isinstance(decimals, int) \
+                    or decimals < 0:
+                raise ValueError(
+                    "craftlibs i18n decimals must be an "
+                    "integer >= 0")
             fmt = _i18n.Format.from_tag(locale)
             text = fmt.number(float(format), int(decimals))
             return {"value": format, "locale": locale,
@@ -391,6 +438,10 @@ def craftlibs_action(action: str = "status",
                                      model=model, prompt=prompt,
                                      term=term)
         if suggest:
+            if kind not in ("motion", "easing"):
+                raise ValueError(
+                    f"unknown craftlibs ai kind {kind!r}; use "
+                    "motion or easing with suggest=<prompt>")
             provider = _ai.LocalMotionProvider()
             capability = ("motion.suggest" if kind != "easing"
                           else "motion.ease")
@@ -416,7 +467,9 @@ def craftlibs_action(action: str = "status",
         if kind == "models":
             provider = _ai.LocalMotionProvider()
             models = [{"id": m.id.as_str(), "label": m.label,
-                       "capability": m.spec.capability.as_str()}
+                       "capability": (
+                           m.capabilities[0].capability.as_str()
+                           if m.capabilities else "")}
                       for m in provider.models()]
             return {"models": models,
                     "reply": f"{len(models)} local models."}
@@ -488,3 +541,462 @@ def craftlibs_action(action: str = "status",
             "reply": ("craftlibs: shared codec, both noise engines, "
                       "ai-core, PDF primitives, i18n formatting, "
                       "parity + attribution runners.")}
+
+
+# ── Wave 173: composed parity query ───────────────────────────────
+# One query surface over the same craftlibs organ the brain tool
+# routes to (craftlibs_action exactly; catalogue rows shaped from
+# organ data) — no second codec/engine/store. Catalogue/status
+# touch nothing; reads page rows; bind/consent are the only writes
+# (shared ai connections store, POST-only at the endpoint).
+# Nothing here imposes a moral or artificial limit.
+
+CRAFTLIBS_QUERY_ACTIONS = (
+    "status", "home", "actions", "modules", "noise_functions",
+    "noise", "codec", "pdf_url", "pdf_write", "i18n_format",
+    "i18n_parse", "file_size", "translate", "plural", "languages",
+    "i18n_check", "ai_models", "ai_suggest", "ai_conformance",
+    "ai_status", "ai_tools", "ai_http", "ai_plan", "ai_bind",
+    "ai_consent", "parity", "attribution",
+)
+_CLQ_READS = ("status", "home", "actions", "modules",
+              "noise_functions", "pdf_url", "i18n_format",
+              "i18n_parse", "file_size", "translate", "plural",
+              "languages", "i18n_check", "ai_models", "parity",
+              "attribution")
+_CLQ_POST_ONLY = tuple(a for a in CRAFTLIBS_QUERY_ACTIONS
+                       if a not in _CLQ_READS)
+_CLQ_PROVENANCE = ("local craftlibs organ (nomorals.craftlibs: "
+                   "ZIP package codec + point/grid noise engines "
+                   "+ ai-core data model/local motion provider + "
+                   "PDF primitives + i18n formatting/catalog "
+                   "runtime + parity/attribution runners, "
+                   "offline; ai bind/consent write the shared "
+                   "connections store)")
+_CLQ_MODULES = (
+    ("codec", "ZIP package codec: document dict round-trip"),
+    ("noise", "point + grid noise engines, 9 functions"),
+    ("ai", "ai-core model, local motion provider, client desk"),
+    ("pdf", "PDF write/read-back + safe link target check"),
+    ("i18n", "number/file-size formatting, catalog runtime"),
+    ("parity", "machine-checked parity cases"),
+    ("attribution", "SHA-256 attribution verification"),
+)
+_CLQ_NOISE_DETAIL = {
+    "point_value": "args=[[x,y,z], seed]",
+    "point_perlin": "args=[[x,y,z], seed]",
+    "point_fbm": "args=[[x,y,z], octaves, seed, base]",
+    "point_worley": "args=[[x,y,z], seed]",
+    "point_cellular": "args=[[x,y,z], seed] -> [f1, f2, id]",
+    "grid_perlin": "args=[w, h, cells, seed] -> rows",
+    "grid_value_noise": "args=[w, h, cells, seed] -> rows",
+    "grid_fbm": "args=[w, h, cells, octaves, seed] -> rows",
+    "grid_worley": "args=[w, h, cells, seed] -> rows",
+}
+_CLQ_TERMS = ("this_time", "one_hour", "one_day", "until_revoked")
+_CLQ_STYLES = ("binary", "decimal", "iec")
+
+
+def _clq_err(message, *, kind="bad_input", action=""):
+    return {"ok": False, "action": action, "error": message,
+            "error_kind": kind, "provenance": _CLQ_PROVENANCE}
+
+
+def _clq_page(rows, limit, offset):
+    page = rows[offset:offset + limit]
+    return {"count": len(page), "total": len(rows),
+            "has_more": offset + len(page) < len(rows),
+            "limit": limit, "offset": offset}
+
+
+def _clq_catalogue():
+    detail = {
+        "status": "organ + modules named, nothing touched",
+        "home": "same as status, plain-words entry",
+        "actions": "paged action catalogue",
+        "modules": "paged shared-library modules",
+        "noise_functions": "paged noise functions + arg shapes",
+        "noise": "sample a noise function (args list)",
+        "codec": "round-trip a document dict through the codec",
+        "pdf_url": "is a URL a safe PDF link target",
+        "pdf_write": "write a PDF in memory, read it back",
+        "i18n_format": "format a number for a locale",
+        "i18n_parse": "parse a locale number",
+        "file_size": "format a byte count (binary/decimal/iec)",
+        "translate": "translate a source string for a locale",
+        "plural": "plural form for a count in a locale",
+        "languages": "paged catalog languages with names",
+        "i18n_check": "check the vendored catalog tree",
+        "ai_models": "paged local motion models",
+        "ai_suggest": "local motion/easing suggestion",
+        "ai_conformance": "mock provider lifecycle conformance",
+        "ai_status": "is a role ready, on which model",
+        "ai_tools": "models that could fill a role",
+        "ai_http": "TLS/proxy policy for an ai base URL",
+        "ai_plan": "plan a role request, disclosure named",
+        "ai_bind": "bind a role to connection+model (write)",
+        "ai_consent": "record consent for a role plan (write)",
+        "parity": "machine-checked parity cases, paged",
+        "attribution": "SHA-256 attribution entries, paged",
+    }
+    return [{"name": n, "detail": detail[n],
+             "write": n in ("ai_bind", "ai_consent")}
+            for n in CRAFTLIBS_QUERY_ACTIONS]
+
+
+def _clq_num(value):
+    return (not isinstance(value, bool)
+            and isinstance(value, (int, float))
+            and math.isfinite(value))
+
+
+def _clq_noise_args(function, args, action):
+    """Validate noise arg shapes before the engine is touched."""
+    if not isinstance(args, list) or not args:
+        return _clq_err("noise needs args=<list> (see "
+                        "noise_functions for shapes)",
+                        action=action)
+    if function.startswith("point_"):
+        point = args[0]
+        if (not isinstance(point, (list, tuple))
+                or len(point) != 3
+                or not all(_clq_num(v) for v in point)):
+            return _clq_err("noise point args[0] must be "
+                            "[x, y, z] finite numbers",
+                            action=action)
+        if function == "point_fbm":
+            if len(args) != 4:
+                return _clq_err("point_fbm args=[[x,y,z], "
+                                "octaves, seed, base]",
+                                action=action)
+            if (isinstance(args[1], bool)
+                    or not isinstance(args[1], int)
+                    or args[1] < 1):
+                return _clq_err("point_fbm octaves must be an "
+                                "integer >= 1", action=action)
+            if args[3] not in _NOISE_BASES:
+                return _clq_err(
+                    f"unknown noise base {args[3]!r} — one of "
+                    f"{', '.join(_NOISE_BASES)}", action=action)
+            seed = args[2]
+        else:
+            if len(args) != 2:
+                return _clq_err(f"{function} args=[[x,y,z], seed]",
+                                action=action)
+            seed = args[1]
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            return _clq_err("noise seed must be an integer",
+                            action=action)
+        return None
+    want = 5 if function == "grid_fbm" else 4
+    if len(args) != want:
+        return _clq_err(
+            f"{function} args shape: "
+            f"{_CLQ_NOISE_DETAIL[function]}", action=action)
+    w, h, cells = args[0], args[1], args[2]
+    for nm, val in (("w", w), ("h", h)):
+        if isinstance(val, bool) or not isinstance(val, int) \
+                or val < 1:
+            return _clq_err(f"noise {nm} must be an integer >= 1",
+                            action=action)
+    if not _clq_num(cells) or cells <= 0:
+        return _clq_err("noise cells must be a finite number > 0",
+                        action=action)
+    rest = args[3:]
+    if function == "grid_fbm":
+        if isinstance(rest[0], bool) \
+                or not isinstance(rest[0], int) or rest[0] < 1:
+            return _clq_err("grid_fbm octaves must be an "
+                            "integer >= 1", action=action)
+        rest = rest[1:]
+    if isinstance(rest[0], bool) or not isinstance(rest[0], int):
+        return _clq_err("noise seed must be an integer",
+                        action=action)
+    return None
+
+
+def craftlibs_query(action="status", *, function="", args=None,
+                    document=None, safe_url="", write="",
+                    title="", locale="en", value=None, text="",
+                    decimals=2, file_size=None, style="binary",
+                    prompt="", kind="motion", key="", source="",
+                    context="", app=None, count=None, role="",
+                    base="", connection="", model="", term="",
+                    limit=20, offset=0):
+    """Composed craftlibs surface; validation before touch."""
+    if not isinstance(action, str):
+        return _clq_err("action must be a string")
+    action = (action or "status").strip().lower()
+    if action not in CRAFTLIBS_QUERY_ACTIONS:
+        return _clq_err(
+            f"unknown craftlibs action {action!r} — one of "
+            f"{', '.join(CRAFTLIBS_QUERY_ACTIONS)}", action=action)
+    for nm, val in (("limit", limit), ("offset", offset),
+                    ("decimals", decimals)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return _clq_err(f"{nm} must be an integer",
+                            action=action)
+    if limit < 1:
+        return _clq_err("limit must be >= 1", action=action)
+    if offset < 0:
+        return _clq_err("offset must be >= 0", action=action)
+    if decimals < 0:
+        return _clq_err("decimals must be >= 0", action=action)
+    for nm, val in (("function", function), ("safe_url", safe_url),
+                    ("write", write), ("title", title),
+                    ("locale", locale), ("text", text),
+                    ("style", style), ("prompt", prompt),
+                    ("kind", kind), ("key", key),
+                    ("source", source), ("context", context),
+                    ("role", role), ("base", base),
+                    ("connection", connection), ("model", model),
+                    ("term", term)):
+        if val is not None and not isinstance(val, str):
+            return _clq_err(f"{nm} must be a string",
+                            action=action)
+    function = (function or "").strip()
+    locale = (locale or "en").strip() or "en"
+    style = (style or "binary").strip().lower()
+    kind = (kind or "motion").strip().lower()
+    term = (term or "").strip().lower()
+
+    if action == "noise":
+        if function not in _NOISE_FUNCTIONS:
+            return _clq_err(
+                f"unknown noise function {function!r} — one of "
+                f"{', '.join(_NOISE_FUNCTIONS)}", action=action)
+        bad = _clq_noise_args(function, args, action)
+        if bad:
+            return bad
+    if action == "codec" and document is not None \
+            and not isinstance(document, dict):
+        return _clq_err("codec document must be a dict",
+                        action=action)
+    if action == "pdf_url" and not (safe_url or "").strip():
+        return _clq_err("pdf_url needs safe_url=<url>",
+                        action=action)
+    if action == "pdf_write" and not write:
+        return _clq_err("pdf_write needs write=<text>",
+                        action=action)
+    if action == "i18n_format" and not _clq_num(value):
+        return _clq_err("i18n_format needs value=<finite number>",
+                        action=action)
+    if action == "i18n_parse" and not text:
+        return _clq_err("i18n_parse needs text=<locale number>",
+                        action=action)
+    if action == "file_size":
+        if isinstance(file_size, bool) \
+                or not isinstance(file_size, int) \
+                or file_size < 0:
+            return _clq_err("file_size needs file_size=<bytes "
+                            "integer >= 0>", action=action)
+        if style not in _CLQ_STYLES:
+            return _clq_err(
+                f"unknown file size style {style!r} — one of "
+                f"{', '.join(_CLQ_STYLES)}", action=action)
+    if action == "translate" and not key:
+        return _clq_err("translate needs key=<source text>",
+                        action=action)
+    if action == "plural":
+        if not source:
+            return _clq_err("plural needs source=<one|other>",
+                            action=action)
+        if not _clq_num(count) or count < 0:
+            return _clq_err("plural needs count=<finite number "
+                            ">= 0>", action=action)
+    if action == "ai_suggest":
+        if kind not in ("motion", "easing"):
+            return _clq_err(
+                f"unknown ai kind {kind!r} — motion or easing",
+                action=action)
+        if not prompt:
+            return _clq_err("ai_suggest needs prompt=<text>",
+                            action=action)
+    if action in ("ai_status", "ai_tools", "ai_plan", "ai_bind",
+                  "ai_consent") and not (role or "").strip():
+        return _clq_err(f"{action} needs role=<id>",
+                        action=action)
+    if action == "ai_bind" and not (connection and model):
+        return _clq_err("ai_bind needs connection=<id> "
+                        "model=<id>", action=action)
+    if action == "ai_consent" and term \
+            and term not in _CLQ_TERMS:
+        return _clq_err(
+            f"unknown consent term {term!r} — one of "
+            f"{', '.join(_CLQ_TERMS)}", action=action)
+    if action == "ai_http" and base and not base.startswith(
+            ("http://", "https://")):
+        return _clq_err("ai_http base must start http:// or "
+                        "https://", action=action)
+
+    base_out = {"ok": True, "action": action,
+                "actions": list(CRAFTLIBS_QUERY_ACTIONS),
+                "post_only": list(_CLQ_POST_ONLY),
+                "provenance": _CLQ_PROVENANCE}
+    if action in ("status", "home"):
+        return {**base_out,
+                "modules": [m for m, _ in _CLQ_MODULES],
+                "noise_functions": list(_NOISE_FUNCTIONS),
+                "note": ("shared libraries in memory: noise "
+                         "samples, codec round-trip, PDF "
+                         "write/read, i18n format/translate, "
+                         "local ai motion suggestions; "
+                         "parity/attribution verify the port; "
+                         "ai_bind/ai_consent are the only writes")}
+    if action == "actions":
+        cat = _clq_catalogue()
+        return {**base_out,
+                "catalogue": cat[offset:offset + limit],
+                **_clq_page(cat, limit, offset)}
+    if action == "modules":
+        rows = [{"module": m, "detail": d}
+                for m, d in _CLQ_MODULES]
+        return {**base_out, "modules": rows[offset:offset + limit],
+                **_clq_page(rows, limit, offset)}
+    if action == "noise_functions":
+        rows = [{"function": f, "detail": _CLQ_NOISE_DETAIL[f]}
+                for f in _NOISE_FUNCTIONS]
+        return {**base_out,
+                "noise_functions": rows[offset:offset + limit],
+                **_clq_page(rows, limit, offset)}
+    try:
+        if action == "noise":
+            out = craftlibs_action("noise", function=function,
+                                   args=args)
+        elif action == "codec":
+            out = craftlibs_action("codec", document=document)
+        elif action == "pdf_url":
+            out = craftlibs_action("pdf", safe_url=safe_url)
+        elif action == "pdf_write":
+            out = craftlibs_action("pdf", write=write,
+                                   title=title)
+        elif action == "i18n_format":
+            out = craftlibs_action("i18n", format=float(value),
+                                   locale=locale,
+                                   decimals=decimals)
+        elif action == "i18n_parse":
+            out = craftlibs_action("i18n", parse=text,
+                                   locale=locale)
+        elif action == "file_size":
+            out = craftlibs_action("i18n", file_size=file_size,
+                                   style=style, locale=locale)
+        elif action == "translate":
+            out = craftlibs_action("i18n", op="translate",
+                                   key=key, locale=locale,
+                                   context=context, app=app)
+        elif action == "plural":
+            out = craftlibs_action("i18n", op="plural",
+                                   source=source, count=count,
+                                   locale=locale)
+        elif action == "languages":
+            out = craftlibs_action("i18n", op="languages",
+                                   locale=locale)
+            rows = [{"code": c, "name": out["names"].get(c, c)}
+                    for c in out["languages"]]
+            return {**base_out,
+                    "languages": rows[offset:offset + limit],
+                    **_clq_page(rows, limit, offset),
+                    "reply": out.get("reply", "")}
+        elif action == "i18n_check":
+            out = craftlibs_action("i18n", op="check",
+                                   locale=locale)
+            kinds = [{"kind": k} for k in out.get("kinds", [])]
+            return {**base_out, "files": out.get("files"),
+                    "issues": out.get("issues"),
+                    "kinds": kinds[offset:offset + limit],
+                    **_clq_page(kinds, limit, offset),
+                    "reply": out.get("reply", "")}
+        elif action == "ai_models":
+            out = craftlibs_action("ai", kind="models")
+            rows = out.get("models", [])
+            return {**base_out,
+                    "models": rows[offset:offset + limit],
+                    **_clq_page(rows, limit, offset),
+                    "reply": out.get("reply", "")}
+        elif action == "ai_suggest":
+            out = craftlibs_action("ai", suggest=prompt,
+                                   kind=kind)
+        elif action == "ai_conformance":
+            out = craftlibs_action("ai", kind="conformance")
+        elif action in ("ai_status", "ai_tools", "ai_http",
+                        "ai_plan", "ai_bind", "ai_consent"):
+            out = craftlibs_action(
+                "ai", kind=action[3:], role=role, base=base,
+                connection=connection, model=model,
+                prompt=prompt, term=term)
+            if action == "ai_tools":
+                rows = out.pop("choices", [])
+                return {**base_out, **out,
+                        "choices": rows[offset:offset + limit],
+                        **_clq_page(rows, limit, offset)}
+        elif action == "parity":
+            result = run_parity()
+            out = {"passed": result["passed"],
+                   "failed": result["failed"],
+                   "total": result["total"],
+                   "reply": (f"parity: {result['passed']}/"
+                             f"{result['total']} passed.")}
+            rows = [{"id": i, "result": "passed"}
+                    for i in result.get("passed_ids", [])]
+            rows += [{"id": str(f), "result": "failed"}
+                     for f in result.get("failed") or []]
+            return {**base_out, **out,
+                    "cases": rows[offset:offset + limit],
+                    **_clq_page(rows, limit, offset)}
+        elif action == "attribution":
+            out = craftlibs_action("attribution")
+            rows = ([{"id": f.get("id"), "result": "failed",
+                      "reason": f.get("reason", "")}
+                     for f in out.pop("failed", [])]
+                    + [{"id": s.get("id"), "result": "skipped",
+                        "reason": s.get("reason", "")}
+                       for s in out.pop("skipped", [])])
+            return {**base_out, **out,
+                    "entries": rows[offset:offset + limit],
+                    **_clq_page(rows, limit, offset)}
+        else:  # pragma: no cover - catalogue is exhaustive
+            return _clq_err(f"unhandled action {action!r}",
+                            action=action)
+    except ValueError as exc:
+        return _clq_err(str(exc), action=action)
+    except Exception as exc:  # organ failure, named never faked
+        return _clq_err(f"{action} failed: {exc}",
+                        kind="upstream", action=action)
+    return {**base_out, **out}
+
+
+def format_craftlibs_query(out):
+    """Plain-words craftlibs reply (TG/WA parity)."""
+    if not isinstance(out, dict):
+        return "craftlibs: no result."
+    if not out.get("ok"):
+        return f"craftlibs: {out.get('error', 'failed')}"
+    action = out.get("action", "status")
+    if action in ("status", "home"):
+        return ("craftlibs: " + ", ".join(out.get("modules", []))
+                + ". " + out.get("note", ""))
+    if action == "actions":
+        lines = [f"{r['name']} — {r['detail']}"
+                 for r in out.get("catalogue", [])]
+        return (f"craftlibs actions {out.get('count', 0)}/"
+                f"{out.get('total', 0)}:\n" + "\n".join(lines))
+    if action == "modules":
+        lines = [f"{r['module']} — {r['detail']}"
+                 for r in out.get("modules", [])]
+        return "craftlibs modules:\n" + "\n".join(lines)
+    if action == "noise_functions":
+        lines = [f"{r['function']} — {r['detail']}"
+                 for r in out.get("noise_functions", [])]
+        return "noise functions:\n" + "\n".join(lines)
+    if action == "languages":
+        lines = [f"{r['code']} — {r['name']}"
+                 for r in out.get("languages", [])]
+        return (f"languages {out.get('count', 0)}/"
+                f"{out.get('total', 0)}:\n" + "\n".join(lines))
+    if action == "ai_models":
+        lines = [f"{r['id']} — {r['label']} ({r['capability']})"
+                 for r in out.get("models", [])]
+        return "local models:\n" + "\n".join(lines)
+    if action in ("parity", "attribution", "i18n_check"):
+        return out.get("reply") or f"craftlibs {action} done."
+    return out.get("reply") or f"craftlibs {action} done."

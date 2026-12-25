@@ -483,6 +483,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/texturecraft", "devon_texturecraft"),
     ("GET", "/v1/devon/filmcraft", "devon_filmcraft"),
     ("POST", "/v1/devon/filmcraft", "devon_filmcraft"),
+    ("GET", "/v1/devon/craftlibs", "devon_craftlibs"),
+    ("POST", "/v1/devon/craftlibs", "devon_craftlibs"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -638,6 +640,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/texturecraft": "TextureCraft create/add/paint/fill/pattern/blend/render/normal/dilate/filter/resize/undo + reads (JSON {action, source, output, title, width, height, set, kind, name, layer, channel, fill, pattern, seed, scale, mode, opacity, color, points, size, level, max_dist, strength, value, limit, offset}; writes/render POST-only, paths confined to the workspace, source untouched unless output is the source)",
     "GET /v1/devon/filmcraft": "FilmCraft status/home/actions/projects/show/tracks/clips/transitions/markers/validate/effects/compositions/comp_show/layers/probe_aep paged (?action=clips&name=demo&limit=5&offset=5; workspace-confined media reads)",
     "POST /v1/devon/filmcraft": "FilmCraft create/add_clip/insert/split/trim/lift/extract/ripple_delete/transition/title/caption/marker/grade/duck/export_srt/render/delete/comp_create/comp_add_layer/comp_keyframe/comp_expression/comp_effect/comp_camera/comp_preview/comp_render/comp_delete + reads (JSON {action, name, track, source, at, duration, kind, clip, edge, delta, from_id, to_id, text, words, time, label, lift, gamma, gain, saturation, duck_gain, out, width, height, fps, layer, color, image_path, size, blend, opacity, property, value, easing, expr, effect, params, position, rotation, fov_y, limit, offset}; writes POST-only, media confined to the workspace)",
+    "GET /v1/devon/craftlibs": "CraftLibs status/home/actions/modules/noise_functions/pdf_url/i18n_format/i18n_parse/file_size/translate/plural/languages/i18n_check/ai_models/parity/attribution paged (?action=languages&limit=5&offset=5 | ?action=i18n_format&value=1234.5&locale=de; shared codec/noise/ai/pdf/i18n organ, offline)",
+    "POST /v1/devon/craftlibs": "CraftLibs noise/codec/pdf_write/ai_suggest/ai_conformance/ai_status/ai_tools/ai_http/ai_plan/ai_bind/ai_consent + reads (JSON {action, function, args, document, safe_url, write, title, locale, value, text, decimals, file_size, style, prompt, kind, key, source, context, count, role, base, connection, model, term, limit, offset}; bind/consent writes POST-only)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6031,6 +6035,106 @@ class DevonEndpoints:
                                 or "texturecraft_failed"),
                             str(out.get("error")
                                 or "texturecraft failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_craftlibs(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 173: composed craftlibs query; GET reads only,
+        # noise/codec/pdf_write/ai actions POST-only.
+        from nomorals.tools.craftlibs import craftlibs_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "modules",
+                 "noise_functions", "pdf_url", "i18n_format",
+                 "i18n_parse", "file_size", "translate", "plural",
+                 "languages", "i18n_check", "ai_models", "parity",
+                 "attribution")
+        writes = ("noise", "codec", "pdf_write", "ai_suggest",
+                  "ai_conformance", "ai_status", "ai_tools",
+                  "ai_http", "ai_plan", "ai_bind", "ai_consent")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown craftlibs action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("decimals", 2)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        file_size = src.get("file_size")
+        if isinstance(file_size, bool) \
+                or isinstance(file_size, float):
+            raise HttpError(400, "bad_input",
+                            "file_size must be an integer")
+        try:
+            file_size = int(file_size) \
+                if file_size not in (None, "") else None
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "file_size must be an integer") from None
+        floats = {}
+        for name_ in ("value", "count"):
+            raw = src.get(name_)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                floats[name_] = float(raw) \
+                    if raw not in (None, "") else None
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number") from None
+        text = {}
+        for name_ in ("function", "safe_url", "write", "title",
+                      "locale", "text", "style", "prompt", "kind",
+                      "key", "source", "context", "role", "base",
+                      "connection", "model", "term"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["locale"]:
+            text["locale"] = "en"
+        if not text["style"]:
+            text["style"] = "binary"
+        if not text["kind"]:
+            text["kind"] = "motion"
+        args = src.get("args")
+        if args is not None and not isinstance(args, list):
+            raise HttpError(400, "bad_input",
+                            "args must be a list")
+        document = src.get("document")
+        if document is not None and not isinstance(document, dict):
+            raise HttpError(400, "bad_input",
+                            "document must be a dict")
+        app = src.get("app")
+        if app is not None and not isinstance(app, str):
+            raise HttpError(400, "bad_input",
+                            "app must be a string")
+        out = craftlibs_query(action=action, args=args,
+                              document=document,
+                              file_size=file_size, app=app,
+                              **text, **nums, **floats)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "craftlibs_failed"),
+                            str(out.get("error")
+                                or "craftlibs failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:
