@@ -764,7 +764,7 @@ def register(registry: Any) -> None:
             "(time-based confidence decay) | communities (label propagation) "
             "| top (hubs) | stats."
         ),
-        capability="memory.write",
+        capability="mem.write",
         parameters={
             "action": "str — add|link|neighbors|query|path|recall|infer|commit_inferences|context|curate|stats",
             "label": "str — node label (add/neighbors/query)",
