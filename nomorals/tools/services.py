@@ -96,7 +96,7 @@ def register(registry: Any) -> None:
             "Returns connector ids, descriptions, and per-action param lists. "
             "Use this to discover what a service can do before calling it."
         ),
-        capability="network",
+        capability="net.out",
         parameters={},
     )
     def service_list() -> dict[str, Any]:
@@ -122,7 +122,7 @@ def register(registry: Any) -> None:
             "require confirmation. Returns the real service result or an "
             "honest error — never fake data."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "connector": "str — connector id, e.g. 'github'",
             "action": "str — action name from service_list",
@@ -146,7 +146,7 @@ def register(registry: Any) -> None:
         if _is_sensitive(action):
             from ..core.policy import Capability
             caps = getattr(context, "capabilities", None)
-            if caps is not None and not caps.grants("finance"):
+            if caps is not None and not caps.grants(Capability.FINANCE):
                 return {
                     "ok": False,
                     "error": (
@@ -229,7 +229,7 @@ def register(registry: Any) -> None:
             "search text). Use this before service_call to know what a "
             "service can do and what it cannot."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "connector": "str — optional connector id, e.g. 'jumia'",
             "query": "str — optional search text, e.g. 'pay'",
@@ -257,7 +257,7 @@ def register(registry: Any) -> None:
             "self-heal reconnect on failure. Reports honest status per "
             "service: connected, degraded, or down with the reason."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "connector": "str — optional connector id; omit for all",
         },
