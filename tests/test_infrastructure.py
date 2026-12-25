@@ -105,7 +105,14 @@ class TestInfrastructureMeta(unittest.TestCase):
                     "HOME": td,
                     "NM_HOME": os.path.join(td, "nm"),
                     "TMPDIR": td,
-                    "XDG_CACHE_HOME": os.path.join(td, "xdg-cache"),
+                    # Cache is shared, not isolated: the source-index
+                    # caches (env-key readers, reachability, dispatch
+                    # map) are content-hash validated and read-mostly,
+                    # and forcing a cold cache per suite made every
+                    # nested suite re-parse the package (wave 67).
+                    # State/config homes stay per-suite isolated.
+                    "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME")
+                    or os.path.join(td, "xdg-cache"),
                     "XDG_CONFIG_HOME": os.path.join(td, "xdg-config"),
                 })
                 try:
@@ -127,10 +134,18 @@ class TestInfrastructureMeta(unittest.TestCase):
             return None
 
         try:
-            workers = int(os.environ.get(
-                "NM_INFRA_SUITE_WORKERS", "4"))
-        except ValueError:
-            workers = 4
+            workers = int(os.environ["NM_INFRA_SUITE_WORKERS"])
+        except (KeyError, ValueError):
+            # Size to usable CPUs (affinity + cgroup quota), not a
+            # fixed 4: on a 1.5-CPU box already running parallel
+            # campaign chunks, 4 nested pytest processes thrash
+            # memory/cache without reducing total CPU (wave 67).
+            try:
+                from nomorals.core.profile import cpu_count
+
+                workers = cpu_count()
+            except Exception:  # noqa: BLE001 - sizing hint only
+                workers = 2
         workers = max(1, min(workers, len(SUITES)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             results = list(pool.map(run_suite, SUITES))

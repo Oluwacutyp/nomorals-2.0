@@ -30,6 +30,7 @@ from nomorals.documents.word import (
     run_parity,
     verify_attribution,
 )
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 FIXTURES = Path(__file__).parent / "fixtures" / "wordcraft"
@@ -421,8 +422,12 @@ class AttributionTests(unittest.TestCase):
 
 class ToolTests(unittest.TestCase):
     def _registry(self) -> ToolRegistry:
+        # Owner-shaped context: the registry resolves its grant
+        # from context.capabilities (deny-closed otherwise, so
+        # even inspect/unknown-action died on fs.write, wave 67).
         registry = ToolRegistry(context=SimpleNamespace(
-            settings=SimpleNamespace(), home=Path(tempfile.mkdtemp())))
+            settings=SimpleNamespace(), home=Path(tempfile.mkdtemp()),
+            capabilities=CapabilitySet.all()))
         registry.register_builtins()
         return registry
 

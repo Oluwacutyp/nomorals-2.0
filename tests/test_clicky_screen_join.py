@@ -335,6 +335,10 @@ class TestOpenAppHonesty:
 
 @pytest.fixture()
 def live_session(tmp_path, monkeypatch):
+    if (not provision.bridge_binary_path().is_file()
+            and provision.find_go() is None):
+        pytest.skip("desktop bridge artifact not provisioned and no "
+                    "Go toolchain to build it (bridge/fetch.sh)")
     number = provision.find_free_display()
     auth = tmp_path / "xauth"
     provision.write_xauthority(auth, number)
@@ -370,10 +374,40 @@ def _launch_pad(svc, app_path, timeout: float = 10.0) -> dict:
     raise AssertionError("JoinPad never appeared")
 
 
+class TestBareBoxHonesty:
+    """Bare box (no bridge artifact, no Go toolchain): the honest
+    fallback is a plain-words ProvisionError, never a setup crash
+    or a pretend bridge. Provisioned boxes run TestLiveJoin for
+    real below."""
+
+    def test_no_go_toolchain_is_an_honest_refusal(
+            self, tmp_path, monkeypatch):
+        monkeypatch.setattr(provision, "find_go", lambda: None)
+        with pytest.raises(provision.ProvisionError,
+                           match="no Go toolchain"):
+            provision.build_bridge(into=tmp_path / "desktop-bridge")
+
+    def test_missing_override_bridge_is_an_honest_refusal(
+            self, tmp_path, monkeypatch):
+        monkeypatch.setenv(
+            "NM_COMPUTER_BRIDGE", str(tmp_path / "no-such-bridge"))
+        with pytest.raises(provision.ProvisionError,
+                           match="does not exist"):
+            provision.ensure_bridge()
+
+
 class TestLiveJoin:
+    # Honest probe (the computer suites' pattern): skip only where
+    # the live leg genuinely cannot run — no Xvfb, or no bridge
+    # artifact AND no Go toolchain to build it. A provisioned box
+    # (artifact present or toolchain present) asserts for real.
     pytestmark = pytest.mark.skipif(
-        shutil.which("Xvfb") is None,
-        reason="Xvfb not installed on this host")
+        shutil.which("Xvfb") is None
+        or (not provision.bridge_binary_path().is_file()
+            and provision.find_go() is None),
+        reason="Xvfb missing, or desktop bridge artifact not "
+               "provisioned and no Go toolchain to build it "
+               "(bridge/fetch.sh)")
 
     def test_screenshot_to_overlay_is_the_real_frame(
             self, live_session, app_path):

@@ -1164,6 +1164,21 @@ class WhatsAppAdapter(ChatAdapter):
         contract) is journaled explicitly as "unknown" instead of
         silently doing nothing: the journal row names it, the
         ledger carries it, and the loud log fires once per boot."""
+        # Bookkeeping must never break a send that already
+        # landed: a partially-constructed adapter (no __init__
+        # state) lazily gains the form-evidence defaults
+        # instead of dying on the first missing attribute
+        # (wave67, same class as _render_local above).
+        for _attr, _default in (
+                ("_buttons_form_pref", ""),
+                ("_buttons_form_pinned", False),
+                ("_last_buttons_form", ""),
+                ("_buttons_unacked_interactive", 0),
+                ("_buttons_unacked_list", 0),
+                ("_buttons_form_proven", False),
+                ("_buttons_unknown_logged", False)):
+            if not hasattr(self, _attr):
+                setattr(self, _attr, _default)
         form = str(form or "")
         if not form:
             # Stale pre-buttons bridge binary: ok, but no form
@@ -4002,7 +4017,14 @@ class WhatsAppAdapter(ChatAdapter):
         """
         if reply_to or mentions:
             return None
-        if getattr(self._render_local, "active", False):
+        # Never raises: a partially-constructed adapter (no
+        # __init__ state yet) lazily gains the re-entry guard
+        # instead of dying on the missing attribute — the text
+        # path below must always stay reachable.
+        _render_local = getattr(self, "_render_local", None)
+        if _render_local is None:
+            _render_local = self._render_local = threading.local()
+        if getattr(_render_local, "active", False):
             return None
         try:
             from .whatsapp_render import needs_image_render, render_for_whatsapp

@@ -73,6 +73,7 @@ from nomorals.media.mocap import MocapStateStore
 from nomorals.media.rig import default_remap, default_rig
 from nomorals.media.rig.session import RigSession
 from nomorals.media.show import Show, reset_shows
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 
@@ -682,7 +683,11 @@ def test_show_face_unknown_bone_recorded_once(tmp_path):
 # ---------------------------------------------------------------------------
 
 def _registry(tmp_path):
-    registry = ToolRegistry(SimpleNamespace(home=str(tmp_path)))
+    # Owner-shaped context: grant resolves from
+    # context.capabilities (deny-closed otherwise — facemcap
+    # carries fs.write, wave 67).
+    registry = ToolRegistry(SimpleNamespace(
+        home=str(tmp_path), capabilities=CapabilitySet.all()))
     registry.register_builtins()
     return registry
 

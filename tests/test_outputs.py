@@ -83,11 +83,25 @@ class TestReverseOrphanAudit(unittest.TestCase):
         for path in runtime_files:
             for m in re.finditer(r"def (_control_\w+)\(", path.read_text()):
                 defs[m.group(1)] = str(path)
-        blob = ""
-        for path in (REPO / "nomorals").rglob("*.py"):
-            blob += path.read_text(errors="replace") + "\n"
-        orphans = [name for name in defs
-                   if not re.search(r"\." + re.escape(name) + r"\b", blob)]
+        # Every ".name" reference in the package, via the shared
+        # cached source index.  The old shape concatenated all
+        # ~94 MB of source into one blob and regex-searched it once
+        # per handler — quadratic in handlers x package size, and
+        # even a single pass re-reads the whole package per process
+        # (wave 67).
+        from nomorals.core.source_index import cached_file_facts
+
+        ref_re = re.compile(r"\.(_control_\w+)\b")
+        paths = [p for p in (REPO / "nomorals").rglob("*.py")
+                 if "__pycache__" not in p.parts]
+        all_facts = cached_file_facts(
+            "control-refs", REPO, paths,
+            prefilter=re.compile(rb"_control_"),
+            extract=lambda _p, raw: sorted(set(ref_re.findall(
+                raw.decode("utf-8", errors="replace")))))
+        referenced = {name for names in all_facts.values()
+                      for name in names}
+        orphans = [name for name in defs if name not in referenced]
         self.assertEqual(orphans, [], f"unreachable _control_* handlers: {orphans}")
 
 

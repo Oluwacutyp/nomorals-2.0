@@ -273,15 +273,37 @@ def test_vision_subcommand_analyze():
 
 
 def test_vision_subcommand_read_text():
+    # read-text no longer calls the vision_read_text tool: it
+    # transcribes AND delivers the picture as an editable
+    # document file in one step (gapfix146; the end-to-end
+    # branch is proven in test_gapfix_visiondoc.py). This rig
+    # mocks that delivery seam — resolve_image +
+    # picture_to_document, imported inside _control_vision —
+    # so the stale vision_read_text expectation (call_args
+    # None, wave 67) cannot mask the real branch again.
     m = _mixin()
-    m.context.tools.call.return_value = _ok({
-        "text": "HELLO", "method": "native-ocr",
-        "confidence_note": "deterministic"})
-    out = m._control_vision("read-text /tmp/pic.png", chat_key="tg:1",
-                            message=_msg())
-    assert m.context.tools.call.call_args[0][0] == "vision_read_text"
+    result = {
+        "path": "/tmp/hello.docx", "filename": "hello.docx",
+        "format": "docx", "reason": "plain text reads best as Word",
+        "corrected": True, "correction_notes": ["clean"],
+        "method": "native-ocr", "uncertain": 0,
+        "text": "HELLO", "text_preview": "HELLO",
+    }
+    with patch("nomorals.tools.vision.resolve_image",
+               return_value=(b"png-bytes", "pic.png")) as resolve, \
+         patch("nomorals.tools.vision_document.picture_to_document",
+               return_value=result) as build:
+        out = m._control_vision("read-text /tmp/pic.png",
+                                chat_key="tg:1", message=_msg())
+    assert resolve.call_args[1]["path"] == "/tmp/pic.png"
+    assert build.call_args[1]["images"] == [(b"png-bytes", "pic.png")]
+    assert build.call_args[1]["format"] is None
     assert "HELLO" in out
     assert "native-ocr" in out
+    assert "hello.docx" in out
+    send = m.gateway.send_file.call_args
+    assert send[0][2] == "/tmp/hello.docx"
+    assert send[1]["kind"] == "document"
 
 
 def test_vision_subcommand_locate_quoted_target():

@@ -260,8 +260,12 @@ EXTRA_ENTRIES: tuple[ProvisionEntry, ...] = (
     # ── audio / media models ──
     _pip("demucs", "audio", "Demucs stem separation", "demucs", "demucs", 400,
          warm="from demucs.pretrained import get_model; get_model('htdemucs')"),
-    _pip("rembg", "image", "rembg background removal (u2net)", "rembg[cpu]", "rembg", 350,
-         warm="from rembg import new_session; new_session('u2net')"),
+    # rembg is NOT re-registered here: it is a legacy backend in
+    # models_provision.BACKENDS (profile-default model warm load +
+    # weights-aware detector there). A second entry here duplicated
+    # the id in ALL_IDS (112 ids, 111 unique) and double-counted it
+    # in plan/install-all. This registry extends BACKENDS, never
+    # duplicates them (see module docstring).
     ProvisionEntry("soundfont", "audio", "FluidSynth soundfont (studio synth)",
                    140, 1.0, 1.0, "media.synth_backend.install_soundfont",
                    kind="delegate", delegate="soundfont",

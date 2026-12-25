@@ -85,63 +85,77 @@ def _mark(mapping: dict[str, set[str]], dotted: str, caller: str,
             mapping.setdefault(cand, set()).add(caller)
 
 
+def _extract_refs(path: Path, raw: bytes):
+    """Per-file facts: raw imports + nomorals.* string refs.
+
+    Cached on disk via core.source_index — parsing the whole repo
+    per process made this file eat a suite chunk (wave 67).
+    """
+    try:
+        tree = ast.parse(raw.decode("utf-8", errors="ignore"))
+    except (SyntaxError, ValueError):
+        return None
+    docstrings = _docstring_nodes(tree)
+    imports: list[list] = []
+    refs: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.append([0, alias.name, []])
+        elif isinstance(node, ast.ImportFrom):
+            imports.append([node.level, node.module or "",
+                            [a.name for a in node.names]])
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) in docstrings:
+                continue
+            for m in _REF_RE.finditer(node.value):
+                refs.append(m.group(0).replace("/", "."))
+    return {"imports": imports, "refs": refs}
+
+
 @lru_cache(maxsize=1)
 def _scan() -> dict[str, set[str]]:
+    from nomorals.core.source_index import cached_file_facts
+
     packages = {_dotted(p) for p in _package_dirs()}
     callers: dict[str, set[str]] = {}
-    for path in sorted(REPO_ROOT.rglob("*.py")):
-        if "__pycache__" in path.parts or ".git" in path.parts:
-            continue
-        if "tests" in path.parts:
-            continue
-        if "MagicMock" in path.parts:
-            continue
-        try:
-            src = path.read_text(encoding="utf-8", errors="ignore")
-            tree = ast.parse(src)
-        except (SyntaxError, ValueError, OSError):
-            continue
-        rel = str(path.relative_to(REPO_ROOT))
+    paths = [p for p in sorted(REPO_ROOT.rglob("*.py"))
+             if "__pycache__" not in p.parts and ".git" not in p.parts
+             and "tests" not in p.parts and "MagicMock" not in p.parts]
+    # A file can only mark a package if it mentions nomorals or
+    # uses a relative import.
+    all_facts = cached_file_facts(
+        "reachability", REPO_ROOT, paths,
+        prefilter=re.compile(rb"nomorals|from\s+\."),
+        extract=_extract_refs)
+    for rel, facts in all_facts.items():
+        path = REPO_ROOT / rel
         # This file's own package (for relative-import resolution).
-        if NOMORALS in path.parents:
-            own_pkg = _dotted(path.parent)
-            if path.name == "__init__.py":
-                own_pkg = _dotted(path.parent)
-        else:
-            own_pkg = ""
-        docstrings = _docstring_nodes(tree)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    _mark(callers, alias.name, rel, packages)
-            elif isinstance(node, ast.ImportFrom):
-                if node.level == 0:
-                    if node.module:
-                        _mark(callers, node.module, rel, packages)
-                    continue
-                if not own_pkg:
-                    continue
-                base = own_pkg.split(".")
-                up = node.level - 1
-                if up > len(base):
-                    continue
-                base = base[: len(base) - up] if up else base
-                if node.module:
-                    full = ".".join(base + node.module.split("."))
-                    _mark(callers, full, rel, packages)
-                else:
-                    for alias in node.names:
-                        if alias.name == "*":
-                            continue
-                        full = ".".join(base + [alias.name])
-                        if full in packages:
-                            callers.setdefault(full, set()).add(rel)
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if id(node) in docstrings:
-                    continue
-                for m in _REF_RE.finditer(node.value):
-                    dotted = m.group(0).replace("/", ".")
-                    _mark(callers, dotted, rel, packages)
+        own_pkg = _dotted(path.parent) if NOMORALS in path.parents else ""
+        for level, module, names in facts["imports"]:
+            if level == 0:
+                if module:
+                    _mark(callers, module, rel, packages)
+                continue
+            if not own_pkg:
+                continue
+            base = own_pkg.split(".")
+            up = level - 1
+            if up > len(base):
+                continue
+            base = base[: len(base) - up] if up else base
+            if module:
+                _mark(callers, ".".join(base + module.split(".")),
+                      rel, packages)
+            else:
+                for name in names:
+                    if name == "*":
+                        continue
+                    full = ".".join(base + [name])
+                    if full in packages:
+                        callers.setdefault(full, set()).add(rel)
+        for dotted in facts["refs"]:
+            _mark(callers, dotted, rel, packages)
     return callers
 
 

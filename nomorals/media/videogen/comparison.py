@@ -441,8 +441,8 @@ def generate_fixtures(out_dir: str | os.PathLike[str], *,
                          "-f", "lavfi", "-i",
                          "sine=frequency=440:duration=6",
                          "-map", "0:v", "-map", "1:a",
-                         "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                         "-crf", "28",
+                         "-c:v", "libx264", "-preset", "ultrafast",
+                         "-pix_fmt", "yuv420p", "-crf", "28",
                          "-c:a", "aac", "-shortest", str(t2)])
         if r.returncode != 0 or not t2.exists():
             raise RuntimeError(f"T2 fixture render failed: {r.stderr[-500:]}")
@@ -465,8 +465,8 @@ def generate_fixtures(out_dir: str | os.PathLike[str], *,
         p = out / name
         if force or not p.exists():
             r = _run_ffmpeg(["-f", "lavfi", "-i", src,
-                             "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                             "-crf", "28",
+                             "-c:v", "libx264", "-preset", "ultrafast",
+                             "-pix_fmt", "yuv420p", "-crf", "28",
                              "-an", str(p)])
             if r.returncode != 0 or not p.exists():
                 raise RuntimeError(f"T3 fixture {name} failed: {r.stderr[-500:]}")
@@ -1708,15 +1708,28 @@ def _audio_variant(src_clip: str, out_path: Path, *, rate: float,
         # documented box-speed trade, method named in the row notes,
         # output still 1080x1920/30.
         half_w, half_h = width // 2, height // 2
+        # Profile-aware interpolation (capability identical, sizing
+        # adapts): motion-compensated (mci) where the box can afford
+        # it; blend on small profiles — measured 4.6x less CPU on
+        # this fixture with the same motion bar result (0 duplicate
+        # frame pairs, judder pass), where mci alone ate a whole
+        # suite-chunk budget (wave 67).
+        try:
+            from ...core.profile import detect_profile
+            kind = detect_profile().kind
+        except Exception:  # noqa: BLE001 - profile is a hint
+            kind = "pc"
+        mi_mode = "mci" if kind in ("workstation", "pc") else "blend"
         vf = (f"scale={half_w}:{half_h},setpts={1.0 / rate}*PTS,"
-              f"minterpolate=fps=30,"
+              f"minterpolate=fps=30:mi_mode={mi_mode},"
               f"scale={width}:{height}:flags=lanczos")
         timeout = 600.0
     else:
         vf = f"setpts={1.0 / rate}*PTS"
         timeout = 300.0
     proc = _run_ffmpeg(["-i", src_clip, "-vf", vf,
-                        "-af", af, "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        "-af", af, "-c:v", "libx264", "-preset", "veryfast",
+                        "-pix_fmt", "yuv420p",
                         "-c:a", "aac", str(out_path)], timeout=timeout)
     if proc.returncode != 0 or not out_path.exists():
         raise RuntimeError(f"audio variant failed: {proc.stderr[-300:]}")

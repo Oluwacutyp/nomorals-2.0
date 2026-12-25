@@ -70,6 +70,14 @@ _TERMINAL_PATTERNS: tuple[str, ...] = (
     "file not found", "media has no path",
     "message too long", "too long", "not found", "deleted", "disabled",
     "twilio not configured",
+    # Deterministic call-shape errors: retrying the identical
+    # call can never succeed, and an adapter that raised AFTER
+    # dispatching would double-send on every retry (wave67:
+    # one /ping answered three times through this path).
+    "unexpected keyword argument",
+    "got multiple values for argument",
+    "missing a required argument",
+    "missing 1 required positional argument",
 )
 
 _TRANSIENT_PATTERNS: tuple[str, ...] = (

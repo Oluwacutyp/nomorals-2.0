@@ -5150,49 +5150,156 @@ def _direct_env_readers() -> dict[str, str]:
     import re
 
     key_re = re.compile(r"^(?:NM|HF)_[A-Z0-9_]+$")
+    # Text prefilter: a key-shaped constant must appear in the source
+    # text, so files without one never need parsing.  The package is
+    # ~4,000 files / 94 MB of Python; parsing all of it (and, in the
+    # old implementation, re-walking every consumption node's whole
+    # subtree — quadratic per file) made this audit alone exceed a
+    # 300 s wall clock under load and timed out whole suite chunks
+    # (wave 67).  Semantics are unchanged: same consumption
+    # positions, same first-module-wins order.
+    # A constant whose whole value is a key is quoted in the source
+    # ('NM_X' / "NM_X" / f'NM_X'), or is a whole f-string segment
+    # (f"NM_X{...}" / f"{...}NM_X").  Anything else mentioning a
+    # key is prose, a comment, or a longer string — never a reader.
+    key_text_re = re.compile(
+        rb"""["'](?:NM|HF)_[A-Z0-9_]+["']"""
+        rb"""|[}"'](?:NM|HF)_[A-Z0-9_]+[{]"""
+        rb"""|[}](?:NM|HF)_[A-Z0-9_]+["']""")
     package = Path(__file__).resolve().parent.parent
     repo_root = package.parent
     self_path = Path(__file__).resolve()
     readers: dict[str, str] = {}
 
-    def collect(node: Any, into: set[str]) -> None:
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Constant) and isinstance(sub.value, str) \
-                    and key_re.match(sub.value):
-                into.add(sub.value)
+    def scan(tree: ast.AST) -> set[str]:
+        """Key constants under a consumption position, one pass.
 
-    for path in sorted(package.rglob("*.py")):
-        if "__pycache__" in path.parts or path.resolve() == self_path:
-            continue
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8",
-                                            errors="replace"))
-        except (OSError, SyntaxError):
-            continue
+        A constant counts iff some ancestor puts it in a consumption
+        slot (call arg/kwarg, Load subscript slice, dict key/value,
+        tuple/list/set element, assignment value, comparison side);
+        the flag propagates down from that slot, which is exactly
+        the old collect()-walks-the-subtree rule without re-walking.
+        """
         found: set[str] = set()
-        for node in ast.walk(tree):
+        stack: list[tuple[ast.AST, bool]] = [(tree, False)]
+        while stack:
+            node, consuming = stack.pop()
+            if consuming and isinstance(node, ast.Constant) \
+                    and isinstance(node.value, str) \
+                    and key_re.match(node.value):
+                found.add(node.value)
             if isinstance(node, ast.Call):
-                for arg in list(node.args) + [kw.value for kw in node.keywords]:
-                    collect(arg, found)
-            elif isinstance(node, ast.Subscript) \
-                    and isinstance(node.ctx, ast.Load):
-                collect(node.slice, found)
+                stack.append((node.func, consuming))
+                for arg in node.args:
+                    stack.append((arg, True))
+                for kw in node.keywords:
+                    stack.append((kw.value, True))
+            elif isinstance(node, ast.Subscript):
+                stack.append((node.value, consuming))
+                stack.append((node.slice,
+                              consuming
+                              or isinstance(node.ctx, ast.Load)))
             elif isinstance(node, ast.Dict):
                 for item in list(node.keys) + list(node.values):
                     if item is not None:
-                        collect(item, found)
+                        stack.append((item, True))
             elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
                 for item in node.elts:
-                    collect(item, found)
-            elif isinstance(node, ast.Assign) or isinstance(node, ast.AnnAssign) and node.value is not None:
-                collect(node.value, found)
+                    stack.append((item, True))
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    stack.append((target, consuming))
+                stack.append((node.value, True))
+            elif isinstance(node, ast.AnnAssign):
+                stack.append((node.target, consuming))
+                stack.append((node.annotation, consuming))
+                if node.value is not None:
+                    stack.append((node.value, True))
             elif isinstance(node, ast.Compare):
-                collect(node.left, found)
+                stack.append((node.left, True))
                 for comparator in node.comparators:
-                    collect(comparator, found)
+                    stack.append((comparator, True))
+            else:
+                for child in ast.iter_child_nodes(node):
+                    stack.append((child, consuming))
+        return found
+
+    # Cross-process cache (the .pyc bargain): per-file scan results
+    # keyed by content hash, so repeat audits — doctor runs, suite
+    # subprocesses sharing a shard cache — skip re-parsing ~47 MB of
+    # candidate sources.  A changed file hashes differently and is
+    # rescanned; a missing/corrupt cache is just a cold scan.  The
+    # cache is an optimisation only: every entry is revalidated
+    # against the file's current bytes before use.
+    import hashlib
+    import json
+
+    cache_path: Path | None = None
+    cache: dict[str, list] = {}
+    try:
+        cache_root = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+            os.path.expanduser("~"), ".cache")
+        cache_path = Path(cache_root) / "nomorals" / \
+            "direct-env-readers-v1.json"
+        loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            cache = loaded
+    except (OSError, ValueError):
+        cache = {}
+    fresh: dict[str, list] = {}
+    dirty = False
+
+    for path in sorted(package.rglob("*.py")):
+        if "__pycache__" in path.parts or path == self_path:
+            continue
         module = path.relative_to(repo_root).as_posix()
-        for key in sorted(found):
+        entry = cache.get(module)
+        # Fast path (the .pyc bargain): size + mtime_ns unchanged
+        # means the cached scan stands; no read, no parse.
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        if isinstance(entry, list) and len(entry) == 4 \
+                and entry[0] == stat.st_size \
+                and entry[1] == stat.st_mtime_ns \
+                and isinstance(entry[3], list):
+            fresh[module] = entry
+            for key in entry[3]:
+                readers.setdefault(key, module)
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if not key_text_re.search(raw):
+            continue
+        digest = hashlib.sha256(raw).hexdigest()
+        if isinstance(entry, list) and len(entry) == 4 \
+                and entry[2] == digest and isinstance(entry[3], list):
+            found = entry[3]
+        else:
+            try:
+                found = sorted(scan(ast.parse(
+                    raw.decode("utf-8", errors="replace"))))
+            except SyntaxError:
+                continue
+        dirty = True
+        fresh[module] = [stat.st_size, stat.st_mtime_ns, digest, found]
+        for key in found:
             readers.setdefault(key, module)
+
+    if set(fresh) != set(cache):
+        dirty = True
+    if dirty and cache_path is not None:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache_path.with_name(
+                f"{cache_path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(fresh), encoding="utf-8")
+            os.replace(tmp, cache_path)
+        except OSError:
+            pass
     return readers
 
 

@@ -40,9 +40,13 @@ from nomorals.social.chat.base import (
 )
 from nomorals.social.chat.gateway import ChatGateway
 
+# None = tempfile's own default dir. The old fallback named a
+# workspace dir that does not exist on a fresh checkout, so
+# every test errored at setup whenever TMPDIR was unset
+# (env -i campaign legs) instead of running.
 _TEST_TMPDIR = (os.environ.get("NM_TEST_TMPDIR")
                 or os.environ.get("TMPDIR")
-                or os.path.expanduser("~/workspace/devon-owner-delivery-verify"))
+                or None)
 
 OWNER_ID = "4242"
 PERSONAL_BOT_ID = 888
@@ -60,7 +64,16 @@ class RecordingAdapter(ChatAdapter):
 
     def send(self, chat: ChatRef, text: str, *, reply_to: str = "",
              buttons=None, reply_keyboard=None,
-             parse_mode: str = "") -> SendResult:
+             parse_mode: str = "", fresh: bool = False,
+             output_kind=None, output_meta=None,
+             origin_command=None, mentions=None,
+             buttons_form: str = "") -> SendResult:
+        # The gateway's declared-only seam, mirrored: the
+        # DestRecording subclasses take **kwargs (so the gateway
+        # offers them fresh/output_kind/...), and this parent
+        # must accept what they forward — when it didn't, every
+        # send raised TypeError AFTER recording, the retry layer
+        # re-sent, and one /ping landed three times (wave67).
         self.sent.append((text, buttons))
         return SendResult(ok=True, platform=self.name,
                           message_id=f"m{len(self.sent)}")
