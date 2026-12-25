@@ -427,6 +427,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/installed-apps", "devon_installed_apps"),
     ("GET", "/v1/devon/offline", "devon_offline"),
     ("POST", "/v1/devon/offline", "devon_offline"),
+    ("GET", "/v1/devon/i18n", "devon_i18n"),
+    ("POST", "/v1/devon/i18n", "devon_i18n"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -527,6 +529,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/installed-apps": "Installed-apps refresh/launch/focus/kill + reads (JSON {action, query, name, target, source, session, args, include_hidden, force, limit, offset}; host actions POST-only)",
     "GET /v1/devon/offline": "Offline status/home/actions/queue/matrix/explain paged (?action=matrix&level=degraded&limit=5 | ?action=explain&feature=chat_reply; durable state, live connectivity named unknown)",
     "POST /v1/devon/offline": "Offline sync drain + reads (JSON {action, level, status, feature, limit, offset}; sync POST-only)",
+    "GET /v1/devon/i18n": "i18n status/home/actions/locales/translate/plural/check/health/stats/format/bridge/mt paged (?action=locales&limit=5&offset=5 | ?action=translate&key=Welcome&locale=yo | ?action=format&kind=currency&value=1234.5&currency=NGN; pinned catalogs, served locale named)",
+    "POST /v1/devon/i18n": "i18n batch + reads (JSON {action, key, locale, count, params, kind, value, currency, style, decimals, pack, keys, jobs, workers, limit, offset}; batch POST-only)",
 }
 
 
@@ -4022,6 +4026,88 @@ class DevonEndpoints:
                                 or "installed_apps_failed"),
                             str(out.get("error")
                                 or "installed-apps failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_i18n(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 145: composed i18n query; GET reads, batch POST-only.
+        from nomorals.tools.i18n import i18n_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        if not is_post and action == "batch":
+            raise HttpError(400, "bad_input", "batch is POST-only")
+        def _num(name):
+            raw = src.get(name)
+            if raw in (None, ""):
+                return None
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number")
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number") from None
+        value = src.get("value")
+        if action == "format" and str(src.get("kind") or "number") != "date":
+            value = _num("value")
+        decimals = src.get("decimals")
+        if decimals not in (None, ""):
+            if isinstance(decimals, bool) or isinstance(decimals, float):
+                raise HttpError(400, "bad_input",
+                                "decimals must be an integer")
+            try:
+                decimals = int(decimals)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                "decimals must be an integer") from None
+        else:
+            decimals = None
+        workers = src.get("workers")
+        if workers not in (None, ""):
+            if isinstance(workers, bool) or isinstance(workers, float):
+                raise HttpError(400, "bad_input",
+                                "workers must be an integer")
+            try:
+                workers = int(workers)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                "workers must be an integer") from None
+        else:
+            workers = None
+        out = i18n_query(
+            action=action, key=str(src.get("key") or ""),
+            locale=str(src.get("locale") or ""),
+            count=_num("count"),
+            params=src.get("params") if is_post else None,
+            kind=str(src.get("kind") or "number"), value=value,
+            currency=str(src.get("currency") or ""),
+            style=str(src.get("style") or ""), decimals=decimals,
+            pack=str(src.get("pack") or ""),
+            keys=src.get("keys") if is_post else None,
+            jobs=src.get("jobs") if is_post else None,
+            workers=workers, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "i18n_failed"),
+                            str(out.get("error")
+                                or "i18n failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
