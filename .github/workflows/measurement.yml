@@ -19,6 +19,7 @@ on:
       - tests/test_sports.py
       - tests/test_devon_endpoint_honesty.py
       - tests/test_registry_incidents.py
+      - tests/test_registry_followups.py
       - tests/test_core_infra_pass40.py
       - tests/test_tools.py
       - tests/registry_census.py
@@ -40,6 +41,7 @@ on:
       - tests/test_sports.py
       - tests/test_devon_endpoint_honesty.py
       - tests/test_registry_incidents.py
+      - tests/test_registry_followups.py
       - tests/test_core_infra_pass40.py
       - tests/test_tools.py
       - tests/registry_census.py
