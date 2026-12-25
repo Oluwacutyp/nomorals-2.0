@@ -4183,10 +4183,14 @@ class ToolRegistry:
             _community = importlib.import_module("nomorals.community.registry")
             _built = _community.community_registry(context=self.context)
             for _name, _spec in _built._tools.items():
-                self._tools.setdefault(_name, _spec)
+                if _name in self._tools:
+                    self.record_incident("adoption-skip", _name, "main registry already carries name")
+                else:
+                    self._tools[_name] = _spec
         except Exception as exc:  # noqa: BLE001 — community tools never sink builtins
             _log.warning("community tool registry failed to build: %s: %s",
                          type(exc).__name__, exc)
+            self.record_incident("community-skip", "community", f"{type(exc).__name__}: {exc}")
             self._failed_modules.append({
                 "module": "community",
                 "error": f"{type(exc).__name__}: {exc}",
@@ -4197,6 +4201,7 @@ class ToolRegistry:
         except Exception as exc:  # noqa: BLE001 — a bad custom tool never sinks builtins
             _log.warning("custom tool loading failed: %s: %s",
                          type(exc).__name__, exc)
+            self.record_incident("custom-collision", "custom", f"{type(exc).__name__}: {exc}")
             self._failed_modules.append({
                 "module": "custom",
                 "error": f"{type(exc).__name__}: {exc}",
@@ -4259,6 +4264,7 @@ class ToolRegistry:
                              info.name, type(exc).__name__, exc)
                 if not hasattr(self, "_failed_modules"):
                     self._failed_modules = []
+                self.record_incident("partial-module", f"custom.{info.name}", f"{type(exc).__name__}: {exc}")
                 self._failed_modules.append({
                     "module": f"custom.{info.name}",
                     "error": f"{type(exc).__name__}: {exc}",
