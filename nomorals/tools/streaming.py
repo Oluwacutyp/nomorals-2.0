@@ -65,6 +65,10 @@ def _http_url(value: Any) -> str | None:
     parts = urllib.parse.urlparse(text)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return None
+    if parts.username or parts.password:
+        # Credential-bearing URLs are never surfaced: they would leak
+        # someone's secret into results and logs.
+        return None
     return text
 
 
@@ -155,6 +159,22 @@ def _archive_search(query: str, rows: int, fetcher: Any,
             if _valid_ident("archive", str(d.get("identifier") or ""))]
 
 
+def _merge_rungs(show_rows: list[dict[str, Any]],
+                 archive_rows: list[dict[str, Any]],
+                 limit: int) -> list[dict[str, Any]]:
+    """Merge rungs without crowding: when both rungs returned rows,
+    Archive keeps a reserved share (a third of the limit, at least
+    one row) so a long TVMaze hit list cannot slice it out entirely.
+    Unused slots backfill from the other rung; order within a rung
+    is preserved."""
+    if not show_rows or not archive_rows or limit < 2:
+        return (show_rows + archive_rows)[:limit]
+    archive_slots = min(len(archive_rows), max(1, limit // 3))
+    show_slots = min(len(show_rows), limit - archive_slots)
+    archive_slots = min(len(archive_rows), limit - show_slots)
+    return show_rows[:show_slots] + archive_rows[:archive_slots]
+
+
 def search_titles(query: str, kind: str = "all", limit: int = 8,
                   fetcher: Any = None) -> dict[str, Any]:
     """Search shows (TVMaze) and movies (Internet Archive).
@@ -175,9 +195,12 @@ def search_titles(query: str, kind: str = "all", limit: int = 8,
         limit = max(1, min(_coerce_int(limit or 8, "limit"), 25))
     except ValueError as exc:
         return _err("bad_input", str(exc))
-    results: list[dict[str, Any]] = []
+    show_rows: list[dict[str, Any]] = []
+    archive_rows: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
+    attempted: list[str] = []
     if kind in ("all", "show", "drama"):
+        attempted.append("TVMaze")
         try:
             url = f"{_TVMAZE}/search/shows?q={urllib.parse.quote(query)}"
             for hit in _fetch_json(url, fetcher) or []:
@@ -195,10 +218,11 @@ def search_titles(query: str, kind: str = "all", limit: int = 8,
                     row["lane_label"] = (
                         "short-runtime drama-genre show (TVMaze) — "
                         "Devon's short-drama lane, not a drama service")
-                results.append(row)
+                show_rows.append(row)
         except Exception as exc:  # noqa: BLE001 - rung named, not hidden
             errors["TVMaze"] = str(exc)[:200]
     if kind in ("all", "movie", "drama"):
+        attempted.append("Internet Archive")
         try:
             found = _archive_search(query, limit, fetcher,
                                     drama=kind == "drama")
@@ -208,11 +232,11 @@ def search_titles(query: str, kind: str = "all", limit: int = 8,
                     row["lane_label"] = (
                         "Archive drama-subject title — Devon's "
                         "short-drama lane, not a drama service")
-            results.extend(found)
+            archive_rows.extend(found)
         except Exception as exc:  # noqa: BLE001
             errors["Internet Archive"] = str(exc)[:200]
-    results = results[:limit]
-    if not results and errors:
+    results = _merge_rungs(show_rows, archive_rows, limit)
+    if not results and errors and len(errors) == len(attempted):
         return _err("rung_failed", "every search rung failed",
                     rung_errors=errors, results=[])
     text = _format_rows(results, query)
@@ -479,7 +503,8 @@ def trending(limit: int = 10, fetcher: Any = None) -> dict[str, Any]:
         limit = max(1, min(_coerce_int(limit or 10, "limit"), 25))
     except ValueError as exc:
         return _err("bad_input", str(exc))
-    rows: list[dict[str, Any]] = []
+    show_rows: list[dict[str, Any]] = []
+    archive_rows: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
     try:
         day = time.strftime("%Y-%m-%d", time.gmtime())
@@ -490,17 +515,17 @@ def trending(limit: int = 10, fetcher: Any = None) -> dict[str, Any]:
             if show.get("id") in seen:
                 continue
             seen.add(show.get("id"))
-            rows.append(_show_row(show))
-        rows.sort(key=lambda r: -(r.get("rating") or 0))
-        rows = rows[:limit]
+            show_rows.append(_show_row(show))
+        show_rows.sort(key=lambda r: -(r.get("rating") or 0))
     except Exception as exc:  # noqa: BLE001
         errors["TVMaze"] = str(exc)[:200]
     try:
-        rows.extend(_archive_search(
-            "*", limit, fetcher, sort="downloads desc")[:limit])
+        archive_rows = _archive_search(
+            "*", limit, fetcher, sort="downloads desc")
     except Exception as exc:  # noqa: BLE001
         errors["Internet Archive"] = str(exc)[:200]
-    if not rows and errors:
+    rows = _merge_rungs(show_rows, archive_rows, limit)
+    if not rows and len(errors) == 2:
         return _err("rung_failed", "every trending rung failed",
                     rung_errors=errors, results=[])
     text = _format_rows(rows, "trending")

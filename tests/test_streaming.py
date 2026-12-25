@@ -164,9 +164,6 @@ class DispatchTests(unittest.TestCase):
         self.assertTrue(captured["streaming"]["examples"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class BreakerRegressionTests(unittest.TestCase):
     def test_archive_server_and_dir_host_validated(self) -> None:
@@ -310,3 +307,64 @@ class BreakerRegressionTests(unittest.TestCase):
             self.assertEqual(caught.exception.status, 404)
         finally:
             st.streaming = original
+
+    def test_search_reserves_archive_rows_against_crowding(self) -> None:
+        many = [{"score": 1.0, "show": dict(SHOW, id=100 + i,
+                                            name=f"Show {i}")}
+                for i in range(10)]
+
+        def fetch(url: str):
+            if "/search/shows" in url:
+                return many
+            return fetcher(url)
+        out = st.search_titles("show", limit=3, fetcher=fetch)
+        self.assertTrue(out["ok"])
+        self.assertEqual(len(out["results"]), 3)
+        sources = [r["source"] for r in out["results"]]
+        self.assertIn("Internet Archive", sources)
+        out = st.search_titles("show", limit=9, fetcher=fetch)
+        self.assertEqual(len(out["results"]), 9)
+        self.assertIn("Internet Archive",
+                      [r["source"] for r in out["results"]])
+
+    def test_one_rung_down_other_empty_is_partial_not_total_failure(
+            self) -> None:
+        def half_down_empty(url: str):
+            if "tvmaze" in url:
+                raise OSError("tvmaze down")
+            return {"response": {"docs": []}}
+        out = st.search_titles("x", fetcher=half_down_empty)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["partial"])
+        self.assertEqual(out["results"], [])
+        self.assertIn("TVMaze rung failed", out["text"])
+        self.assertNotIn("every search rung failed", out["text"])
+
+        def archive_down_empty(url: str):
+            if "advancedsearch" in url:
+                raise OSError("archive down")
+            return []
+        out = st.search_titles("x", fetcher=archive_down_empty)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["partial"])
+        self.assertIn("Internet Archive rung failed", out["text"])
+        out = st.trending(fetcher=half_down_empty)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["partial"])
+        self.assertNotIn("every trending rung failed", out["text"])
+
+    def test_credential_bearing_official_site_refused(self) -> None:
+        for site in ("https://user:secret@example.com/x",
+                     "https://user@example.com/x",
+                     "http://:secret@example.com/x"):
+            show = dict(SHOW, officialSite=site)
+            out = st.sources("tvmaze:169",
+                             fetcher=lambda url, show=show: show)
+            self.assertEqual(out["sources"], [], site)
+            row = st.title_details("tvmaze:169",
+                                   fetcher=lambda url, show=show: show)
+            self.assertIsNone(row["title"]["official_site"], site)
+
+
+if __name__ == "__main__":
+    unittest.main()
