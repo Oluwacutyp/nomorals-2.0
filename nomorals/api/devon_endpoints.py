@@ -439,6 +439,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/backup", "devon_backup"),
     ("GET", "/v1/devon/scheduling", "devon_scheduling"),
     ("POST", "/v1/devon/scheduling", "devon_scheduling"),
+    ("GET", "/v1/devon/watchtower", "devon_watchtower"),
+    ("POST", "/v1/devon/watchtower", "devon_watchtower"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -551,6 +553,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/backup": "Backup now/drill/vacuum/prune + reads (JSON {action, system, label, backup_id, full, dry_run, limit, offset}; writes POST-only, prune dry_run by default)",
     "GET /v1/devon/scheduling": "Scheduling status/home/actions/states/specs/list/reminders/health/explain/preview/runs paged (?action=list&state=enabled&limit=5&offset=5 | ?action=explain&ref=<job>; one schedule_jobs table every surface, reads never create the database)",
     "POST /v1/devon/scheduling": "Scheduling add/reminder/cancel/pause/resume/run_now/update/revive/snooze + reads (JSON {action, ref, name, spec, payload_kind, text, tool, args, command, timezone, depends_on, fields, minutes, limit, offset}; writes POST-only)",
+    "GET /v1/devon/watchtower": "Watchtower status/home/actions/kinds/states/list/verdict/samples/incidents/health paged (?action=list&state=down&limit=5&offset=5 | ?action=verdict&name=<service>; verdicts carry single-host vantage, unknown below baseline)",
+    "POST /v1/devon/watchtower": "Watchtower watch/unwatch/check + reads (JSON {action, name, url, kind, state, critical, critical_only, active_only, note, signals, limit, offset}; writes POST-only)",
 }
 
 
@@ -4434,6 +4438,70 @@ class DevonEndpoints:
                                 or "scheduling_failed"),
                             str(out.get("error")
                                 or "scheduling failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_watchtower(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 151: composed watchtower query; GET reads, every
+        # write (watch/unwatch/check — check probes live) POST-only.
+        # Settings home is NM_HOME so endpoint and brain tool share
+        # one watchtower store.
+        from types import SimpleNamespace
+
+        from nomorals.core.config import Settings
+        from nomorals.tools.watchtower import watchtower_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        bools = {}
+        for name in ("critical", "critical_only", "active_only"):
+            raw = src.get(name)
+            if raw in (None, ""):
+                bools[name] = False
+            elif isinstance(raw, bool):
+                bools[name] = raw
+            elif str(raw).strip().lower() in ("true", "1", "yes"):
+                bools[name] = True
+            elif str(raw).strip().lower() in ("false", "0", "no"):
+                bools[name] = False
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a boolean")
+        if not is_post and action in ("watch", "unwatch", "check"):
+            raise HttpError(400, "bad_input",
+                            f"{action} is POST-only")
+        signals = src.get("signals")
+        if signals is not None and not isinstance(signals, list):
+            raise HttpError(400, "bad_input",
+                            "signals must be a list")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(settings=Settings(home=home))
+        text = {name: str(src.get(name) or "") for name in (
+            "name", "url", "kind", "state", "note")}
+        out = watchtower_query(
+            action=action, context=context, signals=signals,
+            **text, **bools, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "watchtower_failed"),
+                            str(out.get("error")
+                                or "watchtower failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
