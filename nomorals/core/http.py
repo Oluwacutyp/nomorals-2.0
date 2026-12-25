@@ -116,6 +116,33 @@ def _ssrf_error(message: str) -> NoMoralsError:
     return NoMoralsError(message, details={"error_code": "ssrf_block"})
 
 
+def _redacted_url_for_error(url: object) -> str:
+    """URL safe to echo in an ssrf_block message.
+
+    Signed/tokenised fetch URLs carry credentials in the query
+    string (and sometimes userinfo/fragment); a refusal message
+    lands in logs and on the user surface, so it must never echo
+    them.  For http/https, scheme/authority/path stay — enough
+    to identify what was refused — with query/fragment/userinfo
+    dropped and the redaction named when a query was present.
+    Other schemes are named only: an opaque payload (``data:``)
+    is not echoed at all.  String surgery, no parsing: the
+    unparseable-URL leg calls this too, and it must not raise.
+    """
+    text = str(url or "")
+    had_query = "?" in text.split("#", 1)[0]
+    cut = text.split("#", 1)[0].split("?", 1)[0]
+    scheme, sep, rest = cut.partition(":")
+    if sep and scheme.lower() not in ("http", "https"):
+        return f"{scheme.lower()}:<redacted>"
+    if rest.startswith("//"):
+        authority, slash, path = rest[2:].partition("/")
+        if "@" in authority:
+            authority = authority.rsplit("@", 1)[1]
+        cut = f"{scheme.lower()}://{authority}{slash}{path}"
+    return (cut or "<empty url>") + ("?<redacted>" if had_query else "")
+
+
 def _check_ssrf_url(url: str, allow_private_ips: bool) -> str | None:
     """Reject URLs resolving to private/loopback/link-local addresses.
 
@@ -128,9 +155,9 @@ def _check_ssrf_url(url: str, allow_private_ips: bool) -> str | None:
     try:
         host = urllib.parse.urlparse(url).hostname or ""
     except Exception as exc:
-        raise _ssrf_error(f"SSRF block: unparseable URL {url!r}") from exc
+        raise _ssrf_error(f"SSRF block: unparseable URL {_redacted_url_for_error(url)!r}") from exc
     if not host:
-        raise _ssrf_error(f"SSRF block: empty hostname in {url!r}")
+        raise _ssrf_error(f"SSRF block: empty hostname in {_redacted_url_for_error(url)!r}")
     if not allow_private_ips and (
             host.lower() == "localhost"
             or host.lower().endswith(".localhost")):
@@ -158,7 +185,7 @@ def _check_ssrf_url(url: str, allow_private_ips: bool) -> str | None:
                     f"SSRF block: {host} resolves to private address {addr}")
         return checked
     if not allow_private_ips and (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved):
-        raise _ssrf_error(f"SSRF block: private address {addr} in {url!r}")
+        raise _ssrf_error(f"SSRF block: private address {addr} in {_redacted_url_for_error(url)!r}")
     return str(addr)
 
 
@@ -183,13 +210,13 @@ def validate_public_url(url: str, *,
     try:
         parts = urllib.parse.urlparse(text)
     except Exception as exc:
-        raise _ssrf_error(f"SSRF block: unparseable URL {text!r}") from exc
+        raise _ssrf_error(f"SSRF block: unparseable URL {_redacted_url_for_error(text)!r}") from exc
     if parts.scheme.lower() not in ("http", "https"):
         raise _ssrf_error(
             f"SSRF block: scheme {parts.scheme!r} is not http/https "
-            f"in {text!r}")
+            f"in {_redacted_url_for_error(text)!r}")
     if not parts.hostname:
-        raise _ssrf_error(f"SSRF block: empty hostname in {text!r}")
+        raise _ssrf_error(f"SSRF block: empty hostname in {_redacted_url_for_error(text)!r}")
     _check_ssrf_url(text, allow_private_ips)
     return text
 
@@ -994,7 +1021,7 @@ class HttpClient:
         if scheme not in ("http", "https"):
             raise _ssrf_error(
                 f"SSRF block: scheme {scheme!r} is not http/https "
-                f"in {url!r}")
+                f"in {_redacted_url_for_error(url)!r}")
         return HttpStream(self, method, url, data=data, headers=headers,
                           timeout=timeout, max_bytes=max_bytes,
                           chunk_bytes=chunk_bytes)

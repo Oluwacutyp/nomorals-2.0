@@ -482,3 +482,32 @@ def test_slice5_open_stream_honours_proxy_chain(monkeypatch):
         assert b"".join(stream) == b"DATA"
     assert seen == {"proxy": "http://proxy.test:8080",
                     "url": "https://example.test/x"}
+
+
+def test_slice5_ssrf_block_messages_redact_query_tokens():
+    # Vrede follow-up: a signed URL refused as ssrf_block must not
+    # echo its query token into logs / the user surface, on any
+    # refusal leg (private IP, scheme, empty host, unparseable,
+    # open_stream scheme).  Host/path stay for identification.
+    secret = "SECRETTOKEN123"
+    cases = (
+        f"http://127.0.0.1/admin?token={secret}",
+        f"file:///etc/passwd?token={secret}",
+        f"https:///no-host?token={secret}",
+        f"http://[::1/x?token={secret}",
+        f"http://user:{secret}@127.0.0.1/x?sig={secret}#{secret}",
+    )
+    for url in cases:
+        with pytest.raises(NoMoralsError) as ei:
+            http_mod.validate_public_url(url)
+        assert ei.value.details.get("error_code") == "ssrf_block", url
+        assert secret not in str(ei.value), url
+    with pytest.raises(NoMoralsError) as ei:
+        HttpClient().open_stream(
+            "GET", f"file:///etc/passwd?token={secret}")
+    assert secret not in str(ei.value)
+    # Redaction is named and the refused target still identifiable.
+    with pytest.raises(NoMoralsError) as ei:
+        http_mod.validate_public_url(
+            f"http://127.0.0.1/admin?token={secret}")
+    assert "127.0.0.1/admin?<redacted>" in str(ei.value)
