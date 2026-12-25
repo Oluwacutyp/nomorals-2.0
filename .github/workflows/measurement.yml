@@ -7,6 +7,7 @@ on:
     paths:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
+      - tests/test_braindispatch_ratchet.py
       - tests/test_capability_adjudication.py
       - tests/test_max_capability_rungs.py
       - tests/test_faith.py
@@ -21,6 +22,7 @@ on:
     paths:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
+      - tests/test_braindispatch_ratchet.py
       - tests/test_capability_adjudication.py
       - tests/test_max_capability_rungs.py
       - tests/test_faith.py

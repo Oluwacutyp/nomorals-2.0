@@ -30,7 +30,14 @@ import unittest
 from collections import Counter
 
 from nomorals.tools.registry import ToolRegistry
-from tests.registry_census import NEEDS_BRAIN_CENSUS, TOOL_CENSUS
+from tests.registry_census import (
+    NEEDS_BRAIN_CENSUS,
+    NEEDS_BRAIN_DECLARED_FALSE,
+    NEEDS_BRAIN_DECLARED_TRUE,
+    NEEDS_BRAIN_DERIVED_TRUE_CEILING,
+    NEEDS_BRAIN_UNDECLARED_CEILING,
+    TOOL_CENSUS,
+)
 
 # The scheduling duplicate was already removed on main: the tick lives
 # in autonomy, and scheduling carries only a comment saying so.
@@ -117,6 +124,12 @@ class RegistryMeasurementTests(unittest.TestCase):
 
     def test_knowns_hold(self) -> None:
         reg = self.registry
+        # Snapshot BEFORE the census walk derives every flag: after
+        # the walk undeclared is 0 by construction and the ratchet
+        # ceiling would prove nothing. A warm derivation cache may
+        # legitimately lower the pre-walk undeclared count (cached
+        # verdicts count as derived); it may never raise it.
+        pre_walk_split = reg.needs_brain_split()
         tool_names = sorted(reg._tools)
         # derive_all (not a per-tool derived_needs_brain loop) so the
         # disk cache is saved: the workflow caches
@@ -129,6 +142,14 @@ class RegistryMeasurementTests(unittest.TestCase):
         needs_brain_names = sorted(
             name for name, flag in flags.items() if flag)
         counted = len(needs_brain_names)
+        # Braindispatch ratchet split, read AFTER the census walk so
+        # every flag is decided: declared counts are exact pins,
+        # derived-True / undeclared are ceilings that only shrink.
+        split = reg.needs_brain_split()
+        declared_true_names = sorted(
+            name for name in reg._tools
+            if reg.needs_brain_provenance(name)[0] == "declared"
+            and reg._tools[name].needs_brain)
         tool_names_hash = _names_sha256(tool_names)
         needs_brain_hash = _names_sha256(needs_brain_names)
         # Write measured knowns before assertions so a red run still
@@ -138,6 +159,10 @@ class RegistryMeasurementTests(unittest.TestCase):
                 "REGISTRY MEASUREMENT KNOWNS",
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
+                f"needs_brain_split_pre_walk={pre_walk_split}",
+                f"needs_brain_split={split}",
+                "needs_brain_declared_true_names:",
+                *declared_true_names,
                 f"phase_register_seconds={self.register_seconds:.2f}",
                 f"phase_derivation_seconds={derivation_seconds:.2f}",
                 f"failed_modules={reg.failed_modules()}",
@@ -153,6 +178,27 @@ class RegistryMeasurementTests(unittest.TestCase):
             ]))
         self.assertEqual(len(reg._tools), TOOL_CENSUS)
         self.assertEqual(counted, NEEDS_BRAIN_CENSUS)
+        self.assertEqual(split["declared_true"],
+                         NEEDS_BRAIN_DECLARED_TRUE,
+                         "declared-True moved: an author declaration "
+                         "landed or was removed — update the ratchet "
+                         "pin in tests/registry_census.py with the "
+                         "accounting, never silently")
+        self.assertEqual(split["declared_false"],
+                         NEEDS_BRAIN_DECLARED_FALSE)
+        self.assertLessEqual(
+            split["derived_true"], NEEDS_BRAIN_DERIVED_TRUE_CEILING,
+            "derived-True rose above its ceiling: a new needs-brain "
+            "tool arrived undeclared — declare needs_brain=True at "
+            "registration instead of raising the ceiling")
+        self.assertLessEqual(
+            pre_walk_split["undeclared"],
+            NEEDS_BRAIN_UNDECLARED_CEILING,
+            "undeclared rose above its ceiling: new tools arrived "
+            "without a needs_brain declaration — declare the flag "
+            "at registration instead of raising the ceiling")
+        self.assertEqual(
+            split["declared_true"] + split["derived_true"], counted)
         identity_msg = (
             "tool-name identity drift: a tool was renamed, removed, or "
             "substituted (count pins alone cannot see this). If the "
