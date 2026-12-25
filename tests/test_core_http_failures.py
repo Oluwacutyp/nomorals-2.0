@@ -311,3 +311,174 @@ def test_737_unwrap_failure_returns_original_url():
     plain = "https://example.com/plain"
     assert http_mod.unwrap_redirect_url(plain) == plain  # control
     assert _snap() == before
+
+
+# ── slice 5: open_stream + validate_public_url ────────────────────────
+
+
+class _StreamRaw:
+    """Raw response shape _open_response consumes."""
+
+    def __init__(self, body=b"", *, status=200, headers=None,
+                 url="https://example.test/x", piece=3):
+        self.body = body
+        self.pos = 0
+        self.status = status
+        self.headers = dict(headers or {})
+        self._url = url
+        self.piece = piece
+
+    def geturl(self):
+        return self._url
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            size = len(self.body) - self.pos
+        size = min(size, self.piece, len(self.body) - self.pos)
+        chunk = self.body[self.pos:self.pos + size]
+        self.pos += len(chunk)
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _StreamOpener:
+    def __init__(self, raws):
+        self.raws = list(raws)
+        self.requests = []
+
+    def open(self, request, timeout=None):
+        self.requests.append(request)
+        return self.raws.pop(0)
+
+
+def _patch_opener(monkeypatch, opener):
+    monkeypatch.setattr(http_mod, "_no_proxy_opener",
+                        lambda kwargs: opener)
+    monkeypatch.setattr(http_mod, "_default_proxy", "")
+    monkeypatch.setattr(http_mod, "_proxy_resolver", None)
+
+
+def test_slice5_validate_public_url_refuses_private_and_schemes():
+    for url in ("http://127.0.0.1/x", "http://10.0.0.5/x",
+                "http://169.254.1.1/x", "http://[::1]/x",
+                "http://localhost/x", "http://0.0.0.0/x",
+                "http://svc.localhost/x", "file:///etc/passwd",
+                "ftp://8.8.8.8/x", "https:///no-host"):
+        with pytest.raises(NoMoralsError) as ei:
+            http_mod.validate_public_url(url)
+        assert ei.value.details.get("error_code") == "ssrf_block", url
+    assert http_mod.validate_public_url(
+        "https://8.8.8.8/x") == "https://8.8.8.8/x"
+    # Explicit opt-in is the only way private passes.
+    assert http_mod.validate_public_url(
+        "http://127.0.0.1/x", allow_private_ips=True)
+
+
+def test_slice5_open_stream_surfaces_206_and_range(monkeypatch):
+    opener = _StreamOpener([_StreamRaw(
+        b"LO", status=206,
+        headers={"Content-Range": "bytes 3-4/5",
+                 "Content-Length": "2"})])
+    _patch_opener(monkeypatch, opener)
+    client = HttpClient()
+    with client.open_stream(
+            "GET", "https://example.test/song.mp3",
+            headers={"Range": "bytes=3-"}) as stream:
+        # Metadata is visible BEFORE the first chunk is pulled.
+        assert stream.status == 206
+        assert stream.headers["content-range"] == "bytes 3-4/5"
+        assert b"".join(stream) == b"LO"
+    sent = opener.requests[0]
+    assert sent.get_header("Range") == "bytes=3-"
+    # Identity encoding by default: a range over gzip is not the file.
+    assert sent.get_header("Accept-encoding") == "identity"
+
+
+def test_slice5_open_stream_cap_aborts_during_never_past(monkeypatch):
+    opener = _StreamOpener([_StreamRaw(b"0123456789", piece=4)])
+    _patch_opener(monkeypatch, opener)
+    got = []
+    with pytest.raises(RequestError) as ei, HttpClient().open_stream(
+            "GET", "https://example.test/big",
+            max_bytes=6) as stream:
+        for chunk in stream:
+            got.append(chunk)
+    assert b"".join(got) == b"012345"  # up to the cap, never past
+    assert ei.value.details.get("error_code") == "size_cap"
+    assert ei.value.details.get("cap_bytes") == 6
+    # The client's own cap applies too; smallest positive wins.
+    opener2 = _StreamOpener([_StreamRaw(b"0123456789", piece=4)])
+    _patch_opener(monkeypatch, opener2)
+    got2 = []
+    with pytest.raises(RequestError), HttpClient(max_body_bytes=5).open_stream(
+            "GET", "https://example.test/big",
+            max_bytes=100) as stream:
+        for chunk in stream:
+            got2.append(chunk)
+    assert b"".join(got2) == b"01234"
+
+
+def test_slice5_open_stream_ssrf_and_redirect_to_private(monkeypatch):
+    opener = _StreamOpener([_StreamRaw(
+        b"", status=302,
+        headers={"Location": "http://127.0.0.1/admin"})])
+    _patch_opener(monkeypatch, opener)
+    with pytest.raises(NoMoralsError) as ei, HttpClient().open_stream(
+            "GET", "https://example.test/x"):
+        pass
+    assert ei.value.details.get("error_code") == "ssrf_block"
+    assert len(opener.requests) == 1  # private hop never dialed
+    # Private initial URL: refused before any opener call.
+    opener2 = _StreamOpener([])
+    _patch_opener(monkeypatch, opener2)
+    with pytest.raises(NoMoralsError), HttpClient().open_stream("GET", "http://127.0.0.1/x"):
+        pass
+    assert opener2.requests == []
+
+
+def test_slice5_open_stream_redirect_budget_and_range_resent(monkeypatch):
+    raws = [_StreamRaw(b"", status=302,
+                       headers={"Location": "https://example.test/y"}),
+            _StreamRaw(b"LO", status=206,
+                       headers={"Content-Range": "bytes 3-4/5"})]
+    opener = _StreamOpener(raws)
+    _patch_opener(monkeypatch, opener)
+    with HttpClient().open_stream(
+            "GET", "https://example.test/x",
+            headers={"Range": "bytes=3-"}) as stream:
+        assert stream.status == 206
+        assert b"".join(stream) == b"LO"
+    # Range is re-sent on the redirect hop; final status is judged.
+    assert [r.get_header("Range") for r in opener.requests] == [
+        "bytes=3-", "bytes=3-"]
+    looping = _StreamOpener([
+        _StreamRaw(b"", status=302,
+                   headers={"Location": "https://example.test/z"}),
+        _StreamRaw(b"", status=302,
+                   headers={"Location": "https://example.test/z"})])
+    _patch_opener(monkeypatch, looping)
+    with pytest.raises(RequestError, match="too many redirects"), \
+            HttpClient(max_redirects=1).open_stream(
+                "GET", "https://example.test/x"):
+        pass
+
+
+def test_slice5_open_stream_honours_proxy_chain(monkeypatch):
+    seen = {}
+
+    def fake_proxied(request, proxy_url, timeout, kwargs):
+        seen["proxy"] = proxy_url
+        seen["url"] = request.full_url
+        return _StreamRaw(b"DATA", status=200)
+
+    monkeypatch.setattr(http_mod, "_proxied_open", fake_proxied)
+    client = HttpClient(proxy_url="http://proxy.test:8080")
+    with client.open_stream("GET", "https://example.test/x") as stream:
+        assert b"".join(stream) == b"DATA"
+    assert seen == {"proxy": "http://proxy.test:8080",
+                    "url": "https://example.test/x"}

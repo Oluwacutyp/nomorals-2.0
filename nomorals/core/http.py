@@ -31,10 +31,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Mapping, Sequence
+from typing import Any, BinaryIO, Callable, Iterator, Mapping, Sequence
 
 from .errors import NoMoralsError, ProviderError, RateLimited, TimeoutError_, classify
 from .limits import register_cap
@@ -52,9 +52,10 @@ def _observe_bytes(total_bytes: int) -> None:
     with suppress(Exception):  # noqa: BLE001 - observation is best-effort
         _observe_progress("bytes", int(total_bytes))
 
-__all__ = ["HttpClient", "HttpResponse", "RequestError", "download",
-           "is_loopback_url", "proxy_for_url", "stream_post_lines",
-           "tls_cafile", "unwrap_redirect_url", "url_filename"]
+__all__ = ["HttpClient", "HttpResponse", "HttpStream", "RequestError",
+           "download", "is_loopback_url", "proxy_for_url",
+           "stream_post_lines", "tls_cafile", "unwrap_redirect_url",
+           "url_filename", "validate_public_url"]
 
 _log = get_logger(__name__)
 
@@ -101,6 +102,96 @@ def _check_dead_endpoint(url: str) -> None:
 
 class RequestError(ProviderError):
     code = "http.request"
+
+
+def _size_cap_error(cap: int, what: str = "response body") -> RequestError:
+    """The one named size-cap refusal (``error_code="size_cap"``), so
+    callers branch on the code, never on the message text."""
+    return RequestError(
+        f"{what} exceeds {cap}-byte cap",
+        details={"error_code": "size_cap", "cap_bytes": int(cap)})
+
+
+def _ssrf_error(message: str) -> NoMoralsError:
+    return NoMoralsError(message, details={"error_code": "ssrf_block"})
+
+
+def _check_ssrf_url(url: str, allow_private_ips: bool) -> str | None:
+    """Reject URLs resolving to private/loopback/link-local addresses.
+
+    Returns the checked IP to dial (H-4: connect to the checked IP,
+    like egress — no second resolution, no DNS-rebinding window), or
+    None when the host could not be resolved here (the request will
+    raise the real DNS error). When allow_private_ips is set, the
+    host is still resolved and the IP returned for dialing.
+    """
+    try:
+        host = urllib.parse.urlparse(url).hostname or ""
+    except Exception as exc:
+        raise _ssrf_error(f"SSRF block: unparseable URL {url!r}") from exc
+    if not host:
+        raise _ssrf_error(f"SSRF block: empty hostname in {url!r}")
+    if not allow_private_ips and (
+            host.lower() == "localhost"
+            or host.lower().endswith(".localhost")):
+        # Loopback by name, refused without trusting DNS to say so
+        # (a resolver that cannot resolve localhost must not wave
+        # it through as "unknown, therefore public").
+        raise _ssrf_error(f"SSRF block: loopback hostname {host!r}")
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, None, family=socket.AF_UNSPEC)
+        except socket.gaierror:
+            return None
+        checked: str | None = None
+        for _fam, _, _, _, sockaddr in infos:
+            try:
+                addr = ipaddress.ip_address(sockaddr[0])
+            except ValueError:
+                continue
+            if checked is None:
+                checked = sockaddr[0]
+            if not allow_private_ips and (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved):
+                raise _ssrf_error(
+                    f"SSRF block: {host} resolves to private address {addr}")
+        return checked
+    if not allow_private_ips and (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved):
+        raise _ssrf_error(f"SSRF block: private address {addr} in {url!r}")
+    return str(addr)
+
+
+def validate_public_url(url: str, *,
+                        allow_private_ips: bool = False) -> str:
+    """SSRF-validate *url* without fetching it; return it unchanged.
+
+    The pre-check for fetchers core cannot guard from inside (the
+    yt-dlp rungs): scheme must be http/https, a host must be present,
+    and every address the host resolves to must be public (private /
+    loopback / link-local / multicast / reserved refused with
+    ``error_code="ssrf_block"``) unless *allow_private_ips* is set
+    explicitly.  No fetch is made.
+
+    Residual, named: this validates the initial URL at check time.
+    A fetcher that re-resolves the name, follows its own redirects,
+    or discovers further URLs internally is not guarded by this call
+    — only core's own request/open_stream path dials the checked IP
+    and re-checks every redirect hop.
+    """
+    text = str(url or "")
+    try:
+        parts = urllib.parse.urlparse(text)
+    except Exception as exc:
+        raise _ssrf_error(f"SSRF block: unparseable URL {text!r}") from exc
+    if parts.scheme.lower() not in ("http", "https"):
+        raise _ssrf_error(
+            f"SSRF block: scheme {parts.scheme!r} is not http/https "
+            f"in {text!r}")
+    if not parts.hostname:
+        raise _ssrf_error(f"SSRF block: empty hostname in {text!r}")
+    _check_ssrf_url(text, allow_private_ips)
+    return text
 
 
 class ProxyExhaustedError(RequestError):
@@ -173,6 +264,127 @@ class HttpResponse:
         if self.ok:
             return self
         raise http_error(self.status, self.text, self.url, self.headers)
+
+
+@dataclass
+class _OpenedResponse:
+    """One final (post-redirect) raw response plus its routing facts."""
+    raw: Any
+    status: int
+    headers: dict[str, str]
+    url: str
+    effective_proxy: str = ""
+    fetch_start: float = 0.0
+
+
+class HttpStream:
+    """A guarded streaming response: metadata first, then chunks.
+
+    Returned by :meth:`HttpClient.open_stream`; use as a context
+    manager.  Entering performs the request (SSRF check, manual
+    redirects with per-hop re-check, proxy chain, checked-IP
+    dialing — the exact :meth:`HttpClient.request` path) and exposes
+    ``status`` / ``headers`` (lower-cased keys) / ``url`` (final URL
+    after redirects) BEFORE any body byte is read, so a caller can
+    judge 206-vs-200 / Content-Range before writing anything.
+    Iterating yields body chunks in bounded pieces; a named cap
+    (``error_code="size_cap"``) aborts during iteration — the chunk
+    that crosses the cap is yielded only up to the cap, never past
+    it, and the next pull raises.  Leaving the context early closes
+    the response; unread bytes are simply not fetched.
+    """
+
+    def __init__(self, client: HttpClient, method: str, url: str, *,
+                 data: bytes | None = None,
+                 headers: Mapping[str, str] | None = None,
+                 timeout: float | None = None,
+                 max_bytes: int = 0,
+                 chunk_bytes: int = 256 * 1024) -> None:
+        self._client = client
+        self._method = method
+        self._url = url
+        self._data = data
+        self._headers = headers
+        self._timeout = timeout
+        # Effective cap: the smallest positive of the per-call cap and
+        # the client's own max_body_bytes; 0 = unlimited (H-22).
+        caps = [int(c) for c in (max_bytes, client.max_body_bytes) if c]
+        self._cap = min(caps) if caps else 0
+        self._chunk_bytes = max(1, int(chunk_bytes))
+        self.status: int = 0
+        self.headers: dict[str, str] = {}
+        self.url: str = ""
+        self._opened: _OpenedResponse | None = None
+        self._stack: ExitStack | None = None
+        self._yielded = 0
+        self._cap_pending = False
+        self._exhausted = False
+
+    def __enter__(self) -> HttpStream:
+        self._stack = ExitStack()
+        try:
+            opened = self._stack.enter_context(
+                self._client._open_response(
+                    self._method, self._url, data=self._data,
+                    headers=self._headers, timeout=self._timeout,
+                    force_accept_encoding=(
+                        None if self._headers and any(
+                            k.lower() == "accept-encoding"
+                            for k in self._headers) else "identity")))
+        except BaseException:
+            self._stack.close()
+            self._stack = None
+            raise
+        self._opened = opened
+        self.status = opened.status
+        self.headers = opened.headers
+        self.url = opened.url
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        stack, self._stack = self._stack, None
+        if stack is None:
+            return False
+        # Propagate the caller's exception into the open path so
+        # transport failures during iteration map exactly as
+        # request() maps them; a clean exit just closes.
+        return bool(stack.__exit__(*exc))
+
+    def close(self) -> None:
+        self.__exit__(None, None, None)
+
+    def __iter__(self) -> Iterator[bytes]:
+        if self._opened is None:
+            raise RequestError(
+                "HttpStream iterated before entering its context")
+        raw = self._opened.raw
+        while True:
+            if self._cap_pending:
+                self._cap_pending = False
+                raise _size_cap_error(self._cap)
+            chunk = raw.read(self._chunk_bytes)
+            if not chunk:
+                self._exhausted = True
+                if self._opened.effective_proxy:
+                    _report_proxy_success(
+                        self._opened.effective_proxy,
+                        (time.monotonic()
+                         - self._opened.fetch_start) * 1000.0)
+                return
+            if self._cap and self._yielded + len(chunk) > self._cap:
+                keep = self._cap - self._yielded
+                self._cap_pending = True
+                if keep > 0:
+                    piece = chunk[:keep]
+                    self._yielded += len(piece)
+                    self._client.stats["bytes"] += len(piece)
+                    _observe_bytes(self._client.stats["bytes"])
+                    yield piece
+                continue
+            self._yielded += len(chunk)
+            self._client.stats["bytes"] += len(chunk)
+            _observe_bytes(self._client.stats["bytes"])
+            yield chunk
 
 
 def _error_snippet(body: str) -> str:
@@ -589,45 +801,204 @@ class HttpClient:
         return get_default_proxy()
 
     def _check_ssrf(self, url: str) -> str | None:
-        """Reject URLs resolving to private/loopback/link-local addresses.
-
-        Returns the checked IP to dial (H-4: connect to the checked IP,
-        like egress — no second resolution, no DNS-rebinding window), or
-        None when the host could not be resolved here (the request will
-        raise the real DNS error). When allow_private_ips is set, the
-        host is still resolved and the IP returned for dialing.
-        """
-        try:
-            host = urllib.parse.urlparse(url).hostname or ""
-        except Exception:
-            raise NoMoralsError(f"SSRF block: unparseable URL {url!r}")
-        if not host:
-            raise NoMoralsError(f"SSRF block: empty hostname in {url!r}")
-        try:
-            addr = ipaddress.ip_address(host)
-        except ValueError:
-            try:
-                infos = socket.getaddrinfo(host, None, family=socket.AF_UNSPEC)
-            except socket.gaierror:
-                return None
-            checked: str | None = None
-            for fam, _, _, _, sockaddr in infos:
-                try:
-                    addr = ipaddress.ip_address(sockaddr[0])
-                except ValueError:
-                    continue
-                if checked is None:
-                    checked = sockaddr[0]
-                if not self.allow_private_ips and (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved):
-                    raise NoMoralsError(
-                        f"SSRF block: {host} resolves to private address {addr}"
-                    )
-            return checked
-        if not self.allow_private_ips and (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved):
-            raise NoMoralsError(f"SSRF block: private address {addr} in {url!r}")
-        return str(addr)
+        """Reject URLs resolving to private/loopback/link-local
+        addresses; see :func:`_check_ssrf_url` (the one SSRF
+        implementation, shared with :func:`validate_public_url`)."""
+        return _check_ssrf_url(url, self.allow_private_ips)
 
     # ── core ─────────────────────────────────────────────────────────────────
+    @contextmanager
+    def _open_response(
+        self,
+        method: str,
+        url: str,
+        *,
+        data: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        params: Mapping[str, Any] | None = None,
+        timeout: float | None = None,
+        force_accept_encoding: str | None = None,
+    ) -> Iterator[_OpenedResponse]:
+        """Open *url* through the guarded path and yield the final
+        response.  The ONE transport both :meth:`request` and
+        :meth:`open_stream` ride: manual redirects (auto-redirects
+        disabled via _NoRedirectHandler) with a per-hop SSRF re-check,
+        the redirect budget enforced against ``self.max_redirects``,
+        direct connections dialing the checked IP (no DNS-rebinding
+        window), and the proxy chain honoured (proxied hops keep the
+        per-hop SSRF re-check; the proxy itself resolves).  Caller
+        headers — Range included — are re-sent on every redirect hop;
+        the status/headers yielded are the final hop's, which is
+        what the caller judges.  Transport failures map onto the
+        framework errors exactly as request() always mapped them,
+        including failures raised while the caller reads the body.
+        """
+        target = url
+        if params:
+            separator = "&" if urllib.parse.urlparse(url).query else "?"
+            target = f"{url}{separator}{urllib.parse.urlencode(params)}"
+        _check_dead_endpoint(target)
+        merged = {
+            "User-Agent": self.user_agent,
+            "Accept": "*/*",
+            "Accept-Encoding": "gzip, deflate",
+            **self.headers,
+            **(headers or {}),
+        }
+        if force_accept_encoding is not None:
+            for key in [k for k in merged
+                        if k.lower() == "accept-encoding"]:
+                del merged[key]
+            merged["Accept-Encoding"] = force_accept_encoding
+        if self.cookies and not any(k.lower() == "cookie" for k in merged):
+            merged["Cookie"] = "; ".join(
+                f"{k}={v}" for k, v in self.cookies.items())
+        _method = method.upper()
+        _data = data
+        _redirects = 0
+        effective_proxy = ""
+        fetch_start = time.monotonic()
+        try:
+            while True:
+                checked_ip = self._check_ssrf(target)
+                opener_kwargs: dict[str, Any] = {}
+                if self._tls_context is not None:
+                    opener_kwargs["context"] = self._tls_context
+                if self.tls_fingerprint:
+                    opener_kwargs["tls_pin"] = self.tls_fingerprint
+                if checked_ip:
+                    opener_kwargs["checked_ip"] = checked_ip
+                effective_proxy = self._effective_proxy(target)
+                if self.require_proxy and not effective_proxy:
+                    if get_proxy_resolver() is not None:
+                        raise ProxyExhaustedError(
+                            "proxy required: rotation is on but no healthy "
+                            "proxy is available — pool empty or every proxy "
+                            "in cooldown; wait for revival or run "
+                            "/proxy refresh to rebuild the pool",
+                            reason_code="pool_exhausted")
+                    raise ProxyExhaustedError(
+                        "proxy required but no proxy is configured — enable "
+                        "rotation (/proxy rotate start) or set a proxy first "
+                        "(/proxy set <url>); refusing to go direct",
+                        reason_code="no_proxy_configured")
+                request = urllib.request.Request(
+                    target, data=_data, headers=merged, method=_method)
+                self.stats["requests"] += 1
+                fetch_start = time.monotonic()
+                if effective_proxy:
+                    raw_cm = _proxied_open(request, effective_proxy,
+                                           timeout or self.timeout,
+                                           opener_kwargs)
+                else:
+                    raw_cm = _no_proxy_opener(opener_kwargs).open(
+                        request, timeout=timeout or self.timeout)
+                with raw_cm as raw:
+                    final_url = raw.geturl()
+                    response_headers = {
+                        k.lower(): v for k, v in raw.headers.items()}
+                    self._store_response_cookies(raw.headers)
+                    # Manual redirect: 3xx + Location, within budget.
+                    if raw.status in (301, 302, 303, 307, 308):
+                        location = response_headers.get("location", "")
+                        if location:
+                            if _redirects >= self.max_redirects:
+                                raise RequestError(
+                                    f"too many redirects (>{self.max_redirects}) for {_redact_url(target)}")
+                            _redirects += 1
+                            try:
+                                raw.read(65536)
+                            except Exception:  # noqa: BLE001 - drain is best-effort
+                                pass
+                            target = urllib.parse.urljoin(target, location)
+                            _check_dead_endpoint(target)
+                            if raw.status == 303 or (raw.status in (301, 302) and _method == "POST"):
+                                _method, _data = "GET", None
+                                merged.pop("Content-Length", None)
+                                merged.pop("Content-Type", None)
+                            continue
+                    yield _OpenedResponse(
+                        raw=raw, status=raw.status,
+                        headers=response_headers, url=final_url,
+                        effective_proxy=effective_proxy,
+                        fetch_start=fetch_start)
+                    return
+        except urllib.error.HTTPError as exc:
+            body = b""
+            try:
+                body = exc.read()
+            except Exception:  # noqa: BLE001 - error path must not raise
+                pass
+            self.stats["errors"] += 1
+            if effective_proxy:
+                if exc.code == 407:
+                    _report_proxy_failure(
+                        effective_proxy, "proxy authentication failed (407)")
+                else:
+                    _report_proxy_success(
+                        effective_proxy,
+                        (time.monotonic() - fetch_start) * 1000.0)
+            try:
+                err_headers = dict(exc.headers.items()) if exc.headers else None
+            except Exception:  # noqa: BLE001 - error path must not raise
+                err_headers = None
+            if exc.headers is not None:
+                self._store_response_cookies(exc.headers)
+            raise http_error(exc.code, body.decode("utf-8", "replace"),
+                             target, err_headers) from exc
+        except urllib.error.URLError as exc:
+            self.stats["errors"] += 1
+            reason = str(exc.reason)
+            _report_proxy_failure(effective_proxy, f"URLError: {reason}")
+            if "timed out" in reason.lower():
+                raise TimeoutError_(f"request to {_redact_url(target)} timed out: {reason}", retryable=True) from exc
+            raise RequestError(f"request to {_redact_url(target)} failed: {reason}", retryable=True) from exc
+        except TimeoutError as exc:
+            self.stats["errors"] += 1
+            _report_proxy_failure(effective_proxy, "request timed out")
+            raise TimeoutError_(f"request to {_redact_url(target)} timed out", retryable=True) from exc
+        except OSError as exc:
+            self.stats["errors"] += 1
+            _report_proxy_failure(effective_proxy, f"OSError: {exc}")
+            raise classify(exc) from exc
+
+    def open_stream(
+        self,
+        method: str,
+        url: str,
+        *,
+        data: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+        max_bytes: int = 0,
+        chunk_bytes: int = 256 * 1024,
+    ) -> HttpStream:
+        """Open a guarded streaming response (see :class:`HttpStream`).
+
+        Additive sibling of :meth:`request` for range/stream
+        fetchers: same SSRF/redirect/proxy/checked-IP path, but the
+        caller sees the final status/headers before the first chunk
+        and pulls the body in bounded pieces.  ``max_bytes`` is
+        enforced during iteration (named ``size_cap`` abort, never
+        yielding past the cap); 0 = unlimited, and the client's own
+        ``max_body_bytes`` still applies when set (smallest positive
+        cap wins) — H-22's no-new-default rule is preserved, media
+        callers pass the cap their policy names.  Range headers pass
+        through and are re-sent on redirect hops; the final status
+        (206 vs 200) is the caller's to judge.  Unless the caller
+        sets Accept-Encoding explicitly, identity encoding is
+        requested: a byte range over a gzip representation is not
+        the file the caller asked for.
+        """
+        scheme = urllib.parse.urlparse(str(url or "")).scheme.lower()
+        if scheme not in ("http", "https"):
+            raise _ssrf_error(
+                f"SSRF block: scheme {scheme!r} is not http/https "
+                f"in {url!r}")
+        return HttpStream(self, method, url, data=data, headers=headers,
+                          timeout=timeout, max_bytes=max_bytes,
+                          chunk_bytes=chunk_bytes)
+
     def request(
         self,
         method: str,
@@ -641,186 +1012,67 @@ class HttpClient:
         progress: Callable[[int, int], None] | None = None,
         resume: bool = False,
     ) -> HttpResponse:
-        # H-4: redirects are followed MANUALLY (auto-redirects disabled
-        # via _NoRedirectHandler): every hop re-runs the SSRF check, the
-        # redirect count is enforced against self.max_redirects (urllib's
-        # default 10 no longer applies), and direct connections dial the
-        # checked IP (no DNS-rebinding window). Proxied hops still get
-        # the per-hop SSRF re-check; the proxy itself resolves.
-        target = url
-        if params:
-            separator = "&" if urllib.parse.urlparse(url).query else "?"
-            target = f"{url}{separator}{urllib.parse.urlencode(params)}"
-        _check_dead_endpoint(target)
-        merged = {
-            "User-Agent": self.user_agent,
-            "Accept": "*/*",
-            "Accept-Encoding": "gzip, deflate",
-            **self.headers,
-            **(headers or {}),
-        }
-        if self.cookies and not any(k.lower() == "cookie" for k in merged):
-            merged["Cookie"] = "; ".join(
-                f"{k}={v}" for k, v in self.cookies.items())
-        _method = method.upper()
-        _data = data
-        _redirects = 0
-        while True:
-            checked_ip = self._check_ssrf(target)
-            opener_kwargs: dict[str, Any] = {}
-            if self._tls_context is not None:
-                opener_kwargs["context"] = self._tls_context
-            if self.tls_fingerprint:
-                opener_kwargs["tls_pin"] = self.tls_fingerprint
-            if checked_ip:
-                opener_kwargs["checked_ip"] = checked_ip
-            effective_proxy = self._effective_proxy(target)
-            if self.require_proxy and not effective_proxy:
-                if get_proxy_resolver() is not None:
-                    raise ProxyExhaustedError(
-                        "proxy required: rotation is on but no healthy "
-                        "proxy is available — pool empty or every proxy "
-                        "in cooldown; wait for revival or run "
-                        "/proxy refresh to rebuild the pool",
-                        reason_code="pool_exhausted")
-                raise ProxyExhaustedError(
-                    "proxy required but no proxy is configured — enable "
-                    "rotation (/proxy rotate start) or set a proxy first "
-                    "(/proxy set <url>); refusing to go direct",
-                    reason_code="no_proxy_configured")
-            destination = Path(stream_to) if stream_to else None
-            start_byte = 0
-            if destination is not None and resume and destination.exists():
-                start_byte = destination.stat().st_size
-                if start_byte:
-                    merged["Range"] = f"bytes={start_byte}-"
-            request = urllib.request.Request(
-                target, data=_data, headers=merged, method=_method
-            )
-            self.stats["requests"] += 1
-            fetch_start = time.monotonic()
-            try:
-                if effective_proxy:
-                    raw_cm = _proxied_open(request, effective_proxy,
-                                           timeout or self.timeout,
-                                           opener_kwargs)
-                else:
-                    raw_cm = _no_proxy_opener(opener_kwargs).open(
-                        request, timeout=timeout or self.timeout)
-                with raw_cm as raw:
-                    final_url = raw.geturl()
-                    response_headers = {k.lower(): v for k, v in raw.headers.items()}
-                    self._store_response_cookies(raw.headers)
-                    # Manual redirect: 3xx + Location, within budget.
-                    if raw.status in (301, 302, 303, 307, 308):
-                        location = response_headers.get("location", "")
-                        if location:
-                            if _redirects >= self.max_redirects:
-                                raise RequestError(
-                                    f"too many redirects (>{self.max_redirects}) for {_redact_url(target)}")
-                            _redirects += 1
-                            try:
-                                raw.read(65536)
-                            except Exception:
-                                pass
-                            target = urllib.parse.urljoin(target, location)
-                            _check_dead_endpoint(target)
-                            if raw.status == 303 or (raw.status in (301, 302) and _method == "POST"):
-                                _method, _data = "GET", None
-                                merged.pop("Content-Length", None)
-                                merged.pop("Content-Type", None)
-                            continue
-                    if destination is not None:
-                        mode = "ab" if start_byte and raw.status == 206 else "wb"
-                        written = start_byte if mode == "ab" else 0
-                        # The total must match the bytes this transfer
-                        # will actually write: on a 206 the server
-                        # resumes from start_byte, so the total is
-                        # start_byte + the remaining length; on a 200
-                        # the server ignored the Range and the file is
-                        # rewritten from zero, so the total is just
-                        # the Content-Length. Adding start_byte
-                        # unconditionally (the old order) doubled the
-                        # total on a 200-after-Range, so the progress
-                        # percentage could never reach 100 (slice 233:
-                        # a 65536-byte file re-downloaded over itself
-                        # reported (65536, 131072) and pct 50).
-                        total = written + int(
-                            raw.headers.get("Content-Length") or 0)
-                        with destination.open(mode) as handle:
-                            while chunk := raw.read(256 * 1024):
-                                if self.max_body_bytes and written + len(chunk) > self.max_body_bytes:
-                                    raise RequestError(
-                                        f"response body exceeds {self.max_body_bytes}-byte cap")
-                                handle.write(chunk)
-                                written += len(chunk)
-                                self.stats["bytes"] += len(chunk)
-                                _observe_bytes(self.stats["bytes"])
-                                if progress:
-                                    progress(written, total)
-                        if effective_proxy:
-                            _report_proxy_success(
-                                effective_proxy,
-                                (time.monotonic() - fetch_start) * 1000.0)
-                        return HttpResponse(
-                            status=raw.status, body=b"", headers=response_headers, url=final_url
-                        )
-                    # H-22: capped body read (never unbounded raw.read()).
-                    if self.max_body_bytes:
-                        payload_raw = raw.read(self.max_body_bytes + 1)
-                        if len(payload_raw) > self.max_body_bytes:
-                            raise RequestError(
-                                f"response body exceeds {self.max_body_bytes}-byte cap")
-                    else:
-                        payload_raw = raw.read()
-                    payload = self._decode_body(payload_raw, response_headers)
-                    self.stats["bytes"] += len(payload)
-                    _observe_bytes(self.stats["bytes"])
-                    if effective_proxy:
-                        _report_proxy_success(
-                            effective_proxy,
-                            (time.monotonic() - fetch_start) * 1000.0)
-                    return HttpResponse(
-                        status=raw.status, body=payload, headers=response_headers, url=final_url
-                    )
-            except urllib.error.HTTPError as exc:
-                body = b""
-                try:
-                    body = exc.read()
-                except Exception:  # noqa: BLE001 - error path must not raise
-                    pass
-                self.stats["errors"] += 1
-                if effective_proxy:
-                    if exc.code == 407:
-                        _report_proxy_failure(
-                            effective_proxy, "proxy authentication failed (407)")
-                    else:
-                        _report_proxy_success(
-                            effective_proxy,
-                            (time.monotonic() - fetch_start) * 1000.0)
-                try:
-                    err_headers = dict(exc.headers.items()) if exc.headers else None
-                except Exception:  # noqa: BLE001 - error path must not raise
-                    err_headers = None
-                if exc.headers is not None:
-                    self._store_response_cookies(exc.headers)
-                raise http_error(exc.code, body.decode("utf-8", "replace"),
-                                 target, err_headers) from exc
-            except urllib.error.URLError as exc:
-                self.stats["errors"] += 1
-                reason = str(exc.reason)
-                _report_proxy_failure(effective_proxy, f"URLError: {reason}")
-                if "timed out" in reason.lower():
-                    raise TimeoutError_(f"request to {_redact_url(target)} timed out: {reason}", retryable=True) from exc
-                raise RequestError(f"request to {_redact_url(target)} failed: {reason}", retryable=True) from exc
-            except TimeoutError as exc:
-                self.stats["errors"] += 1
-                _report_proxy_failure(effective_proxy, "request timed out")
-                raise TimeoutError_(f"request to {_redact_url(target)} timed out", retryable=True) from exc
-            except OSError as exc:
-                self.stats["errors"] += 1
-                _report_proxy_failure(effective_proxy, f"OSError: {exc}")
-                raise classify(exc) from exc
+        destination = Path(stream_to) if stream_to else None
+        start_byte = 0
+        req_headers = dict(headers or {})
+        if destination is not None and resume and destination.exists():
+            start_byte = destination.stat().st_size
+            if start_byte:
+                req_headers["Range"] = f"bytes={start_byte}-"
+        with self._open_response(
+                method, url, data=data, headers=req_headers,
+                params=params, timeout=timeout) as opened:
+            raw = opened.raw
+            if destination is not None:
+                mode = "ab" if start_byte and opened.status == 206 else "wb"
+                written = start_byte if mode == "ab" else 0
+                # The total must match the bytes this transfer will
+                # actually write: on a 206 the server resumes from
+                # start_byte, so the total is start_byte + the
+                # remaining length; on a 200 the server ignored the
+                # Range and the file is rewritten from zero, so the
+                # total is just the Content-Length. Adding start_byte
+                # unconditionally (the old order) doubled the total
+                # on a 200-after-Range, so the progress percentage
+                # could never reach 100 (slice 233: a 65536-byte
+                # file re-downloaded over itself reported
+                # (65536, 131072) and pct 50).
+                total = written + int(
+                    raw.headers.get("Content-Length") or 0)
+                with destination.open(mode) as handle:
+                    while chunk := raw.read(256 * 1024):
+                        if self.max_body_bytes and written + len(chunk) > self.max_body_bytes:
+                            raise _size_cap_error(self.max_body_bytes)
+                        handle.write(chunk)
+                        written += len(chunk)
+                        self.stats["bytes"] += len(chunk)
+                        _observe_bytes(self.stats["bytes"])
+                        if progress:
+                            progress(written, total)
+                if opened.effective_proxy:
+                    _report_proxy_success(
+                        opened.effective_proxy,
+                        (time.monotonic() - opened.fetch_start) * 1000.0)
+                return HttpResponse(
+                    status=opened.status, body=b"",
+                    headers=opened.headers, url=opened.url)
+            # H-22: capped body read (never unbounded raw.read()).
+            if self.max_body_bytes:
+                payload_raw = raw.read(self.max_body_bytes + 1)
+                if len(payload_raw) > self.max_body_bytes:
+                    raise _size_cap_error(self.max_body_bytes)
+            else:
+                payload_raw = raw.read()
+            payload = self._decode_body(payload_raw, opened.headers)
+            self.stats["bytes"] += len(payload)
+            _observe_bytes(self.stats["bytes"])
+            if opened.effective_proxy:
+                _report_proxy_success(
+                    opened.effective_proxy,
+                    (time.monotonic() - opened.fetch_start) * 1000.0)
+            return HttpResponse(
+                status=opened.status, body=payload,
+                headers=opened.headers, url=opened.url)
 
     def _decode_body(self, payload: bytes, headers: Mapping[str, str]) -> bytes:
         # H-22: stream-decompress with a cap — gzip/zlib bombs (a small
@@ -844,12 +1096,10 @@ class HttpClient:
             for off in range(0, len(payload), chunk_size):
                 out += decomp.decompress(payload[off:off + chunk_size])
                 if cap and len(out) > cap:
-                    raise RequestError(
-                        f"decompressed body exceeds {cap}-byte cap")
+                    raise _size_cap_error(cap, "decompressed body")
             out += decomp.flush()
             if cap and len(out) > cap:
-                raise RequestError(
-                    f"decompressed body exceeds {cap}-byte cap")
+                raise _size_cap_error(cap, "decompressed body")
             return bytes(out)
         except RequestError:
             raise

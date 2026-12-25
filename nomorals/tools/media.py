@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from ..compat import available, load_optional, which
 from ..core.errors import MediaError, ToolError
+from ..core.http import validate_public_url
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 
@@ -31,6 +32,44 @@ __all__ = ["download", "probe", "register"]
 _log = get_logger(__name__)
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
+
+
+def _positive_cap(max_bytes: int | None) -> int | None:
+    """A named cap, or None (unlimited — H-22: no new default cap).
+
+    Only a positive ``max_bytes`` is threaded to a fetcher; None/0/
+    negative means the caller named no cap and every backend keeps
+    its shipped unlimited behaviour."""
+    try:
+        cap = int(max_bytes) if max_bytes else 0
+    except (TypeError, ValueError):
+        return None
+    return cap if cap > 0 else None
+
+
+def _guard_fetch_url(url: str) -> None:
+    """Refuse a URL yt-dlp must never see, before any backend runs.
+
+    A leading ``-`` is option injection into the yt-dlp CLI argv
+    (the ``--`` before the URL is the structural fix; this is
+    defence in depth with a named refusal).  The initial URL then
+    goes through core's SSRF validation
+    (:func:`nomorals.core.http.validate_public_url` — one SSRF
+    implementation, no fetch): a private/loopback/link-local
+    initial URL is refused named ``ssrf_block`` and never reaches
+    yt-dlp.  Residual, named not hidden: extractor-discovered /
+    redirect URLs *inside* yt-dlp are not SSRF-checked (yt-dlp
+    offers no hook) — only the initial URL is checked here."""
+    if str(url or "").lstrip().startswith("-"):
+        raise MediaError(
+            "ssrf_block: invalid_url: URL must not start with '-' "
+            "(yt-dlp option injection refused)")
+    try:
+        validate_public_url(url)
+    except MediaError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - named refusal, not a crash
+        raise MediaError(f"ssrf_block: {exc}") from exc
 
 
 def _clean(name: str, limit: int = 120) -> str:
@@ -187,6 +226,7 @@ def _looks_like_media(head: bytes) -> bool:
 def probe(url: str, *, timeout: float = 60.0,
           cookies_file: str = "") -> dict[str, Any]:
     """Fetch metadata without downloading."""
+    _guard_fetch_url(url)
     from ..media.cookies import (
         ytdlp_cookie_args_for,
         ytdlp_cookie_opts_for,
@@ -209,7 +249,7 @@ def probe(url: str, *, timeout: float = 60.0,
             argv = (["yt-dlp", "--dump-single-json", "--no-download",
                      "--no-playlist"]
                     + (["--cookies", cookies_file] if cookies_file
-                       else ytdlp_cookie_args_for(url)) + [url])
+                       else ytdlp_cookie_args_for(url)) + ["--", url])
             completed = subprocess.run(
                 argv,
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False,
@@ -308,6 +348,7 @@ def resolve_file_url(
     playlist, no URL, yt-dlp missing).  Never returns a fabricated
     URL.
     """
+    _guard_fetch_url(url)
     from ..media.cookies import (
         ytdlp_cookie_args_for,
         ytdlp_cookie_opts_for,
@@ -342,7 +383,7 @@ def resolve_file_url(
                     + (["--cookies", cookies_file] if cookies_file
                        else ytdlp_cookie_args_for(url))
                     + (["--proxy", proxy] if proxy else [])
-                    + [url])
+                    + ["--", url])
             completed = subprocess.run(
                 argv,
                 capture_output=True, text=True, encoding="utf-8",
@@ -380,6 +421,7 @@ def download(
     proxy: str = "",
     playlist: str = "single",
     playlist_cap: int | None = None,
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Download media, preferring yt-dlp and falling back to direct HTTP.
 
@@ -412,6 +454,8 @@ def download(
     shipped default resolution untouched (yt-dlp's ambient-env
     behaviour; the direct fallback's resolver → owner-default chain).
     """
+    _guard_fetch_url(url)
+    cap = _positive_cap(max_bytes)
     target_dir = Path(destination).expanduser()
     target_dir.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
@@ -421,10 +465,10 @@ def download(
 
     module = load_optional("yt_dlp")
     if module is not None:
-        return _download_python_api(module, url, target_dir, format_spec, audio_only, progress, started, cookies_file, progress_event, progress_segments, proxy=proxy, playlist=playlist, playlist_cap=playlist_cap)
+        return _download_python_api(module, url, target_dir, format_spec, audio_only, progress, started, cookies_file, progress_event, progress_segments, proxy=proxy, playlist=playlist, playlist_cap=playlist_cap, max_bytes=cap)
     if which("yt-dlp"):
-        return _download_cli(url, target_dir, format_spec, audio_only, timeout, started, cookies_file, proxy=proxy, playlist=playlist, playlist_cap=playlist_cap)
-    return _download_direct(url, target_dir, progress, started, progress_event, proxy=proxy)
+        return _download_cli(url, target_dir, format_spec, audio_only, timeout, started, cookies_file, proxy=proxy, playlist=playlist, playlist_cap=playlist_cap, max_bytes=cap)
+    return _download_direct(url, target_dir, progress, started, progress_event, proxy=proxy, max_bytes=cap)
 
 
 def _download_python_api(
@@ -441,6 +485,7 @@ def _download_python_api(
     proxy: str = "",
     playlist: str = "single",
     playlist_cap: int | None = None,
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
     from ..media.cookies import (
         YT_DLP_SOCKET_TIMEOUT_S,
@@ -466,6 +511,13 @@ def _download_python_api(
     }
     if playlist == "all" and playlist_cap:
         options["playlistend"] = int(playlist_cap)
+    cap = _positive_cap(max_bytes)
+    if cap:
+        # During-transfer cap, iff the caller named one.  Advisory
+        # for some extractors (and per-file on a playlist, not a
+        # playlist total) — the service's post-download size check
+        # stays the backstop that names size_cap.
+        options["max_filesize"] = cap
     _cookie_opts = ({"cookiefile": cookies_file} if cookies_file
                     else ytdlp_cookie_opts_for(url))
     if _cookie_opts:
@@ -649,6 +701,7 @@ def _download_cli(
     proxy: str = "",
     playlist: str = "single",
     playlist_cap: int | None = None,
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
     from ..media.cookies import ytdlp_cookie_args_for
     _cookie_args = (["--cookies", cookies_file] if cookies_file
@@ -659,10 +712,19 @@ def _download_cli(
                      + (["--playlist-end", str(int(playlist_cap))]
                         if playlist_cap else [])
                      if playlist == "all" else ["--no-playlist"])
+    cap = _positive_cap(max_bytes)
+    # EVERY option before ``--`` + URL: options appended after the
+    # URL (the old audio/ffmpeg shape) are parsed by yt-dlp as
+    # further URLs, and a URL starting with ``-`` would be parsed
+    # as an option.  ``--max-filesize`` rides iff a cap was named
+    # (advisory for some extractors / per-file on playlists; the
+    # service post-check is the size_cap backstop).
     argv = [
         "yt-dlp", "-f", format_spec, "-o", str(target_dir / "%(title).120B [%(id)s].%(ext)s"),
         "--retries", "3", "--newline",
-    ] + playlist_args + _cookie_args + (["--proxy", proxy] if proxy else []) + [url]
+    ] + playlist_args + _cookie_args \
+        + (["--proxy", proxy] if proxy else []) \
+        + (["--max-filesize", str(cap)] if cap else [])
     if audio_only:
         # --embed-metadata: same reason as the FFmpegMetadata
         # postprocessor on the Python-API path — the file must carry
@@ -670,6 +732,7 @@ def _download_cli(
         argv += ["-x", "--audio-format", "mp3", "--embed-metadata"]
     if which("ffmpeg"):
         argv += ["--ffmpeg-location", which("ffmpeg") or "ffmpeg"]
+    argv += ["--", url]
     if _cancel_requested():
         raise MediaError(CANCELLED_MESSAGE)
     before = _snapshot_dir(target_dir)
@@ -794,6 +857,7 @@ def _download_direct(
     started: float,
     progress_event: Callable[[int, int | None], None] | None = None,
     proxy: str = "",
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Plain HTTP download with resume — no site extraction.
 
@@ -819,7 +883,10 @@ def _download_direct(
 
     if _cancel_requested():
         raise MediaError(CANCELLED_MESSAGE)
-    response = HttpClient(timeout=600.0, proxy_url=proxy).request(
+    cap = _positive_cap(max_bytes)
+    response = HttpClient(
+        timeout=600.0, proxy_url=proxy,
+        **({"max_body_bytes": cap} if cap else {})).request(
         "GET", url, stream_to=target, resume=True, progress=hook)
     if not target.exists() or target.stat().st_size == 0:
         raise MediaError("direct download produced an empty file")

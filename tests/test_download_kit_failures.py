@@ -4,7 +4,10 @@ recording nothing. No deliberate exclusions in this cluster.
 """
 import hashlib
 import json
+import os
 import tempfile
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -313,3 +316,314 @@ def test_subsystem_scan_clean(monkeypatch):
     report = es.scan([str(root / "nomorals" / "media" / "download_kit.py"),
                       str(root / "nomorals" / "media" / "download_kit_failures.py")])
     assert report.findings == []  # all 19 converted, no deliberate exclusions
+
+
+# ── slice 5: guarded transport, caps, 206 discipline, .part ──────────
+
+_URL5 = "https://cdn.example.org/song.mp3"
+
+
+def _head5(total=5, etag="e1"):
+    def head(url):
+        return {"etag": etag, "last_modified": "lm",
+                "content_length": str(total) if total else "",
+                "accept_ranges": "bytes"}
+    return head
+
+
+def _seed_part(tmp_path, data=b"HEL", *, url=_URL5, total=5, etag="e1"):
+    dest = tmp_path / "song.mp3"
+    part = tmp_path / "song.mp3.part"
+    part.write_bytes(data)
+    (tmp_path / "song.mp3.resume.json").write_text(json.dumps(
+        {"url": url, "total": total, "etag": etag,
+         "last_modified": "lm"}), encoding="utf-8")
+    return dest, part
+
+
+def _range_fake(body=b"HELLO", *, status_for_start=None, calls=None):
+    """open_range seam: honest 206 for a resume, 200 fresh."""
+    @contextmanager
+    def open_range(url, start, end):
+        if calls is not None:
+            calls.append(start)
+        if status_for_start is not None:
+            status, headers, chunks = status_for_start(start)
+            yield status, headers, iter(chunks)
+        elif start:
+            yield (206,
+                   {"content-range":
+                    f"bytes {start}-{len(body) - 1}/{len(body)}"},
+                   iter([body[start:]]))
+        else:
+            yield 200, {}, iter([body])
+    return open_range
+
+
+def test_slice5_206_resume_appends_and_lands_atomically(tmp_path):
+    dest, part = _seed_part(tmp_path)
+    calls = []
+    dl = dk.ResumeDownloader(head=_head5(),
+                             open_range=_range_fake(calls=calls))
+    report = dl.download(_URL5, dest)
+    assert report.ok and report.resumed and not report.restarted
+    assert calls == [3]
+    assert dest.read_bytes() == b"HELLO"
+    assert not part.exists()
+    assert not (tmp_path / "song.mp3.resume.json").exists()
+    assert report.total_bytes == 5 and not report.total_unknown
+
+
+def test_slice5_200_after_range_restarts_never_appends(tmp_path):
+    dest, _part = _seed_part(tmp_path)
+    calls = []
+
+    def ignore_range(start):
+        return 200, {}, [b"HELLO"]  # whole body, range ignored
+
+    dl = dk.ResumeDownloader(
+        head=_head5(),
+        open_range=_range_fake(status_for_start=ignore_range,
+                               calls=calls))
+    report = dl.download(_URL5, dest)
+    assert report.ok and report.restarted and not report.resumed
+    assert calls == [3]  # restarted from THIS body, no re-fetch
+    assert dest.read_bytes() == b"HELLO"  # not HEL+HELLO splice
+
+
+def test_slice5_content_range_mismatch_restarts_fresh(tmp_path):
+    dest, _part = _seed_part(tmp_path)
+    calls = []
+
+    def lying_range(start):
+        if start:
+            return (206, {"content-range": "bytes 0-4/5"}, [b"HELLO"])
+        return 200, {}, [b"HELLO"]
+
+    dl = dk.ResumeDownloader(
+        head=_head5(),
+        open_range=_range_fake(status_for_start=lying_range,
+                               calls=calls))
+    report = dl.download(_URL5, dest)
+    assert report.ok and report.restarted
+    assert calls == [3, 0]
+    assert dest.read_bytes() == b"HELLO"
+
+
+def test_slice5_truncated_vs_total_is_error_then_resumes(tmp_path):
+    dest = tmp_path / "song.mp3"
+
+    def short(start):
+        return 200, {}, [b"1234"]
+
+    dl = dk.ResumeDownloader(
+        head=_head5(total=10),
+        open_range=_range_fake(status_for_start=short))
+    report = dl.download(_URL5, dest)
+    assert not report.ok and report.error_code == "truncated"
+    assert not dest.exists()  # dest never holds a partial
+    part = tmp_path / "song.mp3.part"
+    assert part.read_bytes() == b"1234"
+    assert report.part_path == str(part)
+    meta = json.loads(
+        (tmp_path / "song.mp3.resume.json").read_text())
+    assert meta["url"] == _URL5 and meta["total"] == 10
+    # The kept partial resumes honestly to the exact file.
+    dl2 = dk.ResumeDownloader(
+        head=_head5(total=10),
+        open_range=_range_fake(body=b"1234567890"))
+    report2 = dl2.download(_URL5, dest)
+    assert report2.ok and report2.resumed
+    assert dest.read_bytes() == b"1234567890"
+
+
+def test_slice5_over_total_and_unknown_total_named(tmp_path):
+    dest = tmp_path / "song.mp3"
+    dl = dk.ResumeDownloader(
+        head=_head5(total=4),
+        open_range=_range_fake(body=b"12345"))
+    report = dl.download(_URL5, dest)
+    assert not report.ok and report.error_code == "total_mismatch"
+    assert not dest.exists()
+    dest2 = tmp_path / "other.mp3"
+    dl2 = dk.ResumeDownloader(head=_head5(total=0),
+                              open_range=_range_fake(body=b"DATA"))
+    report2 = dl2.download(_URL5, dest2)
+    assert report2.ok and report2.total_unknown
+    assert report2.size_bytes == 4 and report2.total_bytes == 0
+
+
+def test_slice5_meta_url_mismatch_and_old_meta_restart(tmp_path):
+    dest, _part = _seed_part(tmp_path, url="https://cdn.example.org/other")
+    calls = []
+    dl = dk.ResumeDownloader(head=_head5(),
+                             open_range=_range_fake(calls=calls))
+    report = dl.download(_URL5, dest)
+    assert report.ok and report.restarted and calls == [0]
+    assert dest.read_bytes() == b"HELLO"
+    # Pre-slice-5 meta without a URL is unprovable: restart.
+    dest2, _p2 = _seed_part(tmp_path)
+    (tmp_path / "song.mp3.resume.json").write_text(json.dumps(
+        {"etag": "e1", "last_modified": "lm"}), encoding="utf-8")
+    calls2 = []
+    dl2 = dk.ResumeDownloader(head=_head5(),
+                              open_range=_range_fake(calls=calls2))
+    report2 = dl2.download(_URL5, dest2)
+    assert report2.ok and report2.restarted and calls2 == [0]
+
+
+def test_slice5_cap_refused_at_head_and_aborts_during(tmp_path):
+    dest = tmp_path / "song.mp3"
+    calls = []
+    dl = dk.ResumeDownloader(head=_head5(total=100),
+                             open_range=_range_fake(calls=calls))
+    report = dl.download(_URL5, dest, max_bytes=50)
+    assert not report.ok and report.error_code == "size_cap"
+    assert calls == []  # refused before the body
+    assert not dest.exists()
+    assert not (tmp_path / "song.mp3.part").exists()
+    # Unknown total: abort during, partial kept at exactly the cap.
+    def chunks(start):
+        return 200, {}, [b"1234", b"5678", b"9abc"]
+
+    dl2 = dk.ResumeDownloader(
+        head=_head5(total=0),
+        open_range=_range_fake(status_for_start=chunks))
+    report2 = dl2.download(_URL5, dest, max_bytes=6)
+    assert not report2.ok and report2.error_code == "size_cap"
+    assert (tmp_path / "song.mp3.part").read_bytes() == b"123456"
+    assert not dest.exists()
+    # A raised cap resumes from the kept partial.
+    dl3 = dk.ResumeDownloader(
+        head=_head5(total=12),
+        open_range=_range_fake(body=b"123456789abc"))
+    report3 = dl3.download(_URL5, dest, max_bytes=12)
+    assert report3.ok and report3.resumed
+    assert dest.read_bytes() == b"123456789abc"
+    # Zero is a real cap, not "unlimited".
+    dest4 = tmp_path / "zero.mp3"
+    dl4 = dk.ResumeDownloader(head=_head5(total=5),
+                              open_range=_range_fake())
+    assert dl4.download(_URL5, dest4, max_bytes=0).error_code == "size_cap"
+
+
+def test_slice5_ssrf_refused_before_head(tmp_path):
+    head_calls = []
+
+    def head(url):
+        head_calls.append(url)
+        return _head5()(url)
+
+    dl = dk.ResumeDownloader(head=head, open_range=_range_fake())
+    report = dl.download("http://127.0.0.1/admin.mp3",
+                         tmp_path / "x.mp3")
+    assert not report.ok and report.error_code == "ssrf_block"
+    assert head_calls == []
+
+
+def test_slice5_orphan_cleanup_stale_only_never_recent(tmp_path):
+    dest = tmp_path / "song.mp3"
+    part = tmp_path / "song.mp3.part"
+    meta = tmp_path / "song.mp3.resume.json"
+    dl = dk.ResumeDownloader(head=_head5(total=100),
+                             open_range=_range_fake())
+    # Stale .part with no meta: cleaned even on a cap refusal.
+    part.write_bytes(b"orphan")
+    old = time.time() - 2 * 24 * 3600
+    os.utime(part, (old, old))
+    assert dl.download(_URL5, dest, max_bytes=50).error_code == "size_cap"
+    assert not part.exists()
+    # Recent .part with no meta: cleanup never deletes it.
+    part.write_bytes(b"active?")
+    assert dl.download(_URL5, dest, max_bytes=50).error_code == "size_cap"
+    assert part.read_bytes() == b"active?"
+    part.unlink()
+    # Stale meta with no .part/dest: cleaned; recent meta kept.
+    meta.write_text("{}", encoding="utf-8")
+    os.utime(meta, (old, old))
+    dl.download(_URL5, dest, max_bytes=50)
+    assert not meta.exists()
+    meta.write_text("{}", encoding="utf-8")
+    dl.download(_URL5, dest, max_bytes=50)
+    assert meta.exists()
+
+
+def test_slice5_failure_keeps_part_dest_absent(tmp_path):
+    dest = tmp_path / "song.mp3"
+
+    @contextmanager
+    def dying(url, start, end):
+        def gen():
+            yield b"123"
+            raise ConnectionError("reset")
+        yield 200, {}, gen()
+
+    dl = dk.ResumeDownloader(head=_head5(total=10), open_range=dying)
+    report = dl.download(_URL5, dest)
+    assert not report.ok and report.error_code == "fetch_failed"
+    assert not dest.exists()
+    assert (tmp_path / "song.mp3.part").read_bytes() == b"123"
+    assert report.size_bytes == 3
+
+
+def test_slice5_legacy_dest_partial_migrates_and_resumes(tmp_path):
+    dest = tmp_path / "song.mp3"
+    dest.write_bytes(b"HEL")
+    (tmp_path / "song.mp3.resume.json").write_text(json.dumps(
+        {"url": _URL5, "total": 5, "etag": "e1",
+         "last_modified": "lm"}), encoding="utf-8")
+    calls = []
+    dl = dk.ResumeDownloader(head=_head5(),
+                             open_range=_range_fake(calls=calls))
+    report = dl.download(_URL5, dest)
+    assert report.ok and report.resumed and calls == [3]
+    assert dest.read_bytes() == b"HELLO"
+    assert not (tmp_path / "song.mp3.part").exists()
+
+
+def test_slice5_default_transport_rides_guarded_client(tmp_path):
+    body = b"HELLO"
+    seen = {}
+
+    class FakeStream:
+        def __init__(self, start):
+            self.status = 206 if start else 200
+            self.headers = (
+                {"content-range": f"bytes {start}-4/5"} if start
+                else {})
+            self._chunks = [body[start:]]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def __iter__(self):
+            return iter(self._chunks)
+
+    class FakeClient:
+        def head(self, url, headers=None, timeout=None):
+            seen["head"] = (url, headers)
+            return SimpleNamespace(
+                status=200, url=url,
+                headers={"content-length": "5", "etag": "e1",
+                         "last-modified": "lm",
+                         "accept-ranges": "bytes"})
+
+        def open_stream(self, method, url, headers=None,
+                        timeout=None, max_bytes=0, chunk_bytes=0):
+            seen["open"] = (method, url, headers, max_bytes)
+            range_hdr = (headers or {}).get("Range", "")
+            start = int(range_hdr.split("=")[1].split("-")[0]) \
+                if range_hdr else 0
+            return FakeStream(start)
+
+    dest, _part = _seed_part(tmp_path)
+    dl = dk.ResumeDownloader(http_client=FakeClient())
+    report = dl.download(_URL5, dest, max_bytes=10)
+    assert report.ok and report.resumed
+    assert dest.read_bytes() == body
+    # Guarded client saw the Range and the remaining cap (10 - 3).
+    assert seen["open"][2] == {"Range": "bytes=3-"}
+    assert seen["open"][3] == 7

@@ -45,10 +45,11 @@ def _fake_fetch(sizes=None, calls=None):
     def fetch(url, want="video", quality="best", context=None,
               dest_dir=None, timeout=1800.0, gif_seconds=10.0,
               gif_width=480, swarm=False, swarm_min_bytes=None,
-              format_spec="", page_url=""):
+              format_spec="", page_url="", max_bytes=None):
         if calls is not None:
             calls.append({"url": url, "want": want, "quality": quality,
-                          "swarm": swarm, "format_spec": format_spec})
+                          "swarm": swarm, "format_spec": format_spec,
+                          "max_bytes": max_bytes})
         dest = Path(dest_dir or ".")
         dest.mkdir(parents=True, exist_ok=True)
         ext = {"audio": "mp3", "image": "jpg", "gif": "gif"}.get(

@@ -471,13 +471,29 @@ class _FlakyServer:
 
 
 def _queue_with_server(tmp_path, server):
+    from contextlib import contextmanager
+
     from nomorals.browser.downloads import DownloadQueue
     from nomorals.media.download_kit import ResumeDownloader
+
+    @contextmanager
+    def open_range(_self, url, start, end, *, max_bytes=0,
+                   chunk_size=1 << 18):
+        # Slice 5 guarded-transport seam: status + Content-Range
+        # surface before the chunks, exactly as core open_stream.
+        if start:
+            yield (206,
+                   {"content-range":
+                    f"bytes {start}-{len(server.body) - 1}"
+                    f"/{len(server.body)}"},
+                   server.stream(url, start, end))
+        else:
+            yield 200, {}, server.stream(url, start, end)
 
     patcher = mock.patch.multiple(
         ResumeDownloader,
         _default_head=staticmethod(server.head),
-        _default_get_range_stream=staticmethod(server.stream))
+        _default_open_range=open_range)
     queue = DownloadQueue(tmp_path / "q.json")
     return queue, patcher
 
@@ -492,7 +508,10 @@ def test_scenario_12_resume_continues_from_the_partial(tmp_path):
     with patcher:
         first = queue.run_job(job.job_id)
         assert first.status == JOB_FAILED
-        partial_size = dest.stat().st_size
+        # Slice 5: the partial is dest + ".part"; dest lands only
+        # complete.
+        assert not dest.exists()
+        partial_size = (tmp_path / "song.bin.part").stat().st_size
         assert 0 < partial_size < len(GOOD_BODY)
         server.healthy = True
         done = queue.resume(job.job_id)
