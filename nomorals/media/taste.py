@@ -98,6 +98,12 @@ class TasteProfile:
     production_count: int = 0
     bpm_bias: float = 0.0
     last_production: dict[str, Any] = field(default_factory=dict)
+    # plain-words feedback the music tool logs ("taste like afrobeats");
+    # these fields are what _taste/_taste_hint read and write — they
+    # must exist on the real profile or every taste log fails.
+    liked_styles: list[str] = field(default_factory=list)
+    disliked_styles: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -141,6 +147,9 @@ class TasteProfile:
                 production_count=int(raw.get("production_count", 0) or 0),
                 bpm_bias=float(raw.get("bpm_bias", 0.0) or 0.0),
                 last_production=raw.get("last_production") if isinstance(raw.get("last_production"), dict) else {},
+                liked_styles=[str(s)[:120] for s in (raw.get("liked_styles") or []) if isinstance(s, str)][-60:],
+                disliked_styles=[str(s)[:120] for s in (raw.get("disliked_styles") or []) if isinstance(s, str)][-60:],
+                skipped=[str(s)[:120] for s in (raw.get("skipped") or []) if isinstance(s, str)][-60:],
             )
         except Exception:  # noqa: BLE001 - corrupt file → fresh profile
             return cls()

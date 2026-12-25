@@ -391,6 +391,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/wisdom", "devon_wisdom"),
     ("GET", "/v1/devon/documents", "devon_documents"),
     ("POST", "/v1/devon/documents", "devon_documents"),
+    ("GET", "/v1/devon/music", "devon_music"),
+    ("POST", "/v1/devon/music", "devon_music"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -455,6 +457,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/wisdom": "Wisdom ingest queue + reads (JSON {action, query, tradition, mode, work, chapter, page, slug, url, title, sub, limit, offset})",
     "GET /v1/devon/documents": "Documents status/formats/capabilities/read/summarize/compare/citations/contract/versions paged lines+provenance (?action=formats&limit=5&offset=5 | ?action=read&source=<path>&limit=20 | ?action=status; local stdlib parsers, offline)",
     "POST /v1/devon/documents": "Documents convert + version writes + reads (JSON {action, source, text, target, output, other, subaction, version, version_a, version_b, label, keep, contract_type, style, home, limit, offset})",
+    "GET /v1/devon/music": "Music status/styles/grooves/sections/catalogue/notebook/taste_profile paged lines+provenance (?action=styles&limit=3&offset=3 | ?action=catalogue | ?action=status; Devon music studio)",
+    "POST /v1/devon/music": "Music song/label/draft/revise/perform/freestyle/taste/album/video/collab/dj_mix + reads (JSON {action, text, style, n, session, home, limit, offset})",
 }
 
 
@@ -2933,6 +2937,57 @@ class DevonEndpoints:
                                 or "documents_failed"),
                             str(out.get("error")
                                 or "documents failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_music(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 127: composed music query over the studio organ.
+        # GET serves reads; generation/taste/DJ writes are POST-only.
+        from nomorals.tools.music import music_query
+
+        fields = ("action", "text", "style", "n", "session",
+                  "home", "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+        else:
+            q = {k: request.query.get(k) for k in fields}
+        action = str(q.get("action") or "status").strip().lower()
+        if action == "dj":
+            action = "dj_mix"
+        if not is_post and action not in (
+                "status", "home", "styles", "grooves", "sections",
+                "catalogue", "notebook", "taste_profile"):
+            raise HttpError(400, "bad_input",
+                            "music generation writes are POST-only")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("n", 8)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        out = music_query(
+            action=action, text=str(q.get("text") or ""),
+            style=str(q.get("style") or ""), n=numbers["n"],
+            session=str(q.get("session") or "default"),
+            home=str(q.get("home") or ""),
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "music_failed"),
+                            str(out.get("error")
+                                or "music failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:

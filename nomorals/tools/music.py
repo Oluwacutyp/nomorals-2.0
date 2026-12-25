@@ -1586,14 +1586,14 @@ def _freestyle(seed: str, n: int, ctx: Any) -> str:
 
 # ── taste ────────────────────────────────────────────────────────────
 
-def _taste(text: str) -> str:
+def _taste(text: str, context: Any = None) -> str:
     """Log owner feedback: 'like afrobeats 102bpm' / 'dislike slow songs'."""
     from ..media.taste import TasteStore
 
     text = (text or "").strip().lower()
     if not text:
         return "taste what? e.g. taste like afrobeats / taste dislike slow songs"
-    store = TasteStore()
+    store = TasteStore(context)
     p = store.profile
     try:
         if text.startswith("like"):
@@ -1604,7 +1604,11 @@ def _taste(text: str) -> str:
             p.skipped.append(text[4:].strip())
         else:
             p.liked_styles.append(text)
-        store.save()
+        p.liked_styles = p.liked_styles[-60:]
+        p.disliked_styles = p.disliked_styles[-60:]
+        p.skipped = p.skipped[-60:]
+        if not store.save():
+            return "taste log failed: could not save the taste profile"
     except Exception as exc:  # noqa: BLE001
         return f"taste log failed: {exc}"
     return f"noted — taste profile updated ({text[:60]})"
@@ -1772,3 +1776,261 @@ def _dj_mix(text: str) -> str:
     return "\n".join(lines)
 
 
+
+
+# --- music_query: composed parity surface (wave 127) ---
+_QUERY_ACTIONS = (
+    "status", "home", "styles", "grooves", "sections", "catalogue",
+    "notebook", "taste_profile", "taste", "song", "label", "draft",
+    "revise", "perform", "freestyle", "album", "video", "collab",
+    "dj_mix",
+)
+_QUERY_STYLES = ("pop", "afrobeats", "hiphop", "rnb", "dancehall",
+                 "soul", "rock", "edm")
+_QUERY_SECTIONS = ("intro", "verse", "pre-chorus", "chorus",
+                   "post-chorus", "bridge", "drop", "buildup",
+                   "break", "interlude", "outro", "hook", "tag")
+_QUERY_SOURCE = ("Devon music studio (song draft/perform/label/"
+                 "freestyle/taste/album/video/collab/DJ organs)")
+# actions that need words from the caller before any organ/store touch
+_QUERY_NEEDS_TEXT = ("taste", "song", "label", "draft", "revise",
+                     "album", "video", "collab", "dj_mix")
+# reply prefixes the organs use for honest failure — never rendered
+# as success by the composed surface
+_QUERY_FAILURES = (
+    ("no active draft", "not_found"),
+    ("no character", "not_found"),
+    ("no trending tracks", "not_found"),
+    ("give me", "bad_input"),
+    ("tell me what", "bad_input"),
+    ("taste what", "bad_input"),
+    ("mix what", "bad_input"),
+    ("collab who", "bad_input"),
+    ("label what", "bad_input"),
+    ("draft failed", "upstream"),
+    ("revise failed", "upstream"),
+    ("perform failed", "upstream"),
+    ("freestyle failed", "upstream"),
+    ("album concept failed", "upstream"),
+    ("video board failed", "upstream"),
+    ("collab failed", "upstream"),
+    ("mix failed", "upstream"),
+    ("trending lookup failed", "upstream"),
+    ("taste log failed", "unavailable"),
+    ("the label couldn't finish", "upstream"),
+)
+
+
+def _qbad(msg):
+    return {"ok": False, "error_kind": "bad_input", "error": msg,
+            "source": _QUERY_SOURCE}
+
+
+def _qpage(rows, limit, offset):
+    rows = list(rows or [])
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def _qhome_context(home):
+    """Context carrying only a workspace dir, so the taste store
+    lands under ``home`` (per-tenant isolation for callers that
+    name one) instead of the process owner's home."""
+    if not home:
+        return None
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        settings=SimpleNamespace(workspace_dir=str(home)))
+
+
+def _qreply(action, reply, limit, offset, **extra):
+    text = str(reply or "")
+    for prefix, kind in _QUERY_FAILURES:
+        if text.startswith(prefix):
+            return {"ok": False, "action": action,
+                    "error_kind": kind, "error": text[:400],
+                    "source": _QUERY_SOURCE}
+    rows, meta = _qpage(text.splitlines(), limit, offset)
+    return {"ok": True, "action": action, "reply": text,
+            "lines": rows, **meta, "source": _QUERY_SOURCE, **extra}
+
+
+def music_query(action="status", *, text="", style="", n=8,
+                session="default", home="", limit=20, offset=0,
+                context=None):
+    """Composed music surface: paged styles/grooves/sections/
+    catalogue/notebook/taste/reply lines, validation before any
+    model/network/store touch, provenance named, honest
+    not_found/upstream/unavailable — never a faked track.
+    ``session`` keys the active draft per chat/tenant; generation
+    and DJ actions delegate to the studio organs exactly."""
+    action = str(action or "status").strip().lower()
+    if action == "dj":
+        action = "dj_mix"
+    if action not in _QUERY_ACTIONS:
+        return _qbad(f"unknown music action {action!r}")
+    for name, val in (("limit", limit), ("offset", offset),
+                      ("n", n)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return _qbad(f"{name} must be an integer")
+    if limit < 1 or offset < 0:
+        return _qbad("limit >= 1, offset >= 0")
+    if action == "freestyle" and not 4 <= n <= 32:
+        return _qbad("freestyle bars n must be 4..32")
+    text = str(text or "")
+    style = str(style or "").strip().lower()
+    session = str(session or "default").strip() or "default"
+    if action in _QUERY_NEEDS_TEXT and not text.strip():
+        return _qbad(f"music {action} needs text")
+    if action == "taste":
+        word, _, rest = text.strip().lower().partition(" ")
+        if word in ("like", "dislike", "skip") and not rest.strip():
+            return _qbad(f"taste {word} needs what to {word}")
+    try:
+        if action in ("status", "home"):
+            return {"ok": True, "action": action,
+                    "actions": list(_QUERY_ACTIONS),
+                    "styles": list(_QUERY_STYLES),
+                    "has_active_draft": session in _ACTIVE_DRAFTS,
+                    "source": _QUERY_SOURCE,
+                    "note": "song/label/draft/revise/perform/"
+                            "freestyle/album/video/collab/dj_mix "
+                            "run the studio organs; notebook and "
+                            "taste_profile are reads"}
+        if action == "styles":
+            rows = [{"style": s,
+                     "groove": dict(_STYLE_GROOVE.get(
+                         s, _DEFAULT_GROOVE))}
+                    for s in _QUERY_STYLES]
+            page, meta = _qpage(rows, limit, offset)
+            return {"ok": True, "action": action, "styles": page,
+                    **meta, "source": _QUERY_SOURCE}
+        if action == "grooves":
+            rows = [{"style": s, **_STYLE_GROOVE[s]}
+                    for s in sorted(_STYLE_GROOVE)]
+            rows.append({"style": "default", **_DEFAULT_GROOVE})
+            page, meta = _qpage(rows, limit, offset)
+            return {"ok": True, "action": action, "grooves": page,
+                    **meta, "source": _QUERY_SOURCE}
+        if action == "sections":
+            rows = [{"section": s, "sung": s in _SUNG_SECTIONS}
+                    for s in _QUERY_SECTIONS]
+            page, meta = _qpage(rows, limit, offset)
+            return {"ok": True, "action": action, "sections": page,
+                    **meta, "source": _QUERY_SOURCE}
+        if action == "catalogue":
+            query = text.strip()
+            return _qreply(action, _label(
+                "catalogue" + (f" {query}" if query else ""),
+                style, context or _qhome_context(home)),
+                limit, offset)
+        if action == "notebook":
+            draft = _ACTIVE_DRAFTS.get(session)
+            if draft is None:
+                return {"ok": False, "action": action,
+                        "error_kind": "not_found",
+                        "error": "no active draft in this session "
+                                 "— draft a song first",
+                        "source": _QUERY_SOURCE}
+            return _qreply(action, _notebook(session), limit,
+                           offset,
+                           title=str(getattr(draft, "title", "")),
+                           style=str(getattr(draft, "style", "")))
+        if action == "taste_profile":
+            from ..media.taste import TasteStore
+            profile = TasteStore(
+                context or _qhome_context(home)).profile
+            rows = (
+                [{"kind": "liked", "value": v}
+                 for v in profile.liked_styles]
+                + [{"kind": "disliked", "value": v}
+                   for v in profile.disliked_styles]
+                + [{"kind": "skipped", "value": v}
+                   for v in profile.skipped]
+                + [{"kind": "key", "value": v}
+                   for v in profile.preferred_keys]
+                + [{"kind": "energy", "value": k, "weight": v}
+                   for k, v in sorted(
+                       profile.energy_weights.items())]
+                + [{"kind": "genre", "value": k, "weight": v}
+                   for k, v in sorted(
+                       profile.genre_weights.items())])
+            page, meta = _qpage(rows, limit, offset)
+            return {"ok": True, "action": action, "taste": page,
+                    **meta,
+                    "production_count": profile.production_count,
+                    "bpm_bias": profile.bpm_bias,
+                    "hint": _taste_hint(profile),
+                    "source": _QUERY_SOURCE}
+        if action == "taste":
+            return _qreply(action, _taste(
+                text, context or _qhome_context(home)),
+                limit, offset)
+        if action == "song":
+            return _qreply(action, _song(
+                text, style or "pop", session, context),
+                limit, offset)
+        if action == "label":
+            return _qreply(action, _label(
+                text, style or "afrobeats", context),
+                limit, offset)
+        if action == "draft":
+            return _qreply(action, _draft(
+                text, style or "pop", session, context),
+                limit, offset)
+        if action == "revise":
+            return _qreply(action, _revise(text, session, context),
+                           limit, offset)
+        if action == "perform":
+            return _qreply(action, _perform(session, context),
+                           limit, offset)
+        if action == "freestyle":
+            return _qreply(action, _freestyle(text, n, context),
+                           limit, offset)
+        if action == "album":
+            return _qreply(action, _album(
+                text, style or "pop", context), limit, offset)
+        if action == "video":
+            return _qreply(action, _video_board(text, context),
+                           limit, offset)
+        if action == "collab":
+            return _qreply(action, _collab(text, session, context),
+                           limit, offset)
+        # dj_mix
+        return _qreply(action, _dj_mix(text), limit, offset)
+    except Exception as exc:  # noqa: BLE001 - honest, never faked
+        return {"ok": False, "action": action,
+                "error_kind": "upstream",
+                "error": f"{type(exc).__name__}: {exc}"[:400],
+                "source": _QUERY_SOURCE}
+
+
+def format_music_query(out):
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"Music: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    if action in ("status", "home"):
+        return ("Music ready — song/label/draft/revise/perform/"
+                "freestyle/taste/album/video/collab/DJ mix, "
+                "plus catalogue and notebook.")
+    if out.get("reply"):
+        return str(out["reply"])
+    for key in ("styles", "grooves", "sections", "taste"):
+        if key in out:
+            rows = out.get(key) or []
+            lines = [f"Music {action}: "
+                     f"{out.get('count', len(rows))} shown"
+                     + (" (more available)"
+                        if out.get("has_more") else "")]
+            for row in rows[:10]:
+                if isinstance(row, dict):
+                    label = (row.get("style") or row.get("section")
+                             or f"{row.get('kind')}: "
+                                f"{row.get('value')}")
+                else:
+                    label = row
+                lines.append(f"- {label}")
+            return "\n".join(lines)
+    return f"Music {action}: done (source: {out.get('source')})."
