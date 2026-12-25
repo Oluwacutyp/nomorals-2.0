@@ -485,6 +485,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/filmcraft", "devon_filmcraft"),
     ("GET", "/v1/devon/craftlibs", "devon_craftlibs"),
     ("POST", "/v1/devon/craftlibs", "devon_craftlibs"),
+    ("GET", "/v1/devon/datasci", "devon_datasci"),
+    ("POST", "/v1/devon/datasci", "devon_datasci"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -642,6 +644,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/filmcraft": "FilmCraft create/add_clip/insert/split/trim/lift/extract/ripple_delete/transition/title/caption/marker/grade/duck/export_srt/render/delete/comp_create/comp_add_layer/comp_keyframe/comp_expression/comp_effect/comp_camera/comp_preview/comp_render/comp_delete + reads (JSON {action, name, track, source, at, duration, kind, clip, edge, delta, from_id, to_id, text, words, time, label, lift, gamma, gain, saturation, duck_gain, out, width, height, fps, layer, color, image_path, size, blend, opacity, property, value, easing, expr, effect, params, position, rotation, fov_y, limit, offset}; writes POST-only, media confined to the workspace)",
     "GET /v1/devon/craftlibs": "CraftLibs status/home/actions/modules/noise_functions/pdf_url/i18n_format/i18n_parse/file_size/translate/plural/languages/i18n_check/ai_models/parity/attribution paged (?action=languages&limit=5&offset=5 | ?action=i18n_format&value=1234.5&locale=de; shared codec/noise/ai/pdf/i18n organ, offline)",
     "POST /v1/devon/craftlibs": "CraftLibs noise/codec/pdf_write/ai_suggest/ai_conformance/ai_status/ai_tools/ai_http/ai_plan/ai_bind/ai_consent + reads (JSON {action, function, args, document, safe_url, write, title, locale, value, text, decimals, file_size, style, prompt, kind, key, source, context, count, role, base, connection, model, term, limit, offset}; bind/consent writes POST-only)",
+    "GET /v1/devon/datasci": "Datasci status/home/actions/formats/plot_kinds/themes/backends/list/describe/head/tail/sample/counts/validate/compare paged rows+datasets (?action=list&limit=5&offset=5 | ?action=head&name=sales&limit=5 | ?action=status; pandas workspace, provenance sha256 named)",
+    "POST /v1/devon/datasci": "Datasci load/query/sql/aggregate/merge/clean/export/plot/drop/rename + reads (JSON {action, name, path, expr, statement, column, as_name, by, agg, left, right, on, how, a, b, old, new, kind, x, y, title, theme, format, coerce, drop_na, n, seed, bins, top_n, overwrite, drop_duplicates, trend, limit, offset}; writes POST-only, expr/statement never in a query string)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6135,6 +6139,93 @@ class DevonEndpoints:
                                 or "craftlibs_failed"),
                             str(out.get("error")
                                 or "craftlibs failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_datasci(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 174: composed datasci query; GET reads only,
+        # load/query/sql/aggregate/merge/clean/export/plot/drop/
+        # rename POST-only. Home is NM_HOME so endpoint, brain
+        # tool and chat share one datasci workspace.
+        from types import SimpleNamespace
+
+        from nomorals.core.config import Settings
+        from nomorals.tools.datasci import datasci_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "formats",
+                 "plot_kinds", "themes", "backends", "list",
+                 "describe", "head", "tail", "sample", "counts",
+                 "validate", "compare")
+        writes = ("load", "query", "sql", "aggregate", "merge",
+                  "clean", "export", "plot", "drop", "rename")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown datasci action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("seed", 0), ("bins", 30),
+                               ("n", None), ("top_n", None)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        bools = {}
+        for name_ in ("overwrite", "drop_duplicates", "trend"):
+            raw = src.get(name_)
+            if raw in (None, ""):
+                bools[name_] = False
+            elif isinstance(raw, bool):
+                bools[name_] = raw
+            elif str(raw).strip().lower() in ("true", "1", "yes"):
+                bools[name_] = True
+            elif str(raw).strip().lower() in ("false", "0", "no"):
+                bools[name_] = False
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a boolean")
+        text = {}
+        for name_ in ("name", "path", "expr", "statement",
+                      "column", "as_name", "by", "agg", "left",
+                      "right", "on", "how", "a", "b", "old", "new",
+                      "kind", "x", "y", "title", "theme", "format",
+                      "coerce", "drop_na"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["how"]:
+            text["how"] = "inner"
+        if not text["theme"]:
+            text["theme"] = "light"
+        if not text["drop_na"]:
+            text["drop_na"] = "none"
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(settings=Settings(home=home))
+        out = datasci_query(action=action, context=context,
+                            **text, **bools, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "datasci_failed"),
+                            str(out.get("error")
+                                or "datasci failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:

@@ -63,7 +63,9 @@ from ..datasci import (
 
 _log = get_logger(__name__)
 
-__all__ = ["register", "status", "workspace_root"]
+__all__ = ["DATASCI_QUERY_ACTIONS", "datasci_query",
+           "format_datasci_query", "register", "status",
+           "workspace_root"]
 
 
 def workspace_root(context: Any) -> Path:
@@ -115,7 +117,12 @@ def _int_arg(value: Any, name: str, default: int) -> int:
 def _bool_arg(value: Any, default: bool = False) -> bool:
     if value is None or str(value).strip() == "":
         return default
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+    word = str(value).strip().lower()
+    if word in {"1", "true", "yes", "on"}:
+        return True
+    if word in {"0", "false", "no", "off"}:
+        return False
+    raise ToolError(f"bad boolean {value!r} — use true/false")
 
 
 def _rows_out(frame: Any, settings: Any) -> dict[str, Any]:
@@ -201,13 +208,18 @@ def _plot(context: Any, ws: DataWorkspace, *, name: str, kind: str,
         return _err(f"unknown plot kind {kind!r}; kinds: {PLOT_KINDS}")
     if theme not in THEMES:
         return _err(f"unknown theme {theme!r}; themes: {tuple(THEMES)}")
+    bins_i = _int_arg(bins, "bins", 30)
+    if bins_i < 1:
+        return _err("plot bins must be >= 1")
+    top_i = (_int_arg(top_n, "top_n", top_n_limit(_settings(context)))
+             if str(top_n or "").strip() else None)
+    if top_i is not None and top_i < 0:
+        return _err("plot top_n must be >= 0 (0 = every category)")
     try:
         ds = ws.get(name)
         png = ws.plot(
             name, kind, x=x, y=y, title=title or f"{name}: {kind}",
-            theme=theme, bins=_int_arg(bins, "bins", 30),
-            top_n=_int_arg(top_n, "top_n", top_n_limit(_settings(context)))
-            if str(top_n or "").strip() else None,
+            theme=theme, bins=bins_i, top_n=top_i,
             trend=_bool_arg(trend))
     except DataSciError as exc:
         return _err(str(exc))
@@ -308,6 +320,8 @@ def dispatch(context: Any, *, action: str = "", **kw: Any) -> dict[str, Any]:
             if not name:
                 return _err("head needs name=")
             n = _int_arg(kw.get("n"), "n", 5)
+            if n < 0:
+                return _err("head n must be >= 0")
             return {"ok": True, "name": name,
                     "rows": ws.head(name, n)}
         if act == "tail":
@@ -315,6 +329,8 @@ def dispatch(context: Any, *, action: str = "", **kw: Any) -> dict[str, Any]:
             if not name:
                 return _err("tail needs name=")
             n = _int_arg(kw.get("n"), "n", 5)
+            if n < 0:
+                return _err("tail n must be >= 0")
             return {"ok": True, "name": name,
                     "rows": ws.tail(name, n)}
         if act == "sample":
@@ -322,6 +338,8 @@ def dispatch(context: Any, *, action: str = "", **kw: Any) -> dict[str, Any]:
             if not name:
                 return _err("sample needs name=")
             n = _int_arg(kw.get("n"), "n", 5)
+            if n < 0:
+                return _err("sample n must be >= 0")
             seed = kw.get("seed")
             seed_i = _int_arg(seed, "seed", 0) if str(seed or "").strip() else None
             return {"ok": True, "name": name,
@@ -332,6 +350,8 @@ def dispatch(context: Any, *, action: str = "", **kw: Any) -> dict[str, Any]:
             if not name or not column:
                 return _err("counts needs name= and column=")
             n = _int_arg(kw.get("n"), "n", 0)
+            if n < 0:
+                return _err("counts n must be >= 0 (0 = every value)")
             return {"ok": True, "name": name, "column": column,
                     "values": ws.value_counts(
                         name, column,
@@ -515,3 +535,403 @@ def register(registry: Any) -> None:
     )
     def datasci_tool(*, action: str = "", **kw: Any) -> dict[str, Any]:
         return dispatch(context, action=action, **kw)
+
+
+# ── Wave 174: composed parity query ───────────────────────────────
+# One query surface over the same datasci organ the brain tool
+# drives (dispatch exactly — no second workspace/parser/plotter).
+# Catalogue/status/home touch nothing (no workspace dir created);
+# row lists page; writes are POST-only at the endpoint. Nothing
+# here imposes a moral or artificial limit: row/top-n caps stay
+# the organ's owner settings, 0 = unlimited.
+
+DATASCI_QUERY_ACTIONS = (
+    "status", "home", "actions", "formats", "plot_kinds", "themes",
+    "backends", "list", "describe", "head", "tail", "sample",
+    "counts", "validate", "compare", "load", "query", "sql",
+    "aggregate", "merge", "clean", "export", "plot", "drop",
+    "rename",
+)
+_DSQ_READS = DATASCI_QUERY_ACTIONS[:15]
+_DSQ_POST_ONLY = tuple(a for a in DATASCI_QUERY_ACTIONS
+                       if a not in _DSQ_READS)
+_DSQ_PROVENANCE = ("local datasci organ (nomorals.datasci "
+                   "DataWorkspace over pandas, matplotlib charts; "
+                   "datasets persist under the workspace datasci "
+                   "dir, provenance sha256/source on every dataset)")
+_DSQ_HOW = ("inner", "left", "right", "outer", "cross")
+_DSQ_DROP_NA = ("none", "any", "all")
+_DSQ_FORMATS = ("csv", "json", "jsonl", "tsv", "xlsx", "xls")
+_DSQ_EXPORT = ("csv", "json", "jsonl", "xlsx")
+_DSQ_BACKENDS = ("pandas", "numpy", "matplotlib", "scipy",
+                 "pyarrow", "openpyxl")
+
+
+def _dsq_err(message, *, kind="bad_input", action=""):
+    return {"ok": False, "action": action, "error": message,
+            "error_kind": kind, "provenance": _DSQ_PROVENANCE}
+
+
+def _dsq_page(rows, limit, offset):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows),
+                  "limit": limit, "offset": offset}
+
+
+def _dsq_catalogue():
+    detail = {
+        "status": "backends + datasets, nothing created",
+        "home": "same as status, plain-words entry",
+        "actions": "paged action catalogue",
+        "formats": "paged load/export formats",
+        "plot_kinds": "paged chart kinds",
+        "themes": "paged chart themes",
+        "backends": "paged backend probe, fix named if missing",
+        "list": "paged loaded datasets with provenance",
+        "describe": "summary + quality report (name)",
+        "head": "first rows paged (name)",
+        "tail": "last rows paged (name)",
+        "sample": "seeded sample rows paged (name, seed)",
+        "counts": "value counts paged (name, column)",
+        "validate": "data-quality report (name)",
+        "compare": "diff two datasets (a, b)",
+        "load": "load a file as a dataset (path, name) write",
+        "query": "pandas filter (name, expr, as_name) write",
+        "sql": "read-only SQL (name, statement, as_name) write",
+        "aggregate": "group by (name, by, agg, as_name) write",
+        "merge": "join datasets (left, right, on, as_name) write",
+        "clean": "dedupe/drop-na/coerce (name, as_name) write",
+        "export": "write dataset out (name, path, format) write",
+        "plot": "render chart PNG (name, kind, x, y) write",
+        "drop": "drop a dataset (name) write",
+        "rename": "rename a dataset (old, new) write",
+    }
+    return [{"name": n, "detail": detail[n],
+             "write": n in _DSQ_POST_ONLY}
+            for n in DATASCI_QUERY_ACTIONS]
+
+
+def _dsq_classify(message):
+    low = message.lower()
+    if "no dataset" in low or "not a file" in low:
+        return "not_found"
+    if "already loaded" in low:
+        return "refused"
+    if "is required" in low or "pip install" in low:
+        return "unavailable"
+    if low.startswith("datasci ") and " failed:" in low:
+        return "upstream"
+    return "bad_input"
+
+
+def datasci_query(action="status", *, context=None, name="",
+                  path="", expr="", statement="", column="",
+                  as_name="", by="", agg="", left="", right="",
+                  on="", how="inner", a="", b="", old="", new="",
+                  kind="", x="", y="", title="", theme="light",
+                  format="", coerce="", drop_na="none", n=None,
+                  seed=0, bins=30, top_n=None, overwrite=False,
+                  drop_duplicates=False, trend=False,
+                  limit=20, offset=0):
+    """Composed datasci surface; validation before touch."""
+    if not isinstance(action, str):
+        return _dsq_err("action must be a string")
+    action = (action or "status").strip().lower()
+    if action not in DATASCI_QUERY_ACTIONS:
+        return _dsq_err(
+            f"unknown datasci action {action!r} — one of "
+            f"{', '.join(DATASCI_QUERY_ACTIONS)}", action=action)
+    for nm, val in (("limit", limit), ("offset", offset),
+                    ("seed", seed), ("bins", bins)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return _dsq_err(f"{nm} must be an integer",
+                            action=action)
+    if limit < 1:
+        return _dsq_err("limit must be >= 1", action=action)
+    if offset < 0:
+        return _dsq_err("offset must be >= 0", action=action)
+    if bins < 1:
+        return _dsq_err("bins must be >= 1", action=action)
+    if n is not None and (isinstance(n, bool)
+                          or not isinstance(n, int) or n < 0):
+        return _dsq_err("n must be an integer >= 0", action=action)
+    if top_n is not None and (isinstance(top_n, bool)
+                              or not isinstance(top_n, int)
+                              or top_n < 0):
+        return _dsq_err("top_n must be an integer >= 0 "
+                        "(0 = every category)", action=action)
+    for nm, val in (("overwrite", overwrite),
+                    ("drop_duplicates", drop_duplicates),
+                    ("trend", trend)):
+        if not isinstance(val, bool):
+            return _dsq_err(f"{nm} must be a boolean",
+                            action=action)
+    text = {}
+    for nm, val in (("name", name), ("path", path), ("expr", expr),
+                    ("statement", statement), ("column", column),
+                    ("as_name", as_name), ("by", by), ("agg", agg),
+                    ("left", left), ("right", right), ("on", on),
+                    ("how", how), ("a", a), ("b", b), ("old", old),
+                    ("new", new), ("kind", kind), ("x", x),
+                    ("y", y), ("title", title), ("theme", theme),
+                    ("format", format), ("coerce", coerce),
+                    ("drop_na", drop_na)):
+        if val is not None and not isinstance(val, str):
+            return _dsq_err(f"{nm} must be a string",
+                            action=action)
+        text[nm] = (val or "").strip()
+    how = (text["how"] or "inner").lower()
+    drop_na_v = (text["drop_na"] or "none").lower()
+    theme_v = (text["theme"] or "light").lower()
+    kind_v = text["kind"].lower()
+    fmt_v = text["format"].lower()
+    # Per-action required fields + enums, before any workspace touch.
+    need = {
+        "describe": ("name",), "head": ("name",), "tail": ("name",),
+        "sample": ("name",), "validate": ("name",),
+        "drop": ("name",), "counts": ("name", "column"),
+        "compare": ("a", "b"), "load": ("path",),
+        "query": ("name", "expr"), "sql": ("name", "statement"),
+        "aggregate": ("name", "by", "agg"),
+        "merge": ("left", "right", "on", "as_name"),
+        "clean": ("name",), "export": ("name", "path"),
+        "plot": ("name", "kind"), "rename": ("old", "new"),
+    }.get(action, ())
+    if action == "rename" and not text["old"] and text["name"]:
+        text["old"] = text["name"]
+        need = ("new",)
+    for field in need:
+        if not text[field]:
+            return _dsq_err(f"{action} needs {field}=",
+                            action=action)
+    if action == "merge" and how not in _DSQ_HOW:
+        return _dsq_err(f"unknown join type {how!r} — one of "
+                        f"{', '.join(_DSQ_HOW)}", action=action)
+    if action == "clean" and drop_na_v not in _DSQ_DROP_NA:
+        return _dsq_err(f"bad drop_na mode {drop_na_v!r} — one of "
+                        f"{', '.join(_DSQ_DROP_NA)}", action=action)
+    if action == "plot" and kind_v not in PLOT_KINDS:
+        return _dsq_err(f"unknown plot kind {kind_v!r}; kinds: "
+                        f"{', '.join(PLOT_KINDS)}", action=action)
+    if action == "plot" and theme_v not in THEMES:
+        return _dsq_err(f"unknown theme {theme_v!r}; themes: "
+                        f"{', '.join(THEMES)}", action=action)
+    if action == "load":
+        suffix = Path(text["path"]).suffix.lower().lstrip(".")
+        if suffix not in _DSQ_FORMATS:
+            return _dsq_err(
+                f"unsupported load format {suffix!r}; supported: "
+                f"{', '.join(_DSQ_FORMATS)}", action=action)
+    if action == "export" and fmt_v and fmt_v not in _DSQ_EXPORT:
+        return _dsq_err(f"unsupported export format {fmt_v!r}; "
+                        f"supported: {', '.join(_DSQ_EXPORT)}",
+                        action=action)
+    if action == "aggregate":
+        try:
+            _agg_map(text["agg"])
+        except ToolError as exc:
+            return _dsq_err(str(exc), action=action)
+    if action == "clean" and text["coerce"]:
+        try:
+            _coerce_map(text["coerce"])
+        except ToolError as exc:
+            return _dsq_err(str(exc), action=action)
+
+    base = {"ok": True, "action": action,
+            "provenance": _DSQ_PROVENANCE,
+            "post_only": list(_DSQ_POST_ONLY)}
+    if action in ("status", "home", "actions", "formats",
+                  "plot_kinds", "themes", "backends"):
+        backends = {b: _backend(b) for b in _DSQ_BACKENDS}
+        root = workspace_root(context)
+        datasets = []
+        if root.is_dir():  # never create on a catalogue read
+            try:
+                datasets = _workspace(context).list_datasets()
+            except Exception as exc:  # noqa: BLE001
+                return _dsq_err(f"workspace unreadable: {exc}",
+                                kind="upstream", action=action)
+        out = {**base, "backends": backends,
+               "ready": bool(backends["pandas"]["present"]),
+               "plot_ready": bool(backends["matplotlib"]["present"]),
+               "workspace_root": str(root),
+               "dataset_count": len(datasets),
+               "limits": {
+                   "query_rows": query_rows_limit(
+                       _settings(context)),
+                   "top_n": top_n_limit(_settings(context)),
+                   "note": "0 = unlimited (owner settings)"},
+               "actions": list(DATASCI_QUERY_ACTIONS)}
+        if action == "actions":
+            page, meta = _dsq_page(_dsq_catalogue(), limit, offset)
+            out.update(catalogue=page, **meta)
+        elif action == "formats":
+            rows = ([{"format": f, "direction": "load"}
+                     for f in _DSQ_FORMATS]
+                    + [{"format": f, "direction": "export"}
+                       for f in _DSQ_EXPORT])
+            page, meta = _dsq_page(rows, limit, offset)
+            out.update(formats=page, **meta)
+        elif action == "plot_kinds":
+            page, meta = _dsq_page(
+                [{"kind": k} for k in PLOT_KINDS], limit, offset)
+            out.update(plot_kinds=page, **meta)
+        elif action == "themes":
+            page, meta = _dsq_page(
+                [{"theme": t} for t in THEMES], limit, offset)
+            out.update(themes=page, **meta)
+        elif action == "backends":
+            rows = [{"name": b, **backends[b]}
+                    for b in _DSQ_BACKENDS]
+            page, meta = _dsq_page(rows, limit, offset)
+            out.update(backend_rows=page, **meta)
+        else:
+            page, meta = _dsq_page(datasets, limit, offset)
+            out.update(datasets=page, **meta)
+        return out
+
+    # Everything else drives dispatch exactly (same workspace).
+    fetch = offset + limit
+    kw: dict[str, Any] = {}
+    if action == "load":
+        kw = {"path": text["path"], "name": text["name"],
+              "overwrite": str(overwrite).lower()}
+    elif action in ("describe", "validate", "drop"):
+        kw = {"name": text["name"]}
+    elif action in ("head", "tail", "sample"):
+        kw = {"name": text["name"],
+              "n": str(n if n is not None else fetch)}
+        if action == "sample":
+            kw["seed"] = str(seed)
+    elif action == "counts":
+        kw = {"name": text["name"], "column": text["column"],
+              "n": str(n) if n is not None else ""}
+    elif action == "compare":
+        kw = {"a": text["a"], "b": text["b"]}
+    elif action == "query":
+        kw = {"name": text["name"], "expr": text["expr"],
+              "as_name": text["as_name"]}
+    elif action == "sql":
+        kw = {"name": text["name"], "statement": text["statement"],
+              "as_name": text["as_name"]}
+    elif action == "aggregate":
+        kw = {"name": text["name"], "by": text["by"],
+              "agg": text["agg"], "as_name": text["as_name"]}
+    elif action == "merge":
+        kw = {"left": text["left"], "right": text["right"],
+              "on": text["on"], "how": how,
+              "as_name": text["as_name"]}
+    elif action == "clean":
+        kw = {"name": text["name"],
+              "drop_duplicates": str(drop_duplicates).lower(),
+              "drop_na": drop_na_v, "coerce": text["coerce"],
+              "as_name": text["as_name"]}
+    elif action == "export":
+        kw = {"name": text["name"], "path": text["path"],
+              "format": fmt_v}
+    elif action == "plot":
+        kw = {"name": text["name"], "kind": kind_v, "x": text["x"],
+              "y": text["y"], "title": text["title"],
+              "theme": theme_v, "bins": str(bins),
+              "top_n": "" if top_n is None else str(top_n),
+              "trend": str(trend).lower()}
+    elif action == "rename":
+        kw = {"old": text["old"], "new": text["new"]}
+    try:
+        result = dispatch(context, action=action, **kw)
+    except ToolError as exc:
+        return _dsq_err(str(exc), action=action)
+    if not result.get("ok"):
+        message = str(result.get("error") or "datasci failed")
+        return _dsq_err(message, kind=_dsq_classify(message),
+                        action=action)
+    out = {**base, **{k: v for k, v in result.items()
+                      if k != "ok"}}
+    if action == "list":
+        page, meta = _dsq_page(result.get("datasets") or [],
+                               limit, offset)
+        out.update(datasets=page, **meta)
+    elif action in ("head", "tail", "sample"):
+        rows = result.get("rows") or []
+        page, meta = _dsq_page(rows, limit, offset)
+        # total is the fetched window; has_more only within it
+        # unless a full window came back (more may exist).
+        meta["total_is_floor"] = (
+            n is None and len(rows) >= fetch)
+        out.update(rows=page, **meta)
+        if action == "sample":
+            out["seed"] = seed
+    elif action == "counts":
+        page, meta = _dsq_page(result.get("values") or [],
+                               limit, offset)
+        out.update(values=page, **meta)
+    elif "rows" in result:
+        page, meta = _dsq_page(result.get("rows") or [],
+                               limit, offset)
+        meta["total"] = int(result.get("rows_total",
+                                      meta["total"]))
+        meta["has_more"] = offset + len(page) < meta["total"]
+        meta["total_is_floor"] = bool(result.get("truncated"))
+        out.update(rows=page, **meta)
+    return out
+
+
+def format_datasci_query(out):
+    """Plain-words datasci reply for TG/WA parity."""
+    if not isinstance(out, dict) or not out.get("ok"):
+        msg = (out or {}).get("error", "datasci failed")
+        return f"datasci: {msg}"
+    action = out.get("action", "status")
+    lines = [f"datasci {action}:"]
+    if "catalogue" in out:
+        lines += [f"- {r['name']}: {r['detail']}"
+                  for r in out["catalogue"]]
+    elif "datasets" in out and action in ("status", "home",
+                                          "list"):
+        lines.append(
+            f"ready={out.get('ready')} "
+            f"plot_ready={out.get('plot_ready')} "
+            f"datasets={out.get('dataset_count', out.get('total'))}")
+        lines += [f"- {d['name']}: {d['rows']} rows, "
+                  f"{', '.join(d['columns'])}"
+                  for d in out["datasets"]]
+    elif "rows" in out:
+        lines.append(f"{out.get('count')} of {out.get('total')} "
+                     f"rows")
+        lines += [f"- {row}" for row in out["rows"][:10]]
+    elif "values" in out:
+        lines += [f"- {v['value']}: {v['count']}"
+                  for v in out["values"]]
+    elif "dataset" in out:
+        d = out["dataset"]
+        lines.append(f"{d['name']}: {d['rows']} rows, "
+                     f"{', '.join(d['columns'])} "
+                     f"(source {d['source']})")
+    elif action == "plot":
+        lines.append(f"{out.get('kind')} chart for "
+                     f"{out.get('name')}: {out.get('bytes')} bytes "
+                     f"at {out.get('path')}")
+    elif "formats" in out:
+        lines += [f"- {r['direction']} {r['format']}"
+                  for r in out["formats"]]
+    elif "plot_kinds" in out:
+        lines.append(", ".join(r["kind"]
+                               for r in out["plot_kinds"]))
+    elif "themes" in out:
+        lines.append(", ".join(r["theme"] for r in out["themes"]))
+    elif "backend_rows" in out:
+        lines += [f"- {r['name']}: "
+                  + (r["version"] if r["present"]
+                     else f"missing ({r['fix']})")
+                  for r in out["backend_rows"]]
+    else:
+        for key in ("describe", "validate", "compare", "saved_as",
+                    "dropped", "renamed", "path"):
+            if key in out:
+                lines.append(f"{key}: {out[key]}")
+    if out.get("has_more"):
+        lines.append(f"more available (offset "
+                     f"{out.get('offset', 0) + out.get('count', 0)})")
+    lines.append(f"provenance: {out.get('provenance', '')}")
+    return "\n".join(lines)
