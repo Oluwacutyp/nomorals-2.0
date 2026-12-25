@@ -415,6 +415,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/decoder", "devon_decoder"),
     ("GET", "/v1/devon/burn-note", "devon_burn_note"),
     ("POST", "/v1/devon/burn-note", "devon_burn_note"),
+    ("GET", "/v1/devon/helpdesk", "devon_helpdesk"),
+    ("POST", "/v1/devon/helpdesk", "devon_helpdesk"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -503,6 +505,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/decoder": "Decoder identify/analyze/decode/crack + reads (JSON {action, data, path, limit, offset, max_depth, auto_crack, algo, charset, min_len, max_len, max_candidates}; data POST-only, never in a query string)",
     "GET /v1/devon/burn-note": "Burn-note status/home/expiries paged (?action=expiries&limit=2&offset=2 | ?action=status; metadata only, never note contents or keys)",
     "POST /v1/devon/burn-note": "Burn-note seal/read/list/purge/burned/sweep + reads (JSON {action, text, code, expire, password, note_id, limit, offset}; text/code/password POST-only, never in a query string; first read burns)",
+    "GET /v1/devon/helpdesk": "Helpdesk status/home/groups/catalogue/search/how/command/related/suggest/gaps/recent/frequent/config/accuracy paged (?action=how&query=download+a+video | ?action=catalogue&limit=5&offset=5; live catalog, read-only)",
+    "POST /v1/devon/helpdesk": "Helpdesk reads (JSON {action, query, kind, group, chat_key, public_only, platform, limit, offset}; read-only, commands cited exactly)",
 }
 
 
@@ -3759,6 +3763,62 @@ class DevonEndpoints:
             raise HttpError(status,
                             str(out.get("error_kind") or "burn_note_failed"),
                             str(out.get("error") or "burn note failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_helpdesk(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 139: composed helpdesk query; all actions read-only.
+        from nomorals.tools.helpdesk import helpdesk_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        keys = ("action", "query", "kind", "group", "chat_key",
+                "public_only", "platform", "limit", "offset")
+        q = {k: src.get(k) for k in keys}
+        action = str(q.get("action") or "status").strip().lower()
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        for name in ("query", "kind", "group", "chat_key",
+                     "platform"):
+            if q.get(name) is not None and \
+                    not isinstance(q[name], str):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a string")
+        raw_pub = q.get("public_only")
+        if isinstance(raw_pub, bool):
+            public_only = raw_pub
+        elif raw_pub in (None, "", "false", "0", "no"):
+            public_only = False
+        elif raw_pub in ("true", "1", "yes"):
+            public_only = True
+        else:
+            raise HttpError(400, "bad_input",
+                            "public_only must be a boolean")
+        home = os.environ.get("NM_HOME") or \
+            os.path.expanduser("~/.nomorals")
+        out = helpdesk_query(
+            action=action, query=q.get("query") or "",
+            kind=q.get("kind") or "", group=q.get("group") or "",
+            chat_key=q.get("chat_key") or "",
+            public_only=public_only,
+            platform=q.get("platform") or "", home=home, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "helpdesk_failed"),
+                            str(out.get("error")
+                                or "helpdesk failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
