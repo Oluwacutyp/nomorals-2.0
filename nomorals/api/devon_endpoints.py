@@ -459,6 +459,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/wordcraft", "devon_wordcraft"),
     ("GET", "/v1/devon/deckcraft", "devon_deckcraft"),
     ("POST", "/v1/devon/deckcraft", "devon_deckcraft"),
+    ("GET", "/v1/devon/cadcraft", "devon_cadcraft"),
+    ("POST", "/v1/devon/cadcraft", "devon_cadcraft"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -591,6 +593,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/wordcraft": "Wordcraft create/replace/style/add/table/metadata + reads (JSON {action, source, output, text, new_text, first_only, para, run, bold, italic, color, size, style_name, kind, level, ordered, headers, rows, title, author, limit, offset}; writes POST-only, source/output confined to the workspace)",
     "GET /v1/devon/deckcraft": "Deckcraft status/home/actions/kinds/layouts/inspect/slides/shapes/notes/tables/images/parts/text/parity/attribution paged (?action=slides&source=deck.pptx&limit=5&offset=5; workspace-confined .pptx reads)",
     "POST /v1/devon/deckcraft": "Deckcraft create/replace/style/add/table/image/set_notes/render/reorder/remove/metadata + reads (JSON {action, source, output, image, text, new_text, first_only, slide, shape, para, run, bold, italic, color, size, kind, layout, headers, rows, title, author, to, width, limit, offset}; writes POST-only, paths confined to the workspace)",
+    "GET /v1/devon/cadcraft": "Cadcraft status/home/actions/kinds/constraints/commands/inspect/entities/layers/blocks/text/dof/parity/attribution paged (?action=entities&source=draw.cadcraft&limit=5&offset=5; workspace-confined drawing reads)",
+    "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
 
@@ -5239,6 +5243,101 @@ class DevonEndpoints:
                                 or "deckcraft_failed"),
                             str(out.get("error")
                                 or "deckcraft failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_cadcraft(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 161: composed cadcraft query; GET reads, drawing
+        # writes/render POST-only, paths confined to workspace.
+        from nomorals.tools.cadcraft import cadcraft_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "kinds",
+                 "constraints", "commands", "inspect", "entities",
+                 "layers", "blocks", "text", "dof", "parity",
+                 "attribution")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in (
+                    "create", "add", "move", "rotate", "scale",
+                    "constrain", "solve", "dimension", "draft",
+                    "render", "import", "export")
+                else f"unknown cadcraft action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("render_width", 800),
+                               ("render_height", 600)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        floats = {}
+        for name_, default in (("x", 0.0), ("y", 0.0),
+                               ("width", 0.0), ("height", 0.0),
+                               ("radius", 0.0), ("dx", 0.0),
+                               ("dy", 0.0), ("angle", 0.0),
+                               ("factor", 1.0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                floats[name_] = float(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number") from None
+        raw_value = src.get("value")
+        if raw_value in (None, ""):
+            floats["value"] = None
+        elif isinstance(raw_value, bool):
+            raise HttpError(400, "bad_input",
+                            "value must be a number")
+        else:
+            try:
+                floats["value"] = float(raw_value)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                "value must be a number") from None
+        text = {}
+        for name_ in ("source", "output", "kind", "text", "node",
+                      "command", "title"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["kind"]:
+            text["kind"] = "line"
+        nodes = src.get("nodes")
+        if nodes is not None and not isinstance(nodes, (str, list)):
+            raise HttpError(400, "bad_input",
+                            "nodes must be a string or list")
+        params = src.get("params")
+        if params is not None and not isinstance(params, dict):
+            raise HttpError(400, "bad_input",
+                            "params must be an object")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = cadcraft_query(action=action, home=home, nodes=nodes,
+                             params=params, **text, **floats, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "cadcraft_failed"),
+                            str(out.get("error")
+                                or "cadcraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
