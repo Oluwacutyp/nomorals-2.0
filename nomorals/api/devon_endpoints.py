@@ -441,6 +441,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/scheduling", "devon_scheduling"),
     ("GET", "/v1/devon/watchtower", "devon_watchtower"),
     ("POST", "/v1/devon/watchtower", "devon_watchtower"),
+    ("GET", "/v1/devon/filesystem", "devon_filesystem"),
+    ("POST", "/v1/devon/filesystem", "devon_filesystem"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -555,6 +557,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/scheduling": "Scheduling add/reminder/cancel/pause/resume/run_now/update/revive/snooze + reads (JSON {action, ref, name, spec, payload_kind, text, tool, args, command, timezone, depends_on, fields, minutes, limit, offset}; writes POST-only)",
     "GET /v1/devon/watchtower": "Watchtower status/home/actions/kinds/states/list/verdict/samples/incidents/health paged (?action=list&state=down&limit=5&offset=5 | ?action=verdict&name=<service>; verdicts carry single-host vantage, unknown below baseline)",
     "POST /v1/devon/watchtower": "Watchtower watch/unwatch/check + reads (JSON {action, name, url, kind, state, critical, critical_only, active_only, note, signals, limit, offset}; writes POST-only)",
+    "GET /v1/devon/filesystem": "Filesystem status/home/actions/list/glob/info/hash/search paged (?action=list&path=.&limit=5&offset=5 | ?action=search&pattern=needle | ?action=hash&path=<file>; workspace containment, provenance named)",
+    "POST /v1/devon/filesystem": "Filesystem read/read_range/write/mkdir/copy/move + reads, delete refused naming biometric gate (JSON {action, path, source, destination, pattern, glob, content, algorithm, encoding, recursive, append, overwrite, parents, regex, case_sensitive, byte_offset, length, start_line, line_count, max_bytes, max_write_bytes, limit, offset}; content+writes POST-only)",
 }
 
 
@@ -4502,6 +4506,99 @@ class DevonEndpoints:
                                 or "watchtower_failed"),
                             str(out.get("error")
                                 or "watchtower failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_filesystem(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 152: composed filesystem query; GET metadata reads
+        # only, content reads + writes + delete POST-only so file
+        # content never rides a query string. Workspace is
+        # <NM_HOME>/workspace (compress precedent), safe_path
+        # containment unchanged, delete refused naming the
+        # biometric confirm gate.
+        from types import SimpleNamespace
+
+        from nomorals.tools.filesystem import filesystem_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        get_reads = ("status", "home", "actions", "list", "glob",
+                     "info", "hash", "search")
+        post_only = ("read", "read_range", "write", "mkdir",
+                     "copy", "move", "delete")
+        if not is_post and action not in get_reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only (file content never rides "
+                "a query string)" if action in post_only
+                else f"unknown filesystem action {action!r}")
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("byte_offset", 0),
+                              ("length", 64 * 1024),
+                              ("start_line", None),
+                              ("line_count", None),
+                              ("max_bytes", None),
+                              ("max_write_bytes", None)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        bools = {}
+        for name, default in (("recursive", False),
+                              ("append", False),
+                              ("overwrite", False),
+                              ("parents", True),
+                              ("regex", False),
+                              ("case_sensitive", True)):
+            raw = src.get(name)
+            if raw in (None, ""):
+                bools[name] = default
+            elif isinstance(raw, bool):
+                bools[name] = raw
+            elif str(raw).strip().lower() in ("true", "1", "yes"):
+                bools[name] = True
+            elif str(raw).strip().lower() in ("false", "0", "no"):
+                bools[name] = False
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a boolean")
+        text = {}
+        for name in ("path", "source", "destination", "pattern",
+                     "glob", "algorithm", "encoding"):
+            raw = src.get(name)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a string")
+            text[name] = raw or ""
+        content = src.get("content") if is_post else None
+        if content is not None and not isinstance(content, str):
+            raise HttpError(400, "bad_input",
+                            "content must be a string")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            workspace_dir=os.path.join(home, "workspace")))
+        out = filesystem_query(
+            action=action, context=context, content=content,
+            algorithm=text.pop("algorithm") or "sha256",
+            encoding=text.pop("encoding") or "utf-8",
+            glob=text.pop("glob") or "*",
+            **text, **bools, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "filesystem_failed"),
+                            str(out.get("error")
+                                or "filesystem failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:

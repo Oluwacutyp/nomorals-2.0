@@ -26,7 +26,8 @@ from ..core.text import approx_token_count
 
 _log = get_logger(__name__)
 
-__all__ = ["register", "safe_path"]
+__all__ = ["register", "safe_path", "filesystem_query",
+           "format_filesystem_query", "FILESYSTEM_QUERY_ACTIONS"]
 
 TEXT_SUFFIXES = {
     ".txt", ".md", ".py", ".js", ".ts", ".json", ".yaml", ".yml", ".toml", ".ini",
@@ -639,3 +640,459 @@ def register(registry: Any) -> None:
             "files_skipped_large": skipped_large,
             "files_skipped_unreadable": skipped_unreadable,
         }
+
+
+# ── Wave 152: filesystem parity composition ─────────────────────────
+# One composed query over the filesystem organ exactly: the same
+# registered fs_* closures the brain drives, captured from register()
+# (games precedent) bound to the caller's context — no second fs
+# layer, no divergent copy of the logic. safe_path containment stays
+# exactly as the organ has it: owner-sovereignty/anti-hijack, so a
+# prompt-injected surface cannot read outside the workspace.
+# Validation runs before any filesystem touch. fs_delete's biometric
+# confirm gate is never bypassed: action=delete is an honest refusal
+# naming the gate, and deletes nothing. No moral/artificial limits:
+# the organ caps keep their 0 = unlimited defaults, page size is the
+# caller's, overwrite/append are the owner's flags.
+
+FILESYSTEM_QUERY_ACTIONS = (
+    "status", "home", "actions", "list", "glob", "info", "read",
+    "read_range", "hash", "search",
+    "write", "mkdir", "copy", "move", "delete",
+)
+_FQ_READS = ("status", "home", "actions", "list", "glob", "info",
+             "read", "read_range", "hash", "search")
+_FQ_WRITES = ("write", "mkdir", "copy", "move")
+#: Content-bearing actions: POST-only at the endpoint so file
+#: content never rides a query string (delete included: it is
+#: refused there too, naming the confirm gate).
+_FQ_POST_ONLY = ("read", "read_range") + _FQ_WRITES + ("delete",)
+_FQ_SOURCE = ("filesystem organ (registered fs_* tools over "
+              "safe_path workspace containment; local filesystem)")
+_FQ_CATALOGUE = (
+    {"name": "status", "action": "status",
+     "does": "workspace census (files/dirs/bytes) + paged "
+             "top-level entries"},
+    {"name": "list", "action": "list",
+     "does": "paged directory entries, pattern/recursive filters"},
+    {"name": "glob", "action": "glob",
+     "does": "paged files matching a name pattern anywhere in "
+             "the workspace"},
+    {"name": "info", "action": "info",
+     "does": "stat one path: kind, bytes, modified, is_text"},
+    {"name": "read", "action": "read",
+     "does": "read a text file whole (POST: content never rides "
+             "a query string)"},
+    {"name": "read_range", "action": "read_range",
+     "does": "read a byte or line window of a big file (POST)"},
+    {"name": "hash", "action": "hash",
+     "does": "streamed file hash: " + "|".join(HASH_ALGORITHMS)},
+    {"name": "search", "action": "search",
+     "does": "paged content search, literal or regex, with line "
+             "numbers; binary/oversized skips counted"},
+    {"name": "write", "action": "write",
+     "does": "write/append text, parents created (POST)"},
+    {"name": "mkdir", "action": "mkdir",
+     "does": "create a directory (POST)"},
+    {"name": "copy", "action": "copy",
+     "does": "copy a file within the workspace (POST)"},
+    {"name": "move", "action": "move",
+     "does": "move/rename, refuses to clobber without "
+             "overwrite=True (POST)"},
+    {"name": "delete", "action": "delete",
+     "does": "never here: fs_delete requires biometric "
+             "confirmation; this query refuses and names the gate"},
+)
+
+
+def _fq_err(msg, kind="bad_input", action="", **extra):
+    return {"ok": False, "action": action, "error": msg,
+            "error_kind": kind, "source": _FQ_SOURCE, **extra}
+
+
+def _fq_page(rows, limit, offset):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows),
+                  "total_is_floor": False}
+
+
+def _fq_organ(context):
+    """The registered fs_* tools themselves, captured from
+    register() bound to this context — one real implementation."""
+    captured: dict[str, Any] = {}
+
+    class _Capture:
+        def __init__(self):
+            self.context = context
+
+        def register(self, name: str, **_kw: Any):
+            def deco(fn: Any) -> Any:
+                captured[name] = fn
+                return fn
+            return deco
+
+    register(_Capture())
+    return captured
+
+
+def _fq_root_label(context):
+    """Workspace root as a string, no filesystem touch (home and
+    validation errors must not create or stat anything)."""
+    settings = getattr(context, "settings", None) \
+        if context is not None else None
+    if settings is not None:
+        return str(Path(settings.workspace_dir).expanduser())
+    return str(Path.cwd() / "workspace")
+
+
+def filesystem_query(action="status", *, limit=20, offset=0,
+                     path="", source="", destination="",
+                     pattern="", glob="*", content=None,
+                     algorithm="sha256", recursive=False,
+                     append=False, overwrite=False, parents=True,
+                     regex=False, case_sensitive=True,
+                     encoding="utf-8", byte_offset=0,
+                     length=DEFAULT_RANGE_BYTES, start_line=None,
+                     line_count=None, max_bytes=None,
+                     max_write_bytes=None, context=None):
+    """Composed surface over the filesystem organ exactly;
+    validation before any filesystem touch, no second fs layer.
+    ``context`` carries settings.workspace_dir exactly as the
+    organ reads it. Writes and content reads are the endpoint's
+    POST-only set; delete is refused here, always, naming the
+    biometric confirm gate it will not bypass."""
+    import codecs
+    import sys
+
+    action = str(action or "status").strip().lower()
+    if action not in FILESYSTEM_QUERY_ACTIONS:
+        return _fq_err(
+            f"unknown filesystem action {action!r} — one of "
+            f"{', '.join(FILESYSTEM_QUERY_ACTIONS)}", action=action)
+    for field, v in (("limit", limit), ("offset", offset),
+                     ("byte_offset", byte_offset),
+                     ("length", length)):
+        if isinstance(v, bool) or not isinstance(v, int):
+            return _fq_err(f"{field} must be an integer",
+                           action=action)
+    if limit < 1 or offset < 0:
+        return _fq_err("limit must be >= 1, offset >= 0",
+                       action=action)
+    if byte_offset < 0:
+        return _fq_err("byte_offset must be >= 0", action=action)
+    if length < 1:
+        return _fq_err("length must be positive", action=action)
+    for field, v in (("start_line", start_line),
+                     ("line_count", line_count),
+                     ("max_bytes", max_bytes),
+                     ("max_write_bytes", max_write_bytes)):
+        if v is not None and (isinstance(v, bool)
+                              or not isinstance(v, int)):
+            return _fq_err(f"{field} must be an integer",
+                           action=action)
+    if start_line is not None and start_line < 1:
+        return _fq_err("start_line is 1-based", action=action)
+    if line_count is not None and line_count < 1:
+        return _fq_err("line_count must be positive", action=action)
+    if max_bytes is not None and max_bytes < 0:
+        return _fq_err("max_bytes must be >= 0 (0 = unlimited)",
+                       action=action)
+    if max_write_bytes is not None and max_write_bytes < 0:
+        return _fq_err(
+            "max_write_bytes must be >= 0 (0 = unlimited)",
+            action=action)
+    for field, v in (("recursive", recursive), ("append", append),
+                     ("overwrite", overwrite), ("parents", parents),
+                     ("regex", regex),
+                     ("case_sensitive", case_sensitive)):
+        if not isinstance(v, bool):
+            return _fq_err(f"{field} must be a boolean",
+                           action=action)
+    for field, v in (("path", path), ("source", source),
+                     ("destination", destination),
+                     ("pattern", pattern), ("glob", glob),
+                     ("algorithm", algorithm),
+                     ("encoding", encoding)):
+        if not isinstance(v, str):
+            return _fq_err(f"{field} must be a string",
+                           action=action)
+    if content is not None and not isinstance(content, str):
+        return _fq_err("content must be a string", action=action)
+    algo = algorithm.strip().lower() or "sha256"
+    if algo not in HASH_ALGORITHMS:
+        return _fq_err(
+            f"unsupported hash algorithm {algorithm!r}; use one "
+            f"of {', '.join(HASH_ALGORITHMS)}", action=action)
+    try:
+        codecs.lookup(encoding or "utf-8")
+    except (LookupError, TypeError):
+        return _fq_err(f"unknown encoding {encoding!r}",
+                       action=action)
+    # Exact organ inputs: filenames/patterns may carry spaces,
+    # so nothing is trimmed here.
+    path_v, source_v = path, source
+    dest_v, pattern_v = destination, pattern
+    if action in ("info", "read", "read_range", "hash", "write",
+                  "mkdir", "delete") and not path_v:
+        return _fq_err(f"{action} needs a path", action=action)
+    if action in ("copy", "move") and (not source_v or not dest_v):
+        return _fq_err(f"{action} needs a source and a destination",
+                       action=action)
+    if action in ("glob", "search") and not pattern_v:
+        return _fq_err(f"{action} needs a pattern", action=action)
+    if action == "write" and content is None:
+        return _fq_err("write needs content (empty string writes "
+                       "an empty file)", action=action)
+    if action == "search" and regex:
+        try:
+            re.compile(pattern_v)
+        except re.error as exc:
+            return _fq_err(f"invalid regex: {exc}", action=action)
+    base = {"ok": True, "action": action, "source": _FQ_SOURCE,
+            "workspace": _fq_root_label(context),
+            "write": action in _FQ_WRITES}
+    if action in ("home", "actions"):
+        rows = [dict(r) for r in _FQ_CATALOGUE]
+        page, meta = _fq_page(rows, limit, offset)
+        return {**base, "catalogue": page, **meta,
+                "actions": list(FILESYSTEM_QUERY_ACTIONS),
+                "reads": list(_FQ_READS),
+                "writes": list(_FQ_WRITES),
+                "post_only": list(_FQ_POST_ONLY),
+                "hash_algorithms": list(HASH_ALGORITHMS),
+                "caps": {"max_read_bytes": MAX_READ_BYTES,
+                         "max_write_bytes": MAX_WRITE_BYTES,
+                         "max_range_lines": MAX_RANGE_LINES,
+                         "max_search_matches": MAX_SEARCH_MATCHES,
+                         "note": "0 = unlimited"},
+                "delete_gate": "fs_delete requires biometric "
+                               "confirmation; filesystem_query "
+                               "never bypasses it"}
+    if action == "delete":
+        # The confirm gate is the organ's owner-sovereignty check;
+        # this surface has no fingerprint, so it refuses honestly
+        # and touches nothing — the file survives.
+        return _fq_err(
+            "delete requires biometric confirmation "
+            "(fs_delete confirm='biometric'); filesystem_query "
+            "never bypasses that gate — nothing was deleted",
+            kind="refused", action=action,
+            workspace=base["workspace"], confirm="biometric",
+            deleted=False)
+    try:
+        organ = _fq_organ(context)
+        # Resolved root, organ-created exactly as any fs_* call
+        # would; "." can never escape containment.
+        base["workspace"] = str(safe_path(context, "."))
+        if action == "status":
+            # Exact census: the organ's own recursive list with
+            # no caller cap (0-limit semantics are the organ's;
+            # a huge limit is simply "all of it").
+            tree = organ["fs_list"](".", pattern="*",
+                                    recursive=True,
+                                    limit=sys.maxsize)
+            entries = tree["entries"]
+            files = [e for e in entries if not e["is_dir"]]
+            top = organ["fs_list"](".", pattern="*",
+                                   limit=sys.maxsize)
+            page, meta = _fq_page(top["entries"], limit, offset)
+            return {**base, "root": tree["root"],
+                    "files": len(files),
+                    "dirs": len(entries) - len(files),
+                    "bytes": sum(e["bytes"] for e in files),
+                    "entries": page, **meta}
+        if action == "list":
+            out = organ["fs_list"](
+                path_v or ".", pattern=pattern_v or "*",
+                recursive=recursive, limit=sys.maxsize)
+            page, meta = _fq_page(out["entries"], limit, offset)
+            return {**base, "root": out["root"],
+                    "entries": page, **meta}
+        if action == "glob":
+            out = organ["fs_glob"](pattern_v, limit=sys.maxsize)
+            page, meta = _fq_page(out["matches"], limit, offset)
+            return {**base, "pattern": out["pattern"],
+                    "matches": page, **meta}
+        if action == "info":
+            return {**base, **organ["fs_info"](path_v)}
+        if action == "read":
+            return {**base, **organ["fs_read"](
+                path_v, encoding=encoding or "utf-8",
+                max_bytes=max_bytes)}
+        if action == "read_range":
+            return {**base, **organ["fs_read_range"](
+                path_v, offset=byte_offset, length=length,
+                start_line=start_line, line_count=line_count,
+                encoding=encoding or "utf-8")}
+        if action == "hash":
+            return {**base, **organ["fs_hash"](path_v,
+                                               algorithm=algo)}
+        if action == "search":
+            # Probe one past the page; the organ's own env cap
+            # (0 = unlimited) may cut the probe short, and then
+            # the total is honestly a floor.
+            probe = offset + limit + 1
+            out = organ["fs_search"](
+                pattern_v, path=path_v or ".", glob=glob or "*",
+                regex=regex, case_sensitive=case_sensitive,
+                max_matches=probe)
+            rows = out["matches"]
+            page = rows[offset:offset + limit]
+            floor = bool(out["truncated"]
+                         and len(rows) < probe)
+            return {**base, "pattern": out["pattern"],
+                    "root": out["root"], "regex": out["regex"],
+                    "case_sensitive": out["case_sensitive"],
+                    "matches": page, "count": len(page),
+                    "total": len(rows),
+                    "has_more": len(rows) > offset + limit
+                    or floor,
+                    "total_is_floor": floor,
+                    "truncated": out["truncated"],
+                    "cap": out["cap"],
+                    "files_searched": out["files_searched"],
+                    "files_skipped_binary":
+                        out["files_skipped_binary"],
+                    "files_skipped_large":
+                        out["files_skipped_large"],
+                    "files_skipped_unreadable":
+                        out["files_skipped_unreadable"]}
+        if action == "write":
+            return {**base, **organ["fs_write"](
+                path_v, content, append=append,
+                encoding=encoding or "utf-8",
+                max_write_bytes=max_write_bytes)}
+        if action == "mkdir":
+            return {**base, **organ["fs_mkdir"](path_v,
+                                                parents=parents)}
+        if action == "copy":
+            return {**base, **organ["fs_copy"](
+                source_v, dest_v,
+                max_write_bytes=max_write_bytes)}
+        if action == "move":
+            return {**base, **organ["fs_move"](
+                source_v, dest_v, overwrite=overwrite)}
+    except NotFound as exc:
+        return _fq_err(str(exc), kind="not_found", action=action,
+                       workspace=base["workspace"])
+    except ValidationError as exc:
+        msg = str(exc)
+        kind = "refused" if ("escapes the workspace" in msg
+                             or "is a symlink" in msg) \
+            else "bad_input"
+        return _fq_err(msg, kind=kind, action=action,
+                       workspace=base["workspace"])
+    except ToolError as exc:
+        msg = str(exc)
+        if ("destination exists" in msg or "refusing" in msg
+                or "cannot move" in msg
+                or "exists and is not a directory" in msg
+                or "over the" in msg):
+            kind = "refused"
+        elif "is a directory" in msg \
+                or "is not a directory" in msg:
+            kind = "bad_input"
+        else:
+            kind = "upstream"
+        return _fq_err(msg, kind=kind, action=action,
+                       workspace=base["workspace"])
+    except OSError as exc:
+        kind = "unavailable" if exc.errno in (
+            errno.EACCES, errno.EROFS, errno.ENOSPC,
+            errno.EPERM) else "upstream"
+        return _fq_err(f"{type(exc).__name__}: {exc}", kind=kind,
+                       action=action,
+                       workspace=base["workspace"])
+    except Exception as exc:  # noqa: BLE001 — honest upstream
+        return _fq_err(f"{type(exc).__name__}: {exc}",
+                       kind="upstream", action=action,
+                       workspace=base["workspace"])
+    return _fq_err(f"unhandled filesystem action {action!r}",
+                   kind="upstream", action=action)
+
+
+def format_filesystem_query(out):
+    """Plain-words rendering for TG/WA parity — names only what
+    the query actually returned, workspace always carried."""
+    if not out.get("ok"):
+        return f"Files: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    workspace = out.get("workspace") or ""
+    if action in ("home", "actions"):
+        lines = [f"Files — workspace {workspace}:"]
+        lines += [f"• {row['name']}: {row['does']}"
+                  for row in out.get("catalogue") or []]
+        if out.get("has_more"):
+            lines.append("… more — ask for the next page")
+        return "\n".join(lines)
+    if action == "status":
+        lines = [f"Workspace {workspace}: {out.get('files', 0)} "
+                 f"file(s), {out.get('dirs', 0)} folder(s), "
+                 f"{out.get('bytes', 0)} bytes."]
+        lines += [f"• {e['path']}"
+                  + ("/" if e.get("is_dir")
+                     else f" ({e.get('bytes', 0)} bytes)")
+                  for e in out.get("entries") or []]
+        if out.get("has_more"):
+            lines.append("… more — ask for the next page")
+        return "\n".join(lines)
+    if action == "list":
+        rows = out.get("entries") or []
+        if not rows:
+            return f"Nothing in {out.get('root') or workspace}."
+        lines = [f"• {e['path']}"
+                  + ("/" if e.get("is_dir")
+                     else f" ({e.get('bytes', 0)} bytes)")
+                  for e in rows]
+        if out.get("has_more"):
+            lines.append("… more — ask for the next page")
+        return "\n".join(lines)
+    if action == "glob":
+        rows = out.get("matches") or []
+        if not rows:
+            return f"No files match {out.get('pattern')!r}."
+        lines = [f"• {m}" for m in rows]
+        if out.get("has_more"):
+            lines.append("… more — ask for the next page")
+        return "\n".join(lines)
+    if action == "search":
+        rows = out.get("matches") or []
+        if not rows:
+            return (f"No matches for {out.get('pattern')!r} "
+                    f"({out.get('files_searched', 0)} file(s) "
+                    "searched).")
+        lines = [f"• {m['file']}:{m['line']} {m['text']}"
+                 for m in rows]
+        if out.get("has_more"):
+            lines.append("… more — ask for the next page")
+        return "\n".join(lines)
+    if action == "info":
+        kind = "folder" if out.get("is_dir") else "file"
+        return (f"{out.get('path')}: {kind}, "
+                f"{out.get('bytes', 0)} bytes.")
+    if action in ("read", "read_range"):
+        content = out.get("content") or ""
+        head = (f"{out.get('path')} "
+                f"({out.get('bytes', out.get('total_bytes', 0))} "
+                "bytes):")
+        return head + ("\n" + content if content else " (empty)")
+    if action == "hash":
+        return (f"{out.get('path')}: {out.get('algorithm')} "
+                f"{out.get('hexdigest')} "
+                f"({out.get('bytes', 0)} bytes).")
+    if action == "write":
+        verb = "Appended to" if out.get("appended") else "Wrote"
+        return f"{verb} {out.get('path')} ({out.get('bytes', 0)} bytes)."
+    if action == "mkdir":
+        if out.get("created"):
+            return f"Created folder {out.get('path')}."
+        return f"Folder already there: {out.get('path')}."
+    if action == "copy":
+        return (f"Copied {out.get('from')} to {out.get('to')} "
+                f"({out.get('bytes', 0)} bytes).")
+    if action == "move":
+        if not out.get("moved"):
+            return out.get("note") or "Nothing moved."
+        return f"Moved {out.get('from')} to {out.get('to')}."
+    return "Files done."
