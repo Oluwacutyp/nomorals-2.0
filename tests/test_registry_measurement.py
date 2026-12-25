@@ -2,7 +2,8 @@
 
 Neither Muse environment could clone and run ``register_builtins()``
 locally, so this test runs in the repo's own CI environment instead.
-It asserts the knowns from the census audit and prints the unknowns
+It assert registry.incidents() == (), registry.incidents()
+    asserts the knowns from the census audit and prints the unknowns
 so the next commit can pin them from measured truth, not memory.
 
 Knowns asserted:
