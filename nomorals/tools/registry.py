@@ -20,11 +20,10 @@ import os
 import re
 import sys
 import threading
-import tokenize
 import time
+import tokenize
 import types
 from collections.abc import Callable, Iterator
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -37,6 +36,7 @@ from ..core.errors import (
     ValidationError,
     classify,
 )
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.ids import new_id
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
@@ -45,6 +45,8 @@ from ..core.result import Err, Ok, Outcome
 from ..storage.hashchain import append_chained
 from .lease_needs import declared_lease_needs
 from .registry_failures import record_failure
+from .registry_incidents import FAILURE_KINDS, Incident, IncidentsLedger
+from .registry_incidents import INCIDENT_KINDS as _INCIDENT_KINDS
 from .typed_encoding import _decode_typed, _encode_typed
 
 __all__ = ["ToolRegistry", "ToolSpec", "ToolHealth", "OpResult", "current_call_frame",
@@ -3163,12 +3165,13 @@ class ToolRegistry:
             self._needs_brain_cache_path = Path(needs_brain_cache)
             self._needs_brain_cache_disabled = False
         self._tools: dict[str, ToolSpec] = {}
+        self._ledger = IncidentsLedger()
         self.calls: list[dict[str, Any]] = []
         self._call_limit = 2000
         self.stats = {"calls": 0, "denied": 0, "errors": 0, "seconds": 0.0}
         self._builtin_registered = False
         # Phase D: guards shared audit/stats state for parallel call_many.
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         # Per-tool stats and health (introspection + routing demotion).
         self._tool_stats: dict[str, dict[str, Any]] = {}
         self._health: dict[str, ToolHealth] = {}
@@ -3204,6 +3207,52 @@ class ToolRegistry:
         self._idempotency_claim_stale_s = 600.0
 
     # ── registration ─────────────────────────────────────────────────────────
+    # The incident vocabulary lives in registry_incidents (single
+    # definition); it is re-exported here for callers that already
+    # reach for ToolRegistry.INCIDENT_KINDS.
+    INCIDENT_KINDS = _INCIDENT_KINDS
+
+    @staticmethod
+    def _fn_identity(fn: Callable[..., Any] | None) -> str:
+        """``module.qualname`` identity of a tool function, for incidents."""
+        if fn is None:
+            return ""
+        module = getattr(fn, "__module__", "") or ""
+        qualname = getattr(fn, "__qualname__", "") or getattr(
+            fn, "__name__", "") or repr(fn)
+        return f"{module}.{qualname}" if module else qualname
+
+    def _record_incident(self, kind: str, name: str, reason: str,
+                         existing: str = "", incoming: str = "") -> None:
+        """Ledger one registration incident (private: internal paths only).
+
+        External callers observe incidents through incidents() /
+        incident_counts(); recording is reserved for the registry's own
+        registration and module-loading paths so the ledger cannot be
+        written to from outside the events it describes.
+        """
+        try:
+            self._ledger.record(kind, name, reason, existing, incoming)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+    def _record_failed_module(self, module: str, error: str,
+                              kind: str = "partial-module") -> None:
+        """Single path for every module-load failure.
+
+        All ``register_builtins`` / ``_load_custom_tools`` failure sites
+        route through here, so the incidents ledger is the only record
+        and ``failed_modules()`` is a derived legacy view of it — no
+        parallel list to drift or double-count.
+        """
+        self._record_incident(kind, module, error)
+
+    def incidents(self, kind: str | None = None) -> tuple[Incident, ...]:
+        return self._ledger.snapshot(kind)
+
+    def incident_counts(self) -> dict[str, int]:
+        return self._ledger.counts()
+
     def register_capability_extension(self, capability: str) -> None:
         """Register an extension capability (outside Capability.ALL).
 
@@ -3276,10 +3325,14 @@ class ToolRegistry:
         # pass read_only=True, so register() must accept it
         # (wave 16: it raised TypeError instead).
         read_only: bool | None = None,
+        override_reason: str | None = None,
     ) -> Callable[..., Any]:
         """Register a tool, usable directly or as a decorator."""
 
-        def do_register(func: Callable[..., Any]) -> Callable[..., Any]:
+        def _register_locked(func: Callable[..., Any]) -> Callable[..., Any]:
+            # A blank override reason is no override at all: it must
+            # fall through to duplicate handling, never replace.
+            _override_reason = (override_reason or "").strip() or None
             _annotations = dict(annotations or {})
             if read_only is not None:
                 _annotations["read_only"] = bool(read_only)
@@ -3385,7 +3438,21 @@ class ToolRegistry:
                 effects=effects,
                 needs_brain=needs_brain,
             )
+            if name in self._tools and self._tools[name].fn is func:
+                self._tools[name] = spec
+                return func
+            if name in self._tools and _override_reason:
+                self._record_incident(
+                    "override", name, _override_reason,
+                    existing=self._fn_identity(self._tools[name].fn),
+                    incoming=self._fn_identity(func))
+                self._tools[name] = spec
+                return func
             if name in self._tools:
+                self._record_incident(
+                    "duplicate", name, "first registration stands",
+                    existing=self._fn_identity(self._tools[name].fn),
+                    incoming=self._fn_identity(func))
                 # H-11: duplicate tool names must never silently
                 # overwrite — last-wins shadowing hid real tools.
                 try:
@@ -3401,11 +3468,19 @@ class ToolRegistry:
                 if self.duplicate_mode == "refuse":
                     raise ValidationError(
                         f"duplicate tool name {name!r}")
-                if self.duplicate_mode == "allow":
+                if self.duplicate_mode == "allow" and _override_reason:
                     self._tools[name] = spec
                 return func
             self._tools[name] = spec
             return func
+
+        def do_register(func: Callable[..., Any]) -> Callable[..., Any]:
+            # Check-and-set is atomic: the name check, the mutation of
+            # self._tools, and the ledger append all happen under the
+            # registry RLock, so parallel duplicate registration has
+            # exactly one winner and a consistent incident record.
+            with self._lock:
+                return _register_locked(func)
 
         if fn is not None:
             return do_register(fn)
@@ -3664,10 +3739,10 @@ class ToolRegistry:
             return self
         _reg_t0 = time.monotonic()
 
-        # Modules that failed to import/register, with the error.  Surfaced
-        # via failed_modules(), `nm tools`, and `nm doctor` — a broken tool
-        # must never vanish invisibly.
-        self._failed_modules: list[dict[str, str]] = []
+        # Modules that failed to import/register are ledgered as
+        # incidents via _record_failed_module() and surfaced through
+        # the derived failed_modules() view, `nm tools`, and
+        # `nm doctor` — a broken tool must never vanish invisibly.
 
         # Import and register each tool module SEPARATELY.  A single batched
         # `from . import (…)` made every builtin sink whenever ANY one tool's
@@ -3895,10 +3970,8 @@ class ToolRegistry:
                 # `nm doctor` can surface it.
                 _log.warning("tool module %r failed to register: %s: %s",
                              _name, type(exc).__name__, exc)
-                self._failed_modules.append({
-                    "module": _name,
-                    "error": f"{type(exc).__name__}: {exc}",
-                })
+                self._record_failed_module(
+                    _name, f"{type(exc).__name__}: {exc}")
                 continue
 
         # Custom tools authored by the tool creator (toolmaker.install drops
@@ -3915,10 +3988,8 @@ class ToolRegistry:
         except Exception as exc:  # noqa: BLE001
             _log.warning("tool module 'books' failed to register: %s: %s",
                          type(exc).__name__, exc)
-            self._failed_modules.append({
-                "module": "books",
-                "error": f"{type(exc).__name__}: {exc}",
-            })
+            self._record_failed_module(
+                "books", f"{type(exc).__name__}: {exc}")
         # The multi-language code runner (nomorals/execbox.py) is an
         # out-of-package module like books: loaded by dotted name so
         # the registry never statically imports it. Its register()
@@ -3931,10 +4002,8 @@ class ToolRegistry:
         except Exception as exc:  # noqa: BLE001
             _log.warning("tool module 'execbox' failed to register: "
                          "%s: %s", type(exc).__name__, exc)
-            self._failed_modules.append({
-                "module": "execbox",
-                "error": f"{type(exc).__name__}: {exc}",
-            })
+            self._record_failed_module(
+                "execbox", f"{type(exc).__name__}: {exc}")
         # Triggers + saved-search organs (L5): Devon's automations
         # and persistent match alerts as brain tools, dotted-name
         # loaded like books for the same layering reason.
@@ -3945,10 +4014,8 @@ class ToolRegistry:
             except Exception as exc:  # noqa: BLE001
                 _log.warning("tool module %r failed to register: %s: %s",
                              _organ, type(exc).__name__, exc)
-                self._failed_modules.append({
-                    "module": _organ,
-                    "error": f"{type(exc).__name__}: {exc}",
-                })
+                self._record_failed_module(
+                    _organ, f"{type(exc).__name__}: {exc}")
         # The Archivist (nomorals/archives.py) is THE archive organ —
         # an out-of-package module like books, loaded by dotted name
         # for the same layering reason.  Its register() attaches the
@@ -3964,10 +4031,8 @@ class ToolRegistry:
         except Exception as exc:  # noqa: BLE001
             _log.warning("tool module 'archives' failed to register: %s: %s",
                          type(exc).__name__, exc)
-            self._failed_modules.append({
-                "module": "archives",
-                "error": f"{type(exc).__name__}: {exc}",
-            })
+            self._record_failed_module(
+                "archives", f"{type(exc).__name__}: {exc}")
         # The file class (nomorals/files/) is the same shape as books,
         # archives, and matching — an out-of-package organ loaded by
         # dotted name so the registry (L4) never statically imports
@@ -3982,10 +4047,8 @@ class ToolRegistry:
         except Exception as exc:  # noqa: BLE001
             _log.warning("tool module 'files' failed to register: %s: %s",
                          type(exc).__name__, exc)
-            self._failed_modules.append({
-                "module": "files",
-                "error": f"{type(exc).__name__}: {exc}",
-            })
+            self._record_failed_module(
+                "files", f"{type(exc).__name__}: {exc}")
         # Matching (nomorals/matching/) is the same shape as books and
         # archives — an out-of-package organ loaded by dotted name so
         # the registry (L4) never statically imports it (L5). Its
@@ -3998,10 +4061,8 @@ class ToolRegistry:
         except Exception as exc:  # noqa: BLE001
             _log.warning("tool module 'matching' failed to register: %s: %s",
                          type(exc).__name__, exc)
-            self._failed_modules.append({
-                "module": "matching",
-                "error": f"{type(exc).__name__}: {exc}",
-            })
+            self._record_failed_module(
+                "matching", f"{type(exc).__name__}: {exc}")
         # Per-module import+register: one media module failing to
         # import must not deregister its siblings (the old single
         # try-block meant one bad import killed all 17).
@@ -4035,10 +4096,8 @@ class ToolRegistry:
             except Exception as exc:  # noqa: BLE001 — module-level opt-out
                 _log.warning("media tool module %r failed to register: %s: %s",
                              _mod_name, type(exc).__name__, exc)
-                self._failed_modules.append({
-                    "module": _mod_name,
-                    "error": f"{type(exc).__name__}: {exc}",
-                })
+                self._record_failed_module(
+                    _mod_name, f"{type(exc).__name__}: {exc}")
         # Legal (nomorals/legal/) is the same shape as matching — an
         # out-of-package organ loaded by dotted name. Its register()
         # attaches the `legal` brain tool (contract / portfolio /
@@ -4065,20 +4124,16 @@ class ToolRegistry:
             except Exception as exc:  # noqa: BLE001
                 _log.warning("tool module %r failed to register: %s: %s",
                              _travel_mod, type(exc).__name__, exc)
-                self._failed_modules.append({
-                    "module": _travel_mod,
-                    "error": f"{type(exc).__name__}: {exc}",
-                })
+                self._record_failed_module(
+                    _travel_mod, f"{type(exc).__name__}: {exc}")
         try:
             _legal = _importlib.import_module("nomorals.legal.tools")
             _legal.register(self)
         except Exception as exc:  # noqa: BLE001
             _log.warning("tool module 'legal' failed to register: %s: %s",
                          type(exc).__name__, exc)
-            self._failed_modules.append({
-                "module": "legal",
-                "error": f"{type(exc).__name__}: {exc}",
-            })
+            self._record_failed_module(
+                "legal", f"{type(exc).__name__}: {exc}")
 
         # Marketing + property (census #14): same out-of-package shape.
         # marketing.register attaches the `marketing` brain tool plus the
@@ -4094,10 +4149,8 @@ class ToolRegistry:
             except Exception as exc:  # noqa: BLE001
                 _log.warning("tool module %r failed to register: %s: %s",
                              _mod_name, type(exc).__name__, exc)
-                self._failed_modules.append({
-                    "module": _mod_name,
-                    "error": f"{type(exc).__name__}: {exc}",
-                })
+                self._record_failed_module(
+                    _mod_name, f"{type(exc).__name__}: {exc}")
 
         # The universal music system (nomorals.music): search, download,
         # variants, lyrics, lyric video — one register() over the whole
@@ -4109,17 +4162,13 @@ class ToolRegistry:
             except Exception as exc:  # noqa: BLE001 — module-level opt-out
                 _log.warning("music tool module failed to register: %s: %s",
                              type(exc).__name__, exc)
-                self._failed_modules.append({
-                    "module": "nomorals.music.tools",
-                    "error": f"{type(exc).__name__}: {exc}",
-                })
+                self._record_failed_module(
+                    "nomorals.music.tools", f"{type(exc).__name__}: {exc}")
         except Exception as exc:  # noqa: BLE001
             _log.warning("music tool package failed to import: %s: %s",
                          type(exc).__name__, exc)
-            self._failed_modules.append({
-                "module": "music",
-                "error": f"{type(exc).__name__}: {exc}",
-            })
+            self._record_failed_module(
+                "music", f"{type(exc).__name__}: {exc}")
 
         # AA-27: the community tool family (mini-apps + fun tools)
         # joins the production registry. community/registry.py
@@ -4134,24 +4183,29 @@ class ToolRegistry:
             _community = importlib.import_module("nomorals.community.registry")
             _built = _community.community_registry(context=self.context)
             for _name, _spec in _built._tools.items():
-                self._tools.setdefault(_name, _spec)
+                if _name in self._tools:
+                    self._record_incident(
+                        "adoption-skip", _name,
+                        "main registry already carries name",
+                        existing=self._fn_identity(self._tools[_name].fn),
+                        incoming=self._fn_identity(_spec.fn))
+                else:
+                    self._tools[_name] = _spec
         except Exception as exc:  # noqa: BLE001 — community tools never sink builtins
             _log.warning("community tool registry failed to build: %s: %s",
                          type(exc).__name__, exc)
-            self._failed_modules.append({
-                "module": "community",
-                "error": f"{type(exc).__name__}: {exc}",
-            })
+            self._record_failed_module(
+                "community", f"{type(exc).__name__}: {exc}",
+                kind="community-skip")
 
         try:
             self._load_custom_tools()
         except Exception as exc:  # noqa: BLE001 — a bad custom tool never sinks builtins
             _log.warning("custom tool loading failed: %s: %s",
                          type(exc).__name__, exc)
-            self._failed_modules.append({
-                "module": "custom",
-                "error": f"{type(exc).__name__}: {exc}",
-            })
+            self._record_failed_module(
+                "custom", f"{type(exc).__name__}: {exc}",
+                kind="custom-collision")
 
         # Discovery tools the brain is TOLD to use (ranked-listing core
         # set, footer, unknown-tool error) — they did not exist.
@@ -4178,7 +4232,7 @@ class ToolRegistry:
         _log.info("tool registry ready: %d tools (%d failed modules), "
                   "needs-brain flags %d cached / %d deferred to first "
                   "use, %.1fs",
-                  len(self._tools), len(self._failed_modules),
+                  len(self._tools), len(self.failed_modules()),
                   len(_covered), _deferred,
                   time.monotonic() - _reg_t0)
 
@@ -4208,12 +4262,9 @@ class ToolRegistry:
             except Exception as exc:  # noqa: BLE001 — skip a broken custom tool
                 _log.warning("custom tool %r failed to register: %s: %s",
                              info.name, type(exc).__name__, exc)
-                if not hasattr(self, "_failed_modules"):
-                    self._failed_modules = []
-                self._failed_modules.append({
-                    "module": f"custom.{info.name}",
-                    "error": f"{type(exc).__name__}: {exc}",
-                })
+                self._record_failed_module(
+                    f"custom.{info.name}",
+                    f"{type(exc).__name__}: {exc}")
 
 
     def catalog(self, query: str = "", *, limit: int = 0) -> list[dict[str, Any]]:
@@ -4280,8 +4331,19 @@ class ToolRegistry:
         Each entry is ``{"module": name, "error": "ExcType: message"}``.
         Empty when everything registered cleanly.  Surfaced by `nm tools`
         and `nm doctor` so a broken tool never vanishes invisibly.
+
+        Derived from the incidents ledger (failure kinds only, in
+        first-occurrence order): the ledger is the single record, so
+        this legacy view can neither drift from it nor double-count a
+        failure that was also ledgered as an incident. A module that
+        fails the same way repeatedly appears once; its occurrence
+        count lives on the incident.
         """
-        return list(getattr(self, "_failed_modules", []))
+        return [
+            {"module": incident.name, "error": incident.reason}
+            for incident in self._ledger.snapshot()
+            if incident.kind in FAILURE_KINDS
+        ]
 
     def unregister(self, name: str) -> bool:
         return self._tools.pop(name, None) is not None
@@ -4587,7 +4649,7 @@ class ToolRegistry:
         with ThreadPoolExecutor(max_workers=max(1, max_workers),
                                 thread_name_prefix="tool-health", work_kind="unknown") as pool:  # arbitrary tool probes
             results = list(pool.map(self.check_health, names))
-        return {name: entry for name, entry in zip(names, results)
+        return {name: entry for name, entry in zip(names, results, strict=False)
                 if entry is not None}
 
     def health_report(self) -> dict[str, Any]:
@@ -5192,16 +5254,16 @@ class ToolRegistry:
         # CR-10: dict_ok is the default for a dict carrying an "ok"
         # key (result_protocol="dict_ok" is now redundant but kept);
         # result_protocol="raw" opts a tool out explicitly.
-        if spec.result_protocol != "raw" and isinstance(result, dict) and "ok" in result:
-            if result.get("ok") is False:
-                # Wave 28: carry the domain refusal reason — tools
-                # that speak {"ok": False, "reason": ...} (niche
-                # adopt/dismiss) lost it to the generic line.
-                return Err(ToolError(
-                    str(result.get("error") or result.get("reason")
-                        or result.get("text")
-                        or "the tool reported failure"),
-                    retryable=bool(result.get("retryable", False))))
+        if (spec.result_protocol != "raw" and isinstance(result, dict)
+                and result.get("ok") is False):
+            # Wave 28: carry the domain refusal reason — tools
+            # that speak {"ok": False, "reason": ...} (niche
+            # adopt/dismiss) lost it to the generic line.
+            return Err(ToolError(
+                str(result.get("error") or result.get("reason")
+                    or result.get("text")
+                    or "the tool reported failure"),
+                retryable=bool(result.get("retryable", False))))
         return Ok(_maybe_truncate(result, spec.max_result_chars))
 
     def _record_failure_ledger(self, tool: str, message: str,
@@ -6061,8 +6123,8 @@ class ToolRegistry:
                 if not done:
                     # Wait for the first completion (poll futures;
                     # lanes futures are concurrent.futures.Future).
-                    from concurrent.futures import wait as _wait, \
-                        FIRST_COMPLETED
+                    from concurrent.futures import FIRST_COMPLETED
+                    from concurrent.futures import wait as _wait
                     done_set, _ = _wait(list(running),
                                         return_when=FIRST_COMPLETED)
                     done = list(done_set)

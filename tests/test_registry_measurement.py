@@ -113,6 +113,7 @@ class RegistryMeasurementTests(unittest.TestCase):
         self.assertEqual(len(reg._tools), TOOL_CENSUS)
         self.assertEqual(counted, NEEDS_BRAIN_CENSUS)
         self.assertEqual(reg.failed_modules(), [])
+        self.assertEqual(reg.incidents(), ())
         self.assertEqual(set(self.capture.duplicates),
                          EXPECTED_DUPLICATES)
 

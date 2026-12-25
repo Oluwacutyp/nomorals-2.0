@@ -80,7 +80,8 @@ class TestIdempotencyToolVersion:
             reg2_calls.append("2")
             return f"2-{x}"
         reg.register("effect", effect_v2, capability="fs.write",
-                     version="2")
+                     version="2",
+                     override_reason="deliberate version replacement")
         second = reg.call("effect", actor="alice", capabilities=grant,
                           idempotency_key="k1", x=5)
         assert not second.ok, (
