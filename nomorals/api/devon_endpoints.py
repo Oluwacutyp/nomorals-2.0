@@ -385,6 +385,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/cipher", "devon_cipher"),
     ("GET", "/v1/devon/games", "devon_games"),
     ("POST", "/v1/devon/games", "devon_games"),
+    ("GET", "/v1/devon/deals", "devon_deals"),
+    ("POST", "/v1/devon/deals", "devon_deals"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -443,6 +445,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/cipher": "Cipher classic/hash/hmac/encrypt/decrypt + reads (JSON {action, data, algorithm, shift, keyword, decrypt, key, passphrase, blob, mode, iterations, limit, offset}; key/passphrase/keyword POST-only, never echoed)",
     "GET /v1/devon/games": "Games status/list/game/leaderboard/ratings/profile/season/rooms/state/spectate paged catalogue+boards (?action=list&limit=5&offset=5 | ?action=game&game=wordchain | ?action=leaderboard | ?action=status; public roster, ledger scope named)",
     "POST /v1/devon/games": "Games start/join/move/invent/tournament/onboarding/trivia_bank + reads (JSON {action, game, q, players, move, room, theme, chat, name, rounds, stake, sub, tournament, daily, timed, difficulty, variant, step, limit, offset}; trivia purge stays owner-only)",
+    "GET /v1/devon/deals": "Deals status/sites/scan/compare/steals/hunt/flash/watchlist/alerts/history paged (?action=scan&query=iphone+15&limit=5&offset=5 | ?action=sites | ?action=status; marketplace prices as returned)",
+    "POST /v1/devon/deals": "Deals track/check_watchlists + reads (JSON {action, query, sites, max_price, threshold, url, user_id, target_price, category, min_discount, limit, offset})",
 }
 
 
@@ -2727,6 +2731,72 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "games failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_deals(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 124: composed deals query over the marketplace
+        # organ. GET reads; track/check are POST.
+        from nomorals.tools.deals import deals_query
+
+        fields = ("action", "query", "q", "sites", "max_price",
+                  "threshold", "url", "user_id", "target_price",
+                  "category", "min_discount", "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+        else:
+            q = {k: request.query.get(k) for k in fields}
+        action = str(q.get("action") or
+                     ("scan" if (q.get("query") or q.get("q"))
+                      else "status"))
+        if not is_post and action in ("track", "check_watchlists"):
+            raise HttpError(400, "bad_input",
+                            "deals track/check are POST-only")
+        numbers: dict[str, float] = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("threshold", 70), ("target_price", 0),
+                              ("min_discount", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number")
+            try:
+                numbers[name] = float(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number") from None
+        max_price = q.get("max_price")
+        if isinstance(max_price, bool):
+            raise HttpError(400, "bad_input",
+                            "max_price must be a number")
+        try:
+            max_price = (float(max_price)
+                         if max_price not in (None, "") else None)
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "max_price must be a number") from None
+        out = deals_query(
+            action=action,
+            query=str(q.get("query") or q.get("q") or ""),
+            sites=q.get("sites"), max_price=max_price,
+            threshold=numbers["threshold"],
+            url=str(q.get("url") or ""),
+            user_id=str(q.get("user_id") or ""),
+            target_price=numbers["target_price"],
+            category=str(q.get("category") or ""),
+            min_discount=numbers["min_discount"],
+            limit=int(numbers["limit"]),
+            offset=int(numbers["offset"]))
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(
+                str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "deals_failed"),
+                            str(out.get("error")
+                                or "deals failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
