@@ -719,7 +719,7 @@ def register(registry: Any) -> None:
             "/ unresolved — never a single anchored cause) | context "
             "(prevention context for a task) | recent (recent lessons) | stats."
         ),
-        capability="memory.write",
+        capability="mem.write",
         parameters={
             "action": "str — collect|record|ledger|learn|analyze|context|recent|stats",
             "query": "str — the task/summary, for context and record",
