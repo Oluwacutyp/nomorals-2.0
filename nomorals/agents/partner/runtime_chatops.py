@@ -306,7 +306,7 @@ class RuntimeChatOpsMixin:
     # ── the one handler ──────────────────────────────────────
 
     def _control_chatops(self, kind: str, tail: str,
-                         message: Any = None) -> str:
+                         message: Any = None) -> Any:
         kind = str(kind or "").strip().lower()
         tail = str(tail or "").strip()
         if message is None:
@@ -349,7 +349,7 @@ class RuntimeChatOpsMixin:
                 return self._chatops_chanstory(tail, message)
             if kind == "channeltexts":
                 return self._chatops_channeltexts(tail, message)
-            if kind == "convtexts":
+            if kind in ("convtexts", "convtxt"):
                 return self._chatops_convtexts(tail, message)
             if kind == "joinlink":
                 return self._chatops_joinlink(tail, message)
@@ -2542,8 +2542,467 @@ class RuntimeChatOpsMixin:
                 "runtime_chatops.channeltexts_journal", exc)
         return summary
 
+    # ── /convtxt picker: every channel + group, one pick ─────
+    #
+    # Plain /convtxt (alias kind) and plain /convtexts list ALL
+    # channels + groups the real stores know — the vault's
+    # channel journal (Telegram + WhatsApp channels with stored
+    # texts), the group surface's registry (groups Devon serves
+    # + channel notes, Discord guild channels included), the
+    # WhatsApp bridge's chat/group lists (its ledger's rooms),
+    # and the chat-title index (every titled chat seen in live
+    # traffic; kind inferred from the id shape — a Discord id
+    # alone cannot tell a DM from a guild channel, so Discord
+    # entries enter only through the group registry / an
+    # adapter listing that names the kind).  DMs never list.
+    # The reply is dynamic buttons (one per entry, callback
+    # ``convtxt pick <token> <n>`` inside Telegram's 47-byte
+    # budget) over the same numbered text list, and the numbers
+    # are armed in the button-pick operation store so a bare
+    # number reply runs exactly the command a tap would.  The
+    # token state binds (chat, owner) and expires with the
+    # numbered list; a pick re-arms the numbers so several
+    # pulls can ride one list.  Selection reuses the export
+    # paths whole: groups through _chatops_convtexts' live
+    # read, channels through _chatops_channeltexts' archive —
+    # file + coverage summary either way.
+
+    _CONVTXT_PICKER_TTL_S = 600.0
+    _CONVTXT_PAGE_SIZE = 20
+
+    @staticmethod
+    def _convtxt_owner_key(message: Any) -> str:
+        """The (chat, owner) slot key the runtime's bare-number
+        hook resolves picks in — same derivation as
+        runtime._pick_owner_key (WhatsApp phone/LID fold)."""
+        sender_id = str(getattr(message, "sender_id", "") or "")
+        sender = str(getattr(message, "sender", "") or "")
+        meta = getattr(message, "meta", None)
+        alt_id = ""
+        if isinstance(meta, dict):
+            alt_id = str(meta.get("sender_alt_id") or "").strip()
+        try:
+            from ...games.players import canonical_whatsapp_sender_id
+            folded = canonical_whatsapp_sender_id(
+                sender_id, alt_id)
+        except Exception:  # noqa: BLE001 - fold is a hint
+            folded = ""
+        return folded or sender_id or sender
+
+    def _convtxt_entries(self, message: Any) -> list[dict[str, Any]]:
+        """Every channel + group the real stores know, deduped
+        by (platform, id), channels winning kind disputes."""
+        entries: dict[tuple[str, str], dict[str, Any]] = {}
+
+        def _plat(raw: Any) -> str:
+            plat = str(raw or "").strip().lower()
+            if plat.startswith("telegram"):
+                return "telegram"
+            return plat if plat in ("whatsapp", "discord") else ""
+
+        def _note(platform: Any, chat_id: Any, name: Any,
+                  kind: str, stored: int = 0) -> None:
+            plat = _plat(platform)
+            cid = str(chat_id or "").strip()
+            if not plat or not cid or kind not in (
+                    "channel", "group"):
+                return
+            slot = entries.setdefault(
+                (plat, cid),
+                {"platform": plat, "chat_id": cid, "name": "",
+                 "kind": kind, "stored": 0})
+            if kind == "channel":
+                slot["kind"] = "channel"
+            title = str(name or "").strip()
+            if title and not slot["name"]:
+                slot["name"] = title
+            slot["stored"] = max(slot["stored"], int(stored or 0))
+
+        # 1. The vault channel journal — channels with texts.
+        try:
+            vault = self._pairing_personal()["personal"].vault
+            for slot in vault.channel_index() or []:
+                stored = sum(int(slot.get(k) or 0) for k in
+                             ("text", "media", "missed", "own"))
+                _note(slot.get("platform"),
+                      slot.get("channel_id"),
+                      slot.get("channel_name"), "channel",
+                      stored)
+        except Exception as exc:  # noqa: BLE001 - one source
+            record_failure("runtime_chatops.convtxt_vault", exc)
+
+        # 2. The group surface registry — groups served +
+        # channel notes (the Discord guild-channel store).
+        surface_fn = getattr(self, "_group_surface", None)
+        if callable(surface_fn):
+            try:
+                surface = surface_fn()
+                channel_keys = set()
+                chan_fn = getattr(surface, "channel_keys", None)
+                if callable(chan_fn):
+                    channel_keys = {str(k) for k in
+                                    chan_fn() or []}
+                keys_fn = getattr(surface, "known_group_keys",
+                                  None)
+                keys = (list(keys_fn() or [])
+                        if callable(keys_fn)
+                        else sorted(channel_keys))
+                data = getattr(getattr(surface, "store", None),
+                               "data", None)
+                for key in keys:
+                    plat, _, cid = str(key).partition(":")
+                    if not cid:
+                        continue
+                    entry = (data.get(key)
+                             if isinstance(data, dict) else None)
+                    title = ""
+                    if isinstance(entry, dict):
+                        title = str(entry.get("title") or "")
+                        if not title:
+                            settings = entry.get("settings")
+                            if isinstance(settings, dict):
+                                title = str(
+                                    settings.get("title")
+                                    or settings.get("name")
+                                    or "")
+                    is_chan = str(key) in channel_keys
+                    if not is_chan:
+                        probe = getattr(surface, "is_channel",
+                                        None)
+                        if callable(probe):
+                            is_chan = bool(probe(key))
+                    if is_chan and not title:
+                        title_fn = getattr(
+                            surface, "channel_title", None)
+                        if callable(title_fn):
+                            title = str(title_fn(key) or "")
+                    _note(plat, cid, title,
+                          "channel" if is_chan else "group")
+            except Exception as exc:  # noqa: BLE001 - one source
+                record_failure(
+                    "runtime_chatops.convtxt_registry", exc)
+
+        # 3. Adapter listings — WhatsApp's bridge chats/groups
+        # today; any adapter exposing the same verbs joins.
+        for adapter in self._chatops_adapters():
+            plat = _plat(getattr(adapter, "name", ""))
+            if not plat:
+                continue
+            chats_fn = getattr(adapter, "chats", None)
+            if callable(chats_fn):
+                try:
+                    for row in chats_fn(limit=500) or []:
+                        if not isinstance(row, dict):
+                            continue
+                        kind = str(row.get("kind") or "")
+                        if kind not in ("channel", "group"):
+                            continue
+                        _note(plat, row.get("id"),
+                              row.get("title"), kind)
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime_chatops.convtxt_chats", exc)
+            groups_fn = getattr(adapter, "groups", None)
+            if callable(groups_fn):
+                try:
+                    for row in groups_fn(limit=500) or []:
+                        if not isinstance(row, dict):
+                            continue
+                        _note(plat, row.get("id"),
+                              row.get("subject")
+                              or row.get("title"), "group")
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime_chatops.convtxt_groups", exc)
+
+        # 4. The title index — every titled chat from live
+        # traffic; kind from the id shape (Discord ids are
+        # ambiguous alone, so they only fill names above).
+        try:
+            from ...partner.chat_targets import chat_title_index
+            for key, title in chat_title_index(
+                    getattr(self.context, "db", None)):
+                plat, _, cid = str(key).partition(":")
+                plat = _plat(plat)
+                if not plat or not cid:
+                    continue
+                if (plat, cid) in entries:
+                    _note(plat, cid, title,
+                          entries[(plat, cid)]["kind"])
+                elif plat == "whatsapp":
+                    if cid.endswith("@newsletter"):
+                        _note(plat, cid, title, "channel")
+                    elif cid.endswith("@g.us"):
+                        _note(plat, cid, title, "group")
+                elif plat == "telegram" and cid.startswith("-"):
+                    _note(plat, cid, title, "group")
+        except Exception as exc:  # noqa: BLE001 - one source
+            record_failure("runtime_chatops.convtxt_titles", exc)
+
+        # 5. The chat the command was typed in, when it is
+        # itself a group/channel no store has noted yet.
+        chat = getattr(message, "chat", None)
+        if chat is not None:
+            kind = str(getattr(chat, "kind", "") or "")
+            if kind in ("channel", "group"):
+                _note(getattr(chat, "platform", ""),
+                      getattr(chat, "chat_id", ""),
+                      getattr(chat, "title", ""), kind)
+
+        order = {"telegram": 0, "whatsapp": 1, "discord": 2}
+        return sorted(
+            entries.values(),
+            key=lambda e: (order.get(e["platform"], 9),
+                           0 if e["kind"] == "channel" else 1,
+                           (e["name"] or e["chat_id"]).lower()))
+
+    def _convtxt_pickers(self) -> dict[str, dict[str, Any]]:
+        pickers = getattr(self, "_convtxt_picker_state", None)
+        if not isinstance(pickers, dict):
+            pickers = self._convtxt_picker_state = {}
+        return pickers
+
+    def _convtxt_arm_numbers(self, message: Any,
+                             commands: list[str]) -> None:
+        """Arm the bare-number reply for this picker in the
+        shared button-pick operation store (uncapped register:
+        every rendered number must resolve)."""
+        chat_key = str(getattr(getattr(message, "chat", None),
+                               "key", "") or "")
+        if not chat_key or not commands:
+            return
+        try:
+            store_fn = getattr(self, "_button_pick_store", None)
+            if callable(store_fn):
+                store = store_fn()
+            else:
+                store = getattr(self, "_button_pick_store_obj",
+                                None)
+                if store is None:
+                    from .button_picks import ButtonPickStore
+                    store = ButtonPickStore()
+                    self._button_pick_store_obj = store
+            owner = self._convtxt_owner_key(message)
+            register_op = getattr(store, "register_operation",
+                                  None)
+            if callable(register_op):
+                register_op(chat_key, commands,
+                            owner_key=owner,
+                            kind="convtxt-picker")
+            else:
+                store.register(chat_key, commands,
+                               owner_key=owner)
+        except Exception as exc:  # noqa: BLE001 - buttons remain
+            record_failure("runtime_chatops.convtxt_arm", exc)
+
+    def _convtxt_render(self, token, state, message, page=1):
+        from ...social.chat.tgbot_buttons import actionable
+        entries = state["entries"]
+        total_all = state.get("total_all", len(entries))
+        pages = max(1, (len(entries) + self._CONVTXT_PAGE_SIZE - 1)
+                    // self._CONVTXT_PAGE_SIZE)
+        page = min(max(1, page), pages)
+        state["page"] = page
+        lo = (page - 1) * self._CONVTXT_PAGE_SIZE
+        shown = entries[lo:lo + self._CONVTXT_PAGE_SIZE]
+        plat_name = {"telegram": "Telegram",
+                     "whatsapp": "WhatsApp",
+                     "discord": "Discord"}
+        counts = {}
+        for e in entries:
+            k = f"{plat_name[e['platform']]} {e['kind']}s"
+            counts[k] = counts.get(k, 0) + 1
+        count_line = " · ".join(f"{v} {k}" for k, v in
+                                 sorted(counts.items()))
+        search = state.get("search") or ""
+        head = (f"📄 {len(entries)} of {total_all} channel(s) + "
+                f"group(s)" if search else
+                f"📄 {len(entries)} channel(s) + group(s)")
+        lines = [f"{head} — page {page}/{pages}, showing "
+                 f"{lo + 1}–{lo + len(shown)} of {len(entries)}"
+                 + (f" matching “{search}”" if search else "")
+                 + f" ({count_line}). Pick one and its texts "
+                 "land here as a file with the coverage "
+                 "summary. Reply with a number, or pick:"]
+        buttons = []
+        for i, entry in enumerate(shown, lo + 1):
+            name = entry["name"] or entry["chat_id"]
+            stored = (f" · {entry['stored']} stored"
+                      if entry["kind"] == "channel"
+                      and entry["stored"] else "")
+            done = " ✓ pulled" if i in state.get("consumed", set()) else ""
+            lines.append(
+                f"{i}. [{plat_name[entry['platform']]} "
+                f"{entry['kind']}] {name}{stored}{done}")
+            label = f"{i}. {name}"
+            if len(label) > 48:
+                label = label[:47].rstrip() + "…"
+            buttons.append([(label, f"convtxt pick {token} {i}")])
+        nav = []
+        if page > 1:
+            nav.append(("◀ Prev", f"convtxt page {token} {page - 1}"))
+        if page < pages:
+            nav.append(("Next ▶", f"convtxt page {token} {page + 1}"))
+        if nav:
+            buttons.append(nav)
+        lines.append(
+            "Groups read live; channels pull the stored "
+            "archive. Numbers are stable on this list; each "
+            "pick pulls once. The list stays live for 10 "
+            "minutes — /convtxt page <n>, /convtxt search "
+            "<words>, or run /convtxt again for a fresh one.")
+        self._convtxt_arm_numbers(message, [
+            f"convtxt pick {token} {i}"
+            for i in range(1, len(entries) + 1)])
+        return actionable("\n".join(lines), buttons)
+
+    def _chatops_convtxt_picker(self, opts_tail: str,
+                                message: Any,
+                                search: str = "") -> Any:
+        """Plain /convtxt · /convtexts — the picker card.
+        ``search`` filters the snapshot by name/platform/kind
+        words; counts in the header are the real filtered and
+        total counts."""
+        import secrets
+
+        all_entries = self._convtxt_entries(message)
+        entries = all_entries
+        if search:
+            words = search.lower().split()
+            entries = [e for e in all_entries if all(
+                w in f"{e['name']} {e['platform']} {e['kind']} "
+                     f"{e['chat_id']}".lower() for w in words)]
+            if not entries:
+                return (f"no channels or groups match “{search}” "
+                        f"— {len(all_entries)} in the stores. "
+                        "Try /convtxt search <other words> or "
+                        "plain /convtxt for the whole list.")
+        if not entries:
+            return ("no channels or groups in any store yet — "
+                    "the vault channel journal, the group "
+                    "registry, the WhatsApp chat list and the "
+                    "chat-title index all came back empty. "
+                    "Name one directly (/convtxt <group>, "
+                    "/channeltexts <channel>) or let traffic "
+                    "from a group/channel land first, then "
+                    "plain /convtxt lists it here.")
+        now = time.time()
+        pickers = self._convtxt_pickers()
+        chat_key = str(getattr(getattr(message, "chat", None),
+                               "key", "") or "")
+        owner = self._convtxt_owner_key(message)
+        # The newest picker in this (chat, owner) slot owns the
+        # numbers; older tokens answer stale, never wrong.
+        for old in [t for t, p in pickers.items()
+                    if (p["chat_key"] == chat_key
+                        and p["owner_key"] == owner)
+                    or now - p["ts"] > self._CONVTXT_PICKER_TTL_S]:
+            pickers.pop(old, None)
+        token = secrets.token_hex(4)
+        state = {
+            "entries": entries, "opts_tail": opts_tail,
+            "chat_key": chat_key, "owner_key": owner,
+            "ts": now, "consumed": set(), "page": 1,
+            "search": search, "total_all": len(all_entries)}
+        pickers[token] = state
+        return self._convtxt_render(token, state, message, 1)
+
+    def _chatops_convtxt_page(self, token: str, page: int,
+                              message: Any) -> Any:
+        """Turn the picker page; mapping/numbers unchanged."""
+        pickers = self._convtxt_pickers()
+        state = pickers.get(token) if token else None
+        if state is None:
+            chat_key = str(getattr(
+                getattr(message, "chat", None), "key", "") or "")
+            owner = self._convtxt_owner_key(message)
+            for tok, cand in pickers.items():
+                if (cand["chat_key"] == chat_key
+                        and cand["owner_key"] == owner):
+                    token, state = tok, cand
+                    break
+        stale = ("that /convtxt list has expired or been "
+                 "replaced — run /convtxt again and pick from "
+                 "the fresh list.")
+        if state is None:
+            return stale
+        chat_key = str(getattr(getattr(message, "chat", None),
+                               "key", "") or "")
+        if time.time() - state["ts"] > self._CONVTXT_PICKER_TTL_S:
+            pickers.pop(token, None)
+            return stale
+        if (state["chat_key"] != chat_key
+                or state["owner_key"]
+                != self._convtxt_owner_key(message)):
+            return stale
+        return self._convtxt_render(token, state, message, page)
+
+    def _chatops_convtxt_pick(self, token: str, number: int,
+                              message: Any) -> str:
+        """One picker selection — button callback, bare number
+        (via the armed command) and typed /convtxt <n> all land
+        here; the export itself is the existing paths."""
+        pickers = self._convtxt_pickers()
+        now = time.time()
+        state = pickers.get(token) if token else None
+        if state is None and not token:
+            # Typed number: the live picker for this slot.
+            chat_key = str(getattr(
+                getattr(message, "chat", None), "key", "") or "")
+            owner = self._convtxt_owner_key(message)
+            for tok, cand in pickers.items():
+                if (cand["chat_key"] == chat_key
+                        and cand["owner_key"] == owner):
+                    token, state = tok, cand
+                    break
+        stale = ("that /convtxt list has expired or been "
+                 "replaced — run /convtxt again and pick from "
+                 "the fresh list.")
+        if state is None:
+            return stale
+        chat_key = str(getattr(getattr(message, "chat", None),
+                               "key", "") or "")
+        if now - state["ts"] > self._CONVTXT_PICKER_TTL_S:
+            pickers.pop(token, None)
+            return stale
+        if (state["chat_key"] != chat_key
+                or state["owner_key"]
+                != self._convtxt_owner_key(message)):
+            # Wrong tenant/chat cannot spend (or kill) the
+            # owner's picker.
+            return stale
+        entries = state["entries"]
+        if not 1 <= number <= len(entries):
+            return (f"pick a number 1–{len(entries)} — "
+                    f"“{number}” is out of range. The list is "
+                    "still live.")
+        consumed = state.setdefault("consumed", set())
+        if number in consumed:
+            entry0 = entries[number - 1]
+            return (f"already pulled {entry0['name'] or entry0['chat_id']} "
+                    "from this list — each pick pulls exactly "
+                    "once. Pick another number, or run /convtxt "
+                    "again for a fresh list to pull it again.")
+        consumed.add(number)
+        entry = entries[number - 1]
+        opts_tail = str(state["opts_tail"] or "").strip()
+        tail = f"{entry['platform']}:{entry['chat_id']}"
+        if opts_tail:
+            tail = f"{tail} {opts_tail}"
+        if entry["kind"] == "channel":
+            summary = self._chatops_channeltexts(tail, message)
+        else:
+            summary = self._chatops_convtexts(tail, message)
+        # Re-arm the numbers: the bare-number store is
+        # single-use, the picker is not — several pulls can
+        # ride one list until it expires.
+        self._convtxt_arm_numbers(message, [
+            f"convtxt pick {token} {i}"
+            for i in range(1, len(entries) + 1)])
+        return summary
+
     def _chatops_convtexts(self, tail: str,
-                           message: Any) -> str:
+                           message: Any) -> Any:
         """/convtexts — the conversation version of
         /channeltexts: pull one DM's or group's messages as
         a FILE.  The read is LIVE (conversations have no
@@ -2559,7 +3018,13 @@ class RuntimeChatOpsMixin:
         never silence, never a faked row.  A resolved
         channel is redirected to /channeltexts.  Owner-only
         by the control gate; read-only — a standing stop
-        does not block reading his own messages."""
+        does not block reading his own messages.  /convtxt is
+        the alias kind; plain (no conversation named, options
+        allowed) opens the channel+group picker instead of
+        exporting this chat — ``this``/``here`` still exports
+        the chat it was typed in, and a picker selection
+        (``pick <token> <n>``, or a bare typed number) lands
+        back here / in _chatops_channeltexts by kind."""
         import shutil
         import tempfile
         import zipfile
@@ -2572,14 +3037,64 @@ class RuntimeChatOpsMixin:
 
         usage = ("usage: /convtexts [conversation] [--days N] "
                  "[--since DATE] [--until DATE] [--limit N] "
-                 "[--format txt|md|csv] [--pull [N]] — the "
-                 "conversation by name, phone, @name/id, or "
-                 "this chat when no name is given; prefix wa: "
-                 "or tg: to pick a platform when a name lives "
-                 "on both.")
+                 "[--format txt|md|csv] [--pull [N]] — plain "
+                 "lists every channel + group to pick from; "
+                 "or the conversation by name, phone, @name/id "
+                 "(this = this chat); prefix wa: or tg: to "
+                 "pick a platform when a name lives on both. "
+                 "/convtxt is the same command.")
+        # Picker selection first: the button callback grammar
+        # and the typed-number form are not conversation names.
+        words = str(tail or "").split()
+        if len(words) == 3 and words[0].lower() == "pick" \
+                and words[2].isdigit():
+            return self._chatops_convtxt_pick(
+                words[1], int(words[2]), message)
+        if len(words) == 3 and words[0].lower() == "page" \
+                and words[2].isdigit():
+            return self._chatops_convtxt_page(
+                words[1], int(words[2]), message)
+        if len(words) == 2 and words[0].lower() == "page" \
+                and words[1].isdigit():
+            return self._chatops_convtxt_page(
+                "", int(words[1]), message)
+        if words and words[0].lower() == "search" and len(words) > 1:
+            # options (--format etc.) ride the pick as before
+            rest = str(tail or "").split(None, 1)[1]
+            query, opts, error = _ct.parse_tail(rest)
+            if error:
+                return f"{error} {usage}"
+            opts_tail = f"--format {opts['format']}"
+            if opts.get("days"):
+                opts_tail += f" --days {opts['days']}"
+            if opts.get("limit"):
+                opts_tail += f" --limit {opts['limit']}"
+            if opts.get("pull"):
+                opts_tail += f" --pull {opts['pull']}"
+            return self._chatops_convtxt_picker(
+                opts_tail, message, search=query)
+        if len(words) == 1 and words[0].isdigit():
+            # Only while a picker is live in this slot — a bare
+            # numeric id with no list open is a conversation
+            # target, exactly as before.
+            chat_key = str(getattr(
+                getattr(message, "chat", None), "key", "") or "")
+            owner = self._convtxt_owner_key(message)
+            if any(p["chat_key"] == chat_key
+                   and p["owner_key"] == owner
+                   and time.time() - p["ts"]
+                   <= self._CONVTXT_PICKER_TTL_S
+                   for p in self._convtxt_pickers().values()):
+                return self._chatops_convtxt_pick(
+                    "", int(words[0]), message)
         query, opts, error = _ct.parse_tail(tail)
         if error:
             return f"{error} {usage}"
+        if not query:
+            # Plain: the picker.  Options typed with no
+            # conversation ride the selection.
+            return self._chatops_convtxt_picker(
+                str(tail or "").strip(), message)
         svc = self._pairing_personal()
         personal = svc["personal"]
         vault = personal.vault

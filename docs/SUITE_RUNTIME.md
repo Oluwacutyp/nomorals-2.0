@@ -11,8 +11,8 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-76 working tree
-- **Test files:** 2,951 (`tests/test_*.py`)
-- **Test functions:** 59,914 test functions (`def test_` in
+- **Test files:** 2,954 (`tests/test_*.py`)
+- **Test functions:** 59,943 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
@@ -21,7 +21,7 @@ shard records its executed-vs-collected counts.
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
-  commands / 131 aliases; 1015 chat commands (566 public) — pinned in
+  commands / 131 aliases; 1016 chat commands (566 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on
@@ -250,7 +250,7 @@ remain queued. Node fake leg `TestNodeFakeLeg` (Baileys
 7.3.0 builders, offline): 2 passed. Full-suite green still
 owed, not claimed.
 
-Census 59,914 test functions / 2,951 test files; commands 1015
+Census 59,943 test functions / 2,954 test files; commands 1016
 (566 public), parity missing 0. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed (RDP disk verdict/
 cleanup/sparse, drill tick, WA/TG surfaces).

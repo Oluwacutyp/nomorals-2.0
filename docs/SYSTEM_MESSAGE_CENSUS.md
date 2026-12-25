@@ -41,13 +41,13 @@ owner's own distinction.
 
 ## Command surfaces — the whole registry
 
-1015 registered commands (566 public), every one answering through
+1016 registered commands (566 public), every one answering through
 the control-reply funnel above; help/catalogue/detail screens for
 each (`/help`, `/help <command>`, `/list`, `/menu`) ride the same
 funnel, so usage lines, examples, related-command lines, errors
 ("`/x` needs N argument(s) — `/help x`…") and refusals all carry
 copyable spans. Grouped by the registry's own `LIST_GROUPS`
-(the same table `/list` renders; counts sum to 1015, unlisted: none — every registered command is grouped; re-derived by
+(the same table `/list` renders; counts sum to 1016, unlisted: none — every registered command is grouped; re-derived by
 `tests/test_stale_numbers.py`):
 
 | Group | Count | Commands |
@@ -62,7 +62,7 @@ copyable spans. Grouped by the registry's own `LIST_GROUPS`
 | makers & tools — cards · qr · links · bible | 22 | /qcard, /canvasquote, /iqc, /wndwqute, /meme2, /fakemsg, /fakettc, /nokiamsg, /fakeff, /fakeffduo, /ffgirl, /removebg, /imgedit, /productshot, /flyer, /qr, /ocr, /shorturl, /unshorten, /bible, /couplepp, /pp |
 | mock screens — authored chat screens | 1 | /mock |
 | font library — her stocked typefaces | 1 | /fonts |
-| chat & privacy — your chats · your accounts | 62 | /archive, /unarchive, /mutechat, /unmutechat, /readchat, /unreadchat, /star, /unstar, /forward, /unsend, /edit, /editmsg, /antiedit, /block, /unblock, /anticall, /disappear, /statusreact, /poststatus, /gstatus, /statusaud, /statusviewers, /sendonce, /sendnote, /chanstory, /channeltexts, /convtexts, /banchecker, /gcstatus, /statusinfo, /pollres, /tagall, /hidetag, /antitag, /viewonce, /vv, /joinlink, /newgroup, /newchannel, /leave, /myprofile, /privacy, /makepoll, /vcf, /addcontact, /account, /sendloc, /sendcontact, /find, /findall, /searchall, /sendlater, /deletechat, /clearhistory, /radar, /contact, /botprofile, /invoice, /labels, /catalog, /broadcast, /wpay |
+| chat & privacy — your chats · your accounts | 63 | /archive, /unarchive, /mutechat, /unmutechat, /readchat, /unreadchat, /star, /unstar, /forward, /unsend, /edit, /editmsg, /antiedit, /block, /unblock, /anticall, /disappear, /statusreact, /poststatus, /gstatus, /statusaud, /statusviewers, /sendonce, /sendnote, /chanstory, /channeltexts, /convtexts, /convtxt, /banchecker, /gcstatus, /statusinfo, /pollres, /tagall, /hidetag, /antitag, /viewonce, /vv, /joinlink, /newgroup, /newchannel, /leave, /myprofile, /privacy, /makepoll, /vcf, /addcontact, /account, /sendloc, /sendcontact, /find, /findall, /searchall, /sendlater, /deletechat, /clearhistory, /radar, /contact, /botprofile, /invoice, /labels, /catalog, /broadcast, /wpay |
 | memory & thinking | 51 | /remember, /recall, /forget, /memories, /think, /benchmark, /redteam, /review, /representations, /tutor, /learn, /ekiti, /course, /health, /train, /form, /film, /graph, /route, /eta, /congestion, /immune, /impossible, /scene, /board, /photo, /extensions, /wiki, /filmcraft, /effect, /artist, /people, /commitments, /decisions, /planning, /iddocs, /focus, /assets, /legacy, /family, /household, /show, /life, /prefs, /presence, /publicface, /agency, /autonomy, /braineval, /cognition, /characters |
 | games — 48, DM + group, start them directly | 69 | /game, /inventory, /equip, /unequip, /repair, /level, /skill, /title, /stats, /daily, /mastery, /gift, /wordchain, /hangman, /numberguess, /two_truths, /wyrr, /spy, /auction, /trivia, /mafia, /king, /story, /rpg, /market, /duel, /quizduel, /case, /world, /escape, /political, /poker, /ttt, /bulls, /craps, /memory, /mines, /wordle, /bingo, /2048, /snake, /connect4, /battleship, /blackjack, /roulette, /slots, /miniapp, /gtrip, /predict, /gomoku, /reversi, /checkers, /20q, /rps, /digits, /sudoku, /anagram, /cryptogram, /math, /npc, /dm, /charagent, /pvp, /raid, /laser, /uno, /clicker, /guesssong, /namethetune |
 | voice & vision | 15 | /tts, /speak, /stt, /voice, /look, /image, /lens, /vision, /voices, /clonevoice, /sing, /translate, /tl, /i18n, /sentence |

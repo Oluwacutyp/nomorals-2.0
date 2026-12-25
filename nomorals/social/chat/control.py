@@ -388,6 +388,15 @@ LEGACY_COMMAND_ALIASES: dict[str, str] = {
     for kind in ARENA_EMPIRE_COMMANDS}
 # Wave-50 naming: pre-rename rich-list/board primaries, hidden.
 LEGACY_COMMAND_ALIASES.update({
+    # Plural forms of the museum/library/artifact surfaces — the
+    # owner types the plural, the singular kind runs (hidden like
+    # every legacy alias: never in the catalog, help, or menus).
+    # Gate: aliases resolve to the singular kind, so the owner-only
+    # personal scope of museum/library/artifact applies unchanged;
+    # plurals are not public and add no census command.
+    "museums": "museum",
+    "libraries": "library",
+    "artifacts": "artifact",
     "arena_forbes": "arena_rich_list",
     "arena_monopoly": "arena_board",
     "arena_monopoly_join": "arena_board_join",
@@ -1525,7 +1534,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "sendnote": (0, None),     # /sendnote [caption] — send a video as a round video note into this chat (rides/replies to media)
     "chanstory": (1, None),    # /chanstory <channel> [text] — post to a channel as the owner
     "channeltexts": (1, None), # /channeltexts <channel> [options] — a channel's stored texts as a file
-    "convtexts": (0, None),     # /convtexts [conversation] [options] — a DM's or group's messages as a file (bare = this chat)
+    "convtexts": (0, None),     # /convtexts [conversation] [options] — a DM's or group's messages as a file (bare = channel+group picker)
+    "convtxt": (0, None),       # /convtxt — alias of /convtexts (bare = channel+group picker)
     "joinlink": (1, None),     # /joinlink <link or code> — join a WhatsApp group via its invite link
     "newgroup": (1, None),     # /newgroup <title> — create a Telegram group as the owner
     "newchannel": (1, None),   # /newchannel <title> — create a Telegram channel as the owner
@@ -2071,7 +2081,7 @@ _HELP_TEXT = "\n".join(
         "  /book serial list | /book serial status <slug>  serials on disk + one serial's state",
         "  /novel caps                             same standalone status as /book caps",
         "  /books read <url|slug> [n] | part <slug> | contents <slug> | continue <slug> [n] | sources | library",
-        "  /library | shelf <class> | class <slug> <class> | search <words> | send <slug> | cite <slug>",
+        "  /library | shelf <class> | open <slug> | class <slug> <class> | search <words> | send <slug> | cite <slug>",
         "  — fiction studio (genre engines, novel|serial) —",
         "  /book fiction <premise> --genre <g> --mode <novel|serial>",
         "  /book fiction-write <slug>              next chapter (validated)",
@@ -4193,7 +4203,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "doctor": {"what": "system health — the Telegram twin of nm doctor: registry (every command dispatched + documented), config (ignored keys must be 0), stores (chat-modes + style-overrides + database), adapters (running state + real error), providers (LLM chain keys present). Each check passes or fails with the real cause. /doctor sparks is the sparks exactly-once live-proof prep: replays the group triple (17 ready, bot ephemeral + userbot + replay), the DM double, the pending aggregate door and the WhatsApp leg on fake transports in an isolated store (no live traffic), reports a one-clean-message verdict, and inspects the real delivery-identity ledger read-only — one screenshot; live proof is still owed until a real tick shows one card per person. Owner-only.",
              "usage": "/doctor · /doctor sparks", "example": "/doctor sparks",
              "related": "/status /chatmode"},
-    "museum": {"what": "the Museum as a browsable board over every system — ApkForge builds, library books/digests/sources, the Impossible reader's digested facts, characters and their learned state, TrendOps renders, downloaded files (wavs, downloaded music, archives), shelved files, your personal vault (view-once captures, saved statuses/stories, channel posts), the museum's own zips and unpacks — as cards (id/title/kind/shelf/path/sendable). Bare /museum opens the hall: every live shelf with its count, one button per shelf. /museum <shelf> opens that shelf's board — 8 cards a page, numbered, each with open/send buttons, Prev/Next, back to the hall; /museum open <n> shows one card whole; /museum page <n> turns the board; /museum send <n> sends the numbered card. /museum all [shelf] is the old flat census text. Read-only: the same census the brain's museum_census tool returns, on demand instead of volunteered. A failing shelf reports a named error and never kills the other shelves. An unknown shelf name is refused in words naming the shelves that hold cards. /museum send <id> delivers one sendable card back to this chat through the file-send path (exact id or unique prefix); exhibit-only cards — digests, sources, digested facts — are refused in words, never shipped as their store file. /museum search <words> finds a card by a human name, kind, or date — never only by a long id. /museum zip <id> packs a card into the museum store; /museum unzip <id> unpacks a zip card there. /museum attach <slug> <id> [note] makes the artifact a book's companion; /museum cite <slug> lists what a book cites. Owner-only.",
+    "museum": {"what": "the Museum as a browsable board over every system — ApkForge builds, library books/digests/sources, the Impossible reader's digested facts, characters and their learned state, TrendOps renders, downloaded files (wavs, downloaded music, archives), shelved files, saved artifacts (the /artifact store, on the artifacts shelf), your personal vault (view-once captures, saved statuses/stories, channel posts), the museum's own zips and unpacks — as cards (id/title/kind/shelf/path/sendable). Bare /museum opens the hall: every live shelf with its count, one button per shelf. /museum <shelf> opens that shelf's board — 8 cards a page, numbered, each with open/send buttons, Prev/Next, back to the hall; /museum open <n> shows one card whole; /museum page <n> turns the board; /museum send <n> sends the numbered card. /museum all [shelf] is the old flat census text. Read-only: the same census the brain's museum_census tool returns, on demand instead of volunteered. A failing shelf reports a named error and never kills the other shelves. An unknown shelf name is refused in words naming the shelves that hold cards. /museum send <id> delivers one sendable card back to this chat through the file-send path (exact id or unique prefix); exhibit-only cards — digests, sources, digested facts — are refused in words, never shipped as their store file. /museum search <words> finds a card by a human name, kind, or date — never only by a long id. /museum zip <id> packs a card into the museum store; /museum unzip <id> unpacks a zip card there. /museum attach <slug> <id> [note] makes the artifact a book's companion; /museum cite <slug> lists what a book cites. Plain words work: say \"show me the museum\" in owner DM (brain tool museum_census). Owner-only.",
              "usage": "/museum | /museum hall | /museum <shelf> | /museum shelf <name> | /museum open <n> | /museum page <n> | /museum send <n> | /museum send <id> | /museum all [shelf] | /museum search <words> | /museum zip <id> | /museum unzip <id> | /museum attach <slug> <id> [note] | /museum cite <slug> | /museum companions <slug>", "example": "/museum library-books   ·   /museum send library-book:<slug>   ·   /museum search golden-hour",
              "related": "/apk /books"},
     "analytics": {"what": "analytical queries + exports over the live store — the chat twin of `nm analytics` (audit R3-59): /analytics shows the backend + stats, /analytics tables lists every live table with row counts, /analytics query runs a read-only query (SELECT/WITH only, 100 rows shown), /analytics export writes a whole table or a query's rows to a file under <home>/exports/ and sends it back to this chat (CSV on any backend; Parquet needs DuckDB and refuses honestly on the SQLite passthrough, naming the backend — never a CSV with a .parquet name). A query export is capped at 1000 rows and says so when the cap bites. Read-only throughout — nothing here writes the store. Owner-only.",
@@ -4513,8 +4523,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/books read <url|slug> [n] | /books part <slug> [back] | /books contents <slug> | /books export <slug> [pdf|epub|html] | /books continue <slug> [n] | /books sources | /books library",
              "example": "/books read https://www.gutenberg.org/ebooks/84",
              "related": "/book /novel"},
-    "library": {"what": "The grand organized library: every book on a class shelf — fiction, novel, story, poetry, any class, each shelf a place per book — under one central library. Bare /library shows the central view; /library shelf <class> shows one class shelf; /library class <slug> <class> puts a book on its shelf; /library search <words> searches the museum and the library in one query; /library send <slug> builds the book's real PDF and sends it here; /library cite <slug> lists the museum artifacts the book cites. The same museum_library tool the brain uses. Owner-only.",
-             "usage": "/library | /library shelf <class> | /library class <slug> <class> | /library search <words> | /library send <slug> | /library cite <slug>",
+    "library": {"what": "The grand organized library: every book on a class shelf — fiction, novel, story, poetry, any class, each shelf a place per book — under one central library. Bare /library shows the central view; /library shelf <class> shows one class shelf; /library open <slug> opens one book (classes, companions, progress); /library class <slug> <class> puts a book on its shelf; /library search <words> searches the museum and the library in one query; /library send <slug> builds the book's real PDF and sends it here; /library cite <slug> lists the museum artifacts the book cites. The same museum_library tool the brain uses. Plain words work: say \"show my library\" in owner DM. Owner-only.",
+             "usage": "/library | /library shelf <class> | /library open <slug> | /library class <slug> <class> | /library search <words> | /library send <slug> | /library cite <slug>",
              "example": "/library shelf fantasy   ·   /library send dragon-codex",
              "related": "/museum /books"},
     "novel": {"what": "Novel continuation engine + story reader: add a novel by name or link "
@@ -5975,10 +5985,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/channeltexts channel [--days N] [--since DATE] [--until DATE] [--limit N] [--format txt|md|csv] [--pull [N]] — the channel by name, its WhatsApp JID/link or its Telegram @name/id; --pull backfills a Telegram channel's archive from the userbot's history first",
               "example": "/channeltexts Gold Signals --days 7",
               "related": "/chanstory · /pair saved · /pair journal"},
-    "convtexts": {"what": "pull one DM's or group's messages as a FILE — the conversation version of /channeltexts (owner ask, 2026-12-06): the export lands in the chat as a document — conversation name, timestamps, senders, full texts, media messages as entries with their captions — and the reply carries only the coverage summary (how many messages, the span they cover, the honest limits). The read is LIVE, not an archive: conversations are never stored, so nothing is written back — Telegram DMs and groups read through the userbot's history, Discord DMs and channels through channel.history, WhatsApp through the ledger's messages for the chat (the bridge's remembered messages for the session, not the phone's full archive — the file's header says so). Your own messages are in the pull too, marked as yours. Resolution spans the platforms and never guesses between two chats with the same name: prefix wa:, tg: or dc: to pick one. A resolved channel is redirected to /channeltexts. Owner only.",
-              "usage": "/convtexts [conversation] [--days N] [--since DATE] [--until DATE] [--limit N] [--format txt|md|csv] [--pull [N]] — the conversation by name, phone, @name/id, or this chat when no name is given; --pull is the read depth (default 100, max 500)",
+    "convtexts": {"what": "pull one DM's or group's messages as a FILE — the conversation version of /channeltexts (owner ask, 2026-12-06): the export lands in the chat as a document — conversation name, timestamps, senders, full texts, media messages as entries with their captions — and the reply carries only the coverage summary (how many messages, the span they cover, the honest limits). The read is LIVE, not an archive: conversations are never stored, so nothing is written back — Telegram DMs and groups read through the userbot's history, Discord DMs and channels through channel.history, WhatsApp through the ledger's messages for the chat (the bridge's remembered messages for the session, not the phone's full archive — the file's header says so). Your own messages are in the pull too, marked as yours. Resolution spans the platforms and never guesses between two chats with the same name: prefix wa:, tg: or dc: to pick one. A resolved channel is redirected to /channeltexts. Plain /convtexts (and its alias /convtxt) lists every channel + group the stores know — vault channel journal, group registry, WhatsApp chat list, chat-title index, Discord where a store knows it — as buttons over a numbered list; picking one (tap or bare number) pulls its texts as a file, groups live, channels from the stored archive. Owner only.",
+              "usage": "/convtexts [conversation] [--days N] [--since DATE] [--until DATE] [--limit N] [--format txt|md|csv] [--pull [N]] — plain lists every channel + group to pick from; or the conversation by name, phone, @name/id (this = this chat); --pull is the read depth (default 100, max 500)",
               "example": "/convtexts Precious --days 7",
-              "related": "/channeltexts · /chanstory · /pair journal"},
+              "related": "/convtxt · /channeltexts · /chanstory · /pair journal"},
+    "convtxt": {"what": "alias of /convtexts. Plain /convtxt lists every channel + group Devon can reach (Telegram + WhatsApp, Discord where a store knows it) as dynamic buttons over a numbered list — reply with a number or tap, and that chat's texts land as a FILE with the coverage summary: groups through the live /convtexts read, channels through the /channeltexts stored archive. Named, it is /convtexts exactly (a DM's or group's messages as a file). /convtxt page <n> turns the list (20 a page, numbers stable), /convtxt search <words> filters it with real counts. Plain words work: say \"list my channels\" or \"pull the texts from my groups\" in owner DM and the same picker pipeline runs. Owner only.",
+              "usage": "/convtxt [conversation] [--days N] [--since DATE] [--until DATE] [--limit N] [--format txt|md|csv] [--pull [N]] — plain lists every channel + group to pick from; options typed plain ride the pick",
+              "example": "/convtxt",
+              "related": "/convtexts · /channeltexts · /chanstory · /pair journal"},
     "joinlink": {"what": "join a WhatsApp group through its invite link, as you, from a personal surface: the bridge resolves the link first, so a dead link fails before any join attempt — a revoked link and a malformed one answer as the different facts they are. If the group files joins for admin approval, the reply says the request is in — it never claims you are a member before you are; the already-in case answers as itself and takes no action at all. A landed join (or filed request) lands in the personal journal like every act taken as you. Owner only; your standing stop halts it.",
               "usage": "/joinlink chat.whatsapp.com link or its code",
               "example": "/joinlink https://chat.whatsapp.com/AbC123xYz",
@@ -6547,8 +6561,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
            "usage": "/account status | list [service] | health | pending [service] | default <service> | profiles | profile <name> | identity | config [show|cap <n|unlimited>|auto-confirm on|off|force-new on|off|name-shape realistic|disposable|default]",
            "example": "/account status",
            "related": "/identity /provision /tempmail"},
-    "artifact": {"what": "saved artifacts — agent outputs kept in the artifact store: list them, inspect one, full-text search their bodies, send one's actual file to this chat (optionally converted to another document format at send time — the stored original never changes), or export one or a filtered set as a bundle.",
-                 "usage": "/artifact list | info <id|alias|uri> | search <words> | send <id|alias|uri> [as <format>] | export <id|alias|uri> | export type:<t> | creator:<c> | mission:<id> | task:<id>",
+    "artifact": {"what": "saved artifacts — agent outputs kept in the artifact store: list them, inspect one, full-text search their bodies, send one's actual file to this chat (optionally converted to another document format at send time — the stored original never changes), or export one or a filtered set as a bundle. Plain words work: say \"show my artifacts\" in owner DM. Owner only.",
+                 "usage": "/artifact list | info|open <id|alias|uri> | search <words> | send <id|alias|uri> [as <format>] | export <id|alias|uri> | export type:<t> | creator:<c> | mission:<id> | task:<id>",
                  "example": "/artifact send latest-report as pdf",
                  "related": "/db /file"},
     "goals": {"what": "the goal-class board: your goals grouped by domain class (careers, productivity, finance, interests, health, learning, build, relationships, trading, general), each class with its rollup and each goal's progress shown with its basis — measured by the class's organ or self-reported, never indistinguishable. Also the goal tracker's briefing, weekly review and focus ranking, creating goals filed under a class, and re-filing goals between classes. (Different surface from /goal, which stays the finance savings goals.)",
@@ -8519,7 +8533,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "forward",
       "unsend", "edit", "editmsg", "antiedit",
       "block", "unblock", "anticall", "disappear",
-      "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "convtexts", "banchecker", "gcstatus", "statusinfo",
+      "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "convtexts", "convtxt", "banchecker", "gcstatus", "statusinfo",
       "pollres", "tagall", "hidetag", "antitag", "viewonce", "vv",
       "joinlink", "newgroup", "newchannel", "leave",
       "myprofile", "privacy", "makepoll", "vcf", "addcontact",
@@ -9144,7 +9158,8 @@ LIST_ONELINERS: dict[str, str] = {
     "statusviewers": "who has viewed your WhatsApp status — /statusviewers [status id]",
     "chanstory": "post to a channel you admin, as you — /chanstory channel [text]",
     "channeltexts": "a channel's stored texts as a file — /channeltexts channel [--days N] [--format txt|md|csv] [--pull]",
-    "convtexts": "a DM's or group's messages as a file — /convtexts [conversation] [--days N] [--format txt|md|csv] [--pull [N]]",
+    "convtexts": "a DM's or group's messages as a file — /convtexts [conversation] [--days N] [--format txt|md|csv] [--pull [N]] (bare lists every channel + group to pick)",
+    "convtxt": "alias of /convtexts — bare /convtxt lists every channel + group (buttons + numbered picks), picking one pulls its texts as a file",
     "joinlink": "join a WhatsApp group through its invite link, as you — /joinlink link or code",
     "newgroup": "create a Telegram group as you — /newgroup title",
     "newchannel": "create a Telegram channel as you — /newchannel title",

@@ -18598,7 +18598,7 @@ class PartnerRuntime(
                 "statusreact", "poststatus", "gstatus", "sendonce",
                 "sendnote", "chanstory",
                 "statusaud", "statusviewers",
-                "channeltexts", "convtexts",
+                "channeltexts", "convtexts", "convtxt",
                 "banchecker", "gcstatus",
                 "statusinfo", "pollres", "tagall", "hidetag",
                 "antitag", "viewonce", "vv",
