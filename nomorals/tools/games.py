@@ -222,14 +222,19 @@ def register(registry: Any) -> None:
 
         if action == "list":
             items = []
+            invented = _invented_names(eng)
             for gname, g in sorted(eng.games.items()):
                 items.append({
                     "name": gname,
-                    "title": getattr(g, "title", gname),
-                    "blurb": getattr(g, "blurb", ""),
+                    # title/blurb attrs exist but are None on the
+                    # built-ins — fall through to the real
+                    # description, never render null catalogue rows.
+                    "title": getattr(g, "title", None) or gname,
+                    "blurb": getattr(g, "blurb", None)
+                    or getattr(g, "description", "") or "",
                     "min": getattr(g, "min_players", 1),
                     "max": getattr(g, "max_players", 8),
-                    "invented": gname in _invented_names(eng),
+                    "invented": gname in invented,
                 })
             return {"ok": True, "games": items, "count": len(items)}
 
@@ -509,3 +514,397 @@ def _invented_names(eng: Any) -> set[str]:
         return {d["name"] for d in load_designs()}
     except Exception:  # noqa: BLE001
         return set()
+
+
+# --- Wave 123: games parity composition ----------------------------
+# games_query composes this organ (the GameEngine roster, rooms,
+# player ledger, season/ELO boards, trivia bank, onboarding) into
+# one validated query surface for endpoint / brain / plain-words
+# parity. Reads are paged; mutations delegate to the exact
+# registered ``games`` tool closure, so legacy result shapes and
+# gates (trivia purge stays owner-only, games stay public) are the
+# chat/brain ones, never a second implementation. Provenance names
+# the ledger scope honestly: durable when the engine carries a db,
+# in-memory for this process when it does not.
+
+GAMES_QUERY_ACTIONS = (
+    "status", "home", "list", "game", "leaderboard", "ratings",
+    "profile", "season", "rooms", "state", "spectate", "start",
+    "join", "move", "invent", "tournament", "onboarding",
+    "trivia_bank")
+_GAMES_ALIASES = {"catalogue": "list", "catalog": "list",
+                  "detail": "game", "board": "leaderboard",
+                  "live": "rooms"}
+_GAMES_READ_ACTIONS = frozenset(
+    ("status", "home", "list", "game", "leaderboard", "ratings",
+     "profile", "season", "rooms", "state", "spectate"))
+_DEFAULT_HOLDER: Any = None
+
+
+def _gq_source(eng: Any) -> str:
+    ledger = ("durable player ledger (engine db)"
+              if getattr(eng, "db", None) is not None
+              else "in-memory player ledger (this process only; "
+                   "the chat engine owns the durable ledger)")
+    return ("Devon games engine (built-in roster + invented "
+            f"designs; {ledger})")
+
+
+def _gq_err(message: str, kind: str = "bad_input",
+            eng: Any = None) -> dict[str, Any]:
+    return {"ok": False, "error": message, "error_kind": kind,
+            "source": _gq_source(eng) if eng is not None
+            else "Devon games engine"}
+
+
+def _gq_page(rows: list, limit: int, offset: int):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def _gq_holder(engine: Any, context: Any) -> Any:
+    """Registry-shaped holder so _engine caches one engine per
+    context (rooms survive across calls); a module holder serves
+    bare callers so ticker threads never leak per call."""
+    global _DEFAULT_HOLDER
+    from types import SimpleNamespace
+    if engine is not None:
+        holder = SimpleNamespace(context=context)
+        holder._games_engine = engine
+        return holder
+    if context is not None:
+        holder = getattr(context, "_games_query_holder", None)
+        if holder is None:
+            holder = SimpleNamespace(context=context)
+            try:
+                context._games_query_holder = holder
+            except Exception:  # noqa: BLE001 - exotic context
+                pass
+        return holder
+    if _DEFAULT_HOLDER is None:
+        _DEFAULT_HOLDER = SimpleNamespace(context=None)
+    return _DEFAULT_HOLDER
+
+
+def _gq_tool(holder: Any, eng: Any):
+    """The registered games tool itself, captured from register()
+    bound to this holder's engine — mutations run the one real
+    implementation, legacy shapes included."""
+    captured: dict[str, Any] = {}
+
+    class _Capture:
+        context = holder.context
+        _games_engine = eng
+
+        def register(self, name: str, **_kw: Any):
+            def deco(fn: Any) -> Any:
+                captured[name] = fn
+                return fn
+            return deco
+
+    register(_Capture())
+    return captured["games"]
+
+
+def _gq_row(name: str, g: Any, invented: set) -> dict[str, Any]:
+    from ..games.engine import game_modes
+    modes = game_modes(g)
+    return {
+        "name": name,
+        "title": getattr(g, "title", None) or name,
+        "blurb": getattr(g, "blurb", None)
+        or getattr(g, "description", "") or "",
+        "family": getattr(g, "family", "") or "",
+        "min": getattr(g, "min_players", 1),
+        "max": getattr(g, "max_players", 8),
+        "min_humans": getattr(g, "min_humans", 0),
+        "needs_group": bool(getattr(g, "needs_group", False)),
+        "takes_wagers": bool(getattr(g, "takes_wagers", False)),
+        "invented": name in invented,
+        "modes": {"daily": bool(modes["daily"]),
+                  "timed": bool(modes["timed"]),
+                  "difficulty": bool(modes["difficulty"]),
+                  "variants": sorted(modes["variants"])},
+    }
+
+
+def _gq_classify(action: str, out: dict[str, Any],
+                 eng: Any) -> dict[str, Any]:
+    """Legacy tool result -> query result: same keys, plus action,
+    source, and an honest error_kind on failure."""
+    if out.get("ok"):
+        return {**out, "action": action, "source": _gq_source(eng)}
+    msg = str(out.get("error") or "games failed")
+    low = msg.lower()
+    if "owner-only" in low:
+        kind = "refused"
+    elif ("unknown game" in low or "no player found" in low
+          or "no live game" in low or "nothing live" in low):
+        kind = "not_found"
+    elif action == "invent":
+        kind = "unavailable"
+    else:
+        kind = "bad_input"
+    return {**out, "action": action, "error_kind": kind,
+            "source": _gq_source(eng)}
+
+
+def games_query(action: str = "status", *, game: str = "",
+                q: str = "", players: str = "", move: str = "",
+                room: str = "", theme: str = "", chat: str = "spine",
+                name: str = "", rounds: Any = 3, stake: Any = 0,
+                sub: str = "", tournament: str = "",
+                daily: Any = False, timed: Any = False,
+                difficulty: str = "normal", variant: str = "",
+                step: str = "", limit: Any = 20, offset: Any = 0,
+                engine: Any = None,
+                context: Any = None) -> dict[str, Any]:
+    """Compose the games organ. All validation runs before the
+    engine (and therefore any store) is touched; unknown games and
+    players are not_found, a db-less ratings board is unavailable,
+    and the trivia-bank purge refusal is preserved exactly."""
+    action = _GAMES_ALIASES.get(
+        str(action or "").strip().lower(),
+        str(action or "").strip().lower())
+    if action not in GAMES_QUERY_ACTIONS:
+        return _gq_err(f"unknown action {action!r} — one of "
+                       f"{', '.join(GAMES_QUERY_ACTIONS)}")
+    for label, value in (("limit", limit), ("offset", offset),
+                         ("rounds", rounds), ("stake", stake)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            return _gq_err(f"{label} must be an integer")
+    if not 1 <= limit <= 100 or offset < 0:
+        return _gq_err("limit must be 1-100 and offset >= 0")
+    if rounds < 1 or stake < 0:
+        return _gq_err("rounds must be >= 1 and stake >= 0")
+    for label, value in (("daily", daily), ("timed", timed)):
+        if not isinstance(value, bool):
+            return _gq_err(f"{label} must be a boolean")
+    text = {}
+    for label, value in (("game", game), ("q", q),
+                         ("players", players), ("move", move),
+                         ("room", room), ("theme", theme),
+                         ("chat", chat), ("name", name),
+                         ("sub", sub), ("tournament", tournament),
+                         ("difficulty", difficulty),
+                         ("variant", variant), ("step", step)):
+        if not isinstance(value, str):
+            return _gq_err(f"{label} must be a string")
+        text[label] = value.strip()
+    game = text["game"].lower()
+    sub = text["sub"].lower()
+    if action in ("game", "start", "join") and not game:
+        return _gq_err(f"games {action} needs a game name")
+    if action == "move" and not text["move"]:
+        return _gq_err("games move needs move text")
+    if action == "invent" and not text["theme"]:
+        return _gq_err("games invent needs a theme")
+    if action == "tournament" and not text["players"]:
+        return _gq_err("games tournament needs players")
+    if action == "trivia_bank":
+        if sub not in ("", "status", "refill", "purge"):
+            return _gq_err(f"unknown trivia_bank sub {sub!r} — "
+                           "status|refill")
+        if sub == "purge":
+            return _gq_err(
+                "trivia_bank purge is owner-only — refused on "
+                "the public games surface. Purging the verified "
+                "bank runs through the owner-gated "
+                "trivia_bank_purge tool.", "refused")
+    if action == "onboarding" and sub not in (
+            "", "status", "start", "complete"):
+        return _gq_err(f"unknown onboarding sub {sub!r} — "
+                       "status|start|complete")
+    if action == "onboarding" and sub == "complete" \
+            and not text["step"]:
+        return _gq_err("onboarding complete needs a tutorial step")
+
+    holder = _gq_holder(engine, context)
+    try:
+        eng = _engine(holder)
+    except Exception as exc:  # noqa: BLE001 - named, not faked
+        return _gq_err(f"games engine unavailable: {exc}",
+                       "unavailable")
+    source = _gq_source(eng)
+    invented = _invented_names(eng)
+    catalogue = getattr(eng, "games", {}) or {}
+
+    if action in ("status", "home"):
+        rooms = getattr(eng, "_by_id", {}) or {}
+        return {"ok": True, "action": action,
+                "actions": list(GAMES_QUERY_ACTIONS),
+                "games": len(catalogue),
+                "invented": len([n for n in catalogue
+                                 if n in invented]),
+                "live_rooms": len(rooms),
+                "ledger": ("durable" if getattr(eng, "db", None)
+                           is not None else "in-memory"),
+                "note": "games are public — anyone can play; "
+                        "start one with action=start game=<name>",
+                "source": source}
+    if action == "list":
+        rows = [_gq_row(n, g, invented)
+                for n, g in sorted(catalogue.items())]
+        needle = text["q"].lower()
+        if needle:
+            rows = [r for r in rows if needle in r["name"]
+                    or needle in r["title"].lower()
+                    or needle in r["blurb"].lower()
+                    or needle in r["family"].lower()]
+        page, meta = _gq_page(rows, limit, offset)
+        return {"ok": True, "action": action, "games": page,
+                **meta, "source": source}
+    if action == "game":
+        g = catalogue.get(game)
+        if g is None:
+            return _gq_err(f"unknown game {game!r} — action=list "
+                           "shows the roster", "not_found", eng)
+        from ..games.engine import game_modes
+        modes = game_modes(g)
+        return {"ok": True, "action": action,
+                "game": {**_gq_row(game, g, invented),
+                         "description": getattr(
+                             g, "description", "") or "",
+                         "howto": getattr(g, "howto", "") or "",
+                         "rules": getattr(g, "rules", "") or "",
+                         "channel_mode": getattr(
+                             g, "channel_mode", "") or "",
+                         "ai_seats": getattr(g, "ai_seats", 0),
+                         "difficulties": list(modes["difficulties"]),
+                         "variants": dict(modes["variants"])},
+                "source": source}
+    if action in ("leaderboard", "ratings") and game \
+            and game not in catalogue:
+        # Never an empty board dressed as a real one.
+        return _gq_err(f"unknown game {game!r} — action=list "
+                       "shows the roster", "not_found", eng)
+    if action == "leaderboard":
+        rows = eng.board.top(500, game=game)
+        page, meta = _gq_page(rows, limit, offset)
+        return {"ok": True, "action": action, "game": game,
+                "entries": page, **meta,
+                "note": eng.board.render(limit, game=game),
+                "source": source}
+    if action == "ratings" and getattr(eng, "db", None) is None:
+        return _gq_err("ratings need the durable player ledger — "
+                       "this engine has no db, so no ELO board "
+                       "exists here", "unavailable", eng)
+    if action == "rooms":
+        by_id = getattr(eng, "_by_id", None) or {}
+        live = list(by_id.values()) or list(
+            (getattr(eng, "_rooms", {}) or {}).values())
+        rows = [{"room_id": getattr(r, "id", ""),
+                 "chat": getattr(r, "chat_key", ""),
+                 "game": getattr(r, "game", ""),
+                 "status": getattr(r, "status", ""),
+                 "kind": getattr(r, "kind", ""),
+                 "players": [p.name for p in
+                             getattr(r, "players", [])]}
+                for r in live]
+        rows.sort(key=lambda r: (r["game"], r["room_id"]))
+        page, meta = _gq_page(rows, limit, offset)
+        return {"ok": True, "action": action, "rooms": page,
+                **meta, "source": source}
+
+    # Everything else delegates to the registered tool: profile,
+    # season, ratings, state, spectate, start, join, move, invent,
+    # tournament, onboarding, trivia_bank — one implementation.
+    tool = _gq_tool(holder, eng)
+    try:
+        out = tool(action, game=game, players=text["players"],
+                   move=text["move"], room=text["room"],
+                   theme=text["theme"],
+                   chat=text["chat"] or "spine", name=text["name"],
+                   rounds=rounds, stake=stake, sub=sub,
+                   tournament=text["tournament"], daily=daily,
+                   timed=timed,
+                   difficulty=text["difficulty"] or "normal",
+                   variant=text["variant"], step=text["step"])
+    except Exception as exc:  # noqa: BLE001 - named upstream
+        return _gq_err(f"games {action} failed upstream: {exc}",
+                       "upstream", eng)
+    result = _gq_classify(action, dict(out), eng)
+    if result.get("ok"):
+        if action in ("state", "spectate") and isinstance(
+                result.get("transcript"), list):
+            page, meta = _gq_page(result["transcript"], limit,
+                                  offset)
+            result = {**result, "transcript": page, **meta}
+        if action == "season" and isinstance(
+                result.get("standings"), list):
+            page, meta = _gq_page(result["standings"], limit,
+                                  offset)
+            result = {**result, "standings": page, **meta}
+        if action == "ratings" and isinstance(
+                result.get("note"), str):
+            lines = result["note"].splitlines()
+            page, meta = _gq_page(lines, limit, offset)
+            result = {**result, "lines": page, **meta}
+    return result
+
+
+def format_games_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"Games: {out.get('error', 'failed')}"
+    action = out.get("action")
+    if action in ("status", "home"):
+        return (f"Games ready — {out['games']} games "
+                f"({out['invented']} invented), "
+                f"{out['live_rooms']} live room(s), "
+                f"{out['ledger']} ledger. Say a game name to "
+                f"play, or ask for the list. "
+                f"Source: {out['source']}.")
+    if action == "list":
+        lines = [f"{r['name']} — {r['blurb'] or r['family']}"
+                 for r in out["games"]]
+        text = "Games: " + "; ".join(lines)
+        if out.get("has_more"):
+            text += f" … more ({out['total']} total)"
+        return text
+    if action == "game":
+        g = out["game"]
+        text = (f"{g['name']} ({g['min']}-{g['max']} players): "
+                f"{g['description'] or g['blurb']}")
+        if g.get("rules"):
+            text += f" Rules: {g['rules']}"
+        return text
+    if action == "leaderboard":
+        if not out["entries"]:
+            return "Leaderboard is empty — play a game first."
+        lines = [f"{i + 1}. {e['name']} — {e['points']} pts"
+                 for i, e in enumerate(out["entries"])]
+        text = "Leaderboard: " + "; ".join(lines)
+        if out.get("has_more"):
+            text += f" … more ({out['total']} total)"
+        return text
+    if action == "rooms":
+        if not out["rooms"]:
+            return "No live games right now — start one."
+        lines = [f"{r['game']} ({', '.join(r['players'])})"
+                 for r in out["rooms"]]
+        text = "Live games: " + "; ".join(lines)
+        if out.get("has_more"):
+            text += f" … more ({out['total']} total)"
+        return text
+    if action in ("start", "join", "move"):
+        msgs = out.get("messages") or []
+        return "\n".join(str(m) for m in msgs) or "Game on."
+    if action in ("state", "spectate"):
+        head = out.get("watching") or (
+            f"{out.get('game', 'game')} "
+            f"({', '.join(out.get('players', []))})")
+        tail = "\n".join(str(t) for t in out.get("transcript", []))
+        return f"{head}\n{tail}".strip()
+    if out.get("note"):
+        return str(out["note"])
+    if action == "invent":
+        design = out.get("design") or {}
+        return f"Invented {design.get('title', 'a new game')}."
+    if action == "profile":
+        return (f"{out.get('name')}: {out.get('wins')}W/"
+                f"{out.get('losses')}L/{out.get('draws')}D, "
+                f"{out.get('points')} pts, "
+                f"{out.get('coins')} coins.")
+    return "Games: done"

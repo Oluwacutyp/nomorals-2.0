@@ -383,6 +383,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/archive", "devon_archive"),
     ("GET", "/v1/devon/cipher", "devon_cipher"),
     ("POST", "/v1/devon/cipher", "devon_cipher"),
+    ("GET", "/v1/devon/games", "devon_games"),
+    ("POST", "/v1/devon/games", "devon_games"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -439,6 +441,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/archive": "Archive create/extract/compress/append/remove + reads (JSON {action, path, sources, name, destination, format, members, password, limit, offset}; password POST-only, never echoed)",
     "GET /v1/devon/cipher": "Cipher status/algorithms paged catalogue only (?action=status | ?action=algorithms&limit=5&offset=5; data and secrets are POST-only, never in a query string)",
     "POST /v1/devon/cipher": "Cipher classic/hash/hmac/encrypt/decrypt + reads (JSON {action, data, algorithm, shift, keyword, decrypt, key, passphrase, blob, mode, iterations, limit, offset}; key/passphrase/keyword POST-only, never echoed)",
+    "GET /v1/devon/games": "Games status/list/game/leaderboard/ratings/profile/season/rooms/state/spectate paged catalogue+boards (?action=list&limit=5&offset=5 | ?action=game&game=wordchain | ?action=leaderboard | ?action=status; public roster, ledger scope named)",
+    "POST /v1/devon/games": "Games start/join/move/invent/tournament/onboarding/trivia_bank + reads (JSON {action, game, q, players, move, room, theme, chat, name, rounds, stake, sub, tournament, daily, timed, difficulty, variant, step, limit, offset}; trivia purge stays owner-only)",
 }
 
 
@@ -2630,6 +2634,99 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "cipher failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_games(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 123: composed games query over the GameEngine
+        # organ. GET serves reads only; start/join/move/invent/
+        # tournament/onboarding/trivia refill are POST. One engine
+        # is cached on the endpoint context so rooms started here
+        # stay live across calls; its ledger scope is named in
+        # every result's source, never dressed as the chat ledger.
+        from types import SimpleNamespace
+
+        from nomorals.tools.games import games_query
+
+        fields = ("action", "game", "q", "players", "move", "room",
+                  "theme", "chat", "name", "rounds", "stake", "sub",
+                  "tournament", "daily", "timed", "difficulty",
+                  "variant", "step", "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+        else:
+            q = {k: request.query.get(k) for k in fields}
+        action = str(q.get("action") or
+                     ("game" if q.get("game")
+                      else "list" if q.get("q") else "status"))
+        read_actions = ("status", "home", "list", "catalogue",
+                        "catalog", "game", "detail", "leaderboard",
+                        "board", "ratings", "profile", "season",
+                        "rooms", "live", "state", "spectate")
+        trivia_read = action == "trivia_bank" and str(
+            q.get("sub") or "status").lower() == "status"
+        if not is_post and action not in read_actions \
+                and not trivia_read:
+            raise HttpError(400, "bad_input",
+                            "games mutations are POST-only; GET "
+                            "serves status/list/game/boards/rooms")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("rounds", 3), ("stake", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        flags: dict[str, bool] = {}
+        for name in ("daily", "timed"):
+            raw = q.get(name)
+            if isinstance(raw, str):
+                raw = raw.lower() in ("true", "1", "yes")
+            if raw is not None and not isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a boolean")
+            flags[name] = bool(raw)
+        context = getattr(self, "_games_context", None)
+        if context is None:
+            home = os.environ.get("NM_HOME") or os.path.expanduser(
+                "~/.nomorals")
+            context = SimpleNamespace(
+                settings=SimpleNamespace(home_path=home))
+            self._games_context = context
+        out = games_query(
+            action=action, game=str(q.get("game") or ""),
+            q=str(q.get("q") or ""),
+            players=str(q.get("players") or ""),
+            move=str(q.get("move") or ""),
+            room=str(q.get("room") or ""),
+            theme=str(q.get("theme") or ""),
+            chat=str(q.get("chat") or "spine"),
+            name=str(q.get("name") or ""),
+            rounds=numbers["rounds"], stake=numbers["stake"],
+            sub=str(q.get("sub") or ""),
+            tournament=str(q.get("tournament") or ""),
+            daily=flags["daily"], timed=flags["timed"],
+            difficulty=str(q.get("difficulty") or "normal"),
+            variant=str(q.get("variant") or ""),
+            step=str(q.get("step") or ""),
+            limit=numbers["limit"], offset=numbers["offset"],
+            context=context)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind") or "games_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "games failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
