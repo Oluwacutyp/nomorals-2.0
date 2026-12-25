@@ -150,10 +150,12 @@ class ConvergedSitesTests(_EnvGuard):
                 captured["vault"] = vault
 
         class _FakeDesk:
-            def __init__(self, connector, mode="paper", settings=None):
+            def __init__(self, connector, mode="paper", settings=None,
+                         db=None):
                 captured["connector"] = connector
                 captured["mode"] = mode
                 captured["settings"] = settings
+                captured["db"] = db
 
         with mock.patch("nomorals.connectors.exness.ExnessConnector",
                         _FakeExness), \
@@ -164,6 +166,7 @@ class ConvergedSitesTests(_EnvGuard):
         # The desk is built with the context's settings threaded
         # through (never silently dropped).
         self.assertIn("settings", captured)
+        self.assertIs(captured["db"], db)
         self.assertEqual(
             captured["vault"].get("svc", "user").password, SECRET_VALUE)
 
@@ -231,15 +234,17 @@ class NoCredentialHonestyTests(_EnvGuard):
         action = _discover_actions("github")[0]["action"]
         from nomorals.core.policy import CapabilitySet
         ctx = SimpleNamespace(vault=None, capabilities=None)
-        # service_call declares the network capability; without the
-        # grant the call is denied before the vault is ever reached.
+        # service_call declares the net.out capability (canonical
+        # name; legacy "network" is only an alias on input);
+        # without the grant the call is denied before the vault
+        # is ever reached.
         denied = registry.call("service_call", context=ctx,
                                connector="github", action=action,
                                params={})
         self.assertFalse(denied.ok)
-        self.assertIn("network", str(denied.error))
+        self.assertIn("net.out", str(denied.error))
         out = registry.call("service_call", context=ctx,
-                            capabilities=CapabilitySet.of("network"),
+                            capabilities=CapabilitySet.of("net.out"),
                             connector="github", action=action, params={})
         # CR-10: an {"ok": False} tool dict is a typed Err at the
         # registry seam, never a wrapped success.

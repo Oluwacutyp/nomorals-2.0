@@ -29,6 +29,14 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 
 
+def _workflow_paths() -> set[str]:
+    """Every workflow file actually on disk.  The contract covers
+    ALL of them — enumerating a fixed pair went stale the moment
+    the measurement caller/shared pair landed beside ci, and a
+    future workflow must be checked, not silently unlisted."""
+    return {str(p) for p in sorted(WORKFLOWS.glob("*.y*ml"))}
+
+
 def _codes(violations: list[Violation]) -> list[str]:
     return [v.code for v in violations]
 
@@ -203,10 +211,45 @@ jobs:
 
 class ResolvePinTests(unittest.TestCase):
     def test_local_path_resolves_to_head_sha(self):
-        pin = resolve_pin("./.github/workflows/shared-ci.yml", REPO_ROOT)
-        self.assertEqual(pin["kind"], "local")
-        self.assertTrue(pin["pinned"])
-        self.assertRegex(pin["resolved"] or "", r"^[0-9a-f]{40}$")
+        # Self-contained repo: the checkout running this suite may
+        # be a snapshot with no .git at all, where HEAD honestly
+        # does not exist — depending on the ambient checkout made
+        # this node pass/fail on packaging, not on resolve_pin.
+        import shutil
+        import tempfile
+
+        if shutil.which("git") is None:
+            self.skipTest("git binary absent — no HEAD to resolve")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / ".github/workflows/shared-ci.yml", SHARED)
+            git = ["git", "-C", str(root),
+                   "-c", "user.email=ci@example.invalid",
+                   "-c", "user.name=ci"]
+            subprocess.check_call([*git, "init", "-q"])
+            subprocess.check_call([*git, "add", "-A"])
+            subprocess.check_call([*git, "commit", "-q", "-m", "seed"])
+            head = subprocess.check_output(
+                [*git, "rev-parse", "HEAD"], text=True).strip()
+            pin = resolve_pin("./.github/workflows/shared-ci.yml", root)
+            self.assertEqual(pin["kind"], "local")
+            self.assertTrue(pin["pinned"])
+            self.assertRegex(pin["resolved"] or "", r"^[0-9a-f]{40}$")
+            self.assertEqual(pin["resolved"], head)
+
+    def test_local_path_without_git_resolves_honestly_none(self):
+        # A snapshot/tarball tree (no .git): the local call is
+        # still pinned to the working tree, but there is no HEAD
+        # SHA to report — resolved is None, never "" or invented.
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root / ".github/workflows/shared-ci.yml", SHARED)
+            pin = resolve_pin("./.github/workflows/shared-ci.yml", root)
+            self.assertEqual(pin["kind"], "local")
+            self.assertTrue(pin["pinned"])
+            self.assertIsNone(pin["resolved"])
 
     def test_sha_action_pinned(self):
         pin = resolve_pin(
@@ -237,8 +280,16 @@ class ResolvePinTests(unittest.TestCase):
 class RealRepoTests(unittest.TestCase):
     def test_real_workflows_pass_the_contract(self):
         results = check_directory(WORKFLOWS, REPO_ROOT)
-        self.assertEqual(set(results), {f"{WORKFLOWS}/ci.yml",
-                                       f"{WORKFLOWS}/shared-ci.yml"})
+        # Every workflow on disk is checked — including the
+        # measurement caller/shared pair beside ci — and the
+        # known pairs must be present (a deleted workflow is a
+        # failure, a new one is checked, neither is unlisted).
+        self.assertEqual(set(results), _workflow_paths())
+        self.assertLessEqual(
+            {f"{WORKFLOWS}/ci.yml", f"{WORKFLOWS}/shared-ci.yml",
+             f"{WORKFLOWS}/measurement.yml",
+             f"{WORKFLOWS}/shared-measurement.yml"},
+            set(results))
         for path, violations in results.items():
             self.assertEqual(violations, [], path)
 
@@ -355,8 +406,9 @@ class CliTests(unittest.TestCase):
             rc = ci_contract.main(["check", "--json", str(WORKFLOWS)])
         self.assertEqual(rc, 0)
         parsed = json.loads(buf.getvalue())
-        self.assertEqual(parsed, {f"{WORKFLOWS}/ci.yml": [],
-                                 f"{WORKFLOWS}/shared-ci.yml": []})
+        self.assertEqual(parsed, {p: [] for p in _workflow_paths()})
+        self.assertIn(f"{WORKFLOWS}/measurement.yml", parsed)
+        self.assertIn(f"{WORKFLOWS}/shared-measurement.yml", parsed)
 
     def test_cli_usage_returns_two(self):
         self.assertEqual(ci_contract.main([]), 2)

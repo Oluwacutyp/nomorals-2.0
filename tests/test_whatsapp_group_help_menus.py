@@ -240,7 +240,13 @@ def test_telegram_start_and_menu_unchanged(rig):
     assert out.session == "menu"
     assert out.buttons
     assert "Devon — command menu" in out.text
-    assert "owner: peacethefirst" in out.text
+    # The runtime home is media-headed (banner photo + caption),
+    # so it composes at a caption-compact rung: the masthead
+    # trims to greeting + command total and the owner field
+    # drops (the full text home's owner line is pinned in
+    # test_presp2_menus). The house stamp still closes it.
+    assert "total commands:" in out.text
+    assert "𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁" in out.text
 
 
 def test_whatsapp_dm_help_takes_the_session_render(rig):

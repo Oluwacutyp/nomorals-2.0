@@ -4423,6 +4423,42 @@ class ToolRegistry:
                     return {"error": f"no tool named {topic!r}", "near": near}
                 return {"tool": spec.schema()}
 
+    def record_failed_module(self, module: str, error: str) -> None:
+        """Record one module-load failure from a composing loader.
+
+        The public door for loaders that live outside this module
+        (``tools.agents.register``): the failure lands in the same
+        incidents ledger ``register_builtins`` writes, so
+        ``failed_modules()`` / ``_failed_modules`` / ``nm doctor``
+        all see it. Before this existed, agents appended to a
+        ``_failed_modules`` list attribute the ledger refactor had
+        removed — ``getattr`` returned ``None`` and every agent
+        module failure silently vanished from the registry surface.
+        """
+        self._record_failed_module(str(module), str(error))
+
+    @property
+    def _failed_modules(self) -> list[dict[str, str]]:
+        """Legacy list view of :meth:`failed_modules`.
+
+        The incidents ledger replaced the old parallel list; this
+        property keeps every reader of the old attribute (tests,
+        composing loaders) reading the one derived view instead of
+        raising ``AttributeError`` or drifting from the ledger.
+        Assignment records the assigned entries into the ledger
+        (assigning ``[]`` is a no-op: the ledger is append-only,
+        and a fresh registry already reads empty).
+        """
+        return self.failed_modules()
+
+    @_failed_modules.setter
+    def _failed_modules(self, entries: Any) -> None:
+        for entry in entries or []:
+            if isinstance(entry, dict):
+                self._record_failed_module(
+                    str(entry.get("module") or "unknown"),
+                    str(entry.get("error") or "failed to register"))
+
     def failed_modules(self) -> list[dict[str, str]]:
         """Modules that failed to register during ``register_builtins()``.
 

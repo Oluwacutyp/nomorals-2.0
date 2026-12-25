@@ -377,6 +377,11 @@ class TestSurfaces:
 
         home = tmp_path / "home"
         monkeypatch.setenv("NM_HOME", str(home))
+        # The suite harness sets NM_FONT_AUTOSTOCK=0 ambiently so
+        # campaign lanes never stock from the network; this test
+        # is the boot hook's own fake-leg proof, so it opts back
+        # in explicitly (the opt-out leg is the next test).
+        monkeypatch.delenv("NM_FONT_AUTOSTOCK", raising=False)
         fontpack.ensure_font_pack(
             home=home, source_dir=source_dir, workers=2)
 

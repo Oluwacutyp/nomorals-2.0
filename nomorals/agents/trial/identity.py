@@ -232,12 +232,44 @@ class TrialIdentityBinder:
         return [e for e in self.vault.get_all(service)
                 if is_binder_draft(e, service)]
 
+    def _check_legacy_tamper(self, service: str) -> None:
+        """Refuse a binder-shaped row under the bare service key
+        whose sealed identity names a different service.
+
+        ``is_binder_draft`` rightly excludes such a row from the
+        drafts (its secret does not name this service), and the
+        ``<service>#identities`` wrapper is read first — so without
+        this check a tampered legacy row was silently ignored
+        instead of refused, breaking the integrity invariant the
+        module docstring states. Completed accounts (real login,
+        plain-password secret) beside it are never touched: only
+        the opaque ``trial-<service>-`` handle shape is checked,
+        and only when its secret is identity JSON naming another
+        service."""
+        for entry in self.vault.get_all(service):
+            login = str(entry.get("login") or "")
+            if not login.startswith(f"trial-{service}-"):
+                continue
+            secret = entry.get("secret")
+            if not isinstance(secret, str):
+                continue
+            try:
+                data = json.loads(secret)
+            except ValueError:
+                continue
+            if isinstance(data, dict) and \
+                    data.get("service") not in (None, service):
+                raise ValueError(
+                    f"trial identity stored under {service!r} names a "
+                    "different service — tampered record refused")
+
     def _read_identities(self, service: str) -> list[dict[str, Any]]:
         """All identities bound to ``service`` (oldest first).
 
         Raises ValueError on an unreadable/tampered record or a
         record naming a different service (integrity). Returns []
         when nothing is bound."""
+        self._check_legacy_tamper(service)
         for key in (binder_key(service), service):
             if key == service:
                 drafts = self._legacy_drafts(service)
@@ -262,8 +294,14 @@ class TrialIdentityBinder:
                     "different service — tampered record refused")
             identities = data.get("identities")
             if isinstance(identities, list):
-                return [dict(i) for i in identities
-                        if isinstance(i, dict)]
+                bound = [dict(i) for i in identities
+                         if isinstance(i, dict)]
+                if any(i.get("service") not in (None, service)
+                       for i in bound):
+                    raise ValueError(
+                        f"trial identity stored under {key!r} names a "
+                        "different service — tampered record refused")
+                return bound
             return [data]  # legacy single-identity secret
         return []
 

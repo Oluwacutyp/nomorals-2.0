@@ -158,11 +158,28 @@ def resolve_pin(uses: str, repo_root: str | Path | None = None) -> dict[str, Any
         resolved = None
         if root is not None:
             try:
-                resolved = subprocess.check_output(
-                    ["git", "rev-parse", "HEAD"], cwd=root,
-                    text=True, timeout=30).strip()
+                candidate = subprocess.check_output(
+                    ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+                    cwd=root, text=True, timeout=30).strip()
+                # The workflow must exist in that HEAD: a snapshot
+                # nested inside some other checkout must not
+                # inherit the enclosing repo's HEAD as its pin,
+                # and a merely staged workflow is not in HEAD yet.
+                in_head = subprocess.check_output(
+                    ["git", "ls-tree", "HEAD", "--", target[2:]],
+                    cwd=root, text=True, timeout=30,
+                    stderr=subprocess.DEVNULL).strip()
+                if not in_head:
+                    candidate = ""
             except (subprocess.SubprocessError, OSError):
-                resolved = None
+                candidate = ""
+            # No .git (a source snapshot/tarball), no HEAD commit,
+            # or an untracked workflow is honest absence: resolved
+            # stays None, never "" or a non-SHA string dressed as
+            # a pin.  The local call is still pinned to the
+            # working tree beside it.
+            if _SHA_RE.match(candidate):
+                resolved = candidate
         return {"kind": "local", "ref": ref or "HEAD",
                 "pinned": True, "resolved": resolved}
     if _is_reusable_call(uses):

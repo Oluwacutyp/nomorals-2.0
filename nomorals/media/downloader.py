@@ -1001,6 +1001,26 @@ class MediaDownloader:
 
     # ── download-kit accessors (Pass #76) ─────────────────────────────
 
+    def _failure_home(self) -> str | None:
+        """This context's data home for the dead-link memory.
+
+        The memory is scoped per home: a downloader bound to one
+        context (tenant, test, profile) must neither read nor
+        write another home's condemnations. Production settings
+        derive ``home`` from ``NM_HOME``, so this is the same
+        ledger the play loop's default-home calls use; a context
+        with no usable home falls back to that default (None).
+        """
+        try:
+            settings = getattr(self.context, "settings", None)
+            home = getattr(settings, "home_path", None) \
+                or getattr(settings, "home", None)
+            if isinstance(home, (str, Path)) and str(home).strip():
+                return str(Path(home).expanduser())
+        except Exception:  # noqa: BLE001 — memory scope never breaks us
+            pass
+        return None
+
     def source_registry(self) -> Any:
         """The ONE source registry (Pass #86), bound to the context's
         KV store so its learned state (outcomes, health, grown
@@ -1667,10 +1687,11 @@ class MediaDownloader:
         # condemn the link that just served. The AV-infected
         # return above deliberately does not exonerate.
         if report.ok:
-            _forget_url_failure(report.url)
+            _forget_url_failure(report.url, home=self._failure_home())
             if report.resolved_url \
                     and report.resolved_url != report.url:
-                _forget_url_failure(report.resolved_url)
+                _forget_url_failure(report.resolved_url,
+                                    home=self._failure_home())
         self._record_download_outcome(
             report, ok=True, latency_s=time.perf_counter() - started)
         self._learn_from_success(report, format_facts)
@@ -1848,7 +1869,7 @@ class MediaDownloader:
         # lives here.  A local write failure is NOT a dead link
         # (evidence about this box, never the URL) and never
         # triggers this guard.
-        dead_kind = _dead_kind_for_url(url)
+        dead_kind = _dead_kind_for_url(url, home=self._failure_home())
         if dead_kind is not None and dead_kind != "local_error":
             report.failure = FailureKind.SITE_ERROR
             report.likely_cause = (
@@ -2222,7 +2243,8 @@ class MediaDownloader:
             _record_url_failure(
                 url, _mem_kind,
                 source=(site_desc.site if site_desc is not None
-                        else ""))
+                        else ""),
+                home=self._failure_home())
         # A total failure through a chain the learned rule governed
         # (its stage ran in canonical position, or the learned-first
         # attempt already recorded it — never twice) degrades the

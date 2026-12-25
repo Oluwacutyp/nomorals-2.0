@@ -12,12 +12,12 @@ shard records its executed-vs-collected counts.
 
 - **Date:** 2026-12-24, wave-76 working tree
 - **Test files:** 2,957 (`tests/test_*.py`)
-- **Test functions:** 59,992 test functions (`def test_` in
+- **Test functions:** 59,993 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,803,946 non-blank, non-comment lines across 7,044 files (1,882,112 lines in `nomorals/` across 4,044 files)
+- **Python in repo :** 2,804,260 non-blank, non-comment lines across 7,044 files (1,882,373 lines in `nomorals/` across 4,044 files)
 - **Tool census:** 1182 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1182 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -280,7 +280,19 @@ wave26 JS dedupe, codevideo typography, captcha binder,
 provider fallback, computer surface, source growth (2).
 NOT GREEN, incomplete.
 
-Census 59,992 test functions / 2,957 test files; commands 1016
-(566 public), parity missing 0. Full-suite green still owed, not
-claimed; live proof with Stephanie still owed (RDP disk verdict/
-cleanup/sparse, drill tick, WA/TG surfaces).
+Wave 80: breaker lanes root-fixed all 18 residual nodes
+(ci_contract workflow set + git-absence pin, codevideo small-text
+glyph components, wave26 proto field metadata, WA channel note
+synchronous, download/vault/menu/captcha/provider seams,
+registry failed-module ledger door, computer Go discovery,
+fontstock margin/autostock, per-home download-failure ledger
++ legacy `_ledger` live view). `--extend-plan` appended 10
+post-plan files as 1 new chunk; in-campaign re-run of the 11
+failed chunks + new chunk (snapshot, parallel 3):
+**VERDICT GREEN — 205/205 chunks, 2,957/2,957 files,
+executed 61,972, passed 60,881, failed 0, errors 0,
+skipped 1,091.** Recorded green at wave-80 tree; live proof
+with Stephanie still owed (WA buttons tap, sparks, arena).
+
+Census 59,993 test functions / 2,957 test files; commands 1016
+(566 public), parity missing 0.

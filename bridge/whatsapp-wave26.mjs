@@ -140,11 +140,17 @@ export function validateWave26Cmd(req) {
 // fieldsArray are read directly.
 
 function typeHasField(Type, fieldName) {
-  if (!Type || typeof Type.encode !== 'function') return false;
+  if (!Type) return false;
+  // Field metadata, when the type carries it, is authoritative on
+  // its own — an encode function is only needed for the probe
+  // below.  Requiring encode first refused every metadata-only
+  // type (older protobufjs shapes, test doubles) even when its
+  // fieldsArray plainly listed the field.
   const fields = Type.fieldsArray || Object.values(Type.fields || {});
   if (fields.length) {
     return fields.some((f) => f && f.name === fieldName);
   }
+  if (typeof Type.encode !== 'function') return false;
   try {
     const probe = typeof Type.create === 'function'
       ? Type.create({ [fieldName]: {} })

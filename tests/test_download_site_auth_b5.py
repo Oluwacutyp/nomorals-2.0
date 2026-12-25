@@ -511,7 +511,14 @@ class TestLoginBlockRetry:
         assert "/cookies import" in report.hint
 
     def test_non_login_block_still_falls_through(
-            self, tmp_path):
+            self, tmp_path, monkeypatch):
+        # Isolate NM_HOME like the sibling login-block tests: the
+        # exhausted chain records this URL in the dead-link failure
+        # memory under NM_HOME, and a later run sharing that home
+        # (chunk order / shard HOME reuse) is refused fast at the
+        # guard before any stage — browser never runs.
+        monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
+
         def blocked(url):
             raise SoundCloudError(
                 "no playable stream: SoundCloud blocks this track "

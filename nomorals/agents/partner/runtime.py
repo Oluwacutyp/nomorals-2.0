@@ -2896,19 +2896,16 @@ class PartnerRuntime(
             note = getattr(self, "_channel_note_and_drive", None)
             if note is not None:
                 try:
-                    # Wave 49 sibling audit: the drive samples
-                    # adapter analytics and posts due queue
-                    # entries — network work that must not stall
-                    # the channel actor.  Background single-flight
-                    # per channel (coalesced); the silence
-                    # posture is unchanged.
-                    spawn = getattr(
-                        self, "_spawn_background_beat", None)
-                    if spawn is not None:
-                        spawn(f"channel:{message.chat.key}",
-                              lambda: note(message))
-                    else:
-                        note(message)
+                    # The note itself is synchronous and cheap;
+                    # _channel_note_and_drive backgrounds only
+                    # its expensive remainder (archive, probe,
+                    # posting drive — network work that must not
+                    # stall the channel actor, wave 49) on the
+                    # per-channel single-flight beat.  Spawning
+                    # the WHOLE bundle here made even the
+                    # registry sighting racy.  Silence posture
+                    # is unchanged.
+                    note(message)
                 except Exception as e:  # noqa: BLE001 - the
                     # control plane never breaks the silence
                     record_failure(

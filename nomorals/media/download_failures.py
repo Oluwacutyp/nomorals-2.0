@@ -112,16 +112,57 @@ _MAX_ENTRIES = register_cap(
 
 _STORE_NAMESPACE = "media-download-failures"
 
-_store = _failure_store.Store(_STORE_NAMESPACE)
-_ledger: list[dict] = []
 _lock = threading.Lock()
-_loaded = False
-# The data home the in-memory ledger was loaded from. The store
-# resolves its home (NM_HOME) on every call and tests redirect
-# NM_HOME per test — without this, a load-once ledger would keep
-# answering from the first home it ever saw.
-_loaded_home: str | None = None
-_total = 0
+
+
+class _HomeLedger:
+    """One data home's in-memory ledger + its durable store.
+
+    The memory is scoped per home: a context-bound downloader
+    passes its context's home, so one tenant/test/home can never
+    condemn another's links through a process-global ledger (the
+    pass86 chunk failure: an earlier test's failed
+    ``youtube.com/watch?v=abc`` in the shared sandbox NM_HOME
+    guard-refused a later test's fresh download of the same URL).
+    Callers without a home keep the NM_HOME-resolved default.
+    """
+
+    def __init__(self, home: str) -> None:
+        self.home = home
+        self.store = _failure_store.Store(_STORE_NAMESPACE, home=home)
+        self.ledger: list[dict] = []
+        self.total = 0
+        self.loaded = False
+
+
+_ledgers: dict[str, _HomeLedger] = {}
+
+
+def _ledger_for(home: object = None) -> _HomeLedger:
+    """The ledger for *home* (default: NM_HOME-resolved). Caller
+    holds ``_lock``. The default home is re-resolved per call, so
+    a redirected NM_HOME gets its own ledger instead of the first
+    home this process ever saw."""
+    key = str(_failure_store.home_dir(home))  # type: ignore[arg-type]
+    state = _ledgers.get(key)
+    if state is None:
+        state = _HomeLedger(key)
+        _ledgers[key] = state
+    return state
+
+
+def __getattr__(name: str):
+    # Legacy view: ``_ledger`` was the process-global ring before
+    # per-home scoping. It now resolves live to the default home's
+    # ledger list, so existing readers/writers (tests ageing an
+    # entry, diagnostics) act on the real default-home entries
+    # instead of a stale alias.
+    if name == "_ledger":
+        with _lock:
+            state = _ledger_for()
+            _ensure_loaded(state)
+            return state.ledger
+    raise AttributeError(name)
 
 
 # ── failure-kind taxonomy ───────────────────────────────────────────
@@ -283,77 +324,64 @@ def _from_store_row(row: dict) -> dict | None:
         return None
 
 
-def _ensure_loaded() -> None:
-    """Load persisted entries; reload when the data home moved.
-
-    Caller holds ``_lock``. The store resolves its home (NM_HOME)
-    per call and tests redirect NM_HOME per test — a plain
-    load-once ledger would keep answering later tests (or a
-    re-homed process) from the first home's entries, and would
-    write new records through to the wrong home's file. In
-    production the home never moves, so this reloads exactly
-    never there; in tests it makes per-test NM_HOME isolation
-    actually isolate.
-    """
-    global _loaded, _loaded_home, _total
-    try:
-        home = str(_failure_store.home_dir())
-    except Exception:  # noqa: BLE001 — home resolution never breaks us
-        home = _loaded_home
-    if _loaded and _loaded_home == home:
+def _ensure_loaded(state: _HomeLedger) -> None:
+    """Load persisted entries once per home. Caller holds ``_lock``."""
+    if state.loaded:
         return
-    _loaded = True
-    _loaded_home = home
-    _ledger.clear()
-    entries, total = _store.load()
+    state.loaded = True
+    state.ledger.clear()
+    entries, total = state.store.load()
     for row in entries:
         entry = _from_store_row(row)
         if entry is not None:
-            _ledger.append(entry)
-    _prune_locked()
-    _total = max(_total, total, len(_ledger))
+            state.ledger.append(entry)
+    _prune_locked(state)
+    state.total = max(state.total, total, len(state.ledger))
 
 
-def _prune_locked() -> None:
+def _prune_locked(state: _HomeLedger) -> None:
     """Drop entries older than the longest TTL. Caller holds ``_lock``."""
     cutoff = time.time() - DEFAULT_URL_TTL_S
-    _ledger[:] = [e for e in _ledger if float(e["ts"]) >= cutoff]
+    state.ledger[:] = [e for e in state.ledger
+                       if float(e["ts"]) >= cutoff]
 
 
-def _save_locked() -> None:
+def _save_locked(state: _HomeLedger) -> None:
     """Write the ring through. Caller holds ``_lock``."""
-    global _total
-    _prune_locked()
-    kept = tail(_ledger, _MAX_ENTRIES)
-    _store.save([_to_store_row(e) for e in kept], _total)
+    _prune_locked(state)
+    kept = tail(state.ledger, _MAX_ENTRIES)
+    state.store.save([_to_store_row(e) for e in kept], state.total)
 
 
-def _record_locked(url: str, kind: str, source: str, scope: str) -> None:
+def _record_locked(state: _HomeLedger, url: str, kind: str,
+                   source: str, scope: str) -> None:
     """Append one entry (already under ``_lock``)."""
-    global _total
-    _ensure_loaded()
-    _ledger.append({"url": normalize_url(url), "kind": kind,
-                    "source": source or "", "ts": time.time(),
-                    "scope": scope})
-    _total += 1
-    _save_locked()
+    _ensure_loaded(state)
+    state.ledger.append({"url": normalize_url(url), "kind": kind,
+                         "source": source or "", "ts": time.time(),
+                         "scope": scope})
+    state.total += 1
+    _save_locked(state)
 
 
 # ── public API ──────────────────────────────────────────────────────
 
-def record_url_failure(url: object, kind: str, source: str = "") -> None:
+def record_url_failure(url: object, kind: str, source: str = "",
+                       home: object = None) -> None:
     """Remember that *url* failed to download as *kind*. Never raises."""
     try:
         u = normalize_url(url)
         if not u or not kind:
             return
         with _lock:
-            _record_locked(u, str(kind), source or "", "download")
+            _record_locked(_ledger_for(home), u, str(kind),
+                           source or "", "download")
     except Exception:  # noqa: BLE001 — the memory never breaks a play
         pass
 
 
-def record_search_failure(source: str, kind: str, url: object = "") -> None:
+def record_search_failure(source: str, kind: str, url: object = "",
+                          home: object = None) -> None:
     """Remember that *source*'s search fetch failed as *kind*.
 
     The fetched URL rides along for diagnosis; the lookup is by
@@ -363,19 +391,22 @@ def record_search_failure(source: str, kind: str, url: object = "") -> None:
         if not source or not kind:
             return
         with _lock:
-            _record_locked(str(url or ""), str(kind),
-                           str(source), "search")
+            _record_locked(_ledger_for(home), str(url or ""),
+                           str(kind), str(source), "search")
     except Exception:  # noqa: BLE001
         pass
 
 
-def is_url_dead(url: object, within_s: float = DEFAULT_URL_TTL_S) -> bool:
+def is_url_dead(url: object, within_s: float = DEFAULT_URL_TTL_S,
+                home: object = None) -> bool:
     """True when *url* recorded a download failure within ``within_s``."""
-    return dead_kind_for_url(url, within_s=within_s) is not None
+    return dead_kind_for_url(url, within_s=within_s,
+                             home=home) is not None
 
 
 def dead_kind_for_url(url: object,
-                      within_s: float = DEFAULT_URL_TTL_S) -> str | None:
+                      within_s: float = DEFAULT_URL_TTL_S,
+                      home: object = None) -> str | None:
     """The recorded download-failure kind for *url*, or None.
 
     The newest record inside the window wins — with the transient
@@ -392,8 +423,9 @@ def dead_kind_for_url(url: object,
         now = time.time()
         cutoff = now - float(within_s)
         with _lock:
-            _ensure_loaded()
-            mine = [e for e in reversed(_ledger)
+            state = _ledger_for(home)
+            _ensure_loaded(state)
+            mine = [e for e in reversed(state.ledger)
                     if e["scope"] == "download"
                     and e["url"] == key
                     and float(e["ts"]) >= cutoff]
@@ -417,8 +449,8 @@ def dead_kind_for_url(url: object,
 
 
 def last_search_failure(source: str,
-                        within_s: float = SEARCH_FAILURE_TTL_S
-                        ) -> str | None:
+                        within_s: float = SEARCH_FAILURE_TTL_S,
+                        home: object = None) -> str | None:
     """The newest search-failure kind for *source* in the window.
 
     ``None`` when the source's search never failed (or not recently)
@@ -430,8 +462,9 @@ def last_search_failure(source: str,
             return None
         cutoff = time.time() - float(within_s)
         with _lock:
-            _ensure_loaded()
-            for entry in reversed(_ledger):
+            state = _ledger_for(home)
+            _ensure_loaded(state)
+            for entry in reversed(state.ledger):
                 if entry["scope"] != "search":
                     continue
                 if entry["source"] == name \
@@ -442,7 +475,7 @@ def last_search_failure(source: str,
         return None
 
 
-def forget_url_failure(url: object) -> None:
+def forget_url_failure(url: object, home: object = None) -> None:
     """Exonerate *url*: drop its download-scope failure records.
 
     A landed download is newer evidence than any recorded failure
@@ -460,28 +493,30 @@ def forget_url_failure(url: object) -> None:
         if not key:
             return
         with _lock:
-            _ensure_loaded()
-            kept = [e for e in _ledger
+            state = _ledger_for(home)
+            _ensure_loaded(state)
+            kept = [e for e in state.ledger
                     if not (e["scope"] == "download"
                             and e["url"] == key)]
-            if len(kept) == len(_ledger):
+            if len(kept) == len(state.ledger):
                 return
-            _ledger[:] = kept
-            _save_locked()
+            state.ledger[:] = kept
+            _save_locked(state)
     except Exception:  # noqa: BLE001 — exoneration never breaks us
         pass
 
 
-def clear_failures() -> None:
-    """Empty the memory and its store file (tests, mostly)."""
-    global _total, _loaded, _loaded_home
+def clear_failures(home: object = None) -> None:
+    """Empty one home's memory and its store file (tests, mostly).
+
+    With no *home*, clears the NM_HOME-resolved default home —
+    other homes' ledgers are untouched."""
     try:
-        home = str(_failure_store.home_dir())
+        with _lock:
+            state = _ledger_for(home)
+            state.ledger.clear()
+            state.total = 0
+            state.loaded = True
+            state.store.clear()
     except Exception:  # noqa: BLE001 — the clear itself stands
-        home = _loaded_home
-    with _lock:
-        _ledger.clear()
-        _total = 0
-        _loaded = True
-        _loaded_home = home
-        _store.clear()
+        pass

@@ -5067,8 +5067,11 @@ def reset_settings() -> None:
     _settings = None
     # A test that reloads settings with an empty provider must see the
     # mock-fallback warning again; in production the flag stays set for
-    # the life of the process.
+    # the life of the process. The per-provider missing-key warning
+    # registry resets with it — same once-per-process law, same seam,
+    # or chunk order decides whether the warning is observable.
     _NO_PROVIDER_MOCK_WARNED = False
+    _PROVIDER_KEY_WARNED.clear()
 
 
 def env_var_path(env_var: str) -> str | None:

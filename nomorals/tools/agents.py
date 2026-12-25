@@ -270,9 +270,13 @@ def register(registry: Any) -> None:
             entry = {"module": f"agents.{name}",
                      "error": f"{type(exc).__name__}: {exc}"}
             _FAILED_AGENT_MODULES.append(entry)
-            failed = getattr(registry, "_failed_modules", None)
-            if isinstance(failed, list):
-                failed.append(entry)
+            record = getattr(registry, "record_failed_module", None)
+            if callable(record):
+                record(entry["module"], entry["error"])
+            else:  # a duck-typed registry with only the legacy list
+                failed = getattr(registry, "_failed_modules", None)
+                if isinstance(failed, list):
+                    failed.append(entry)
 
     # The "which agent does what" map (census §7): roles + modules +
     # live tools in one answerable surface, read from the live registry

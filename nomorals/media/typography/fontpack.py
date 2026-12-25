@@ -794,6 +794,26 @@ def _free_bytes(path: Path) -> int:
         return 0
 
 
+def _disk_margin(path: Path, cap: int) -> int:
+    """Headroom to leave after stocking, scaled to the filesystem.
+
+    The fixed 256/512 MiB margins made stocking impossible on a
+    small filesystem (a 512 MiB tmpfs can never show 512 MiB free,
+    so even a few-MB pack was "disk short" forever). The margin is
+    the cap on any normal disk, and a sixteenth of the filesystem
+    (floor 16 MiB) on a small one — headroom proportional to the
+    host, never a wall the host cannot clear.
+    """
+    probe = path
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    try:
+        total = shutil.disk_usage(probe).total
+    except OSError:
+        return cap
+    return min(cap, max(16 * 1024 * 1024, total // 16))
+
+
 def _manifest_from_records(
         records: list[dict[str, Any]], *,
         source_commit: str, kind: str, pending: int,
@@ -930,7 +950,7 @@ def build_pack_resumable(
                        or batches_run < max_batches):
         batch = pending[:max(1, batch_families)]
         need = (len(batch) * _EST_BYTES_PER_FAMILY
-                + _BATCH_DISK_MARGIN_BYTES)
+                + _disk_margin(out, _BATCH_DISK_MARGIN_BYTES))
         free = _free_bytes(out)
         if free < need:
             reason = (f"disk short for the next batch: "
@@ -1230,10 +1250,11 @@ def ensure_font_pack(
             }
         total_bytes = int(report["bytes"])
         free = _free_bytes(build_root)
-        if free < total_bytes + _STOCK_DISK_MARGIN_BYTES:
+        margin = _disk_margin(build_root, _STOCK_DISK_MARGIN_BYTES)
+        if free < total_bytes + margin:
             reason = (f"disk short for the stock swap: {free} "
                       f"bytes free, about "
-                      f"{total_bytes + _STOCK_DISK_MARGIN_BYTES} "
+                      f"{total_bytes + margin} "
                       f"needed")
             return {"status": "blocked",
                     "families_done": report["families_done"],

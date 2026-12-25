@@ -594,10 +594,26 @@ def _find_go(env: Mapping[str, str]) -> str | None:
     found = shutil.which("go", path=env.get("PATH"))
     if found:
         return found
-    for cand in (Path.home() / "workspace" / "tools" / "go" / "bin",
-                 Path("/usr/local/go/bin"), Path("/opt/go/bin")):
-        exe = cand / ("go.exe" if os.name == "nt" else "go")
-        if exe.is_file():
+    # Same search as computer.provision.find_go: a redirected
+    # $HOME (sandbox/service env) must not hide the toolchain in
+    # the account's real home or beside the checkout's ancestors.
+    homes = [Path(env["HOME"]).expanduser()] if env.get("HOME") \
+        else [Path.home()]
+    try:
+        import pwd
+
+        homes.append(Path(pwd.getpwuid(os.getuid()).pw_dir))
+    except Exception:  # noqa: BLE001 — no passwd entry (Windows)
+        pass
+    roots = [home / "workspace" / "tools" / "go" for home in homes]
+    roots.extend(ancestor / "tools" / "go"
+                 for ancestor in repo_root_default().parents)
+    roots.extend([Path("/usr/local/go"), Path("/opt/go")])
+    if env.get("GOROOT"):
+        roots.insert(0, Path(env["GOROOT"]).expanduser())
+    for root in roots:
+        exe = root / "bin" / ("go.exe" if os.name == "nt" else "go")
+        if exe.is_file() and os.access(exe, os.X_OK):
             return str(exe)
     return None
 

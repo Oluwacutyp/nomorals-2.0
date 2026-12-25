@@ -70,16 +70,59 @@ def bridge_binary_path() -> Path:
     return repo_root() / "bridge" / "bin" / name
 
 
+def _real_home() -> Path | None:
+    """The account's home from the passwd entry, not ``$HOME``.
+
+    A service/sandbox environment routinely redirects ``HOME``
+    (the suite shards run ``env -i`` with a scratch HOME), which
+    hid the owner's real ``~/workspace/tools/go`` toolchain and
+    made ``find_go`` report "no Go toolchain" on a host that has
+    one. The passwd home is where the toolchain actually lives.
+    """
+    try:
+        import pwd
+
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except Exception:  # noqa: BLE001 — no passwd entry (Windows)
+        return None
+
+
 def find_go() -> str | None:
-    """A Go toolchain: the workspace toolchain first, then PATH."""
-    candidates = [
-        Path.home() / "workspace" / "tools" / "go" / "bin" / "go",
-        Path("/usr/local/go/bin/go"),
-    ]
-    for cand in candidates:
+    """A Go toolchain, wherever this host keeps one.
+
+    ``GOROOT`` and PATH first, then the workspace toolchain under
+    both ``$HOME`` and the passwd home, then a ``tools/go`` beside
+    any ancestor of the checkout (a snapshot/copy of the repo
+    inside the owner's workspace still finds the toolchain), then
+    the system install spots.
+    """
+    exe = "go.exe" if sys.platform.startswith("win") else "go"
+    found = shutil.which("go")
+    if found:
+        return found
+    roots: list[Path] = []
+    goroot = os.environ.get("GOROOT", "").strip()
+    if goroot:
+        roots.append(Path(goroot).expanduser())
+    for home in (Path.home(), _real_home()):
+        if home is not None:
+            roots.append(home / "workspace" / "tools" / "go")
+    for ancestor in repo_root().parents:
+        roots.append(ancestor / "tools" / "go")
+    roots.extend([Path("/usr/local/go"), Path("/opt/go"),
+                  Path("/snap/go/current")])
+    roots.extend(sorted(Path("/usr/lib").glob("go-*"),
+                        reverse=True))
+    seen: set[str] = set()
+    for root in roots:
+        cand = root / "bin" / exe
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
         if cand.is_file() and os.access(cand, os.X_OK):
             return str(cand)
-    return shutil.which("go")
+    return None
 
 
 def build_bridge(into: Path | None = None) -> Path:

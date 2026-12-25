@@ -534,8 +534,11 @@ def _band_has_text(frame: Any) -> bool:
     import numpy as np
     h, _w = frame.shape[:2]
     band = frame[int(h * CAPTION_BAND[0]):int(h * CAPTION_BAND[1])]
-    luma = band.reshape(-1, 3).astype(float).mean(axis=1)
+    gray = band.astype(float).mean(axis=2)
+    luma = gray.reshape(-1)
     median = float(np.percentile(luma, 50))
+    if _band_has_glyph_components(gray, median):
+        return True
     spread = (float(np.percentile(luma, 99)) - median > 25.0
               or median - float(np.percentile(luma, 1)) > 25.0)
     if not spread:
@@ -546,9 +549,57 @@ def _band_has_text(frame: Any) -> bool:
     # horizontal edges across ~1%+ of the band at the 540px grab
     # width (measured: text frames 0.015-0.031, performer-only
     # 0.0065, flat field 0).
-    gray = band.astype(float).mean(axis=2)
     edge_frac = float((np.abs(np.diff(gray, axis=1)) > 40).mean())
     return edge_frac >= 0.01
+
+
+def _band_has_glyph_components(gray: Any, median: float) -> bool:
+    """Small / low-contrast type the spread+edge bars cannot see.
+
+    Those bars were calibrated on large lyric type: a small
+    caption (``hello world`` at the default font, 540px grab)
+    covers <1% of the band, so its p99 luma barely moves and its
+    sharp-edge fraction is ~0.001-0.009 — dark-on-dark type
+    (60 on 0) read as *no text at all* and the contrast check
+    reported unmeasured instead of failing it, which is exactly
+    the illegible-type case the check exists to catch.
+
+    Glyphs have a shape a field does not: the pixels that depart
+    from the band median form several small disconnected
+    components (letterforms), and those components account for
+    most of the departing pixels.  A gradient/performer field
+    departs in a few huge components; a flat field does not
+    depart at all.  Measured: dark small text 10+ glyph-sized
+    components, ~100% of outlier pixels; bright small text 7;
+    gradient-only frame 3 components, largest ~8.6k px, glyph
+    share ~0.  Outlier coverage above 5% of the band is a field,
+    not type, and is left to the spread+edge path.
+    """
+    import numpy as np
+    mask = np.abs(gray - median) > 20.0
+    total = int(mask.sum())
+    if total < 30 or total > 0.05 * mask.size:
+        return False
+    remaining = {tuple(p) for p in np.argwhere(mask)}
+    glyph_components = 0
+    glyph_pixels = 0
+    while remaining:
+        seed = remaining.pop()
+        stack = [seed]
+        size = 0
+        while stack:
+            y, x = stack.pop()
+            size += 1
+            for nb in ((y - 1, x), (y + 1, x), (y, x - 1),
+                       (y, x + 1)):
+                if nb in remaining:
+                    remaining.discard(nb)
+                    stack.append(nb)
+        if 3 <= size <= 2000:
+            glyph_components += 1
+            glyph_pixels += size
+    return (glyph_components >= 5
+            and glyph_pixels >= 0.5 * total)
 
 
 def _band_contrast(frame: Any) -> float:

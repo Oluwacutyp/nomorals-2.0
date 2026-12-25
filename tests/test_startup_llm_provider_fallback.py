@@ -86,10 +86,26 @@ class EmptyProviderFallbackTest(unittest.TestCase):
         self.assertIn("known", message)
 
     def test_real_provider_without_key_still_fails(self) -> None:
+        # Re-pinned: a configured provider with no key no longer
+        # bricks startup — it boots model-less with a loud warning
+        # naming the missing key (never a silent mock), and only
+        # strict mode (llm.require_provider) makes it the hard
+        # ConfigError this test originally pinned.
+        err = io.StringIO()
+        with redirect_stderr(err):
+            settings = _settings(
+                self.tmp.name,
+                **{"llm.provider": "groq", "llm.fallback_chain": "",
+                   "llm.groq_api_key": ""})
+        self.assertEqual(settings.llm.provider, "groq")
+        self.assertFalse(settings.llm.mock_fallback_active)
+        self.assertIn("groq_api_key", err.getvalue())
+        self.assertIn("model-less", err.getvalue())
         with self.assertRaises(ConfigError) as cm:
             _settings(self.tmp.name,
                       **{"llm.provider": "groq", "llm.fallback_chain": "",
-                         "llm.groq_api_key": ""})
+                         "llm.groq_api_key": "",
+                         "llm.require_provider": "1"})
         self.assertIn("groq_api_key", str(cm.exception))
 
     def test_real_provider_with_key_loads(self) -> None:

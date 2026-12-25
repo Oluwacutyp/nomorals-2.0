@@ -103,8 +103,16 @@ def write_failures() -> int:
         return _write_failures
 
 
-def home_dir() -> Path:
-    """Data home: ``NM_HOME`` override, else ``~/.nomorals``."""
+def home_dir(home: str | Path | None = None) -> Path:
+    """Data home: explicit *home*, else ``NM_HOME``, else ``~/.nomorals``.
+
+    An explicit home is how a context-bound caller (the media
+    downloader, whose context settings carry the tenant's home)
+    keeps its ledger in that home instead of the process-global
+    one — two contexts must not condemn each other's links.
+    """
+    if home:
+        return Path(home).expanduser()
     raw = os.environ.get("NM_HOME") or "~/.nomorals"
     return Path(raw).expanduser()
 
@@ -114,9 +122,10 @@ def _sanitize(namespace: str) -> str:
     return cleaned.strip(".") or "default"
 
 
-def store_path(namespace: str) -> Path:
+def store_path(namespace: str,
+               home: str | Path | None = None) -> Path:
     """File holding ``namespace``'s persisted ledger."""
-    return home_dir() / _DIRNAME / (_sanitize(namespace) + ".json")
+    return home_dir(home) / _DIRNAME / (_sanitize(namespace) + ".json")
 
 
 def _coerce_entry(row: object) -> dict | None:
@@ -209,8 +218,12 @@ class Store:
     """Durable sink for one subsystem ledger. Construction does no I/O."""
 
     def __init__(self, namespace: str,
-                 max_entries: int | None = None) -> None:
+                 max_entries: int | None = None,
+                 home: str | Path | None = None) -> None:
         self.namespace = namespace
+        # Explicit data home (context-bound callers); None keeps
+        # the NM_HOME-resolved process home, resolved per call.
+        self.home = home
         # None = resolve from env at call time; an explicit value
         # (0/negative = unlimited) is fixed for this store.
         self._max_entries_arg = (
@@ -226,7 +239,7 @@ class Store:
 
     def path(self) -> Path:
         """Store file for this namespace (resolved fresh every call)."""
-        return store_path(self.namespace)
+        return store_path(self.namespace, self.home)
 
     def load(self) -> tuple[list[dict], int]:
         """``(entries, total)`` from disk; ``([], 0)`` on missing/corrupt/any error.

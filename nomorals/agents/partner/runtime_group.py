@@ -11015,15 +11015,36 @@ class RuntimeGroupMixin:
         registry notes the sighting, the bot-claim probe runs,
         and the posting cycle takes its beat.  Owner-side
         control plane only; nothing about the message is fed
-        to memory or the brain."""
+        to memory or the brain.
+
+        The registry note is CHEAP (one extras entry, saved only
+        when it changes) and lands synchronously, before this
+        returns: a sighting Devon has seen is in the registry
+        at once, not whenever a background thread gets scheduled
+        — backgrounding the whole bundle (wave 49) made the
+        registry itself racy, so a channel post could be
+        processed and still not exist in the registry.  Only
+        the expensive remainder (archive, bot-claim probe,
+        posting drive — adapter/network work) rides the
+        background single-flight beat when the runtime carries
+        a spawner; a rig without one drives inline, so direct
+        callers still observe the drive before returning."""
         surface = self._group_surface()
         key = message.chat.key
         surface.note_channel_seen(
             key, title=str(getattr(message.chat, "title", "")
                            or ""))
-        self._archive_channel_sighting(message)
-        self._probe_bot_claim(surface, key, message)
-        self._channel_drive(key)
+
+        def _drive() -> None:
+            self._archive_channel_sighting(message)
+            self._probe_bot_claim(surface, key, message)
+            self._channel_drive(key)
+
+        spawn = getattr(self, "_spawn_background_beat", None)
+        if spawn is not None:
+            spawn(f"channel:{key}", _drive)
+        else:
+            _drive()
 
     def _archive_channel_sighting(self, message):  # type: ignore[no-untyped-def]
         """Telegram channel posts also land in the owner's
