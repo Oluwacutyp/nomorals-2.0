@@ -368,6 +368,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/translate", "devon_translate"),
+    ("GET", "/v1/devon/anime", "devon_anime"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -409,6 +410,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
+    "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
 }
 
 
@@ -2120,6 +2122,40 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 114: composed anime query surface (paged
+        # lines/picks, status/home); read actions only —
+        # favorites/open/picture/identify stay on chat.
+        from nomorals.tools.anime import anime_query
+
+        q = (request.query.get("q") or request.query.get("query")
+             or "").strip()
+        action = (request.query.get("action") or "title").strip()
+        raw_limit, raw_offset = (request.query.get("limit"),
+                                 request.query.get("offset"))
+        try:
+            limit = int(raw_limit) if raw_limit else 10
+            offset = int(raw_offset) if raw_offset else 0
+        except ValueError:
+            raise HttpError(400, "bad_input",
+                            "limit/offset must be integers") from None
+        try:
+            out = anime_query(
+                action, query=q,
+                kind=request.query.get("kind") or "anime",
+                limit=limit, offset=offset)
+        except Exception as exc:  # noqa: BLE001 - anime sources down
+            raise HttpError(502, "anime_failed",
+                            str(exc)[:300]) from None
+        if not out.get("ok"):
+            status = {"bad_input": 400,
+                      "not_found": 404}.get(
+                          str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "anime_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "anime failed"))
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:

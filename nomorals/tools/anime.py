@@ -29,7 +29,9 @@ from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
-__all__ = ["build_service", "render_outcome", "register", "run_anime"]
+__all__ = ["build_service", "render_outcome", "register", "run_anime",
+           "anime_query", "format_anime_query",
+           "ANIME_QUERY_ACTIONS"]
 
 _ACTIONS = (
     "title", "character", "staff", "studio", "cast", "episodes",
@@ -254,6 +256,198 @@ def run_anime(context: Any, action: str = "title", query: str = "",
         return (f"unknown favorites action {sub!r} — "
                 "list | add <title> | remove <title|n> | open <n>")
     return (f"unknown anime action {action!r} — " + " | ".join(_ACTIONS))
+
+
+# --- Wave-114 query composition ------------------------------------
+# The anime organ had chat + brain-tool surfaces but no composed
+# query/endpoint surface like waves 83-113: paged lines/picks over
+# the same AnimeService outcomes, no-network status/home naming the
+# read actions and the stateful/media actions that stay on chat
+# (favorites/open/picture/identify), validation before any network,
+# outcome failures classified not_found vs upstream, AniList/Jikan
+# provenance named, plain-words rendering for TG/WA parity.
+
+ANIME_QUERY_ACTIONS = (
+    "title", "character", "staff", "studio", "cast", "episodes",
+    "trailer", "streaming", "review", "next", "recommend", "top",
+    "popular", "trending", "airing", "upcoming", "season", "random",
+    "quote", "genres", "genre", "status", "home")
+_ANIME_QUERY_SOURCE = ("AniList catalogue with MyAnimeList (Jikan) "
+                       "cross-check; quotes/image pools named on "
+                       "their own outcomes")
+_ANIME_NEEDS_QUERY = frozenset({
+    "title", "character", "staff", "studio", "cast", "episodes",
+    "trailer", "streaming", "review", "next", "recommend", "genre"})
+_ANIME_KINDS = ("anime", "manga", "character")
+
+
+def _aqerr(message: str, kind: str = "bad_input") -> dict[str, Any]:
+    return {"ok": False, "error": message, "error_kind": kind}
+
+
+def _aqint(name: str, value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be an integer") from None
+
+
+def _aqpage(rows: list, limit: int, offset: int):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows),
+                  "limit": limit, "offset": offset}
+
+
+def _anime_outcome(svc: Any, action: str, query: str, kind: str,
+                   chat_key: str) -> Any:
+    if action == "title":
+        return svc.search_title(kind, query, chat_key=chat_key)
+    if action == "character":
+        return svc.search_character(query, chat_key=chat_key)
+    if action == "staff":
+        return svc.search_staff(query, chat_key=chat_key)
+    if action == "studio":
+        return svc.search_studio(query, chat_key=chat_key)
+    if action == "cast":
+        return svc.cast_of(query)
+    if action == "episodes":
+        return svc.episodes(query)
+    if action == "trailer":
+        return svc.trailer(query)
+    if action == "streaming":
+        return svc.streaming(query)
+    if action == "review":
+        return svc.review(query)
+    if action == "next":
+        return svc.next_episode(query)
+    if action == "recommend":
+        return svc.recommend(query, chat_key=chat_key)
+    if action == "top":
+        return svc.top(kind, chat_key=chat_key)
+    if action == "popular":
+        return svc.popular(kind, chat_key=chat_key)
+    if action == "trending":
+        return svc.trending(kind, chat_key=chat_key)
+    if action == "airing":
+        return svc.airing(chat_key=chat_key)
+    if action == "upcoming":
+        return svc.upcoming(chat_key=chat_key)
+    if action == "season":
+        parts = query.split() if query else []
+        year, season_name = None, ""
+        for part in parts:
+            if part.isdigit():
+                year = int(part)
+            else:
+                season_name = part
+        if not season_name:
+            season_name, year = svc.current_season()
+        return svc.season(season_name, year, chat_key=chat_key)
+    if action == "random":
+        if kind == "character":
+            return svc.random_character()
+        return svc.random_media(kind)
+    if action == "quote":
+        return svc.quote(query)
+    if action == "genres":
+        return svc.genres()
+    return svc.genre(query, chat_key=chat_key)
+
+
+def anime_query(action: str = "status", *, query: str = "",
+                kind: str = "anime", limit: Any = 10,
+                offset: Any = 0, service: Any = None,
+                context: Any = None,
+                chat_key: str = "endpoint") -> dict[str, Any]:
+    """Compose the anime organ. ``service`` injectable for tests."""
+    action = str(action or "").strip().lower()
+    if action not in ANIME_QUERY_ACTIONS:
+        return _aqerr(f"unknown action {action!r} — one of "
+                      f"{', '.join(ANIME_QUERY_ACTIONS)}")
+    try:
+        limit = _aqint("limit", limit)
+        offset = _aqint("offset", offset)
+    except ValueError as exc:
+        return _aqerr(str(exc))
+    if not 1 <= limit <= 100 or offset < 0:
+        return _aqerr("limit must be 1..100 and offset >= 0")
+    kind = str(kind or "anime").strip().lower()
+    if kind not in _ANIME_KINDS:
+        return _aqerr(f"kind must be one of {', '.join(_ANIME_KINDS)}")
+    if action in ("status", "home"):
+        return {"ok": True, "action": action,
+                "actions": list(ANIME_QUERY_ACTIONS),
+                "kinds": list(_ANIME_KINDS),
+                "chat_only": ["favorites", "open", "picture",
+                              "identify"],
+                "source": _ANIME_QUERY_SOURCE}
+    query = str(query or "").strip()
+    if action in _ANIME_NEEDS_QUERY and not query:
+        return _aqerr(f"query is required for {action} — "
+                      "which title or name?")
+    if action == "season" and query:
+        seasons = {"winter", "spring", "summer", "fall", "autumn"}
+        words = [p.lower() for p in query.split()
+                 if not p.isdigit()]
+        if words and words[0] not in seasons:
+            return _aqerr("season must be winter|spring|summer|fall"
+                          " with an optional year")
+    svc = service if service is not None else build_service(context)
+    outcome = _anime_outcome(svc, action, query, kind, chat_key)
+    if not getattr(outcome, "ok", False):
+        error = str(getattr(outcome, "error", "") or
+                    "anime lookup failed")
+        lowered = error.lower()
+        kind_err = ("not_found" if ("no " in lowered
+                                    or "nothing" in lowered
+                                    or "not found" in lowered)
+                    else "upstream")
+        return _aqerr(error, kind=kind_err)
+    lines = [str(line) for line in
+             (getattr(outcome, "lines", None) or [])]
+    page, meta = _aqpage(lines, limit, offset)
+    picks = [{"label": str(label), "command": str(command)}
+             for label, command in
+             (getattr(outcome, "picks", None) or [])]
+    pick_page, pick_meta = _aqpage(picks, limit, offset)
+    return {"ok": True, "action": action, "kind": kind,
+            "title": str(getattr(outcome, "title", "") or ""),
+            "icon": str(getattr(outcome, "icon", "") or ""),
+            "lines": page, **meta,
+            "picks": pick_page,
+            "picks_total": pick_meta["total"],
+            "picks_has_more": pick_meta["has_more"],
+            "stats": {str(k): v for k, v in
+                      (getattr(outcome, "stats", None) or [])},
+            "image_url": str(getattr(outcome, "image_url", "")
+                             or ""),
+            "note": str(getattr(outcome, "note", "") or ""),
+            "text": render_outcome(outcome),
+            "source": _ANIME_QUERY_SOURCE}
+
+
+def format_anime_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering, same on TG and WA."""
+    if not out.get("ok"):
+        return str(out.get("error") or "that didn't work")
+    if out.get("action") in ("status", "home"):
+        return (f"Anime: {', '.join(out.get('actions', []))} — "
+                f"{out.get('source', '')}")
+    lines = []
+    if out.get("title"):
+        lines.append(f"{out.get('icon', '')} {out['title']}".strip())
+    lines += [f"  {line}" for line in out.get("lines", [])]
+    if out.get("has_more"):
+        lines.append(f"  … {out.get('count', 0)} of "
+                     f"{out.get('total', 0)} lines, ask for more")
+    lines += [f"  {p['label']} — `{p['command']}`"
+              for p in out.get("picks", [])]
+    if out.get("note"):
+        lines.append(str(out["note"]))
+    return "\n".join(lines) or str(out.get("text") or "")
 
 
 def register(registry: Any) -> None:
