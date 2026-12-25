@@ -27,7 +27,8 @@ from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
-__all__ = ["register", "run_shows", "show_store", "shows_home"]
+__all__ = ["register", "run_shows", "show_store", "shows_home",
+           "shows_query", "format_shows_query"]
 
 _ACTIONS = (
     "list", "create", "show", "episode", "episodes", "rss",
@@ -338,6 +339,147 @@ def run_shows(context: Any, action: str = "list", target: str = "",
 
     return (f"unknown shows action {action!r} — " + " | ".join(_ACTIONS))
 
+
+_QUERY_ACTIONS = _ACTIONS + ("status", "home")
+
+
+def _page(rows: list, limit: int, offset: int) -> dict[str, Any]:
+    total = len(rows)
+    chunk = rows[offset:offset + limit]
+    return {"rows": chunk, "count": len(chunk), "total": total,
+            "has_more": offset + len(chunk) < total,
+            "limit": limit, "offset": offset}
+
+
+def shows_query(action: str = "list", *, target: str = "",
+                title: str = "", text: str = "",
+                approve: bool = False, limit: int = 10,
+                offset: int = 0, context: Any = None,
+                store: Any = None) -> dict[str, Any]:
+    """Composed shows surface: structured paged reads over the same
+    store, mutations delegated to ``run_shows`` so publish approval
+    and publicface gates are exactly the chat/brain ones. Validation
+    runs before any store touch; status/home touch nothing."""
+    action = (action or "list").lower().strip()
+    target, title, text = (target or "").strip(), (title or "").strip(), text or ""
+
+    def bad(msg: str) -> dict[str, Any]:
+        return {"ok": False, "action": action, "error_kind": "bad_input",
+                "error": msg, "source": "Devon shows store"}
+
+    if action not in _QUERY_ACTIONS:
+        return bad(f"unknown shows action {action!r} — "
+                   + " | ".join(_QUERY_ACTIONS))
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or not 1 <= limit <= 100:
+        return bad("limit must be an integer 1-100")
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        return bad("offset must be a non-negative integer")
+    if not isinstance(approve, bool):
+        return bad("approve must be a boolean")
+    if action in ("show", "episodes", "rss", "publish", "delete",
+                  "remove", "create") and not target:
+        return bad(f"shows {action} needs a target")
+    if action == "episode":
+        if not target or not title:
+            return bad("shows episode needs a show target and a title")
+        segments, error = _parse_segments(text)
+        if error:
+            return bad(error)
+        if not segments:
+            return bad("an episode needs at least one segment")
+    if action == "schedule" and not (target or text.strip()):
+        return bad("schedule needs a schedule string")
+
+    base = {"ok": True, "action": action, "source": "Devon shows store"}
+    if action in ("status", "home"):
+        return {**base, "actions": list(_QUERY_ACTIONS),
+                "segment_kinds": ["script", "voice", "bed", "ad"],
+                "publish_gate": "owner approve=true in the call; "
+                                "publicface private-data gate still applies",
+                "tick": "15-minute autonomous tick composes drafts, "
+                        "never publishes"}
+
+    store = store if store is not None else show_store(context)
+
+    def not_found(msg: str) -> dict[str, Any]:
+        return {"ok": False, "action": action,
+                "error_kind": "not_found", "error": msg,
+                "source": "Devon shows store"}
+
+    if action == "list":
+        rows = [{**s, "episode_count": len(store.list_episodes(
+            str(s.get("id", ""))))} for s in store.list_shows()]
+        return {**base, "shows": _page(rows, limit, offset)}
+    if action in ("show", "episodes"):
+        show = _resolve_show(store, target)
+        if show is None:
+            return not_found(f"no show matching {target!r}")
+        eps = store.list_episodes(str(show.get("id", "")))
+        return {**base, "show": show,
+                "episodes": _page(eps, limit, offset)}
+    if action == "rss":
+        ep = _resolve_episode(store, target)
+        if ep is None:
+            return not_found(f"no episode matching {target!r}")
+        return {**base, "episode_id": ep.get("id"),
+                "rss_item": ep.get("rss_item") or ""}
+
+    # Mutations + schedule/tick: one organ path, text preserved,
+    # outcome classified honestly (refused publish is not success).
+    if store is not None and context is None:
+        # Injected store (tests): run_shows would open its own, so
+        # only schedule validation is store-free here.
+        if action != "schedule":
+            return bad("mutation needs a context (store injection is "
+                       "read-only)")
+    out_text = run_shows(context, action=action, target=target,
+                         title=title, text=text, approve=approve)
+    if out_text.startswith(("no show matching", "no episode matching")):
+        return {**not_found(out_text), "text": out_text}
+    if out_text.startswith(("not published:", "left as draft:")):
+        return {"ok": False, "action": action, "error_kind": "refused",
+                "error": out_text, "text": out_text,
+                "source": "Devon shows store"}
+    if out_text.startswith(("unknown shows action", "shows ",
+                            "an episode needs", "unknown segment",
+                            "schedule needs", "schedule not understood")):
+        return {**bad(out_text), "text": out_text}
+    if "tick failed" in out_text:
+        return {"ok": False, "action": action, "error_kind": "upstream",
+                "error": out_text, "text": out_text,
+                "source": "Devon shows store"}
+    return {**base, "text": out_text}
+
+
+def format_shows_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return str(out.get("error") or "shows failed")
+    action = out.get("action")
+    if action in ("status", "home"):
+        return ("Shows: " + " | ".join(out["actions"])
+                + f"\nPublish: {out['publish_gate']}")
+    if action == "list":
+        page = out["shows"]
+        if not page["total"]:
+            return "no shows yet — create one with a title."
+        lines = [f"shows ({page['count']} of {page['total']}):"]
+        lines += [f"  {s['id']}: {s['title']} "
+                  f"({s['episode_count']} episode(s))"
+                  for s in page["rows"]]
+        return "\n".join(lines)
+    if action in ("show", "episodes"):
+        page, show = out["episodes"], out["show"]
+        lines = [f"{show['title']} — {show['id']} "
+                 f"({page['count']} of {page['total']} episodes)"]
+        lines += [f"  {e['id']}: {e['title']}"
+                  + (" [published]" if e.get("published") else "")
+                  for e in page["rows"]]
+        return "\n".join(lines)
+    if action == "rss":
+        return out.get("rss_item") or "(no RSS item stored)"
+    return str(out.get("text") or "")
 
 def register(registry: Any) -> None:
     context = registry.context

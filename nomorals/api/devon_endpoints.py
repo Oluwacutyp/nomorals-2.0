@@ -369,6 +369,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
+    ("GET", "/v1/devon/shows", "devon_shows"),
+    ("POST", "/v1/devon/shows", "devon_shows"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -411,6 +413,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
+    "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
+    "POST /v1/devon/shows": "Devon shows create/episode/publish/delete/remove/schedule/tick (JSON {action, target, title, text, approve, limit, offset}; publish needs approve=true)",
 }
 
 
@@ -2156,6 +2160,47 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "anime_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "anime failed"))
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_shows(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 115: composed shows query surface. Context home is
+        # the organ home (NM_HOME), not the endpoints job home, so
+        # endpoint and chat read the same shows store. Publish
+        # still needs approve=true in the call.
+        from types import SimpleNamespace
+
+        from nomorals.tools.shows import shows_query
+
+        params: dict[str, Any] = dict(request.query)
+        if request.handler.command == "POST":
+            params.update(request.json())
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 10), ("offset", 0)):
+            raw = params.get(name)
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        approve = params.get("approve", False)
+        if isinstance(approve, str):
+            approve = approve.lower() in ("true", "1", "yes")
+        home = os.environ.get("NM_HOME") or os.path.expanduser("~/.nomorals")
+        context = SimpleNamespace(
+            settings=SimpleNamespace(home_path=home))
+        out = shows_query(
+            action=str(params.get("action") or "list"),
+            target=str(params.get("target") or ""),
+            title=str(params.get("title") or ""),
+            text=str(params.get("text") or ""),
+            approve=approve, limit=numbers["limit"],
+            offset=numbers["offset"], context=context)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403}.get(str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "shows_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "shows failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
