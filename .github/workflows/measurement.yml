@@ -1,0 +1,31 @@
+name: Registry measurement
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'nomorals/**/*.py'
+      - tests/test_registry_measurement.py
+      - tests/registry_census.py
+      - .github/workflows/measurement.yml
+      - .github/workflows/shared-measurement.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - 'nomorals/**/*.py'
+      - tests/test_registry_measurement.py
+      - tests/registry_census.py
+      - .github/workflows/measurement.yml
+      - .github/workflows/shared-measurement.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: registry-measurement-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  measure:
+    uses: ./.github/workflows/shared-measurement.yml

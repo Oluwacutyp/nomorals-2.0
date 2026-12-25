@@ -1,0 +1,32 @@
+name: Shared registry measurement
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: ./.github/actions/ci-setup
+        with:
+          python-version: "3.12"
+          dev-deps: "true"
+          with-ffmpeg: "false"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.nomorals/cache/needs_brain_v1.json
+          key: needs-brain-v1-3.12-${{ hashFiles('nomorals/**/*.py') }}
+          restore-keys: |
+            needs-brain-v1-3.12-
+      - run: python3 -m pytest tests/test_registry_measurement.py -s
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: registry-measurement
+          path: registry-measurement.txt
+          if-no-files-found: warn
