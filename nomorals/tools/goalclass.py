@@ -91,7 +91,7 @@ def register(registry: Any) -> None:
             "action=complete completes a goal. action=class re-files a "
             "goal under another class."
         ),
-        capability="memory.write",
+        capability="mem.write",
         parameters={
             "action": "str — create|list|board|classes|define_class|remove_class|progress|checkin|checkins|milestones|complete|class",
             "title": "str — goal title (create) or class title (define_class)",
