@@ -650,6 +650,7 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.map": 5,         # tool surface over agents.map (Atlas)
     "nomorals.tools.weather": 5,       # tool surface over agents.weather
     "nomorals.tools.faith": 5,         # prayer/quran surface over agents.weather geocode
+    "nomorals.tools.quran": 5,         # quran composition surface over tools.faith (wave-93 shape)
     "nomorals.tools.streaming": 5,     # streaming surface over TVMaze/Archive rungs
     "nomorals.tools.temp_comms": 5,    # tempmail/tempnumber surface over mail rungs + accounts.temp_sms
     "nomorals.tools.sports": 5,        # sports surface over ESPN/TheSportsDB rungs
@@ -5222,8 +5223,9 @@ class TestLayering(unittest.TestCase):
         return [] with no briefing stored — so the due show is
         skipped, never crashed), and an unknown action fails
         honestly; the registry seam still attaches the tool. The
-        tool's only production static importer is the L7 ``nm
-        shows`` CLI — so 5 <= 5 <= 7 satisfies the pin rule — and
+        tool's production static importers are the L7 ``nm
+        shows`` CLI and the L7 devon_endpoints shows leg — so
+        5 <= 5 <= 7 satisfies the pin rule — and
         the registry loads it dynamically by dotted name.
         """
         self.assertEqual(layer_of_dotted("nomorals.tools.shows"), 5)
@@ -5310,10 +5312,11 @@ class TestLayering(unittest.TestCase):
             self.assertIn("shows", registry.tools)
             via_registry = registry.tools["shows"](action="list")
             self.assertIn("Morning Pulse", via_registry)
-        # The tool's only production static importer is the L7
-        # ``nm shows`` CLI — so 5 <= 5 <= 7 satisfies the pin rule.
+        # Production static importers: L7 ``nm shows`` CLI and
+        # L7 devon_endpoints shows leg — 5 <= 5 <= 7 pin rule.
         importers = _static_importers("nomorals.tools.shows")
-        self.assertEqual(importers, ["nomorals.cmdline.commands.shows"])
+        self.assertEqual(importers, ["nomorals.api.devon_endpoints",
+                                     "nomorals.cmdline.commands.shows"])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
         self.assertIn(
@@ -5339,8 +5342,9 @@ class TestLayering(unittest.TestCase):
         answers a visa query, lists trips (none yet), adds a watcher
         and lists it, reports the airport table, and an unknown
         action fails honestly with ToolError; the registry seam still
-        attaches the tool. The tool has NO production static importer
-        — so 5 <= 5 <= (none) satisfies the pin rule — and the
+        attaches the tool. The tool's only production static
+        importer is the L7 devon_endpoints travel leg — so
+        5 <= 5 <= 7 satisfies the pin rule — and the
         registry loads it dynamically by dotted name.
         """
         self.assertEqual(layer_of_dotted("nomorals.tools.travel"), 5)
@@ -5420,10 +5424,10 @@ class TestLayering(unittest.TestCase):
                 travel_fn(action="bogus", **paths)
             self.assertIn("unknown travel action 'bogus'",
                           str(caught.exception))
-        # The tool has NO production static importer — so
-        # 5 <= 5 <= (none) satisfies the pin rule.
+        # Only production static importer: L7 devon_endpoints
+        # travel leg — 5 <= 5 <= 7 satisfies the pin rule.
         importers = _static_importers("nomorals.tools.travel")
-        self.assertEqual(importers, [])
+        self.assertEqual(importers, ["nomorals.api.devon_endpoints"])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
         self.assertIn(

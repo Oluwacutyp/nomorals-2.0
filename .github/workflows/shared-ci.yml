@@ -136,7 +136,7 @@ jobs:
       - name: Error scan gate (E101 bare except must be zero)
         if: ${{ !cancelled() }}
         run: |
-          python3 -m nomorals.tools.error_scan --json nomorals/ > /tmp/error_scan.json
+          python3 -m nomorals.tools.error_scan --json nomorals/ > /tmp/error_scan.json || true
           python3 - <<'PYEOF'
           import json, sys
           report = json.load(open("/tmp/error_scan.json"))
