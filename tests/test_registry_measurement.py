@@ -79,8 +79,11 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # Wave-1 faith parity adds exactly prayer_times + quran: hash
 # recomputed from that measured 1180-name list plus the two new
 # names (diff = +prayer_times +quran, nothing else), 1182 names.
+# Wave-1 streaming parity adds exactly streaming: hash recomputed
+# from the measured 1182-name list (run 51801748850 on b4377ea)
+# plus that one name, 1183 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "f971f050d80edd95f1e93980a52a96c06c3bb6bcba22f4dd5337c357a5192d02")
+    "a329e44b3e4fca98a69d8b8c7194a12c8f24804f7625d4ddccdb44a378ea28db")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 

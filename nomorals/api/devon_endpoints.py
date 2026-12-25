@@ -359,6 +359,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/bible", "devon_bible"),
     ("GET", "/v1/devon/prayer", "devon_prayer"),
     ("GET", "/v1/devon/quran", "devon_quran"),
+    ("GET", "/v1/devon/streaming", "devon_streaming"),
     ("POST", "/v1/devon/translate", "devon_translate"),
 ]
 
@@ -392,6 +393,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/bible": "Bible passage lookup (bible-api.com → bolls.life)",
     "GET /v1/devon/prayer": "Prayer times computed locally (?place=Lagos or ?lat=&lon=&tz=, ?method=&asr=)",
     "GET /v1/devon/quran": "Quran lookup quoted exactly (?ref=2:255 | ?surah=36 | ?search=patience, ?edition=asad)",
+    "GET /v1/devon/streaming": "Film/show/drama search, details, episodes, lawful sources (?q=dark | ?action=episodes&ref=tvmaze:169)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
 }
 
@@ -1509,6 +1511,25 @@ class DevonEndpoints:
             raise HttpError(400, "bad_input", str(exc)[:400]) from None
         except Exception as exc:  # noqa: BLE001 - text rung down
             raise HttpError(502, "quran_failed", str(exc)[:300]) from None
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_streaming(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import streaming as streaming_tool
+
+        action = (request.query.get("action") or "search").strip()
+        try:
+            out = streaming_tool.streaming(
+                action=action,
+                query=(request.query.get("q") or "").strip(),
+                ref=(request.query.get("ref") or "").strip(),
+                kind=(request.query.get("kind") or "all").strip(),
+                season=int(request.query.get("season") or 0),
+                limit=int(request.query.get("limit") or 8))
+        except ValueError as exc:
+            raise HttpError(400, "bad_input", str(exc)[:400]) from None
+        if not out.get("ok"):
+            raise HttpError(502, "streaming_failed",
+                            str(out.get("error") or "streaming failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:

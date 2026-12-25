@@ -650,6 +650,7 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.map": 5,         # tool surface over agents.map (Atlas)
     "nomorals.tools.weather": 5,       # tool surface over agents.weather
     "nomorals.tools.faith": 5,         # prayer/quran surface over agents.weather geocode
+    "nomorals.tools.streaming": 5,     # streaming surface over TVMaze/Archive rungs
     "nomorals.tools.workspace": 5,     # tool surface over workspace/goals/projects
     # Slice 116: tools.stream is a tool surface over the L5 stream
     # organ — it IS the production caller for both stream clients
