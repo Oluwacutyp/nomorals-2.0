@@ -2,8 +2,7 @@
 
 Neither Muse environment could clone and run ``register_builtins()``
 locally, so this test runs in the repo's own CI environment instead.
-It assert registry.incidents() == (), registry.incidents()
-    asserts the knowns from the census audit and prints the unknowns
+It asserts the knowns from the census audit and prints the unknowns
 so the next commit can pin them from measured truth, not memory.
 
 Knowns asserted:
@@ -114,6 +113,7 @@ class RegistryMeasurementTests(unittest.TestCase):
         self.assertEqual(len(reg._tools), TOOL_CENSUS)
         self.assertEqual(counted, NEEDS_BRAIN_CENSUS)
         self.assertEqual(reg.failed_modules(), [])
+        self.assertEqual(reg.incidents(), ())
         self.assertEqual(set(self.capture.duplicates),
                          EXPECTED_DUPLICATES)
 
