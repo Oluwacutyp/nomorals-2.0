@@ -276,3 +276,265 @@ def register(registry: Any) -> None:
                text: str = "") -> str:
         return run_pulses(context, action=action, target=target, text=text)
     return None
+
+
+# Wave 156: composed parity query over the pulses anchor organ.
+PULSES_QUERY_ACTIONS = (
+    "status", "home", "actions", "slots", "schedule", "confirm",
+    "drift", "fire", "adopted", "adopt")
+_PULSES_CATALOGUE = (
+    ("status", "anchor timezone, today's slots, adopted schedule"),
+    ("home", "actions and provenance, no store read"),
+    ("actions", "paged action catalogue"),
+    ("slots", "paged slot catalogue, proposed + legacy walls"),
+    ("schedule", "every slot's fire instant for a date, paged"),
+    ("confirm", "legacy schedule in owner-local time, flags named"),
+    ("drift", "DST drift proof across the Denver fall-back"),
+    ("fire", "UTC instant for one slot or HH:MM owner-local"),
+    ("adopted", "the durable adoption record, if any"),
+    ("adopt", "adopt proposed schedule, confirm=true, POST-only"),
+)
+_PULSES_READS = tuple(a for a in PULSES_QUERY_ACTIONS
+                      if a != "adopt")
+
+
+def _pu_err(kind: str, msg: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": False, "error_kind": kind, "error": msg, **extra}
+
+
+def _pu_page(rows: list, limit: int, offset: int) -> dict[str, Any]:
+    page = rows[offset:offset + limit]
+    return {"count": len(page), "total": len(rows),
+            "has_more": offset + len(page) < len(rows),
+            "limit": limit, "offset": offset}
+
+
+def pulses_query(action: str = "status", *, context: Any = None,
+                 home: str = "", timezone: str = "",
+                 slot: str = "", on_date: str = "",
+                 before: str = "", after: str = "",
+                 confirm: Any = False, limit: Any = 20,
+                 offset: Any = 0) -> dict[str, Any]:
+    """Composed pulses surface: one anchor organ, every surface.
+
+    Validation before any store/settings touch; catalogue actions
+    read nothing. Slot names, HH:MM and dates are checked strictly
+    here — the organ clamps/defaults garbage, this surface names it
+    ``bad_input`` instead of silently firing at 06:00. ``adopt`` is
+    the only write and needs ``confirm=true``.
+    """
+    from datetime import date as _date
+
+    act = str(action or "status").strip().lower().replace("-", "_")
+    if act not in PULSES_QUERY_ACTIONS:
+        return _pu_err("bad_input",
+                       f"unknown pulses action {act!r}",
+                       actions=list(PULSES_QUERY_ACTIONS))
+    for nm, val, lo in (("limit", limit, 1), ("offset", offset, 0)):
+        if isinstance(val, bool) or not isinstance(val, int) \
+                or val < lo:
+            return _pu_err("bad_input",
+                           f"{nm} must be an int >= {lo}")
+    for nm, val in (("home", home), ("timezone", timezone),
+                    ("slot", slot), ("on_date", on_date),
+                    ("before", before), ("after", after)):
+        if not isinstance(val, str):
+            return _pu_err("bad_input", f"{nm} must be a string")
+    if not isinstance(confirm, bool):
+        return _pu_err("bad_input", "confirm must be a boolean")
+    for nm, val in (("on_date", on_date), ("before", before),
+                    ("after", after)):
+        if val.strip():
+            try:
+                _date.fromisoformat(val.strip())
+            except ValueError:
+                return _pu_err(
+                    "bad_input",
+                    f"{nm} must be an ISO date YYYY-MM-DD")
+    if before.strip() and after.strip() and before.strip() >= \
+            after.strip():
+        return _pu_err("bad_input", "before must precede after")
+    target = slot.strip().lower()
+    if act == "fire":
+        if not target:
+            return _pu_err("bad_input",
+                           "fire needs slot=<name|HH:MM>")
+        if ":" in target:
+            parts = target.split(":")
+            ok = len(parts) == 2 and all(
+                p.isdigit() and len(p) == 2 for p in parts) and \
+                int(parts[0]) <= 23 and int(parts[1]) <= 59
+            if not ok:
+                return _pu_err(
+                    "bad_input",
+                    f"fire time must be HH:MM 00:00-23:59, "
+                    f"not {target!r}")
+        elif target not in ("morning", "afternoon", "evening"):
+            return _pu_err(
+                "bad_input",
+                f"unknown slot {target!r} — morning | afternoon "
+                "| evening, or HH:MM")
+    if act == "adopt" and confirm is not True:
+        return _pu_err("refused",
+                       "pulses adopt re-times the daily pulses — "
+                       "pass confirm=true to run it")
+    provenance = ("pulses anchor organ: owner-timezone resolution, "
+                  "DST-safe fire instants, adoption store at "
+                  "<home>/data/pulses.json; firing itself is the "
+                  "morning pulse")
+    base = {"ok": True, "action": act, "provenance": provenance}
+    if act in ("home", "actions"):
+        rows = [{"name": n, "note": d}
+                for n, d in _PULSES_CATALOGUE]
+        return {**base, "catalogue": rows[offset:offset + limit],
+                **_pu_page(rows, limit, offset),
+                "actions": list(PULSES_QUERY_ACTIONS),
+                "reads": list(_PULSES_READS),
+                "post_only": ["adopt"]}
+    from ..pulses.adoption import AdoptionStore, default_pulses_path
+    from ..pulses.timezone import (
+        LEGACY_DENVER_SCHEDULE,
+        PROPOSED_OWNER_SCHEDULE,
+        PulseAnchor,
+        confirm_routine,
+        drift_report,
+        resolve_owner_tz,
+    )
+
+    if timezone.strip():
+        anchor = PulseAnchor(timezone.strip())
+        _n, _t, source = resolve_owner_tz(
+            {"owner_timezone": timezone.strip()})
+    else:
+        anchor = _anchor(context)
+        _n, _t, source = resolve_owner_tz(
+            {"owner_timezone": anchor.owner_tz})
+    home_path = Path(home).expanduser() if home.strip() \
+        else _home_path(context)
+    store = AdoptionStore(
+        default_pulses_path(home_path)
+        if home_path is not None else None)
+    day = on_date.strip() or None
+    try:
+        if act == "slots":
+            rows = [{"slot": s,
+                     "proposed_wall": PROPOSED_OWNER_SCHEDULE[s],
+                     "legacy_wall": LEGACY_DENVER_SCHEDULE[s][0],
+                     "legacy_zone": LEGACY_DENVER_SCHEDULE[s][1]}
+                    for s in PROPOSED_OWNER_SCHEDULE]
+            return {**base, "owner_tz": anchor.owner_tz,
+                    "slots": rows[offset:offset + limit],
+                    **_pu_page(rows, limit, offset)}
+        if act in ("status", "schedule"):
+            sched = anchor.schedule_for(on_date=day)
+            rows = [{"slot": s, **row} for s, row in sched.items()]
+            adopted = store.current()
+            return {**base, "owner_tz": anchor.owner_tz,
+                    "resolved_via": source,
+                    "schedule": rows[offset:offset + limit],
+                    **_pu_page(rows, limit, offset),
+                    "adopted": adopted or None}
+        if act == "adopted":
+            adopted = store.current()
+            if not adopted:
+                return _pu_err(
+                    "not_found",
+                    "no pulse schedule adopted yet — confirm "
+                    "shows what needs confirming")
+            return {**base, "owner_tz": anchor.owner_tz,
+                    "adopted": adopted}
+        if act == "confirm":
+            return {**base, **confirm_routine(anchor, on_date=day)}
+        if act == "drift":
+            return {**base, **drift_report(
+                anchor,
+                before=before.strip() or "2026-10-20",
+                after=after.strip() or "2026-11-10")}
+        if act == "fire":
+            if ":" in target:
+                hour, minute = (int(p) for p in target.split(":"))
+                instant = anchor.fire(hour, minute, on_date=day)
+                label = target
+            else:
+                instant = anchor.fire_slot(target, on_date=day)
+                label = target
+            local = instant.astimezone(anchor.tzinfo)
+            return {**base, "owner_tz": anchor.owner_tz,
+                    "slot": label, "utc": instant.isoformat(),
+                    "owner_local": local.strftime(
+                        "%Y-%m-%d %H:%M %Z")}
+        # adopt — same organ pieces run_pulses drives, structured.
+        result = confirm_routine(anchor, on_date=day)
+        if not result.get("needs_confirmation"):
+            return {**base, "owner_tz": anchor.owner_tz,
+                    "adopted": store.current() or None,
+                    "changed": False,
+                    "note": "nothing needs confirming — the "
+                            "schedule already looks sane in "
+                            "owner-local time"}
+        schedule = dict(PROPOSED_OWNER_SCHEDULE)
+        record = store.record(
+            schedule, owner_tz=anchor.owner_tz,
+            source="pulses adopt (owner confirmation)")
+        applied = apply_slot_times(context, schedule,
+                                   owner_tz=anchor.owner_tz)
+        return {**base, "owner_tz": anchor.owner_tz,
+                "adopted": record, "changed": True,
+                "applied": applied}
+    except Exception as exc:  # noqa: BLE001 - honest, never faked
+        return _pu_err("upstream", str(exc) or type(exc).__name__)
+
+
+def format_pulses_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"Pulses: {out.get('error') or 'failed'}"
+    act = out.get("action")
+    if act in ("home", "actions"):
+        lines = ["Pulses — owner-timezone anchor"]
+        lines += [f"• {r['name']}: {r.get('note', '')}"
+                  for r in out.get("catalogue", [])]
+        if out.get("has_more"):
+            lines.append(
+                f"… {out['total'] - out['offset'] - out['count']} "
+                "more")
+        return "\n".join(lines)
+    if act in ("status", "schedule", "slots"):
+        lines = [f"Pulses anchored to {out.get('owner_tz')}:"]
+        for r in out.get("schedule") or out.get("slots") or []:
+            lines.append(
+                f"• {r['slot']}: "
+                f"{r.get('wall') or r.get('proposed_wall')} "
+                f"owner-local ({str(r.get('utc', ''))[:16]} UTC)"
+                if r.get("utc") else
+                f"• {r['slot']}: {r.get('proposed_wall')} "
+                f"owner-local (legacy {r.get('legacy_wall')} "
+                f"{r.get('legacy_zone')})")
+        adopted = out.get("adopted")
+        lines.append(
+            "adopted: " + ", ".join(
+                f"{s} {t}" for s, t in
+                (adopted.get("schedule") or {}).items())
+            if adopted else "no schedule adopted yet")
+        return "\n".join(lines)
+    if act == "confirm":
+        return _render_confirm(out)
+    if act == "drift":
+        return _render_drift(out)
+    if act == "fire":
+        return (f"{out.get('slot')} fires at "
+                f"{out.get('owner_local')} "
+                f"({out.get('utc')} UTC) in {out.get('owner_tz')}.")
+    if act in ("adopted", "adopt"):
+        adopted = out.get("adopted") or {}
+        sched = adopted.get("schedule") or {}
+        head = ("adopted " if out.get("changed")
+                else "adopted schedule: ")
+        lines = [head + ", ".join(f"{s} {t}"
+                                  for s, t in sched.items())
+                 + f" ({adopted.get('owner_tz', '')})"]
+        lines += [f"• {a}" for a in out.get("applied", [])]
+        if out.get("note"):
+            lines.append(str(out["note"]))
+        return "\n".join(lines)
+    return f"Pulses {act}: ok"

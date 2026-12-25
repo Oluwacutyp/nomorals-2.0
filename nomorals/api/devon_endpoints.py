@@ -449,6 +449,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/giftcard", "devon_giftcard"),
     ("GET", "/v1/devon/accounts", "devon_accounts"),
     ("POST", "/v1/devon/accounts", "devon_accounts"),
+    ("GET", "/v1/devon/pulses", "devon_pulses"),
+    ("POST", "/v1/devon/pulses", "devon_pulses"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -571,6 +573,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/giftcard": "Giftcard analyze/recover/scanline/verify/encode/photo_text + reads (JSON {action, data, number, known, text, alphabet, unknown_start, unknown_end, max_symbols, max_candidates, limit, offset}; card data POST-only, never in query string)",
     "GET /v1/devon/accounts": "Accounts status/home/actions/limits/department paged (?action=home&limit=5&offset=5 | ?action=status; vault counts only, no usernames, no secrets)",
     "POST /v1/devon/accounts": "Accounts list/health/default/profiles/profile/identity/pending/create/resume/cancel/rotate/deactivate/delete + reads (JSON {action, service, username, tag, email, name, phone, checkpoint_id, note, sub_action, length, confirm, clear, probe, active_only, limit, offset}; usernames/identity/writes POST-only, writes need confirm=true, passwords never accepted or returned)",
+    "GET /v1/devon/pulses": "Pulses status/home/actions/slots/schedule/confirm/drift/fire/adopted paged (?action=schedule&limit=2&offset=2 | ?action=fire&slot=morning; owner-timezone anchor, DST-safe instants)",
+    "POST /v1/devon/pulses": "Pulses adopt + reads (JSON {action, timezone, slot, on_date, before, after, confirm, limit, offset}; adopt POST-only and needs confirm=true)",
 }
 
 
@@ -4818,6 +4822,73 @@ class DevonEndpoints:
                                 or "accounts_failed"),
                             str(out.get("error")
                                 or "accounts failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_pulses(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 156: composed pulses query; GET reads, adopt
+        # POST-only with confirm=true.
+        from nomorals.tools.pulses import pulses_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "slots", "schedule",
+                 "confirm", "drift", "fire", "adopted")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                "adopt is POST-only" if action == "adopt"
+                else f"unknown pulses action {action!r}")
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        raw_confirm = src.get("confirm")
+        if raw_confirm in (None, ""):
+            confirm = False
+        elif isinstance(raw_confirm, bool):
+            confirm = raw_confirm
+        elif str(raw_confirm).strip().lower() in ("true", "1", "yes"):
+            confirm = True
+        elif str(raw_confirm).strip().lower() in ("false", "0", "no"):
+            confirm = False
+        else:
+            raise HttpError(400, "bad_input",
+                            "confirm must be a boolean")
+        text = {}
+        for name in ("timezone", "slot", "on_date", "before",
+                     "after"):
+            raw = src.get(name)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a string")
+            text[name] = raw or ""
+        from types import SimpleNamespace
+
+        from nomorals.core.config import Settings
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(settings=Settings(home=home))
+        out = pulses_query(action=action, context=context,
+                           home=home, confirm=confirm,
+                           **text, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "pulses_failed"),
+                            str(out.get("error")
+                                or "pulses failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:

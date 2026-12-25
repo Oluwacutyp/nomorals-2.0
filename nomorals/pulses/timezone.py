@@ -348,39 +348,35 @@ def confirm_routine(anchor: PulseAnchor | None = None,
     anchor = anchor or PulseAnchor()
     legacy = _legacy_in_owner_tz(anchor, on_date=on_date)
     proposed = anchor.schedule_for(on_date=on_date)
+    # Slot-semantic windows (owner-local hours): a legacy slot
+    # landing outside its own part of day is unintentional in any
+    # season — evening at 04:00 (MDT) and at 05:00 (MST, after the
+    # fall-back) are the same bug; flagging only 04:00 made adopt
+    # unreachable all winter.
+    windows = {"morning": range(4, 12), "afternoon": range(11, 18),
+               "evening": range(17, 24)}
     flags: list[dict[str, Any]] = []
     for slot, row in legacy.items():
         owner_hour = int(row["owner_hour"])
-        if slot == "evening" and owner_hour == 4:
-            flags.append({
-                "slot": slot,
-                "severity": "needs_confirmation",
-                "status": "unconfirmed",
-                "reason": (
-                    "evening wrap lands at 04:00 owner-local "
-                    f"({row['legacy_wall']} -> {row['owner_local']}). "
-                    "04:00 is a night hour, not evening — this looks "
-                    "unintentional (Denver anchor, not owner anchor). "
-                    "Confirm explicitly to keep it, or adopt the "
-                    "proposed 19:00 owner-local evening slot."
-                ),
-                "legacy": row,
-                "proposed_wall": PROPOSED_OWNER_SCHEDULE.get(slot),
-            })
-        elif owner_hour in NIGHT_HOURS:
-            flags.append({
-                "slot": slot,
-                "severity": "needs_confirmation",
-                "status": "unconfirmed",
-                "reason": (
-                    f"{slot} lands at {owner_hour:02d}:00 owner-local "
-                    f"({row['legacy_wall']} -> {row['owner_local']}), "
-                    "inside night hours (00:00–04:59). Confirm "
-                    "explicitly to keep it."
-                ),
-                "legacy": row,
-                "proposed_wall": PROPOSED_OWNER_SCHEDULE.get(slot),
-            })
+        if owner_hour in windows.get(slot, range(24)) and \
+                owner_hour not in NIGHT_HOURS:
+            continue
+        flags.append({
+            "slot": slot,
+            "severity": "needs_confirmation",
+            "status": "unconfirmed",
+            "reason": (
+                f"{slot} lands at {owner_hour:02d}:00 owner-local "
+                f"({row['legacy_wall']} -> {row['owner_local']}), "
+                f"outside {slot} hours — this looks unintentional "
+                "(Denver anchor, not owner anchor). Confirm "
+                "explicitly to keep it, or adopt the proposed "
+                f"{PROPOSED_OWNER_SCHEDULE.get(slot)} owner-local "
+                f"{slot} slot."
+            ),
+            "legacy": row,
+            "proposed_wall": PROPOSED_OWNER_SCHEDULE.get(slot),
+        })
     return {
         "owner_tz": anchor.owner_tz,
         "as_of": (on_date if isinstance(on_date, str)
