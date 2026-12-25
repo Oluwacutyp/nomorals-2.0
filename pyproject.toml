@@ -90,10 +90,19 @@ apk = ["androguard>=4.0,<5", "apkid>=2.1,<3"]
 # offline carrier rung — the core self-provisions it at runtime when
 # absent, but a declared extra means a fresh box gets it at install.
 osint = ["phonenumbers>=8.13,<10"]
+# Devon endpoint utilities (api/devon_endpoints.py): QR make/decode
+# rungs and the edge-tts speech rung. These were declared only inside
+# the heavy chat/voice extras, so a box provisioned for the endpoints
+# alone got honest 503s for headline utilities; this lean extra is
+# the provision step. OCR still needs the tesseract system binary
+# (apt install tesseract-ocr) — no wheel provides it; pyzbar
+# likewise needs the system zbar library for QR decode.
+utilities = ["qrcode[pil]>=7.4,<9", "edge-tts>=6.1,<7",
+             "pytesseract>=0.3,<1", "pyzbar>=0.1,<1"]
 # Development / test tooling.
 dev = ["pytest>=7.4,<9", "ruff>=0.3,<1"]
 # Everything.
-all = ["nomorals[fast,media,media-edit,train,finetune,hub,ta,datasci,docs,voice,chat,cloud,mongo,genimg,browser,config,apk,osint,dev]"]
+all = ["nomorals[fast,media,media-edit,train,finetune,hub,ta,datasci,docs,voice,chat,cloud,mongo,genimg,browser,config,apk,osint,utilities,dev]"]
 
 # Everything. Install this and Devon just works — no pip-hint chasing.
 

@@ -1118,7 +1118,15 @@ class DevonEndpoints:
 
     def h_jobs_list(self, request: Request) -> tuple[int, str, bytes]:
         kind = request.query.get("kind", "")
-        limit = int(request.query.get("limit", "50") or 50)
+        raw_limit = request.query.get("limit", "50") or "50"
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            raise HttpError(400, "bad_input",
+                            f"limit must be an integer, got {raw_limit!r}") from None
+        if not 1 <= limit <= 500:
+            raise HttpError(400, "bad_input",
+                            f"limit must be between 1 and 500, got {limit}")
         return 200, "application/json", _json_bytes({
             "object": "list",
             "data": self.jobs.list(kind=kind, limit=limit)})
@@ -1237,29 +1245,62 @@ class DevonEndpoints:
 
     def h_devon_currency(self, request: Request) -> tuple[int, str, bytes]:
         body = request.json()
+        raw_amount = body.get("amount", 1)
+        if isinstance(raw_amount, bool):
+            raise HttpError(400, "bad_amount", "amount must be a number")
         try:
-            amount = float(body.get("amount", 1))
+            amount = float(raw_amount)
         except (TypeError, ValueError):
             raise HttpError(400, "bad_amount", "amount must be a number") from None
-        base = str(body.get("from") or body.get("base") or "USD").upper()
-        quote = str(body.get("to") or body.get("quote") or "NGN").upper()
+        if amount != amount or amount in (float("inf"), float("-inf")) or amount < 0:
+            raise HttpError(400, "bad_amount",
+                            "amount must be a finite, non-negative number")
+        base = str(body.get("from") or body.get("base") or "USD").strip().upper()
+        quote = str(body.get("to") or body.get("quote") or "NGN").strip().upper()
+        for code in (base, quote):
+            if not re.fullmatch(r"[A-Z]{3}", code):
+                raise HttpError(400, "bad_input",
+                                f"currency code must be 3 letters, got {code!r}")
         try:
             from nomorals.integrations.naija_shopping import get_fx_rate_info
             info = get_fx_rate_info(base, quote)
-            rate = float(info.get("rate") or 0)
-            source = str(info.get("source") or info.get("provider") or
-                         "open.er-api")
-            asof = str(info.get("date") or info.get("asof") or "")
-        except Exception:
-            from nomorals.integrations.naija_shopping import get_fx_rate
-            rate = float(get_fx_rate(base, quote))
-            source, asof = "open.er-api", ""
-        if not rate:
+        except Exception as exc:  # noqa: BLE001 - no rate is the answer
+            raise HttpError(502, "fx_failed",
+                            f"no rate for {base}/{quote} right now: "
+                            f"{str(exc)[:200]}") from None
+        if not isinstance(info, dict):
             raise HttpError(502, "fx_failed",
                             f"no rate for {base}/{quote} right now")
+        raw_rate = info.get("rate")
+        if isinstance(raw_rate, bool):
+            raise HttpError(502, "fx_failed",
+                            f"no rate for {base}/{quote} right now")
+        try:
+            rate = float(raw_rate)
+        except (TypeError, ValueError):
+            raise HttpError(502, "fx_failed",
+                            f"no rate for {base}/{quote} right now") from None
+        if rate != rate or rate in (float("inf"), float("-inf")) or rate <= 0:
+            raise HttpError(502, "fx_failed",
+                            f"no sane rate for {base}/{quote} right now")
+        # The organ's provenance vocabulary is live/fallback/identity
+        # plus rate_date; name the actual provider for a live rate and
+        # never dress the stale fallback up as live data. An unknown
+        # kind is refused, not passed through as a source name.
+        kind = str(info.get("source") or "")
+        source = {"live": "open.er-api",
+                  "fallback": "built-in fallback table (approximate)",
+                  "identity": "identity"}.get(kind)
+        if source is None:
+            raise HttpError(502, "fx_failed",
+                            f"rate for {base}/{quote} arrived without "
+                            f"known provenance ({kind!r})")
         return 200, "application/json", _json_bytes({
             "amount": amount, "from": base, "to": quote, "rate": rate,
-            "converted": amount * rate, "source": source, "asof": asof,
+            "converted": amount * rate, "source": source,
+            "asof": str(info.get("rate_date") or info.get("date") or ""),
+            "approximate": info.get("approximate") is True
+            or kind == "fallback",
             "note": "free daily reference data — show the source and date, "
                     "not a live-market claim"})
 
@@ -1268,15 +1309,31 @@ class DevonEndpoints:
         if not place:
             raise HttpError(400, "bad_input",
                             "send ?place=Lagos (or ?q=…) ")
+        units = (request.query.get("units") or "metric").strip().lower()
+        if units not in ("metric", "imperial"):
+            raise HttpError(400, "bad_input",
+                            "units must be metric or imperial, "
+                            f"got {units!r}")
+        raw_days = request.query.get("days", "3") or "3"
+        try:
+            days = int(raw_days)
+        except ValueError:
+            raise HttpError(400, "bad_input",
+                            f"days must be an integer, got {raw_days!r}") from None
+        if not 1 <= days <= 7:
+            raise HttpError(400, "bad_input",
+                            f"days must be between 1 and 7, got {days}")
         try:
             from nomorals.agents import weather as wx
             loc = wx.geocode(place)
             if loc is None:
                 raise HttpError(404, "place_not_found",
                                 f"could not find a place called {place!r}")
-            days = int(request.query.get("days", "3") or 3)
             forecast = wx.fetch_forecast(loc.latitude, loc.longitude,
-                                         days=days)
+                                         days=days, units=units)
+            if not forecast:
+                raise HttpError(502, "weather_failed",
+                                "every weather source is down right now")
         except HttpError:
             raise
         except Exception as exc:  # noqa: BLE001 - all three sources down
@@ -1292,14 +1349,23 @@ class DevonEndpoints:
             return obj
         return 200, "application/json", _json_bytes({
             "place": {"name": loc.name, "country": getattr(loc, "country", ""),
-                      "latitude": loc.latitude, "longitude": loc.longitude},
+                      "latitude": loc.latitude, "longitude": loc.longitude,
+                      "timezone": getattr(loc, "timezone", "") or None},
+            "units": units,
             "forecast": _dump(forecast)})
 
     def h_devon_wikipedia(self, request: Request) -> tuple[int, str, bytes]:
         q = (request.query.get("q") or request.query.get("query") or "").strip()
         if not q:
             raise HttpError(400, "bad_input", "send ?q=… to search")
-        lang = (request.query.get("lang") or "en").strip() or "en"
+        lang = (request.query.get("lang") or "en").strip().lower() or "en"
+        # Real editions: en, simple, zh-min-nan, es-419, be-tarask.
+        # Alphanumeric subtags only, so the value stays one hostname
+        # label and cannot escape the wikipedia.org host.
+        if len(lang) > 20 or not re.fullmatch(
+                r"[a-z]{2,8}(?:-[a-z0-9]{2,8})*", lang):
+            raise HttpError(400, "bad_input",
+                            f"lang must be a language code, got {lang!r}")
         try:
             search = _http_get_json(
                 "https://" + lang + ".wikipedia.org/w/api.php?" +
@@ -1337,8 +1403,19 @@ class DevonEndpoints:
             result = fetch_lyrics(title, artist)
         except Exception as exc:  # noqa: BLE001 - lyric sources down
             raise HttpError(502, "lyrics_failed", str(exc)[:300]) from None
-        data = dict(vars(result)) if hasattr(result, "__dict__") else {
-            "text": str(result)}
+        ok = result.get("ok") if isinstance(result, dict) else getattr(
+            result, "ok", None)
+        if ok is False:
+            reason = (result.get("reason") if isinstance(result, dict)
+                      else getattr(result, "reason", ""))
+            raise HttpError(404, "lyrics_not_found",
+                            str(reason or f"no lyrics found for {title!r}"))
+        if isinstance(result, dict):
+            data = dict(result)
+        elif hasattr(result, "__dict__"):
+            data = dict(vars(result))
+        else:
+            data = {"text": str(result)}
         return 200, "application/json", _json_bytes(
             {"title": title, "artist": artist, **data})
 
