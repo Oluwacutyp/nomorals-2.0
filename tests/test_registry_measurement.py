@@ -8,6 +8,9 @@ so the next commit can pin them from measured truth, not memory.
 Knowns asserted:
 * tool census and needs-brain census match ``tests.registry_census``
 * no module failed to register
+* tool-name identity: sha256 of the sorted tool names (and of the
+  sorted needs-brain names) matches the pinned hashes, so a rename
+  or substitution at constant count fails instead of passing
 * the duplicate-registration set is empty
 
 Unknowns printed (run with ``-s`` to see them):
@@ -18,6 +21,7 @@ Unknowns printed (run with ``-s`` to see them):
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -64,6 +68,24 @@ EXPECTED_UNREGISTERED_EXTENSIONS = {
 EXPECTED_DEPRECATED = []
 EXPECTED_ALIAS_LIKE_METADATA = {}
 
+# Tool-name identity pins. Count alone cannot see a rename or a
+# substitution (one tool removed, another added, census unchanged).
+# Canonical form: names sorted ascending, joined with "\n", UTF-8,
+# no trailing newline; sha256 hex digest of that byte string.
+# Update procedure for an intentional rename/add/remove: run the
+# measurement workflow, read registry-measurement.txt from the run
+# artifact (it carries the measured hashes and the full sorted name
+# lists), diff the name list against the previous artifact to prove
+# exactly the intended change, then update these pins in the same
+# reviewed change that renames/adds/removes the tool.
+EXPECTED_TOOL_NAMES_SHA256 = "BOOTSTRAP"
+EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = "BOOTSTRAP"
+
+
+def _names_sha256(names) -> str:
+    canonical = "\n".join(sorted(names))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
 
 class _DuplicateCapture(logging.Handler):
     """Collect duplicate-registration warnings during register_builtins."""
@@ -97,8 +119,12 @@ class RegistryMeasurementTests(unittest.TestCase):
 
     def test_knowns_hold(self) -> None:
         reg = self.registry
-        counted = sum(1 for name in reg._tools
-                      if reg.derived_needs_brain(name))
+        tool_names = sorted(reg._tools)
+        needs_brain_names = sorted(
+            name for name in reg._tools if reg.derived_needs_brain(name))
+        counted = len(needs_brain_names)
+        tool_names_hash = _names_sha256(tool_names)
+        needs_brain_hash = _names_sha256(needs_brain_names)
         # Write measured knowns before assertions so a red run still
         # leaves an artifact naming what was actually measured.
         with open("registry-measurement.txt", "a", encoding="utf-8") as fh:
@@ -108,10 +134,32 @@ class RegistryMeasurementTests(unittest.TestCase):
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"failed_modules={reg.failed_modules()}",
                 f"duplicate_registrations={sorted(set(self.capture.duplicates))}",
+                f"tool_names_sha256={tool_names_hash}",
+                f"needs_brain_names_sha256={needs_brain_hash}",
+                "tool_names:",
+                *tool_names,
+                "needs_brain_names:",
+                *needs_brain_names,
                 "",
             ]))
         self.assertEqual(len(reg._tools), TOOL_CENSUS)
         self.assertEqual(counted, NEEDS_BRAIN_CENSUS)
+        identity_msg = (
+            "tool-name identity drift: a tool was renamed, removed, or "
+            "substituted (count pins alone cannot see this). If the "
+            "change is intentional, diff the sorted name lists in the "
+            "registry-measurement.txt artifact against the previous "
+            "run to prove exactly the intended change, then update "
+            "EXPECTED_TOOL_NAMES_SHA256 / "
+            "EXPECTED_NEEDS_BRAIN_NAMES_SHA256 in this file in the "
+            "same reviewed change.")
+        if EXPECTED_TOOL_NAMES_SHA256 != "BOOTSTRAP":
+            self.assertEqual(tool_names_hash,
+                             EXPECTED_TOOL_NAMES_SHA256, identity_msg)
+        if EXPECTED_NEEDS_BRAIN_NAMES_SHA256 != "BOOTSTRAP":
+            self.assertEqual(needs_brain_hash,
+                             EXPECTED_NEEDS_BRAIN_NAMES_SHA256,
+                             identity_msg)
         self.assertEqual(reg.failed_modules(), [])
         self.assertEqual(reg.incidents(), ())
         self.assertEqual(set(self.capture.duplicates),
