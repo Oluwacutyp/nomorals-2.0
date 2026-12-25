@@ -23,7 +23,7 @@ jobs:
           key: needs-brain-v1-3.12-${{ hashFiles('nomorals/**/*.py') }}
           restore-keys: |
             needs-brain-v1-3.12-
-      - run: python3 -m pytest tests/test_registry_measurement.py -s
+      - run: python3 -m pytest tests/test_registry_measurement.py tests/test_registry_incidents.py -s
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
