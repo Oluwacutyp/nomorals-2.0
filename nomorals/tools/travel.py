@@ -19,7 +19,185 @@ from typing import Any
 
 from ..core.errors import ToolError
 
-__all__ = ["register"]
+__all__ = ["register", "travel_query", "format_travel_query"]
+
+_QUERY_ACTIONS = ("status", "home", "visa", "airport", "airports",
+                  "watches", "trips", "clients", "templates",
+                  "watch", "unwatch", "check", "history",
+                  "forecast", "grid", "trip", "client")
+
+def _page(rows, limit, offset):
+    chunk = rows[offset:offset + limit]
+    return {"rows": chunk, "count": len(chunk), "total": len(rows),
+            "has_more": offset + len(chunk) < len(rows),
+            "limit": limit, "offset": offset}
+
+def travel_query(action="status", *, sub="", origin="",
+                 destination="", passport="", code="", id="",
+                 date="", days="", text="", name="", kind="",
+                 limit=10, offset=0, runner=None, paths=None,
+                 group=None):
+    """Composed travel surface over control_travel — same organ,
+    stores and honesty: prices advisory, visa curated-only unknown
+    stays unknown, airports never guessed. Validation before any
+    store/network touch; status/home touch nothing. Group trips
+    stay on gtrip chat (group-scoped state)."""
+    import datetime as _dt
+    import re as _re
+    action = (action or "status").lower().strip()
+    sub = (sub or "").lower().strip()
+    origin = (origin or "").strip().upper()
+    destination = (destination or "").strip().upper()
+    passport = (passport or "").strip().upper()
+    code = (code or "").strip().upper()
+    ident = str(id or "").strip()
+    date = (date or "").strip()
+    def bad(msg):
+        return {"ok": False, "action": action,
+                "error_kind": "bad_input", "error": msg,
+                "source": "Devon travel organ (control_travel)"}
+    if action not in _QUERY_ACTIONS:
+        return bad(f"unknown travel action {action!r} — "
+                   + " | ".join(_QUERY_ACTIONS))
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or not 1 <= limit <= 100:
+        return bad("limit must be an integer 1-100")
+    if isinstance(offset, bool) or not isinstance(offset, int) \
+            or offset < 0:
+        return bad("offset must be a non-negative integer")
+    if days not in ("", None):
+        if isinstance(days, bool) or not str(days).isdigit() \
+                or not 1 <= int(days) <= 366:
+            return bad("days must be an integer 1-366")
+    def _code_ok(v, lo=2, hi=3):
+        return lo <= len(v) <= hi and v.isalpha()
+    def _date_ok(v):
+        try:
+            _dt.date.fromisoformat(v); return True
+        except ValueError:
+            return False
+    # Build + validate the control tail before touching the organ.
+    if action in ("status", "home"):
+        tail = ""
+    elif action == "visa":
+        if ident:
+            if not _code_ok(passport, 2, 2):
+                return bad("travel visa for a trip needs passport= (ISO2)")
+            tail = f"visa {ident} {passport}"
+        else:
+            if not (_code_ok(origin, 2, 2)
+                    and _code_ok(destination, 2, 2)
+                    and _code_ok(passport, 2, 2)):
+                return bad("travel visa needs origin=, destination= "
+                           "and passport= (ISO2 codes)")
+            tail = f"visa {origin} {destination} {passport}"
+    elif action == "airport":
+        if not _code_ok(code, 3, 3):
+            return bad("travel airport needs code= (3-letter IATA)")
+        tail = f"airports {code}"
+    elif action == "airports":
+        tail = "airports refresh" if sub == "refresh" else "airports"
+        if sub not in ("", "status", "refresh"):
+            return bad("travel airports sub must be status | refresh")
+    elif action == "watches":
+        tail = "watches"
+    elif action == "trips":
+        tail = "trip list"
+    elif action == "clients":
+        tail = "client list"
+    elif action == "templates":
+        tail = "client templates"
+    elif action == "watch":
+        if not (_code_ok(origin, 3, 3)
+                and _code_ok(destination, 3, 3) and _date_ok(date)):
+            return bad("travel watch needs origin=, destination= "
+                       "(IATA) and date= (YYYY-MM-DD)")
+        tail = f"watch add {origin} {destination} {date}"
+    elif action == "grid":
+        if not (_code_ok(origin, 3, 3)
+                and _code_ok(destination, 3, 3) and _date_ok(date)):
+            return bad("travel grid needs origin=, destination= "
+                       "(IATA) and date= (YYYY-MM-DD)")
+        tail = f"grid {origin} {destination} {date} {days or ''}".strip()
+    elif action in ("unwatch", "history", "forecast"):
+        if not ident or not _re.fullmatch(r"[A-Za-z0-9_-]+", ident):
+            return bad(f"travel {action} needs id=")
+        tail = f"{action} {ident} {days or ''}".strip() \
+            if action == "history" else f"{action} {ident}"
+    elif action == "check":
+        if ident and not _re.fullmatch(r"[A-Za-z0-9_-]+", ident):
+            return bad("travel check id= is malformed")
+        tail = f"check {ident}".strip()
+    elif action == "trip":
+        if sub == "add":
+            if not (text or "").strip():
+                return bad("travel trip add needs text=")
+            tail = f"trip add {text.strip()}"
+        elif sub in ("", "show", "status", "timeline", "conflicts",
+                     "packing", "ics", "docs", "delete"):
+            if not ident:
+                return bad("travel trip needs id= (or sub=add text=)")
+            tail = f"trip {ident}" if sub in ("", "show") \
+                else f"trip {sub} {ident}"
+        else:
+            return bad("travel trip sub must be add | show | status | "
+                       "timeline | conflicts | packing | ics | docs | delete")
+    else:  # client
+        if sub == "create":
+            tail = f"client create {(name or 'Unnamed').strip()}"
+        elif sub == "template":
+            tail = f"client template {(kind or 'airline').strip()} " \
+                   f"{(name or '').strip()}".strip()
+        elif sub in ("spend", "onboard", "stats", "docs"):
+            if not ident:
+                return bad(f"travel client {sub} needs id=")
+            tail = f"client {sub} {ident}"
+        else:
+            return bad("travel client sub must be create | template | "
+                       "spend | onboard | stats | docs")
+    base = {"ok": True, "action": action,
+            "source": "Devon travel organ (control_travel)",
+            "advisory": "prices advisory, never invented; visa "
+                        "curated-table only, unknown stays unknown; "
+                        "airports never guessed"}
+    if action in ("status", "home") and runner is None and not paths:
+        # No-store catalogue: naming the surface touches no store.
+        return {**base, "actions": list(_QUERY_ACTIONS),
+                "group_state": "group trips stay on gtrip chat "
+                               "(group-scoped state)"}
+    try:
+        run = runner
+        if run is None:
+            from ..travel.control import control_travel
+            def run(t):
+                return control_travel(t, group=group, paths=paths)
+        text_out = str(run(tail) or "")
+    except Exception as exc:  # noqa: BLE001 - named upstream
+        return {**base, "ok": False, "error_kind": "upstream",
+                "error": str(exc)[:400]}
+    lines = [ln for ln in text_out.splitlines() if ln.strip()]
+    page = _page(lines, limit, offset)
+    out = {**base, "text": text_out, "lines": page}
+    low = text_out.lower()
+    if action == "visa" and ("unknown" in low or "no trip" in low):
+        out.update(ok=False, error_kind="not_found",
+                   error=text_out[:400])
+    elif action == "airport" and "does not know" in low:
+        out.update(ok=False, error_kind="not_found",
+                   error=text_out[:400])
+    return out
+
+def format_travel_query(out):
+    """Plain-words rendering for TG/WA parity."""
+    if out.get("action") in ("status", "home") and out.get("actions"):
+        return ("Travel: " + " | ".join(out["actions"])
+                + f"\n{out['advisory']}")
+    page = out.get("lines") or {}
+    rows = page.get("rows") or []
+    if rows:
+        head = f"travel {out.get('action')} ({page.get('count')} of {page.get('total')}):"
+        return "\n".join([head, *rows])
+    return str(out.get("error") or out.get("text") or "travel failed")
 
 
 def register(registry: Any) -> None:

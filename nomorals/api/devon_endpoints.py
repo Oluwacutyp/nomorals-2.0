@@ -373,6 +373,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/shows", "devon_shows"),
     ("GET", "/v1/devon/map", "devon_map"),
     ("GET", "/v1/devon/finance", "devon_finance"),
+    ("GET", "/v1/devon/travel", "devon_travel"),
+    ("POST", "/v1/devon/travel", "devon_travel"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -418,6 +420,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
     "POST /v1/devon/shows": "Devon shows create/episode/publish/delete/remove/schedule/tick (JSON {action, target, title, text, approve, limit, offset}; publish needs approve=true)",
     "GET /v1/devon/finance": "Finance price/sources/health/analyze/signal/backtest/macro/status paged sources (?symbol=BTC | ?action=sources&limit=5&offset=5 | ?action=signal&symbol=XAUUSD&market=forex | ?action=status; freshness + source named)",
+    "GET /v1/devon/travel": "Travel visa/airport/airports/watches/trips/clients/templates/status paged lines (?action=visa&origin=NG&destination=GH&passport=NG | ?action=airport&code=LOS | ?action=watches&limit=5&offset=5 | ?action=status; prices advisory, visa curated-only unknown stays unknown)",
+    "POST /v1/devon/travel": "Travel watch/grid/check/trip/client mutations (JSON {action, sub, origin, destination, date, id, text, name, kind, limit, offset})",
     "GET /v1/devon/map": "Devon Atlas packs/find/near/route/view/overlays/overlay/marks/status paged tickets with receipts (?action=find&q=Ilawe | ?action=near&point=7.62,5.22 | ?action=route&start=Ilawe&end=Ado+Ekiti&limit=5&offset=5 | ?action=status; local packs, federation owner-gated)",
 }
 
@@ -2283,6 +2287,49 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "finance_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "finance failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_travel(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 118: composed travel query over control_travel.
+        from nomorals.tools.travel import travel_query
+
+        if request.handler.command == "POST":
+            body = request.json()
+            q = {k: body.get(k) for k in
+                 ("action", "sub", "origin", "destination", "passport",
+                  "code", "id", "date", "days", "text", "name", "kind",
+                  "limit", "offset")}
+        else:
+            q = dict(request.query)
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 10), ("offset", 0)):
+            raw = q.get(name)
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+        out = travel_query(
+            action=str(q.get("action") or "status"),
+            sub=str(q.get("sub") or ""),
+            origin=str(q.get("origin") or ""),
+            destination=str(q.get("destination") or ""),
+            passport=str(q.get("passport") or ""),
+            code=str(q.get("code") or q.get("q") or ""),
+            id=str(q.get("id") or ""), date=str(q.get("date") or ""),
+            days=q.get("days") or "", text=str(q.get("text") or ""),
+            name=str(q.get("name") or ""), kind=str(q.get("kind") or ""),
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404}.get(
+                str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind") or "travel_failed")
+            raise HttpError(status, code,
+                            str(out.get("error") or "travel failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
