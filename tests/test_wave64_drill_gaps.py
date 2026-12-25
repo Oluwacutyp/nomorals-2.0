@@ -5,8 +5,9 @@ manifest — half-applied/missing/extra named, clean verifies.
 Clock: complete classified inventory; scheduling departments
 zero duration-shaped wall sites; tree-wide duration/unshaped
 counts ratcheted (ceilings measured wave 64 — shrink only).
-Tick therefore reports 26 proven / 1 proven_with_gap (clock),
-never a silent 27.
+Tick therefore reports 0 proven / 26 guard_probe_passed /
+1 proven_with_gap (clock) under the D0 ladder — proven needs a
+wiring leg (D2), never a silent 27.
 """
 import pytest
 
@@ -223,17 +224,24 @@ def test_migrated_deadline_immune_to_wall_skew(monkeypatch, skew):
 
 # -- headline tick -----------------------------------------------------
 
-def test_full_tick_26_proven_1_gap(tmp_path):
+def test_full_tick_ladder_histogram_not_bare_proven(tmp_path):
     wiring = LiveDrillWiring(
         AnticipationEngine(),
         store=ProofStore(tmp_path / "drill_proofs.json"),
         profile="large")
     result = wiring.tick(limit=27)
     assert not result.failed, result.to_dict()
-    assert len(result.proven) == 26, result.to_dict()
+    assert result.proven == [], result.to_dict()
+    assert len(result.guard_probe_passed) == 26, result.to_dict()
     assert result.proven_with_gap == ["clock_and_expiry_skew"]
     audit = wiring.audit_claims()
-    assert audit["named"] == ["clock_and_expiry_skew"]
+    assert set(audit["named"]) == set(result.guard_probe_passed) | {
+        "clock_and_expiry_skew"}
     assert not audit["all_proven"]
     assert wiring.status()["status_counts"] == {
-        "proven": 26, "proven_with_gap": 1}
+        "guard_probe_passed": 26, "proven_with_gap": 1}
+    headline = wiring.status()["headline"]
+    assert "0 proven" in headline
+    assert "26 guard_probe_passed" in headline
+    assert "wiring leg missing" in headline
+    assert not wiring.health()["ok"]

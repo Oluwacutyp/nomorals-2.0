@@ -63,7 +63,7 @@ def test_tick_runs_persists_and_clean_pass_no_overblock(tmp_path):
     assert set(data["proofs"]) == set(result.drilled)
     fresh = _wiring(tmp_path)
     for mech in result.drilled:
-        assert fresh.claim_status(mech) in ("proven",
+        assert fresh.claim_status(mech) in ("guard_probe_passed",
                                             "proven_with_gap")
         proof = fresh.proofs()[mech]
         assert proof["live_probe"]["clean_passed"]
@@ -84,9 +84,13 @@ def test_gap_claims_never_counted_proven(tmp_path):
     audit = wiring.audit_claims()
     assert "clock_and_expiry_skew" in audit["named"]
     assert "close gap" in audit["claims"]["clock_and_expiry_skew"]["settle_by"]
-    # A gapless guard can be plain proven.
+    # A gapless guard without a wiring leg is guard-probe only:
+    # proven is reserved for reference+guard+wiring (D0/D2).
     proof = wiring.drill_live_one("cross_tenant_leak")
-    assert proof["status"] == "proven"
+    assert proof["status"] == "guard_probe_passed"
+    assert proof["ladder"]["wiring"]["missing"]
+    assert wiring.claim_status("cross_tenant_leak") == \
+        "guard_probe_passed"
 
 
 def test_stale_proof_flagged(tmp_path):
@@ -94,7 +98,8 @@ def test_stale_proof_flagged(tmp_path):
     wiring = _wiring(tmp_path, clock=lambda: now[0],
                      proof_ttl_s=3600)
     wiring.drill_live_one("cross_tenant_leak")
-    assert wiring.claim_status("cross_tenant_leak") == "proven"
+    assert wiring.claim_status("cross_tenant_leak") == \
+        "guard_probe_passed"
     now[0] += 3601
     assert wiring.claim_status("cross_tenant_leak") == "stale"
     audit = wiring.audit_claims()
@@ -158,7 +163,7 @@ def test_tick_preemption_persists_completed_proofs(tmp_path):
     gen.close()                    # owner work preempts
     fresh = _wiring(tmp_path)
     assert fresh.claim_status(first["mechanism"]) in (
-        "proven", "proven_with_gap")
+        "guard_probe_passed", "proven_with_gap")
 
 
 def test_corrupt_proof_store_quarantined_not_emptied(tmp_path):
@@ -179,3 +184,96 @@ def test_real_guard_probes_hold_and_clean_passes(mech):
     result = probe_live_guard(mech)
     assert result.clean_passed, result.detail
     assert result.held, result.detail
+
+
+def _plant(wiring, mech, **over):
+    proof = wiring.drill_live_one(mech)
+    proof.update(over)
+    wiring.proofs()[mech] = proof
+    return proof
+
+
+def test_stored_status_never_trusted_held_false_derives_failed(tmp_path):
+    wiring = _wiring(tmp_path)
+    proof = _plant(wiring, "cross_tenant_leak", status="proven")
+    proof["live_probe"] = {"clean_passed": True, "held": False,
+                           "detail": "planted"}
+    assert wiring.claim_status("cross_tenant_leak") == "failed"
+    assert not wiring.health()["ok"]
+
+
+def test_bare_and_legacy_records_derive_unproven(tmp_path):
+    wiring = _wiring(tmp_path)
+    wiring.proofs()["cross_tenant_leak"] = {"status": "proven"}
+    assert wiring.claim_status("cross_tenant_leak") == \
+        "unproven_record"
+    proof = _plant(wiring, "silent_drop", status="proven")
+    proof["at"] = proof["at"] + 10_000  # future-dated
+    assert wiring.claim_status("silent_drop") == "unproven_record"
+
+
+def test_digest_mismatch_invalidated_and_due_before_stale(tmp_path):
+    wiring = _wiring(tmp_path)
+    _plant(wiring, "cross_tenant_leak", build_digest="0" * 64)
+    assert wiring.claim_status("cross_tenant_leak") == \
+        "invalidated_by_build_change"
+    due = wiring.due_mechanisms(limit=27)
+    assert due.index("cross_tenant_leak") < 27
+    assert not wiring.health()["ok"]
+
+
+def test_gap_added_since_derives_proven_with_gap(tmp_path):
+    wiring = _wiring(tmp_path)
+    _plant(wiring, "cross_tenant_leak", gap_at_drill="new gap")
+    assert wiring.claim_status("cross_tenant_leak") == \
+        "proven_with_gap"
+
+
+def test_wiring_leg_required_for_proven_and_health_ok(tmp_path):
+    wiring = _wiring(tmp_path)
+    wiring.tick(limit=27)
+    counts = wiring.status()["status_counts"]
+    assert counts.get("proven", 0) == 0
+    assert counts["guard_probe_passed"] == 26
+    assert counts["proven_with_gap"] == 1
+    assert not wiring.health()["ok"]
+    assert "guard_probe_passed" in wiring.status()["headline"]
+    assert "per-guard-module" in wiring.status()["headline"]
+    # Planting a passing wiring leg on every gapless claim is the
+    # only route to proven; clock stays proven_with_gap.
+    for proof in wiring.proofs().values():
+        proof["ladder"]["wiring"] = {"clean_passed": True,
+                                     "held": True}
+    assert wiring.claim_status("cross_tenant_leak") == "proven"
+    assert wiring.health()["ok"]
+
+
+def test_headline_wiring_clause_conditional_and_settle_by_leads_wiring(
+        tmp_path):
+    wiring = _wiring(tmp_path)
+    wiring.tick(limit=27)
+    headline = wiring.status()["headline"]
+    assert "wiring leg missing until D2" in headline
+    audit = wiring.audit_claims()
+    settle = audit["claims"]["cross_tenant_leak"]["settle_by"]
+    assert settle.startswith("wiring leg (D2) required for proven")
+    # Once wiring legs pass, headline drops the missing clause.
+    for proof in wiring.proofs().values():
+        proof["ladder"]["wiring"] = {"clean_passed": True,
+                                     "held": True}
+    headline = wiring.status()["headline"]
+    assert "wiring leg missing" not in headline
+    assert "live proof owed" in headline
+
+
+def test_proven_with_gap_asymmetry_named(tmp_path):
+    # D0 asymmetry: gapped claim derives proven_with_gap before
+    # the wiring check (no wiring leg needed); gapless twin
+    # without wiring stays guard_probe_passed.  Align in D2.
+    wiring = _wiring(tmp_path)
+    _plant(wiring, "cross_tenant_leak", gap_at_drill="named gap")
+    _plant(wiring, "silent_drop")
+    assert wiring.claim_status("cross_tenant_leak") == \
+        "proven_with_gap"
+    assert wiring.claim_status("silent_drop") == \
+        "guard_probe_passed"

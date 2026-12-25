@@ -206,10 +206,15 @@ its new test file is post-campaign-plan. Remaining failed
 chunks/nodes still queued for resume. Full-suite green still
 owed, not claimed.
 
-Drill guards: 27 mechanisms, **26 proven / 1 proven-with-gap /
-0 failed** fake legs, proofs bound to a guard build digest
-(digest mismatch/missing/future-dated = stale; health ok
-requires fresh-or-gap for the current build) (deploy handshake closed wave 64; clock:
+Drill guards: 27 mechanisms, D0 ladder histogram **0 proven
+(reference+guard+wiring) / 26 guard_probe_passed /
+1 proven-with-gap / 0 failed** fake legs — proven is reserved
+for reference+guard+wiring (wiring leg D2, live proof owed),
+proofs bound to a per-guard-module build digest (provisional
+scope until D1 census identity; digest mismatch/missing =
+invalidated_by_build_change, future-dated = unproven_record;
+health ok requires proven-or-gap for the current build, so
+guard-probe-only reads not-ok) (deploy handshake closed wave 64; clock:
 duration-shaped time.time() sites tree-wide 420 -> 182 (wave 65)
 -> **0 (wave 66)**, wall-unshaped 1,063 -> 530 ratcheted — mostly
 SQL tuple params with no provable column; remaining gap is those

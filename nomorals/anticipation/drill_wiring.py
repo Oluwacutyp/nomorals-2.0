@@ -6,12 +6,19 @@ guards in the tree:
 
 * **Guard claim registry.**  Every drill mechanism claims a live
   guard: a real module + symbol in another (or this) department.
-  A claim is only ``proven`` when (a) the wave-60 reference drill
-  discriminates and holds, AND (b) a fake-leg probe executes the
-  real guard code and it holds while its clean case passes, AND
-  (c) the claim carries no known gap.  ``stale`` / ``failed`` /
-  ``never_drilled`` / ``proven_with_gap`` are named as such — a
-  claimed guard is never reported proven on a reference config.
+  Claim ladder (D0): ``reference`` (wave-60 fake world) ->
+  ``guard_probe`` (real guard, fake legs) -> ``wiring``
+  (production caller exercised, D2) -> ``live`` (Stephanie's
+  deployment; never minted here).  ``proven`` is reserved for
+  reference+guard+wiring, fresh, build-bound, gapless.  A
+  reference+guard pass without a wiring leg is
+  ``guard_probe_passed`` — named, never counted proven.
+  ``stale`` / ``invalidated_by_build_change`` / ``failed`` /
+  ``never_drilled`` / ``unproven_record`` /
+  ``proven_with_gap`` are named as such.  Status is derived at
+  read time from the recorded legs; stored ``status`` is never
+  trusted.  The build digest is per-guard-module (provisional
+  scope until D1 census identity), labelled as such.
 * **Production tick.**  :class:`LiveDrillWiring.tick_slices` is a
   cooperative, labelled idle generator (registered on the
   anticipation idle schedule, which the partner runtime already
@@ -1113,16 +1120,46 @@ def _run_probe(mechanism: str, tmp: Path) -> ProbeResult:
 # The wiring: tick, persist, learn, surface
 # ---------------------------------------------------------------------------
 
+#: Every derived claim status, least-to-most evidenced.
+CLAIM_STATUSES = ("failed", "invalidated_by_build_change",
+                  "never_drilled", "unproven_record", "stale",
+                  "guard_probe_passed", "proven_with_gap", "proven")
+
+#: Ladder legs in order; ``live`` is never minted by this module.
+LADDER_LEGS = ("reference", "guard_probe", "wiring", "live")
+
+DIGEST_SCOPE = ("per-guard-module build digest (guard+drill+claim "
+                "source); provisional until D1 census identity")
+
+
+def _ladder_headline(counts: dict[str, int]) -> str:
+    parts = [f"{counts.get(k, 0)} {k}" for k in
+             ("proven", "guard_probe_passed", "proven_with_gap",
+              "failed", "invalidated_by_build_change",
+              "never_drilled", "unproven_record", "stale")]
+    # Wiring-missing clause only when counts show claims actually
+    # waiting on it; once wiring lands (D2) and guard-probe-only
+    # claims clear, the headline must not keep claiming it missing.
+    wiring_clause = ("wiring leg missing until D2, "
+                     if counts.get("guard_probe_passed", 0) else "")
+    return (" / ".join(parts)
+            + " (proven = reference+guard+wiring, fresh, "
+              "build-bound, gapless; " + wiring_clause
+              + "live proof owed; digest: " + DIGEST_SCOPE + ")")
+
+
 @dataclass
 class TickResult:
     drilled: list[str] = field(default_factory=list)
     proven: list[str] = field(default_factory=list)
+    guard_probe_passed: list[str] = field(default_factory=list)
     proven_with_gap: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     learning: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {"drilled": self.drilled, "proven": self.proven,
+                "guard_probe_passed": self.guard_probe_passed,
                 "proven_with_gap": self.proven_with_gap,
                 "failed": self.failed, "learning": self.learning}
 
@@ -1162,42 +1199,83 @@ class LiveDrillWiring:
 
     def claim_status(self, mechanism: str, *,
                      now: float | None = None) -> str:
-        """proven | proven_with_gap | stale | failed | never_drilled
+        """Derived status; stored ``status`` is ignored entirely.
 
-        A proof counts only for the build that produced it: a
-        missing or mismatched ``build_digest`` (legacy proof, or
-        any update to the guard/drill/claim since) is ``stale``,
-        as is a future-dated proof (clock skew never extends a
-        proof) and an unrecognised stored status."""
+        failed | invalidated_by_build_change | never_drilled |
+        unproven_record | stale | guard_probe_passed |
+        proven_with_gap | proven
+
+        A record claiming proven with ``held == false`` derives
+        failed; a bare/legacy/malformed record (missing legs,
+        non-bool leg fields, missing/non-finite/future ``at``)
+        derives unproven_record; a missing/mismatched build
+        digest derives invalidated_by_build_change; a gap on the
+        current claim or at drill time derives proven_with_gap;
+        reference+guard without a wiring leg derives
+        guard_probe_passed, never proven."""
         proof = self.proofs().get(mechanism)
         if proof is None:
             return "never_drilled"
-        status = str(proof.get("status") or "failed")
-        if status == "failed":
+        if not isinstance(proof, dict):
+            return "unproven_record"
+        ref = proof.get("reference_drill")
+        probe = proof.get("live_probe")
+        if not isinstance(ref, dict) or not isinstance(probe, dict):
+            return "unproven_record"
+        ref_fields = ("clean_passed", "fault_bites_unguarded",
+                      "guarded_held", "weakening_caught")
+        if any(not isinstance(ref.get(f), bool) for f in ref_fields) \
+                or any(not isinstance(probe.get(f), bool)
+                       for f in ("clean_passed", "held")):
+            return "unproven_record"
+        try:
+            at = float(proof.get("at"))
+        except (TypeError, ValueError):
+            return "unproven_record"
+        now_v = now if now is not None else self._clock()
+        if at <= 0 or at != at or at in (float("inf"), float("-inf")) \
+                or at > now_v:
+            return "unproven_record"
+        if not (all(ref[f] for f in ref_fields)
+                and probe["clean_passed"] and probe["held"]):
             return "failed"
-        if status not in ("proven", "proven_with_gap"):
-            return "stale"
         if str(proof.get("build_digest") or "") != \
                 guard_build_digest(mechanism):
+            return "invalidated_by_build_change"
+        if now_v - at > self.proof_ttl_s:
             return "stale"
-        age = (now if now is not None else self._clock()) - \
-            float(proof.get("at") or 0.0)
-        if age < 0 or age > self.proof_ttl_s:
-            return "stale"
-        return status
+        claim = GUARD_CLAIMS[mechanism]
+        # Named asymmetry (D0, align in D2): proven_with_gap
+        # derives before the wiring check, so a gapped claim can
+        # count toward health-ok without a wiring leg, while a
+        # gapless claim needs wiring for proven.  D2 should either
+        # require wiring for proven_with_gap too or rename it
+        # guard_probe_passed_with_gap; until then the gap text
+        # itself is the named, tracked exception.
+        if claim.gap or proof.get("gap_at_drill") or proof.get("gap"):
+            return "proven_with_gap"
+        ladder = proof.get("ladder")
+        wiring = ladder.get("wiring") if isinstance(ladder, dict) \
+            else None
+        if not (isinstance(wiring, dict)
+                and wiring.get("clean_passed") is True
+                and wiring.get("held") is True):
+            return "guard_probe_passed"
+        return "proven"
 
     def due_mechanisms(self, *, now: float | None = None,
                        limit: int | None = None) -> list[str]:
-        """Failed/never/stale first, then oldest proof — the tick
-        refreshes what is least proven, never re-proves the fresh."""
+        """Least-evidenced first (invalidated outranks stale: an
+        update just happened), then oldest proof."""
         now = self._clock() if now is None else now
-        rank = {"failed": 0, "never_drilled": 1, "stale": 2,
-                "proven_with_gap": 3, "proven": 4}
+        rank = {status: i for i, status in enumerate(CLAIM_STATUSES)}
         ordered = sorted(
             DRILL_MECHANISMS,
             key=lambda m: (rank[self.claim_status(m, now=now)],
                            float(self.proofs().get(m, {}).get("at")
-                                 or 0.0), m))
+                                 or 0.0)
+                           if isinstance(self.proofs().get(m), dict)
+                           else 0.0, m))
         n = limit if limit is not None else PROFILE_SLICES[self.profile]
         return ordered[:max(0, n)]
 
@@ -1211,17 +1289,42 @@ class LiveDrillWiring:
         held = outcome.guarded_held and probe.held and \
             outcome.fault_bites_unguarded and outcome.weakening_caught
         if clean and held:
-            status = "proven_with_gap" if claim.gap else "proven"
+            # Reference+guard only: no wiring leg exists yet (D2),
+            # so this is guard_probe_passed, never proven.
+            status = "proven_with_gap" if claim.gap \
+                else "guard_probe_passed"
         else:
             status = "failed"
         proof = {
+            "schema": "nomorals.drill_proof/v2",
             "mechanism": mechanism, "guard": claim.guard,
             "live_module": claim.live_module,
             "live_symbol": claim.live_symbol,
             "department": claim.department, "gap": claim.gap,
+            "gap_at_drill": claim.gap,
+            # Stored for compat only; claim_status derives and
+            # never trusts this field.
             "status": status, "at": self._clock(), "seed": seed,
             "build_digest": guard_build_digest(mechanism),
+            "digest_scope": DIGEST_SCOPE,
             "scope": "owner",
+            "ladder": {
+                "reference": {
+                    "clean_passed": outcome.clean_passed,
+                    "held": outcome.guarded_held
+                    and outcome.fault_bites_unguarded
+                    and outcome.weakening_caught},
+                "guard_probe": {"clean_passed": probe.clean_passed,
+                                "held": probe.held,
+                                "detail": probe.detail},
+                "wiring": {"missing": True,
+                           "reason": "wiring leg not implemented "
+                                     "(D2); production caller not "
+                                     "exercised"},
+                "live": {"missing": True,
+                         "reason": "live proof owed on deployment; "
+                                   "never minted by drills"},
+            },
             "reference_drill": outcome.to_dict(),
             "live_probe": probe.to_dict(),
         }
@@ -1285,19 +1388,20 @@ class LiveDrillWiring:
         result = TickResult()
         for i, mech in enumerate(due):
             before = len(self.curriculum_cases)
-            proof = self.drill_live_one(mech, seed=seed + i)
+            self.drill_live_one(mech, seed=seed + i)
             result.drilled.append(mech)
-            getattr(result, proof["status"]
-                    if proof["status"] in
-                    ("proven", "proven_with_gap") else "failed"
-                    ).append(mech)
+            derived = self.claim_status(mech)
+            getattr(result, derived
+                    if derived in ("proven", "guard_probe_passed",
+                                   "proven_with_gap")
+                    else "failed").append(mech)
             if len(self.curriculum_cases) > before:
                 result.learning.append(
                     {"mechanism": mech, "label": "guard_failed"})
             yield {"category": "evals",
                    "label": "anticipation:drills:live",
                    "stage": "drilled", "mechanism": mech,
-                   "status": proof["status"],
+                   "status": derived,
                    "done": i + 1, "total": len(due)}
         with self._lock:
             self.ticks += 1
@@ -1312,6 +1416,7 @@ class LiveDrillWiring:
         return TickResult(
             drilled=final.get("drilled", []),
             proven=final.get("proven", []),
+            guard_probe_passed=final.get("guard_probe_passed", []),
             proven_with_gap=final.get("proven_with_gap", []),
             failed=final.get("failed", []),
             learning=final.get("learning", []))
@@ -1319,23 +1424,40 @@ class LiveDrillWiring:
     # -- status / health surface -----------------------------------------
     def audit_claims(self, *, now: float | None = None) -> dict[str, Any]:
         rows = {}
+        counts: dict[str, int] = {}
         for mech in DRILL_MECHANISMS:
             claim = GUARD_CLAIMS[mech]
             proof = self.proofs().get(mech, {})
+            if not isinstance(proof, dict):
+                proof = {}
+            status = self.claim_status(mech, now=now)
+            counts[status] = counts.get(status, 0) + 1
             rows[mech] = {
                 **claim.to_dict(),
-                "status": self.claim_status(mech, now=now),
+                "status": status,
+                "ladder": proof.get("ladder"),
                 "last_proof_at": proof.get("at"),
                 "build_digest": proof.get("build_digest"),
                 "current_build_digest": guard_build_digest(mech),
+                "digest_scope": DIGEST_SCOPE,
                 "live_probe": proof.get("live_probe"),
-                "settle_by": (None if self.claim_status(mech, now=now)
-                              == "proven" else
-                              f"drill_live_one({mech!r})"
+                # guard_probe_passed settles by wiring, not by
+                # re-drilling: lead with the wiring requirement.
+                "settle_by": (None if status == "proven" else
+                              ("wiring leg (D2) required for "
+                               "proven; then re-drill via "
+                               f"drill_live_one({mech!r})"
+                               if status == "guard_probe_passed"
+                               else f"drill_live_one({mech!r})")
                               + (f"; close gap: {claim.gap}"
                                  if claim.gap else "")),
             }
         return {"claims": rows,
+                "status_counts": counts,
+                "headline": _ladder_headline(counts),
+                "digest_scope": DIGEST_SCOPE,
+                "computed_at": now if now is not None
+                else self._clock(),
                 "all_proven": all(r["status"] == "proven"
                                   for r in rows.values()),
                 "named": [m for m, r in rows.items()
@@ -1344,11 +1466,16 @@ class LiveDrillWiring:
     def status(self) -> dict[str, Any]:
         statuses = {m: self.claim_status(m) for m in DRILL_MECHANISMS}
         counts: dict[str, int] = {}
-        for s in statuses.values():
-            counts[s] = counts.get(s, 0) + 1
+        for s_ in statuses.values():
+            counts[s_] = counts.get(s_, 0) + 1
         return {"name": self.name, "profile": self.profile,
                 "ticks": self.ticks, "claims": len(GUARD_CLAIMS),
-                "status_counts": counts, "proofs": statuses,
+                "status_counts": counts,
+                "headline": _ladder_headline(counts),
+                "ladder_legs": list(LADDER_LEGS),
+                "digest_scope": DIGEST_SCOPE,
+                "computed_at": self._clock(),
+                "proofs": statuses,
                 "proof_path": str(self.store.path),
                 "proof_scope": "owner",
                 "quarantined_store": self.store.quarantined,
@@ -1357,13 +1484,15 @@ class LiveDrillWiring:
 
     def health(self) -> dict[str, Any]:
         st = self.status()
-        # Honest health (breaker F6): ok requires every claim
-        # fresh-proven or proven-with-gap for THIS build.
-        # Never-drilled, stale (incl. digest-mismatched after an
-        # update), and failed all degrade — an update that breaks
-        # drill registration can no longer leave health ok while
-        # proofs silently age out.
+        # Honest health (D0 ladder): ok only when every claim is
+        # proven (reference+guard+wiring) or proven_with_gap,
+        # fresh and build-bound.  Guard-probe-only, never, stale,
+        # invalidated, unproven-record and failed all degrade.
+        # Consumer audit (D0): AnticipationDepartment.health()
+        # mirrors this ok as a report; no serving gate consumes
+        # it in-tree, so honest not-ok cannot cage serving.
         counts = st["status_counts"]
         return {"ok": all(counts.get(k, 0) == 0 for k in
-                          ("failed", "stale", "never_drilled")),
+                          CLAIM_STATUSES
+                          if k not in ("proven", "proven_with_gap")),
                 "department": self.name, **st}
