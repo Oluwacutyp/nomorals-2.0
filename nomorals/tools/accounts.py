@@ -468,3 +468,241 @@ def register(registry: Any) -> None:
                  params: dict | None = None,
                  **kw: Any) -> dict[str, Any]:
         return accounts_tool(action, params, registry.context, **kw)
+
+
+# Wave 155: composed parity query over the accounts organ.
+ACCOUNTS_QUERY_ACTIONS = (
+    "status", "home", "actions", "limits", "list", "health",
+    "default", "profiles", "profile", "identity", "pending",
+    "create", "resume", "cancel", "rotate", "deactivate",
+    "delete", "department")
+_ACCOUNTS_CATALOGUE = (
+    ("status", "vault locked/unlocked, counts, pending checkpoints"),
+    ("home", "actions and provenance, no vault read"),
+    ("actions", "paged action catalogue"),
+    ("limits", "list cap, 0 = unlimited"),
+    ("list", "accounts paged, service/username/type, no secrets"),
+    ("health", "local issues paged; probe=true server sweep"),
+    ("default", "get/set/clear default account for a service"),
+    ("profiles", "identity profiles paged, no secrets"),
+    ("profile", "one profile and its credentials, no secrets"),
+    ("identity", "show owner identity, or set with name+email"),
+    ("pending", "creation checkpoints waiting on the owner"),
+    ("create", "create an account, confirm=true, may checkpoint"),
+    ("resume", "resume a checkpoint, confirm=true"),
+    ("cancel", "cancel a checkpoint, confirm=true"),
+    ("rotate", "fresh vault-only password, confirm=true"),
+    ("deactivate", "deactivate an account, confirm=true"),
+    ("delete", "delete an account, confirm=true"),
+    ("department", "department health/qa/metrics, no vault read"),
+)
+_ACCOUNTS_READS = ("status", "home", "actions", "limits",
+                   "department")
+_ACCOUNTS_CONFIRM = ("create", "resume", "cancel", "rotate",
+                     "deactivate", "delete")
+
+
+def _ac_err(kind: str, msg: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": False, "error_kind": kind, "error": msg, **extra}
+
+
+def _ac_page(rows: list, limit: int, offset: int) -> dict[str, Any]:
+    page = rows[offset:offset + limit]
+    return {"count": len(page), "total": len(rows),
+            "has_more": offset + len(page) < len(rows),
+            "limit": limit, "offset": offset}
+
+
+def accounts_query(action: str = "status", *, context: Any = None,
+                   context_factory: Any = None, service: str = "",
+                   username: str = "", tag: str = "",
+                   email: str = "", name: str = "",
+                   phone: str = "", checkpoint_id: str = "",
+                   note: str = "", sub_action: str = "health",
+                   length: Any = 32, confirm: Any = False,
+                   clear: Any = False, probe: Any = False,
+                   active_only: Any = True, limit: Any = 20,
+                   offset: Any = 0) -> dict[str, Any]:
+    """Composed accounts surface: one organ, every surface.
+
+    Validation before any vault/store/network touch; catalogue
+    actions read nothing. Usernames, identity and every write are
+    POST-only at the endpoint. Passwords are never accepted or
+    returned here — store/login stay on the hidden-prompt CLI,
+    exactly as the organ refuses them. ``context_factory`` is
+    called only after validation, so an endpoint can defer
+    opening the database until the request is known-good.
+    """
+    act = str(action or "status").strip().lower().replace("-", "_")
+    if act in ("store", "login"):
+        return _ac_err(
+            "refused",
+            "passwords and logins never go through this surface "
+            f"— use `nm account {act}` (hidden prompt / browser)")
+    if act not in ACCOUNTS_QUERY_ACTIONS:
+        return _ac_err("bad_input",
+                       f"unknown accounts action {act!r}",
+                       actions=list(ACCOUNTS_QUERY_ACTIONS))
+    for nm, val, lo in (("limit", limit, 1), ("offset", offset, 0),
+                        ("length", length, 8)):
+        if isinstance(val, bool) or not isinstance(val, int) \
+                or val < lo:
+            return _ac_err("bad_input",
+                           f"{nm} must be an int >= {lo}")
+    for nm, val in (("service", service), ("username", username),
+                    ("tag", tag), ("email", email), ("name", name),
+                    ("phone", phone), ("checkpoint_id",
+                                       checkpoint_id),
+                    ("note", note), ("sub_action", sub_action)):
+        if not isinstance(val, str):
+            return _ac_err("bad_input", f"{nm} must be a string")
+    for nm, val in (("confirm", confirm), ("clear", clear),
+                    ("probe", probe), ("active_only", active_only)):
+        if not isinstance(val, bool):
+            return _ac_err("bad_input", f"{nm} must be a boolean")
+    if act in ("default", "create") and not service.strip():
+        return _ac_err("bad_input", f"{act} needs service=<name>")
+    if act in ("rotate", "deactivate", "delete") and not (
+            service.strip() and username.strip()):
+        return _ac_err("bad_input",
+                       f"{act} needs service= and username=")
+    if act in ("resume", "cancel") and not checkpoint_id.strip():
+        return _ac_err("bad_input",
+                       f"{act} needs checkpoint_id=<id>")
+    if act == "profile" and not name.strip():
+        return _ac_err("bad_input", "profile needs name=<profile>")
+    if act == "identity" and bool(name.strip()) != bool(
+            email.strip()):
+        return _ac_err("bad_input",
+                       "identity set needs both name and email")
+    writing = act in _ACCOUNTS_CONFIRM or (
+        act == "default" and (clear or username.strip())) or (
+        act == "identity" and name.strip())
+    if writing and confirm is not True:
+        return _ac_err("refused",
+                       f"accounts {act} is a mutating action — "
+                       "pass confirm=true to run it")
+    provenance = ("accounts organ: vault/creator/manager over the "
+                  "owner database; listings carry service/"
+                  "username/type only, secrets never leave the "
+                  "vault")
+    base = {"ok": True, "action": act, "provenance": provenance}
+    if act in ("home", "actions", "limits"):
+        rows = ([{"name": n, "note": d}
+                 for n, d in _ACCOUNTS_CATALOGUE]
+                if act != "limits" else [
+                    {"name": "NM_ACCOUNTS_MAX_LIST",
+                     "value": _env_cap("NM_ACCOUNTS_MAX_LIST"),
+                     "note": "most accounts listed, 0 = unlimited"},
+                    {"name": "rotate_length_default", "value": 32,
+                     "note": "fresh password length, min 8"},
+                ])
+        return {**base, "catalogue": rows[offset:offset + limit],
+                **_ac_page(rows, limit, offset),
+                "actions": list(ACCOUNTS_QUERY_ACTIONS),
+                "reads": list(_ACCOUNTS_READS),
+                "post_only": [a for a in ACCOUNTS_QUERY_ACTIONS
+                              if a not in _ACCOUNTS_READS]}
+    if act == "department":
+        result = accounts_tool(
+            "department", {"sub_action": sub_action or "health"})
+        if not result.get("ok", True):
+            return _ac_err("bad_input",
+                           str(result.get("error") or
+                               "department failed"))
+        return {**base, **result}
+    ctx = context
+    if ctx is None and context_factory is not None:
+        try:
+            ctx = context_factory()
+        except Exception as exc:  # noqa: BLE001 - honest
+            return _ac_err("unavailable",
+                           f"accounts store unavailable: {exc}")
+    if ctx is None or getattr(ctx, "db", None) is None:
+        return _ac_err(
+            "unavailable",
+            "accounts needs a live context with the owner "
+            "database; catalogue actions (home/actions/limits) "
+            "work without one")
+    params = {"service": service, "username": username,
+              "tag": tag, "email": email, "name": name,
+              "phone": phone, "id": checkpoint_id, "note": note,
+              "length": length, "confirm": confirm,
+              "clear": clear, "probe": probe,
+              "active_only": active_only}
+    try:
+        result = accounts_tool(act, params, ctx)
+    except Exception as exc:  # noqa: BLE001 - honest, never faked
+        kind = {"NotFound": "not_found",
+                "VaultLockedError": "unavailable",
+                "AccountExistsError": "refused",
+                "ValueError": "bad_input"}.get(
+                    type(exc).__name__, "upstream")
+        return _ac_err(kind, str(exc) or type(exc).__name__)
+    if not result.get("ok"):
+        msg = str(result.get("error") or "accounts failed")
+        kind = ("refused" if "confirm=true" in msg
+                or "already" in msg.lower()
+                else "unavailable" if "locked" in msg.lower()
+                or "passphrase" in msg.lower()
+                or "credential" in msg.lower()
+                else "not_found" if "not found" in msg.lower()
+                or "no such" in msg.lower()
+                else "bad_input" if "needs" in msg
+                else "upstream")
+        return _ac_err(kind, msg)
+    out = {**base, **result}
+    for key in ("accounts", "profiles", "pending", "issues",
+                "credentials"):
+        rows = result.get(key)
+        if isinstance(rows, list):
+            out[key] = rows[offset:offset + limit]
+            out.update(_ac_page(rows, limit, offset))
+            break
+    return out
+
+
+def format_accounts_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity. No secrets, ever."""
+    if not out.get("ok"):
+        return f"Accounts: {out.get('error') or 'failed'}"
+    act = out.get("action")
+    if act in ("home", "actions", "limits"):
+        lines = ["Accounts — vault, creator, manager"]
+        lines += [f"• {r['name']}: {r.get('note', '')}"
+                  for r in out.get("catalogue", [])]
+        if out.get("has_more"):
+            lines.append(
+                f"… {out['total'] - out['offset'] - out['count']} "
+                "more")
+        return "\n".join(lines)
+    if act == "status":
+        if not out.get("unlocked"):
+            return ("Accounts: vault locked — "
+                    f"{out.get('locked_reason') or 'no credential'}")
+        stats = out.get("stats") or {}
+        return (f"Accounts: vault unlocked, "
+                f"{stats.get('active_credentials', '?')} active, "
+                f"{out.get('pending_checkpoints', 0)} pending "
+                "checkpoints")
+    if act == "list":
+        lines = [f"Accounts ({out.get('total', 0)}):"]
+        lines += [f"• {r['service']}/{r['username']}"
+                  for r in out.get("accounts", [])]
+        if out.get("has_more"):
+            lines.append("… more — next page")
+        return "\n".join(lines)
+    if act == "pending":
+        lines = [f"Pending checkpoints ({out.get('total', 0)}):"]
+        lines += [f"• {r.get('service', '?')} — "
+                  f"{r.get('title') or r.get('kind', '?')}"
+                  for r in out.get("pending", [])]
+        return "\n".join(lines)
+    if act == "health":
+        return (f"Accounts health: {out.get('total', 0)} "
+                "local issue(s)")
+    if act in ("create", "resume"):
+        return (f"Accounts {act}: {out.get('status', 'done')} "
+                f"{out.get('service', '')} "
+                f"{out.get('username', '')}").strip()
+    return f"Accounts {act}: done"

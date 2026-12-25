@@ -447,6 +447,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/snapshot", "devon_snapshot"),
     ("GET", "/v1/devon/giftcard", "devon_giftcard"),
     ("POST", "/v1/devon/giftcard", "devon_giftcard"),
+    ("GET", "/v1/devon/accounts", "devon_accounts"),
+    ("POST", "/v1/devon/accounts", "devon_accounts"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -567,6 +569,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/snapshot": "Snapshot capture/seed/cite/prune/retention + reads (JSON {action, url, source, ref, kind, days, dry_run, limit, offset}; capture/seed/cite-text/prune/retention POST-only)",
     "GET /v1/devon/giftcard": "Giftcard status/home/actions/symbologies/limits paged (?action=symbologies&limit=2&offset=2; offline barcode math, PIN never generated)",
     "POST /v1/devon/giftcard": "Giftcard analyze/recover/scanline/verify/encode/photo_text + reads (JSON {action, data, number, known, text, alphabet, unknown_start, unknown_end, max_symbols, max_candidates, limit, offset}; card data POST-only, never in query string)",
+    "GET /v1/devon/accounts": "Accounts status/home/actions/limits/department paged (?action=home&limit=5&offset=5 | ?action=status; vault counts only, no usernames, no secrets)",
+    "POST /v1/devon/accounts": "Accounts list/health/default/profiles/profile/identity/pending/create/resume/cancel/rotate/deactivate/delete + reads (JSON {action, service, username, tag, email, name, phone, checkpoint_id, note, sub_action, length, confirm, clear, probe, active_only, limit, offset}; usernames/identity/writes POST-only, writes need confirm=true, passwords never accepted or returned)",
 }
 
 
@@ -4725,6 +4729,95 @@ class DevonEndpoints:
                                 or "giftcard_failed"),
                             str(out.get("error")
                                 or "giftcard failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_accounts(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 155: composed accounts query; GET catalogue/status/
+        # department only, usernames/identity/writes POST-only.
+        # The database opens via factory after validation, so a
+        # bad request never touches the store.
+        from nomorals.tools.accounts import accounts_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        get_reads = ("status", "home", "actions", "limits",
+                     "department")
+        post_only = ("list", "health", "default", "profiles",
+                     "profile", "identity", "pending", "create",
+                     "resume", "cancel", "rotate", "deactivate",
+                     "delete")
+        if not is_post and action not in get_reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in post_only
+                else f"unknown accounts action {action!r}")
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("length", 32)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        bools = {}
+        for name, default in (("confirm", False), ("clear", False),
+                              ("probe", False),
+                              ("active_only", True)):
+            raw = src.get(name)
+            if raw in (None, ""):
+                bools[name] = default
+            elif isinstance(raw, bool):
+                bools[name] = raw
+            elif str(raw).strip().lower() in ("true", "1", "yes"):
+                bools[name] = True
+            elif str(raw).strip().lower() in ("false", "0", "no"):
+                bools[name] = False
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a boolean")
+        text = {}
+        for name in ("service", "username", "tag", "email", "name",
+                     "phone", "note", "sub_action"):
+            raw = src.get(name)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a string")
+            text[name] = raw or ("health" if name == "sub_action"
+                                 else "")
+        raw_id = src.get("checkpoint_id", src.get("id"))
+        if raw_id is not None and not isinstance(raw_id, str):
+            raise HttpError(400, "bad_input",
+                            "checkpoint_id must be a string")
+
+        def _context() -> Any:
+            from types import SimpleNamespace
+
+            from nomorals.core.config import Settings
+            from nomorals.storage.db import Database
+            home = os.environ.get("NM_HOME") or os.path.expanduser(
+                "~/.nomorals")
+            return SimpleNamespace(
+                db=Database(os.path.join(home, "nomorals.db")),
+                settings=Settings(home=home))
+
+        out = accounts_query(action=action, context_factory=_context,
+                             checkpoint_id=raw_id or "",
+                             **text, **bools, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "accounts_failed"),
+                            str(out.get("error")
+                                or "accounts failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
