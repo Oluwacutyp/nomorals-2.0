@@ -94,8 +94,11 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # from the measured 1186-name list (run 51821261828 on
 # f214d89, artifact 17862791323; base list re-hashes to
 # fa26ce54...) plus that one name, 1187 names.
+# Wave-4 living world adds exactly living_world: hash recomputed
+# from the measured 1187-name list (base re-hashes d5a0fe20...)
+# plus that one name, 1188 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "d5a0fe2013d172904d83777d23ad1a78734e4025d7d71c1a055178ab5e412173")
+    "34b8301860298fe4d558a75b3ec02b6eef2796a60f4d842ad1d1f02ff9658062")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 
