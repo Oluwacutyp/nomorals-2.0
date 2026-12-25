@@ -431,6 +431,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/i18n", "devon_i18n"),
     ("GET", "/v1/devon/characters", "devon_characters"),
     ("POST", "/v1/devon/characters", "devon_characters"),
+    ("GET", "/v1/devon/software", "devon_software"),
+    ("POST", "/v1/devon/software", "devon_software"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -535,6 +537,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/i18n": "i18n batch + reads (JSON {action, key, locale, count, params, kind, value, currency, style, decimals, pack, keys, jobs, workers, limit, offset}; batch POST-only)",
     "GET /v1/devon/characters": "Characters status/home/actions/list/presets/cast/arc/failures/learned/department paged (?action=list&limit=5&offset=5 | ?action=presets | ?action=cast&target=podcast_host&n=2; same bank every surface)",
     "POST /v1/devon/characters": "Characters talk/direct/scene/podcast/create + reads (JSON {action, target, text, n, limit, offset}; writes POST-only)",
+    "GET /v1/devon/software": "Software status/home/actions/catalogue/record/alternatives/search/platforms/categories/licenses/health paged (?action=alternatives&target=Photoshop&platform=linux | ?action=catalogue&limit=5&offset=5; catalogue reads, no network, provenance named)",
+    "POST /v1/devon/software": "Software refresh (live AlternativeTo fetch+merge) + reads (JSON {action, target, platform, license_tier, category, open_source, limit, offset}; refresh POST-only)",
 }
 
 
@@ -4148,6 +4152,59 @@ class DevonEndpoints:
                                 or "characters_failed"),
                             str(out.get("error")
                                 or "characters failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_software(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 147: composed software query; GET catalogue reads,
+        # live refresh (fetch+merge) POST-only. Organ home is
+        # NM_HOME so endpoint, brain tool and /alternatives share
+        # one catalogue.
+        from types import SimpleNamespace
+
+        from nomorals.tools.software import software_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        raw_open = src.get("open_source")
+        if isinstance(raw_open, str):
+            open_source = {"true": True, "false": False}.get(
+                raw_open.strip().lower(), raw_open)
+        else:
+            open_source = raw_open
+        if not is_post and action == "refresh":
+            raise HttpError(400, "bad_input",
+                            "refresh is POST-only")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(
+            settings=SimpleNamespace(home_path=home))
+        out = software_query(
+            action=action, target=str(src.get("target") or ""),
+            platform=str(src.get("platform") or ""),
+            license_tier=str(src.get("license_tier") or ""),
+            category=str(src.get("category") or ""),
+            open_source=open_source, context=context, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "software_failed"),
+                            str(out.get("error")
+                                or "software failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
