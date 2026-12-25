@@ -25,6 +25,7 @@ import hashlib
 import logging
 import os
 import re
+import time
 import unittest
 from collections import Counter
 
@@ -104,7 +105,9 @@ class RegistryMeasurementTests(unittest.TestCase):
         logger.setLevel(logging.WARNING)
         try:
             cls.registry = ToolRegistry()
+            _t0 = time.perf_counter()
             cls.registry.register_builtins()
+            cls.register_seconds = time.perf_counter() - _t0
         finally:
             logger.removeHandler(cls.capture)
             logger.setLevel(cls._old_level)
@@ -112,8 +115,16 @@ class RegistryMeasurementTests(unittest.TestCase):
     def test_knowns_hold(self) -> None:
         reg = self.registry
         tool_names = sorted(reg._tools)
+        # derive_all (not a per-tool derived_needs_brain loop) so the
+        # disk cache is saved: the workflow caches
+        # ~/.nomorals/cache/needs_brain_v1.json, but the per-tool loop
+        # never wrote it, so every run re-derived all flags cold and
+        # the Actions cache stayed empty (0 caches, 2026-12-25).
+        _t0 = time.perf_counter()
+        flags = reg.derive_all_needs_brain()
+        derivation_seconds = time.perf_counter() - _t0
         needs_brain_names = sorted(
-            name for name in reg._tools if reg.derived_needs_brain(name))
+            name for name, flag in flags.items() if flag)
         counted = len(needs_brain_names)
         tool_names_hash = _names_sha256(tool_names)
         needs_brain_hash = _names_sha256(needs_brain_names)
@@ -124,6 +135,8 @@ class RegistryMeasurementTests(unittest.TestCase):
                 "REGISTRY MEASUREMENT KNOWNS",
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
+                f"phase_register_seconds={self.register_seconds:.2f}",
+                f"phase_derivation_seconds={derivation_seconds:.2f}",
                 f"failed_modules={reg.failed_modules()}",
                 f"duplicate_registrations={sorted(set(self.capture.duplicates))}",
                 f"tool_names_sha256={tool_names_hash}",
