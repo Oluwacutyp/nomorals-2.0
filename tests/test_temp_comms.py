@@ -24,8 +24,10 @@ def _hydra(members):
 class _MailTransport:
     """Scripted Hydra rung: domains -> account -> token -> inbox."""
 
-    def __init__(self, domains=("example.test",), fail_hosts=()):
+    def __init__(self, domains=("example.test",), fail_hosts=(),
+                 gw_domains=("gw.test",)):
         self.domains = domains
+        self.gw_domains = gw_domains
         self.fail_hosts = fail_hosts
         self.calls = []
 
@@ -34,8 +36,10 @@ class _MailTransport:
         if any(host in url for host in self.fail_hosts):
             raise OSError("rung down")
         if url.endswith("/domains"):
+            domains = (self.gw_domains if "api.mail.gw" in url
+                       else self.domains)
             return _hydra([{"domain": d, "isActive": True}
-                           for d in self.domains])
+                           for d in domains])
         if url.endswith("/accounts") and method == "POST":
             return {"id": "acct-1", "address": payload["address"]}
         if url.endswith("/token"):
@@ -61,6 +65,9 @@ class _MailTransport:
                     "attachments": [{"filename": "a.pdf",
                                      "contentType": "application/pdf",
                                      "size": 12}]}
+        if "/accounts/" in url and method == "GET":
+            return {"id": url.rsplit("/", 1)[-1],
+                    "address": "abc@example.test"}
         if "/accounts/" in url and method == "DELETE":
             return {}
         raise AssertionError(f"unexpected call {method} {url}")
@@ -85,7 +92,7 @@ class TempmailTests(unittest.TestCase):
         self.assertEqual(out["provider"], "mail.gw")
 
     def test_create_all_rungs_down_named_no_fake_address(self):
-        transport = _MailTransport(domains=())
+        transport = _MailTransport(domains=(), gw_domains=())
         out = temp_comms.tempmail("create", transport=transport)
         self.assertFalse(out["ok"])
         self.assertEqual(out["error_kind"], "rung_failed")
@@ -105,7 +112,7 @@ class TempmailTests(unittest.TestCase):
 
     def test_domains_names_empty_rungs(self):
         out = temp_comms.tempmail(
-            "domains", transport=_MailTransport(domains=()))
+            "domains", transport=_MailTransport(domains=(), gw_domains=()))
         self.assertFalse(out["ok"])
         self.assertEqual(len(out["rungs"]), 2)
 
@@ -228,6 +235,164 @@ class TempnumberTests(unittest.TestCase):
         out = temp_comms.tempnumber("providers")
         self.assertTrue(out["ok"])
         self.assertIn("simcodes", out["providers"])
+
+
+class BreakerRegressionTests(unittest.TestCase):
+    def test_password_only_to_owning_rung(self):
+        transport = _MailTransport()
+        out = temp_comms.tempmail(
+            "inbox", address="abc@gw.test", password="pw",
+            transport=transport)
+        self.assertTrue(out["ok"])
+        token_hosts = [u for m, u, _, _ in transport.calls
+                       if u.endswith("/token")]
+        self.assertEqual(token_hosts, ["https://api.mail.gw/token"])
+
+    def test_unknown_domain_password_sent_nowhere(self):
+        transport = _MailTransport()
+        out = temp_comms.tempmail(
+            "inbox", address="abc@nowhere.test", password="pw",
+            transport=transport)
+        self.assertEqual(out["error_kind"], "bad_input")
+        self.assertFalse(any(u.endswith("/token")
+                             for _, u, _, _ in transport.calls))
+
+    def test_ambiguous_domain_requires_provider(self):
+        transport = _MailTransport(gw_domains=("example.test",))
+        out = temp_comms.tempmail(
+            "inbox", address="abc@example.test", password="pw",
+            transport=transport)
+        self.assertEqual(out["error_kind"], "bad_input")
+        self.assertFalse(any(u.endswith("/token")
+                             for _, u, _, _ in transport.calls))
+
+    def test_mismatch_orphan_deleted(self):
+        class Lying(_MailTransport):
+            def __call__(self, method, url, payload, token):
+                if url.endswith("/accounts") and method == "POST":
+                    return {"id": "orphan-1",
+                            "address": "other@example.test"}
+                return super().__call__(method, url, payload, token)
+
+        transport = Lying()
+        out = temp_comms.tempmail("create", transport=transport)
+        self.assertFalse(out["ok"])
+        deletes = [u for m, u, _, _ in transport.calls
+                   if m == "DELETE"]
+        self.assertEqual(len(deletes), 2)  # one per rung attempt
+        self.assertIn("orphan cleanup: deleted", out["error"])
+
+    def test_delete_ownership_refused(self):
+        out = temp_comms.tempmail(
+            "delete", address="abc@example.test", password="pw",
+            account_id="someone-else", transport=_MailTransport())
+        # Fixture GET echoes id but address abc@ matches; use a
+        # transport whose account belongs to another address.
+        class Other(_MailTransport):
+            def __call__(self, method, url, payload, token):
+                if "/accounts/" in url and method == "GET":
+                    return {"id": "someone-else",
+                            "address": "victim@example.test"}
+                return super().__call__(method, url, payload, token)
+
+        transport = Other()
+        out = temp_comms.tempmail(
+            "delete", address="abc@example.test", password="pw",
+            account_id="someone-else", transport=transport)
+        self.assertEqual(out["error_kind"], "refused")
+        self.assertFalse(any(m == "DELETE"
+                             for m, _, _, _ in transport.calls))
+
+    def test_message_404_cascades(self):
+        class First404(_MailTransport):
+            def __call__(self, method, url, payload, token):
+                if "/messages/" in url and "api.mail.tm" in url:
+                    raise urllib.error.HTTPError(
+                        url, 404, "not found", {}, None)
+                return super().__call__(method, url, payload, token)
+
+        original = temp_comms._password_rungs
+        temp_comms._password_rungs = lambda a, p, t: (
+            list(temp_comms._MAIL_RUNGS), [])
+        try:
+            out = temp_comms.tempmail(
+                "message", address="abc@example.test",
+                password="pw", message_id="msg-1",
+                transport=First404())
+        finally:
+            temp_comms._password_rungs = original
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["provider"], "mail.gw")
+
+    def test_isactive_string_false_not_active(self):
+        class Stringy(_MailTransport):
+            def __call__(self, method, url, payload, token):
+                if url.endswith("/domains"):
+                    return _hydra([{"domain": "example.test",
+                                    "isActive": "false"}])
+                return super().__call__(method, url, payload, token)
+
+        out = temp_comms.tempmail("domains", transport=Stringy())
+        self.assertFalse(out["ok"])
+
+    def test_inbox_pagination_labelled(self):
+        class Many(_MailTransport):
+            def __call__(self, method, url, payload, token):
+                if url.endswith("/messages") and method == "GET":
+                    return {"hydra:member": [{
+                        "id": "m1", "from": {"address": "a@b.test"},
+                        "subject": "hi", "intro": "",
+                        "seen": False}],
+                        "hydra:totalItems": 250}
+                return super().__call__(method, url, payload, token)
+
+        out = temp_comms.tempmail(
+            "inbox", address="abc@example.test", password="pw",
+            transport=Many())
+        self.assertEqual(out["total_items"], 250)
+        self.assertTrue(out["truncated"])
+        self.assertIn("showing 1 of 250", out["text"])
+
+    def test_code_needs_context(self):
+        self.assertEqual(
+            temp_comms._extract_code("Order 87654321 confirmed"), "")
+        self.assertEqual(
+            temp_comms._extract_code("Your code is 482916"),
+            "482916")
+        self.assertEqual(
+            temp_comms._extract_code("482916 is your OTP"), "482916")
+
+    def test_tempnumber_merges_sorts_freshest_online(self):
+        stale = _FakeNumber("+10000000001")
+        stale.online, stale.freshness = False, 0.99
+        fresh = _FakeNumber("+10000000002")
+        fresh.online, fresh.freshness = True, 0.5
+        out = temp_comms.tempnumber(
+            "list",
+            providers={"simcodes": _FakeSmsProvider((stale,)),
+                       "7sim": _FakeSmsProvider((fresh,))})
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["numbers"][0]["number"],
+                         "+10000000002")
+        self.assertEqual(out["numbers"][0]["provider"], "7sim")
+        self.assertIn("offline", out["text"])
+        self.assertEqual(out["providers_consulted"],
+                         ["simcodes", "7sim"])
+
+    def test_tempnumber_inbox_rows_carry_warning(self):
+        out = temp_comms.tempnumber(
+            "inbox", number="+15304031584",
+            providers={"simcodes": _FakeSmsProvider()})
+        self.assertIn("PUBLIC", out["messages"][0]["warning"])
+        self.assertTrue(out["messages"][0]["public"])
+
+    def test_providers_action_has_provenance(self):
+        out = temp_comms.tempnumber("providers")
+        self.assertTrue(out["source"])
+        self.assertTrue(out["retrieved_at"])
+        self.assertIn("PUBLIC",
+                      out["provider_rows"][0]["warning"])
+
 
 
 class RegistrationTests(unittest.TestCase):

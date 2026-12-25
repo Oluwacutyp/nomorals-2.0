@@ -43,8 +43,9 @@ def _event(state="in", home="Arsenal", away="Chelsea",
     }
 
 
-def _board(events):
-    return {"leagues": [{"name": "English Premier League"}],
+def _board(events, slug="eng.1", name="English Premier League"):
+    return {"leagues": [{"name": name, "slug": slug,
+                         "id": slug}],
             "events": events}
 
 
@@ -73,7 +74,9 @@ class ScoreboardTests(unittest.TestCase):
     def test_scheduled_never_dressed_as_live(self):
         out = sports.sports(
             "scoreboard", league="la-liga",
-            fetcher=lambda url: _board([_event("pre")]))
+            fetcher=lambda url: _board([_event("pre")],
+                                       slug="esp.1",
+                                       name="Spanish LALIGA"))
         self.assertTrue(out["ok"])
         self.assertFalse(out["matches"][0]["live"])
         self.assertEqual(out["live_count"], 0)
@@ -81,7 +84,8 @@ class ScoreboardTests(unittest.TestCase):
     def test_empty_board_said_plainly(self):
         out = sports.sports("live", league="serie-a",
                             fetcher=lambda url: _board(
-                                [_event("post")]))
+                                [_event("post")], slug="ita.1",
+                                name="Serie A"))
         self.assertTrue(out["ok"])
         self.assertEqual(out["count"], 0)
         self.assertIn("no live matches", out["text"])
@@ -95,7 +99,7 @@ class ScoreboardTests(unittest.TestCase):
 
         def fetch(url):
             seen.append(url)
-            return _board([event])
+            return _board([event], slug="8048", name="IPL")
 
         out = sports.sports("live", sport="cricket", league="ipl",
                             fetcher=fetch)
@@ -166,7 +170,8 @@ class StandingsTests(unittest.TestCase):
     def test_cricket_no_table_said_plainly(self):
         out = sports.sports("standings", sport="cricket",
                             league="bbl",
-                            fetcher=lambda url: _board([]))
+                            fetcher=lambda url: _board(
+                                [], slug="8044", name="BBL"))
         self.assertTrue(out["ok"])
         self.assertEqual(out["table"], [])
         self.assertIn("no standings table", out["text"])
@@ -203,6 +208,59 @@ class TeamSearchTests(unittest.TestCase):
         self.assertIn("ipl", out["cricket_series"])
         self.assertEqual(sports.sports("odds")["error_kind"],
                          "bad_input")
+
+
+class BreakerRegressionTests(unittest.TestCase):
+    def test_league_identity_mismatch_refused(self):
+        out = sports.sports(
+            "scoreboard", league="premier-league",
+            fetcher=lambda url: _board([_event("in")],
+                                       slug="esp.1",
+                                       name="Spanish LALIGA"))
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "rung_failed")
+        self.assertIn("identity mismatch", out["error"])
+
+    def test_standings_dedupes_root_and_child(self):
+        entry = {"team": {"id": "359", "displayName": "Arsenal"},
+                 "stats": [{"name": "rank", "displayValue": "1"},
+                           {"name": "points",
+                            "displayValue": "42"}]}
+        payload = {"standings": {"entries": [entry]},
+                   "children": [{"name": "Premier League",
+                                 "standings": {"entries": [entry]}}]}
+        out = sports.sports("table", league="premier-league",
+                            fetcher=lambda url: payload)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["count"], 1)
+        self.assertEqual(out["table"][0]["group"],
+                         "Premier League")
+
+    def test_team_dict_shape_is_rung_failed(self):
+        out = sports.sports(
+            "team", query="Arsenal",
+            fetcher=lambda url: {"teams": {"strTeam": "Arsenal"}})
+        self.assertEqual(out["error_kind"], "rung_failed")
+
+    def test_strict_date_shape(self):
+        out = sports.sports("scoreboard", date="2026-2-3",
+                            fetcher=lambda url: _board([]))
+        self.assertEqual(out["error_kind"], "bad_input")
+
+    def test_postponed_not_live(self):
+        event = _event("in")
+        event["competitions"][0]["status"]["type"]["description"] \
+            = "Postponed"
+        out = sports.sports("scoreboard", league="premier-league",
+                            fetcher=lambda url: _board([event]))
+        self.assertFalse(out["matches"][0]["live"])
+        self.assertEqual(out["live_count"], 0)
+
+    def test_leagues_action_has_provenance(self):
+        out = sports.sports("leagues")
+        self.assertTrue(out["source"])
+        self.assertTrue(out["retrieved_at"])
+
 
 
 class RegistrationTests(unittest.TestCase):

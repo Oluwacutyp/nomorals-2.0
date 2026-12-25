@@ -100,8 +100,10 @@ def _fetch_json(url: str, fetcher: Any = None) -> Any:
         return json.loads(resp.read().decode("utf-8", "replace"))
 
 
-def _resolve(sport: str, league: str) -> tuple[str, str] | dict:
-    """(espn_path_segment, display_name) or an error dict."""
+def _resolve(sport: str, league: str) -> tuple[str, str, str] | dict:
+    """(espn_path_segment, display_name, expected_slug_or_id)
+    or an error dict. The expected identity is verified against
+    the payload so a rung drift cannot mislabel the board."""
     league = (league or "").strip().lower().replace("_", "-") \
         .replace(" ", "-")
     if sport == "football":
@@ -113,7 +115,7 @@ def _resolve(sport: str, league: str) -> tuple[str, str] | dict:
                         f"league must be a known name "
                         f"({', '.join(sorted(FOOTBALL_LEAGUES))}) or "
                         f"a single ESPN slug, got {league!r}")
-        return f"soccer/{slug}", league
+        return f"soccer/{slug}", league, slug
     if sport == "cricket":
         if not league:
             league = "ipl"
@@ -123,7 +125,7 @@ def _resolve(sport: str, league: str) -> tuple[str, str] | dict:
                         f"cricket league must be a known series "
                         f"({', '.join(sorted(CRICKET_SERIES))}) or a "
                         f"numeric ESPN series id, got {league!r}")
-        return f"cricket/{series}", league
+        return f"cricket/{series}", league, series
     return _err("bad_input",
                 f"sport must be football or cricket, got {sport!r}")
 
@@ -155,12 +157,17 @@ def _event_row(event: dict[str, Any]) -> dict[str, Any]:
                    for c in (competition.get("competitors") or [])
                    if isinstance(c, dict)]
     venue = (competition.get("venue") or {}).get("fullName") or ""
+    description = str(status_type.get("description") or "")
+    halted = any(word in description.lower() for word in
+                 ("postponed", "cancelled", "canceled", "suspended",
+                  "abandoned", "delayed"))
     return {
         "id": str(event.get("id") or ""),
         "name": event.get("name") or event.get("shortName") or "",
         "date": event.get("date"),
         "state": state,  # pre | in | post, as the rung states it
-        "live": state == "in",
+        # state "in" + Postponed/Cancelled is not live.
+        "live": state == "in" and not halted,
         "status": status_type.get("description")
         or status_type.get("detail") or "",
         "detail": status_type.get("shortDetail")
@@ -180,15 +187,23 @@ def scoreboard(sport: str = "football", league: str = "",
     resolved = _resolve(sport, league)
     if isinstance(resolved, dict):
         return resolved
-    segment, display = resolved
-    date = (date or "").strip().replace("-", "")
-    if date:
+    segment, display, expected = resolved
+    raw_date = (date or "").strip()
+    date = raw_date.replace("-", "")
+    if raw_date:
+        # Strict shape first: strptime leniency would turn
+        # 2026-2-3 into dates=202623, a different/no date.
+        if not (re.fullmatch(r"\d{8}", raw_date)
+                or re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date)):
+            return _err("bad_input",
+                        "date must be YYYYMMDD or YYYY-MM-DD, "
+                        f"got {raw_date!r}")
         try:
             datetime.datetime.strptime(date, "%Y%m%d")
         except ValueError:
             return _err("bad_input",
                         "date must be a real YYYYMMDD or "
-                        f"YYYY-MM-DD date, got {date!r}")
+                        f"YYYY-MM-DD date, got {raw_date!r}")
     url = f"{_ESPN}/{segment}/scoreboard"
     if date:
         url += f"?dates={date}"
@@ -204,6 +219,19 @@ def scoreboard(sport: str = "football", league: str = "",
         return _err("rung_failed",
                     f"ESPN scoreboard for {display} returned no "
                     "events list — shape changed or league unknown")
+    leagues = payload.get("leagues") or []
+    if expected != "all":
+        identity = ""
+        if leagues and isinstance(leagues[0], dict):
+            identity = str(leagues[0].get("slug")
+                           or leagues[0].get("id") or "")
+        if identity != expected:
+            return _err(
+                "rung_failed",
+                f"ESPN payload identity mismatch for {display}: "
+                f"expected slug/id {expected!r}, payload says "
+                f"{identity or 'nothing'!r} — board not "
+                "mislabelled")
     rows = [_event_row(e) for e in events if isinstance(e, dict)]
     wanted = {"live": "in", "fixtures": "pre",
               "results": "post"}.get(view)
@@ -212,7 +240,6 @@ def scoreboard(sport: str = "football", league: str = "",
         rows = [r for r in rows if r["state"] == wanted]
     rows = rows[:limit]
     league_name = ""
-    leagues = payload.get("leagues") or []
     if leagues and isinstance(leagues[0], dict):
         league_name = leagues[0].get("name") or ""
     live = sum(1 for r in rows if r["live"])
@@ -227,6 +254,7 @@ def scoreboard(sport: str = "football", league: str = "",
                 + " — status/clock as ESPN states them")
     return {"ok": True, "action": view, "sport": sport,
             "league": display, "league_name": league_name,
+            "league_slug": expected,
             "date": date or None, "matches": rows,
             "count": len(rows), "board_total": total,
             "live_count": live, "text": text,
@@ -257,6 +285,7 @@ def _standing_rows(payload: Any) -> list[dict[str, Any]]:
                      if isinstance(s, dict)}
             rows.append({
                 "group": group,
+                "team_id": str(team.get("id") or ""),
                 "team": team.get("displayName")
                 or team.get("name") or "",
                 "rank": stats.get("rank"),
@@ -272,7 +301,17 @@ def _standing_rows(payload: Any) -> list[dict[str, Any]]:
                  if isinstance(child, dict) else group)
 
     walk(payload, "")
-    return rows
+    # Root + child groups can repeat one team; keep one row,
+    # preferring the named (child) group over the root.
+    deduped: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        key = row["team_id"] or row["team"].strip().lower()
+        if not key:
+            continue
+        prior = deduped.get(key)
+        if prior is None or (row["group"] and not prior["group"]):
+            deduped[key] = row
+    return list(deduped.values())
 
 
 def standings(sport: str = "football", league: str = "",
@@ -281,7 +320,7 @@ def standings(sport: str = "football", league: str = "",
     resolved = _resolve(sport, league)
     if isinstance(resolved, dict):
         return resolved
-    segment, display = resolved
+    segment, display, expected = resolved
     if sport == "cricket":
         # Cricket standings ride inside the series scoreboard.
         url = f"{_ESPN}/{segment}/scoreboard"
@@ -313,6 +352,13 @@ def standings(sport: str = "football", league: str = "",
         return _err("rung_failed",
                     f"ESPN standings fetch failed for {display}: "
                     f"{type(exc).__name__}: {exc}"[:300])
+    slug = str(payload.get("slug") or "") \
+        if isinstance(payload, dict) else ""
+    if slug and slug != expected:
+        return _err("rung_failed",
+                    f"ESPN standings identity mismatch for "
+                    f"{display}: expected {expected!r}, payload "
+                    f"says {slug!r}")
     rows = _standing_rows(payload)[:limit]
     if not rows:
         return _err("rung_failed",
@@ -343,6 +389,10 @@ def team_search(query: str, limit: int = 10,
                     f"{type(exc).__name__}: {exc}"[:300])
     teams = payload.get("teams") if isinstance(payload, dict) \
         else None
+    if teams is not None and not isinstance(teams, list):
+        return _err("rung_failed",
+                    "TheSportsDB teams payload is not a list — "
+                    "shape changed, not zero teams")
     if not teams:
         return {"ok": True, "action": "team", "query": query,
                 "teams": [], "count": 0,
@@ -386,7 +436,10 @@ def sports(action: str = "scoreboard", sport: str = "football",
                 "text": ("football: "
                          + ", ".join(sorted(FOOTBALL_LEAGUES))
                          + "; cricket: "
-                         + ", ".join(sorted(CRICKET_SERIES)))}
+                         + ", ".join(sorted(CRICKET_SERIES))),
+                **_prov("Devon sports league registry (ESPN "
+                        "slugs/series ids)",
+                        "https://site.api.espn.com")}
     if action in ("scoreboard", "live", "fixtures", "results",
                   "scores"):
         view = "scoreboard" if action == "scores" else action

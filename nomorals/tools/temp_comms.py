@@ -52,6 +52,19 @@ _ADDRESS = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 _DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?"
                      r"(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 _CODE = re.compile(r"(?<!\d)(\d{4,8})(?!\d)")
+_CODE_CONTEXT = re.compile(
+    r"code|otp|one[- ]?time|verification|verify|passcode|\bpin\b",
+    re.IGNORECASE)
+
+
+def _extract_code(text: str) -> str:
+    """A digit run is a code only with verification context near
+    it — an order number or a year is never dressed up as one."""
+    for match in _CODE.finditer(text or ""):
+        window = text[max(0, match.start() - 48):match.end() + 48]
+        if _CODE_CONTEXT.search(window):
+            return match.group(1)
+    return ""
 
 
 def _err(kind: str, message: str, **extra: Any) -> dict[str, Any]:
@@ -98,14 +111,62 @@ def _members(payload: Any) -> list[dict[str, Any]]:
     return []
 
 
-def _active_domains(base: str, transport: Any) -> list[str]:
+def _domain_page(base: str, transport: Any) -> dict[str, Any]:
     payload = _request("GET", f"{base}/domains", transport=transport)
+    members = _members(payload)
     domains = []
-    for member in _members(payload):
+    for member in members:
         domain = str(member.get("domain") or "").strip().lower()
-        if member.get("isActive") and _DOMAIN.match(domain):
+        # Strictly boolean True: a string "false" is not active.
+        if member.get("isActive") is True and _DOMAIN.match(domain):
             domains.append(domain)
-    return domains
+    total = payload.get("hydra:totalItems") \
+        if isinstance(payload, dict) else None
+    total = total if isinstance(total, int) else len(members)
+    return {"domains": domains, "total_items": total,
+            "returned": len(members),
+            "truncated": total > len(members)}
+
+
+def _active_domains(base: str, transport: Any) -> list[str]:
+    return _domain_page(base, transport)["domains"]
+
+
+def _password_rungs(address: str, provider: str,
+                    transport: Any) -> tuple[list, list[str]]:
+    """Rungs that may receive the password.
+
+    Explicit provider pins one rung. Otherwise the rung is
+    derived from the address domain via each rung's (password-
+    free) domain list, and the password is sent only to the
+    single owning rung — never sprayed at both. No match or an
+    ambiguous match sends the password nowhere."""
+    if provider:
+        rung = _rung_for(provider)
+        return ([rung] if rung else []), []
+    domain = address.rsplit("@", 1)[-1]
+    matches, failures = [], []
+    for rung in _MAIL_RUNGS:
+        try:
+            if domain in _active_domains(rung[1], transport):
+                matches.append(rung)
+        except Exception as exc:  # noqa: BLE001 - named, no spray
+            failures.append(
+                f"{rung[0]}: domain lookup failed "
+                f"({type(exc).__name__}: {exc})"[:200])
+    if len(matches) == 1:
+        return matches, failures
+    if len(matches) > 1:
+        failures.append(
+            f"domain {domain} is active on "
+            f"{[m[0] for m in matches]}; pass provider explicitly "
+            "so the password goes to one rung only")
+    else:
+        failures.append(
+            f"domain {domain} is not active on any temp-mail "
+            "rung; pass provider explicitly if it was created "
+            "there — the password was sent nowhere")
+    return [], failures
 
 
 def _rung_for(provider: str) -> tuple[str, str, str] | None:
@@ -130,13 +191,13 @@ def tempmail_domains(transport: Any = None) -> dict[str, Any]:
     rungs = []
     for name, base, home in _MAIL_RUNGS:
         try:
-            domains = _active_domains(base, transport)
+            page = _domain_page(base, transport)
         except Exception as exc:  # noqa: BLE001 - rung failure named
             rungs.append({"provider": name, "domains": [],
                           "error": f"{type(exc).__name__}: {exc}"[:200],
                           **_prov(name, home)})
             continue
-        rungs.append({"provider": name, "domains": domains,
+        rungs.append({"provider": name, **page,
                       **_prov(name, home)})
     if not any(r["domains"] for r in rungs):
         return _err("rung_failed",
@@ -179,9 +240,15 @@ def tempmail_create(provider: str = "",
             # else means we would hand back credentials for an
             # inbox we cannot prove is ours.
             if str(account.get("address") or "").lower() != address:
+                # Never orphan the mismatched account: delete it
+                # with the password we just generated, on the
+                # rung that created it, before falling through.
+                cleanup = _delete_orphan(base, account, password,
+                                         transport)
                 failures.append(
                     f"{name}: created address mismatch "
-                    f"({account.get('address')!r} != {address!r})")
+                    f"({account.get('address')!r} != {address!r}); "
+                    f"orphan cleanup: {cleanup}")
                 continue
         except Exception as exc:  # noqa: BLE001 - try next rung
             failures.append(f"{name}: {type(exc).__name__}: {exc}"[:200])
@@ -205,6 +272,23 @@ def tempmail_create(provider: str = "",
                 failures=failures)
 
 
+def _delete_orphan(base: str, account: dict[str, Any],
+                   password: str, transport: Any) -> str:
+    account_id = str(account.get("id") or "")
+    returned = str(account.get("address") or "").strip().lower()
+    if not account_id or not _ADDRESS.match(returned):
+        return "impossible (no usable id/address returned)"
+    try:
+        token = _token(base, returned, password, transport)
+        _request("DELETE",
+                 f"{base}/accounts/"
+                 f"{urllib.parse.quote(account_id, safe='')}",
+                 token=token, transport=transport)
+    except Exception as exc:  # noqa: BLE001 - named in failure
+        return f"failed ({type(exc).__name__}: {exc})"[:200]
+    return "deleted"
+
+
 def _token(base: str, address: str, password: str,
            transport: Any) -> str:
     payload = _request("POST", f"{base}/token",
@@ -222,7 +306,7 @@ def _message_row(message: dict[str, Any]) -> dict[str, Any]:
         sender = sender.get("address") or sender.get("name") or ""
     intro = str(message.get("intro") or "")
     subject = str(message.get("subject") or "")
-    code_match = _CODE.search(subject + " " + intro)
+    code = _extract_code(subject + " " + intro)
     return {
         "id": str(message.get("id") or ""),
         "from": str(sender),
@@ -230,7 +314,7 @@ def _message_row(message: dict[str, Any]) -> dict[str, Any]:
         "intro": intro[:500],
         "seen": bool(message.get("seen")),
         "created_at": message.get("createdAt"),
-        "code": code_match.group(1) if code_match else "",
+        "code": code,
     }
 
 
@@ -250,8 +334,11 @@ def tempmail_inbox(address: str, password: str, provider: str = "",
         return _err("bad_input",
                     f"unknown provider {provider!r}; providers are "
                     f"{[r[0] for r in _MAIL_RUNGS]}")
-    rungs = ([_rung_for(provider)] if provider else list(_MAIL_RUNGS))
-    failures = []
+    rungs, failures = _password_rungs(address, provider, transport)
+    if not rungs:
+        return _err("bad_input",
+                    "cannot derive the owning rung; "
+                    + "; ".join(failures), failures=failures)
     for name, base, home in rungs:
         try:
             token = _token(base, address, password, transport)
@@ -267,14 +354,25 @@ def tempmail_inbox(address: str, password: str, provider: str = "",
         except Exception as exc:  # noqa: BLE001 - try next rung
             failures.append(f"{name}: {type(exc).__name__}: {exc}"[:200])
             continue
-        rows = [_message_row(m) for m in _members(payload)][:limit]
+        members = _members(payload)
+        rows = [_message_row(m) for m in members][:limit]
+        total = payload.get("hydra:totalItems") \
+            if isinstance(payload, dict) else None
+        total = total if isinstance(total, int) else len(members)
+        truncated = total > len(rows)
         return {"ok": True, "action": "inbox", "provider": name,
                 "address": address, "messages": rows,
-                "count": len(rows),
-                "text": (f"{len(rows)} message(s) in {address}"
+                "count": len(rows), "total_items": total,
+                "truncated": truncated,
+                "text": (f"showing {len(rows)} of {total} "
+                         f"message(s) in {address}"
+                         + (" (truncated)" if truncated else "")
                          if rows else f"inbox empty for {address}"),
                 **_prov(name, home)}
-    if failures and all("credentials refused" in f for f in failures):
+    if failures and any("credentials refused" in f
+                        for f in failures) and all(
+            "credentials refused" in f or "domain lookup" in f
+            for f in failures):
         return _err("refused",
                     "the rung(s) refused address + password; check "
                     "the password shown at creation",
@@ -298,8 +396,12 @@ def tempmail_message(address: str, password: str, message_id: str,
         return _err("bad_input", "address and password are required")
     if provider and _rung_for(provider) is None:
         return _err("bad_input", f"unknown provider {provider!r}")
-    rungs = ([_rung_for(provider)] if provider else list(_MAIL_RUNGS))
-    failures = []
+    rungs, failures = _password_rungs(address, provider, transport)
+    if not rungs:
+        return _err("bad_input",
+                    "cannot derive the owning rung; "
+                    + "; ".join(failures), failures=failures)
+    not_found = []
     for name, base, home in rungs:
         try:
             token = _token(base, address, password, transport)
@@ -310,8 +412,10 @@ def tempmail_message(address: str, password: str, message_id: str,
                 token=token, transport=transport)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
-                return _err("not_found",
-                            f"no message {message_id!r} in {address}")
+                # Cascade: another rung may own this message.
+                not_found.append(name)
+                failures.append(f"{name}: message not found")
+                continue
             failures.append(f"{name}: HTTP {exc.code}")
             continue
         except Exception as exc:  # noqa: BLE001 - try next rung
@@ -322,20 +426,27 @@ def tempmail_message(address: str, password: str, message_id: str,
             failures.append(f"{name}: message id mismatch")
             continue
         row = _message_row(message)
-        row["text_body"] = str(message.get("text") or "")[:20000]
+        full_body = str(message.get("text") or "")
+        row["text_body"] = full_body[:20000]
+        row["text_body_truncated"] = len(full_body) > 20000
+        row["text_body_length"] = len(full_body)
         row["attachments"] = [
             {"filename": str(a.get("filename") or ""),
              "content_type": str(a.get("contentType") or ""),
              "size": a.get("size")}
             for a in (message.get("attachments") or [])
             if isinstance(a, dict)]
-        code_match = _CODE.search(row["subject"] + " "
-                                  + row["text_body"])
-        row["code"] = code_match.group(1) if code_match else ""
+        row["code"] = _extract_code(row["subject"] + " "
+                                    + row["text_body"])
         return {"ok": True, "action": "message", "provider": name,
                 "address": address, "message": row,
                 "text": row["subject"] or "(no subject)",
                 **_prov(name, home)}
+    if not_found and len(not_found) == len(rungs):
+        return _err("not_found",
+                    f"no message {message_id!r} in {address} "
+                    f"(checked {', '.join(not_found)})",
+                    failures=failures)
     return _err("rung_failed",
                 "could not read the message on any rung: "
                 + "; ".join(failures), failures=failures)
@@ -354,11 +465,29 @@ def tempmail_delete(address: str, password: str, account_id: str,
         return _err("bad_input", "address and password are required")
     if provider and _rung_for(provider) is None:
         return _err("bad_input", f"unknown provider {provider!r}")
-    rungs = ([_rung_for(provider)] if provider else list(_MAIL_RUNGS))
-    failures = []
+    rungs, failures = _password_rungs(address, provider, transport)
+    if not rungs:
+        return _err("bad_input",
+                    "cannot derive the owning rung; "
+                    + "; ".join(failures), failures=failures)
     for name, base, home in rungs:
         try:
             token = _token(base, address, password, transport)
+            # Ownership proof before any DELETE: the account
+            # behind account_id must be this address's account.
+            account = _request(
+                "GET",
+                f"{base}/accounts/"
+                f"{urllib.parse.quote(account_id, safe='')}",
+                token=token, transport=transport)
+            if not isinstance(account, dict) or \
+                    str(account.get("id") or "") != account_id or \
+                    str(account.get("address") or "").lower() \
+                    != address:
+                return _err(
+                    "refused",
+                    f"account_id {account_id!r} does not belong "
+                    f"to {address}; nothing was deleted")
             _request("DELETE",
                      f"{base}/accounts/"
                      f"{urllib.parse.quote(account_id, safe='')}",
@@ -436,7 +565,7 @@ def tempnumber_list(country: str = "us", provider: str = "",
                     f"{sorted(temp_sms.PROVIDERS)}")
     names = ([provider] if provider
              else list(temp_sms.CASCADE_PROVIDERS))
-    failures = []
+    failures, rows, consulted = [], [], []
     for name in names:
         try:
             prov = (providers[name] if providers
@@ -444,22 +573,48 @@ def tempnumber_list(country: str = "us", provider: str = "",
             if not prov.probe():
                 failures.append(f"{name}: probe failed, skipped")
                 continue
-            numbers = prov.list_numbers(country=country, limit=limit)
-        except Exception as exc:  # noqa: BLE001 - try next provider
+            numbers = prov.list_numbers(country=country,
+                                        limit=limit)
+        except Exception as exc:  # noqa: BLE001 - merge the rest
             failures.append(f"{name}: {type(exc).__name__}: {exc}"[:200])
             continue
+        consulted.append(name)
         if not numbers:
             failures.append(f"{name}: no numbers listed for {country}")
             continue
-        rows = [_number_row(n) for n in numbers][:limit]
+        for number in numbers:
+            row = _number_row(number)
+            row["provider"] = name  # listing provider, not a guess
+            rows.append(row)
+    if rows:
+        # Freshest online first across every provider consulted;
+        # offline numbers sink and are caveated in the text.
+        rows.sort(key=lambda r: (r["online"],
+                                 float(r["freshness"] or 0)),
+                  reverse=True)
+        seen, deduped = set(), []
+        for row in rows:
+            key = (row["provider"], row["number"])
+            if key not in seen:
+                seen.add(key)
+                deduped.append(row)
+        rows = deduped[:limit]
+        offline = sum(1 for r in rows if not r["online"])
+        caveat = (f"; {offline} listed offline — may not receive"
+                  if offline else "")
         return {"ok": True, "action": "list", "country": country,
-                "provider": name, "numbers": rows,
+                "provider": rows[0]["provider"],
+                "providers_consulted": consulted,
+                "provider_failures": failures,
+                "numbers": rows,
                 "count": len(rows), "warning": _PUBLIC_WARNING,
                 "text": (f"{len(rows)} public temp number(s) for "
-                         f"{country} via {name} — public/shared, "
-                         "anyone can read their inboxes"),
-                **_prov(name, f"https://{name}.net"
-                        if name == "7sim" else "https://simcodes.net")}
+                         f"{country} via "
+                         f"{', '.join(consulted)} (freshest online "
+                         "first) — public/shared, anyone can read "
+                         f"their inboxes{caveat}"),
+                **_prov(", ".join(consulted),
+                        "https://simcodes.net")}
     return _err("rung_failed",
                 "no temp-number provider listed a number; none was "
                 "invented: " + "; ".join(failures),
@@ -492,7 +647,13 @@ def tempnumber_inbox(number: str, provider: str = "simcodes",
                     f"{provider} inbox read failed: "
                     f"{type(exc).__name__}: {exc}"[:300])
     rows = [{"sender": m.sender, "body": m.body[:1000],
-             "received": m.received, "code": m.code}
+             "body_truncated": len(m.body or "") > 1000,
+             "received": m.received,
+             # Provider-extracted code kept only with context.
+             "code": (m.code if m.code
+                      and _extract_code(m.body or "") == m.code
+                      else _extract_code(m.body or "")),
+             "public": True, "warning": _PUBLIC_WARNING}
             for m in messages][:limit]
     return {"ok": True, "action": "inbox", "number": number,
             "provider": provider, "messages": rows,
@@ -523,12 +684,21 @@ def tempnumber(action: str = "list", country: str = "us",
     if action == "providers":
         from ..accounts import temp_sms
 
+        homes = {"simcodes": "https://simcodes.net",
+                 "7sim": "https://7sim.net"}
         return {"ok": True, "action": "providers",
                 "providers": sorted(temp_sms.PROVIDERS),
+                "provider_rows": [
+                    {"provider": name,
+                     "source_url": homes.get(name, ""),
+                     "public": True, "warning": _PUBLIC_WARNING}
+                    for name in sorted(temp_sms.PROVIDERS)],
                 "warning": _PUBLIC_WARNING,
                 "text": ("temp-number providers: "
                          + ", ".join(sorted(temp_sms.PROVIDERS))
-                         + " — all public/shared numbers")}
+                         + " — all public/shared numbers"),
+                **_prov("Devon accounts.temp_sms provider registry",
+                        "https://simcodes.net")}
     return _err("bad_input",
                 f"unknown action {action!r}; actions are list, "
                 "inbox, providers")
@@ -561,7 +731,9 @@ def register(registry: Any) -> None:
                        "message/delete)",
             "password": "str — password shown once at create; "
                         "never stored by Devon",
-            "provider": "str — mail.tm|mail.gw (default: try both)",
+            "provider": "str — mail.tm|mail.gw (default: derived "
+                       "from address domain; password sent "
+                       "to the owning rung only)",
             "message_id": "str — id from the inbox listing",
             "account_id": "str — id from create (delete)",
             "limit": "int — max messages (default 20, cap 30)",

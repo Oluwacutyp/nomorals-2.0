@@ -399,7 +399,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/streaming": "Film/show/drama search, details, episodes, lawful sources (?q=dark | ?action=episodes&ref=tvmaze:169)",
     "POST /v1/devon/tempmail": "Disposable receive-only inbox (JSON body action=create|inbox|message|delete|domains; password in body, never query)",
     "GET /v1/devon/tempnumber": "Public temp phone numbers + SMS inbox (?action=list&country=us | ?action=inbox&number=+1...)",
-    "GET /v1/devon/sports": "Football/cricket scores, fixtures, tables (?sport=cricket&league=ipl&action=live)",
+    "GET /v1/devon/sports": "Football/cricket scores, fixtures, tables (?sport=cricket&league=ipl&action=live | ?action=team&query=Arsenal, q= also accepted)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
 }
 
@@ -1534,7 +1534,8 @@ class DevonEndpoints:
                     f"{name} must be an integer, got {raw!r}") from None
         out = streaming_tool.streaming(
             action=action,
-            query=(request.query.get("q") or "").strip(),
+            query=(request.query.get("query")
+                   or request.query.get("q") or "").strip(),
             ref=(request.query.get("ref") or "").strip(),
             kind=(request.query.get("kind") or "all").strip(),
             season=numbers["season"], limit=numbers["limit"])
@@ -1620,7 +1621,8 @@ class DevonEndpoints:
                     or "scoreboard").strip(),
             sport=(request.query.get("sport") or "football").strip(),
             league=(request.query.get("league") or "").strip(),
-            query=(request.query.get("q") or "").strip(),
+            query=(request.query.get("query")
+                   or request.query.get("q") or "").strip(),
             date=(request.query.get("date") or "").strip(),
             limit=limit)
         if not out.get("ok"):
