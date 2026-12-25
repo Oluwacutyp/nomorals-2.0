@@ -1183,9 +1183,35 @@ class DevonEndpoints:
         return 200, ctype or "application/octet-stream", path.read_bytes()
 
     def h_devon_ocr(self, request: Request) -> tuple[int, str, bytes]:
-        data, _src = self._input_image(request)
         body = request.json() if request.raw[:1] in (b"{",) else {}
         language = str(body.get("language") or body.get("lang") or "eng")
+        action = str(body.get("action") or "").strip()
+        if action:
+            # Wave-101 query composition on the existing route
+            # (zero census); no action keeps the legacy shape.
+            # status/languages need no image upload.
+            from nomorals.tools.ocr import ocr_query
+
+            image = None
+            if action.lower() in ("read", "lines", "words"):
+                image, _src = self._input_image(request)
+            out = ocr_query(
+                action, image=image, language=language,
+                limit=body.get("limit", 20),
+                offset=body.get("offset", 0))
+            if not out.get("ok"):
+                if out.get("error_kind") == "unavailable":
+                    raise Unavailable(
+                        "ocr_unavailable",
+                        str(out.get("error") or "")[:400],
+                        "install the tesseract binary "
+                        "(apt install tesseract-ocr) — OCR is "
+                        "local, no key, no network") from None
+                raise HttpError(
+                    400, "bad_input",
+                    str(out.get("error") or "bad ocr query")[:400])
+            return 200, "application/json", _json_bytes(out)
+        data, _src = self._input_image(request)
         try:
             from nomorals.social.chat.makers import ocr_image
             result = ocr_image(data, language=language)
