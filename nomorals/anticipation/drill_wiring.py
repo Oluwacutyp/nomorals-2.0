@@ -40,6 +40,7 @@ probe still executes what exists, and the status is
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -58,7 +59,7 @@ from .engine import AnticipationEngine
 
 __all__ = [
     "GUARD_CLAIMS", "GuardClaim", "LiveDrillWiring", "ProofStore",
-    "default_proof_path", "probe_live_guard",
+    "default_proof_path", "guard_build_digest", "probe_live_guard",
 ]
 
 #: Profile sizing only — every mechanism is drillable on every
@@ -196,6 +197,49 @@ GUARD_CLAIMS: dict[str, GuardClaim] = {c.mechanism: c for c in [
 ]}
 assert set(GUARD_CLAIMS) == set(DRILL_MECHANISMS), (
     f"claim registry drift: {set(DRILL_MECHANISMS) ^ set(GUARD_CLAIMS)}")
+
+
+def _module_source_path(module: str) -> Path | None:
+    """Source file for a dotted module name, resolved by path
+    mapping only (no import: heavy partner modules stay
+    unloaded).  None when the module is not in this tree."""
+    parts = module.split(".")
+    root = Path(__file__).resolve().parents[2]
+    candidate = root.joinpath(*parts).with_suffix(".py")
+    if candidate.is_file():
+        return candidate
+    package = root.joinpath(*parts) / "__init__.py"
+    return package if package.is_file() else None
+
+
+def guard_build_digest(mechanism: str) -> str:
+    """Build digest a proof is bound to (wave-86 breaker F6).
+
+    Hashes the claimed guard module's source, this drill module,
+    the reference-drill module, and the claim text itself.  A
+    partial update that changes any of them changes the digest,
+    so yesterday's proof goes ``stale`` against today's code
+    instead of counting as proven for up to the TTL.  A guard
+    module missing from the tree digests as ``missing:<module>``
+    — named in the hash, never silently equal to a present one.
+    """
+    claim = GUARD_CLAIMS[mechanism]
+    hasher = hashlib.sha256()
+    hasher.update(
+        f"{claim.mechanism}\0{claim.guard}\0{claim.live_module}"
+        f"\0{claim.live_symbol}\0{claim.gap}\0".encode())
+    for module in (claim.live_module,
+                   "nomorals.anticipation.drill_wiring",
+                   "nomorals.anticipation.drills"):
+        path = _module_source_path(module)
+        hasher.update(module.encode() + b"\0")
+        if path is None:
+            hasher.update(f"missing:{module}".encode())
+        else:
+            hasher.update(hashlib.sha256(
+                path.read_bytes()).digest())
+        hasher.update(b"\0")
+    return hasher.hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -1118,16 +1162,27 @@ class LiveDrillWiring:
 
     def claim_status(self, mechanism: str, *,
                      now: float | None = None) -> str:
-        """proven | proven_with_gap | stale | failed | never_drilled"""
+        """proven | proven_with_gap | stale | failed | never_drilled
+
+        A proof counts only for the build that produced it: a
+        missing or mismatched ``build_digest`` (legacy proof, or
+        any update to the guard/drill/claim since) is ``stale``,
+        as is a future-dated proof (clock skew never extends a
+        proof) and an unrecognised stored status."""
         proof = self.proofs().get(mechanism)
         if proof is None:
             return "never_drilled"
         status = str(proof.get("status") or "failed")
         if status == "failed":
             return "failed"
+        if status not in ("proven", "proven_with_gap"):
+            return "stale"
+        if str(proof.get("build_digest") or "") != \
+                guard_build_digest(mechanism):
+            return "stale"
         age = (now if now is not None else self._clock()) - \
             float(proof.get("at") or 0.0)
-        if age > self.proof_ttl_s:
+        if age < 0 or age > self.proof_ttl_s:
             return "stale"
         return status
 
@@ -1165,6 +1220,7 @@ class LiveDrillWiring:
             "live_symbol": claim.live_symbol,
             "department": claim.department, "gap": claim.gap,
             "status": status, "at": self._clock(), "seed": seed,
+            "build_digest": guard_build_digest(mechanism),
             "scope": "owner",
             "reference_drill": outcome.to_dict(),
             "live_probe": probe.to_dict(),
@@ -1270,6 +1326,8 @@ class LiveDrillWiring:
                 **claim.to_dict(),
                 "status": self.claim_status(mech, now=now),
                 "last_proof_at": proof.get("at"),
+                "build_digest": proof.get("build_digest"),
+                "current_build_digest": guard_build_digest(mech),
                 "live_probe": proof.get("live_probe"),
                 "settle_by": (None if self.claim_status(mech, now=now)
                               == "proven" else
@@ -1299,7 +1357,13 @@ class LiveDrillWiring:
 
     def health(self) -> dict[str, Any]:
         st = self.status()
-        # Honest health: failed guards degrade, gaps/stale are named
-        # but do not cage the department.
-        return {"ok": st["status_counts"].get("failed", 0) == 0,
+        # Honest health (breaker F6): ok requires every claim
+        # fresh-proven or proven-with-gap for THIS build.
+        # Never-drilled, stale (incl. digest-mismatched after an
+        # update), and failed all degrade — an update that breaks
+        # drill registration can no longer leave health ok while
+        # proofs silently age out.
+        counts = st["status_counts"]
+        return {"ok": all(counts.get(k, 0) == 0 for k in
+                          ("failed", "stale", "never_drilled")),
                 "department": self.name, **st}

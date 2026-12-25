@@ -754,8 +754,9 @@ def parse_rich_list_reply(text: Any, *, menu_open: bool = False
     ordinary chat numbers are never eaten.  ``None`` = not ours."""
     raw = str(text or "").strip()
     if raw.startswith("ix:"):
-        parts = raw.split(":")
-        raw = parts[2] if len(parts) == 3 else ""
+        from ..social.chat.interactive import (
+            resolve_wire_action_id)
+        raw = resolve_wire_action_id(raw)
     elif raw.startswith("arena:"):
         raw = raw.split(":", 1)[1]
     ids = [a["id"] for a in RICH_LIST_ACTIONS]

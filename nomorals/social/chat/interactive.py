@@ -79,7 +79,8 @@ __all__ = [
     "choose_render", "INTERACTIVE_CELLS", "cell_for", "ROUTES",
     "Tap", "parse_tap", "TapContext", "TapResult", "dispatch_tap",
     "dispatch_numbered", "FakeTransport",
-    "WIRE_PREFIX", "DEFAULT_TTL_S",
+    "WIRE_PREFIX", "DEFAULT_TTL_S", "CALLBACK_PAYLOAD_LIMIT",
+    "resolve_wire_action_id", "wire_binding_state",
 ]
 
 WIRE_PREFIX = "ix"
@@ -92,6 +93,18 @@ MAX_LABEL = 25                  # native button display_text budget
 MAX_ROW_TITLE = 24
 MAX_ROW_DESC = 72
 TG_CALLBACK_MAX = 64
+#: Signed-payload budget every bound wire id must fit: Telegram's
+#: 64-byte callback_data minus the adapter's 17-byte HMAC stamp
+#: (``|`` + 16 hex, tgbot_buttons.CALLBACK_PAYLOAD_LIMIT).  A wire
+#: id over this budget does not lose one button — actionable()
+#: raises and the WHOLE keyboard falls back to numbered text
+#: (wave-86 breaker: carnival/masquerade/seasonal child ids >31
+#: chars did exactly that).  Long action ids therefore ride by
+#: token indirection (``ix:<token>:~<index>``), never inline.
+CALLBACK_PAYLOAD_LIMIT = 47
+#: Indirection marker: ``~<index>`` names the action by position
+#: in the registered spec; the registry is the authority.
+_INDIRECT_PREFIX = "~"
 
 ROUTES = ("wa-baileys", "wa-whatsmeow", "wa-cloud", "wa-official",
           "telegram-bot", "telegram-userbot")
@@ -114,7 +127,10 @@ class ButtonKind(str, Enum):
     PAYMENT = "payment"
 
 
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,47}$")
+# Action ids are registration-side names, not wire payload: a
+# long id (seasonal_equip_<title slug>) rides by indirection, so
+# the cap is a sanity bound, not the callback budget.
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}$")
 
 
 @dataclass(frozen=True)
@@ -524,7 +540,37 @@ class BoundInteractive:
     sent_message_id: str = ""
 
     def wire_id(self, action_id: str) -> str:
-        return f"{WIRE_PREFIX}:{self.token}:{action_id}"
+        """The bound wire id for one action, always inside the
+        47-byte signed-callback budget.  Short ids keep the
+        readable legacy form ``ix:<token>:<action>`` (delivered
+        buttons and direct tail parsers keep working); an id
+        that would bust the budget rides by indirection,
+        ``ix:<token>:~<index>``, resolved against this
+        registration at tap time — the keyboard survives whole
+        instead of one long child sinking every button."""
+        wire = f"{WIRE_PREFIX}:{self.token}:{action_id}"
+        if len(wire.encode("utf-8")) <= CALLBACK_PAYLOAD_LIMIT:
+            return wire
+        for index, action in enumerate(self.spec.all_actions()):
+            if action.id == action_id:
+                return (f"{WIRE_PREFIX}:{self.token}:"
+                        f"{_INDIRECT_PREFIX}{index}")
+        return wire
+
+    def resolve_action_id(self, tail: str) -> str:
+        """Wire tail -> registered action id.  ``~<index>``
+        resolves by position; a plain tail is itself (legacy
+        delivered buttons).  Unknown index -> "" (stale)."""
+        tail = str(tail or "").strip()
+        if tail.startswith(_INDIRECT_PREFIX):
+            digits = tail[len(_INDIRECT_PREFIX):]
+            if digits.isdigit():
+                actions = self.spec.all_actions()
+                index = int(digits)
+                if 0 <= index < len(actions):
+                    return actions[index].id
+            return ""
+        return tail
 
     def live(self, now: float) -> bool:
         return not self.consumed and now < self.expires_at
@@ -631,6 +677,50 @@ class InteractiveRegistry:
 
 #: Process-wide registry the surfaces share (one lock domain).
 REGISTRY = InteractiveRegistry()
+
+
+def _split_wire_id(wire_id: str) -> tuple[str, str]:
+    parts = str(wire_id or "").strip().lstrip("/").split(":")
+    if len(parts) == 3 and parts[0] == WIRE_PREFIX and parts[1]:
+        return parts[1], parts[2]
+    return "", ""
+
+
+def resolve_wire_action_id(wire_id: str, *,
+                           registry: InteractiveRegistry
+                           | None = None) -> str:
+    """Full action id a bound wire id names, for direct tail
+    parsers that never reach dispatch_tap (arena menu/session
+    resolution).  Indirection (``~<index>``) resolves through
+    the registration; an unknown/purged token with an indirect
+    tail resolves to "" — stale, never guessed.  A plain legacy
+    tail names itself even when its token is gone, so a stale
+    delivered button still routes to its leaf's honest refusal."""
+    token, tail = _split_wire_id(wire_id)
+    if not token:
+        return ""
+    bound = (registry or REGISTRY).get(token)
+    if bound is not None:
+        return bound.resolve_action_id(tail)
+    return "" if tail.startswith(_INDIRECT_PREFIX) else tail
+
+
+def wire_binding_state(wire_id: str, *,
+                       registry: InteractiveRegistry | None = None,
+                       now: float | None = None) -> str:
+    """``live`` | ``expired`` | ``consumed`` | ``unknown`` for a
+    bound wire id — direct parsers use it to refuse a stale
+    bound tap instead of re-dispatching its tail unbound."""
+    token, _tail = _split_wire_id(wire_id)
+    if not token:
+        return "unknown"
+    bound = (registry or REGISTRY).get(token)
+    if bound is None:
+        return "unknown"
+    if bound.consumed:
+        return "consumed"
+    moment = time.time() if now is None else now
+    return "live" if moment < bound.expires_at else "expired"
 
 
 def _wire(spec_or_bound, action_id: str) -> str:
@@ -1164,7 +1254,10 @@ def dispatch_tap(payload: Any, ctx: TapContext,
             and tap.stanza_id != bound.sent_message_id:
         return _refuse("tap quotes a different message than the "
                        "menu that was sent", tap)
-    action = bound.spec.action(tap.action_id)
+    # indirection tail (~<index>) resolves through the
+    # registration; the full id never rode the wire
+    resolved_id = bound.resolve_action_id(tap.action_id)
+    action = bound.spec.action(resolved_id) if resolved_id else None
     if action is None:
         return _refuse(f"action {tap.action_id!r} is not on this "
                        "menu", tap)
@@ -1177,14 +1270,15 @@ def dispatch_tap(payload: Any, ctx: TapContext,
                          reason="this tap message id already "
                                 "dispatched; replaying receipt",
                          command=str(prior.get("command") or ""),
-                         action_id=tap.action_id, receipt=prior)
+                         action_id=action.id, receipt=prior)
     if bound.single_use:
         bound.consumed = True
     params = dict(tap.params)
     if tap.selected_ids:
         params["selected_ids"] = list(tap.selected_ids)
         params["selected_action_ids"] = [
-            _split_wire(s)[1] or s for s in tap.selected_ids]
+            resolve_wire_action_id(s, registry=registry) or s
+            for s in tap.selected_ids]
     args = tuple(action.args)
     # flow answers ride as trailing args the command can read
     for key in ("date", "time", "datetime", "timestamp",

@@ -64,10 +64,16 @@ def socket_guard(monkeypatch):
 SPARKS_OK = {"triggered": True, "aggregate_summaries": 1,
              "duplicates": 0, "own_account_bulk_dm": 0,
              "phone_exposed": False, "pending_queued": 2,
-             "start_bot_button": True, "personal_cards_sent": 3}
+             "start_bot_button": True, "personal_cards_sent": 3,
+             "ephemeral_cards_sent": 1, "ready_members": 6,
+             "twin_groups_ticked": 1, "retick_performed": True,
+             "retick_new_sends": 0}
 BUTTONS_OK = {"sent": True, "render": "native", "route": "baileys",
               "tap_received": True, "dispatched_once": True,
-              "duplicate_dispatches": 0, "kind_tapped": "quick_reply"}
+              "duplicate_dispatches": 0, "kind_tapped": "quick_reply",
+              "kinds_tapped": ["quick_reply", "list"],
+              "dispatch_scope": "probe_handler_registry",
+              "runtime_dispatch_proven": False}
 START_OK = {"bypass_attempted": False, "start_received": True,
             "deep_link_valid": True, "pending_delivered": 1,
             "menu_dispatched": True}
@@ -155,7 +161,8 @@ def test_sparks_happy_then_identical_retrigger_dedupes():
     ({"phone_exposed": True}, "phone_exposed"),
     ({"start_bot_button": False}, "start_bot_button_missing"),
     ({"triggered": False, "aggregate_summaries": 0,
-      "pending_queued": 0, "personal_cards_sent": 0},
+      "pending_queued": 0, "personal_cards_sent": 0,
+      "ephemeral_cards_sent": 0},
      "not_triggered"),
 ])
 def test_sparks_executed_failure_shapes_ack_ok_false(override,
@@ -242,9 +249,11 @@ def test_buttons_happy_native_ack():
     ({"route": "carrier-pigeon"}, "route_unknown"),
     ({"route": ""}, "route_unknown"),
     ({"sent": False, "tap_received": False,
-      "dispatched_once": False, "kind_tapped": None}, "not_sent"),
+      "dispatched_once": False, "kind_tapped": None,
+      "kinds_tapped": []}, "not_sent"),
     ({"tap_received": False, "dispatched_once": False,
-      "kind_tapped": None}, "tap_not_received"),
+      "kind_tapped": None, "kinds_tapped": []},
+     "tap_not_received"),
     ({"duplicate_dispatches": 1}, "duplicate_dispatches"),
     ({"dispatched_once": False}, "not_dispatched_once"),
 ])
@@ -718,7 +727,7 @@ def test_script_sparks_probe_verifies_end_to_end():
     record, verdict = probe_script.run_live(
         "sparks-exactly-once", env, transport=fake_transport(server))
     assert record["probe"] == "sparks-exactly-once"
-    assert "exactly one aggregate summary" in verdict
+    assert "fresh re-tick leg sent nothing" in verdict
 
 
 def test_script_buttons_probe_verifies_and_numbered_fails():

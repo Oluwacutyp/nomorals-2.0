@@ -90,15 +90,15 @@ class FakeGateway:
                    kw.get("system_notification")),
                notification_class=str(
                    kw.get("notification_class") or ""))
-        if buttons and self.tap and not self._tapped:
-            self._tapped = True
+        if buttons and self.tap:
             wire = buttons[0][0][1]
+            tap_id = f"tap-{len(self.sent)}"
 
-            def _tap():
+            def _tap(wire=wire, tap_id=tap_id):
                 time.sleep(0.05)
                 self.emit_inbound(ChatMessage(
                     chat=chat, incoming=True, text="/" + wire,
-                    sender_id=self.tap_sender, message_id="tap-1"))
+                    sender_id=self.tap_sender, message_id=tap_id))
 
             threading.Thread(target=_tap, daemon=True).start()
         return result
@@ -211,8 +211,12 @@ def test_sparks_runner_counts_duplicates_bulk_and_phone():
         gateway=FakeGateway(tap=False), surface=object(),
         tick=tick)
     ack = runners.sparks("probe-0123456789abcdef", 25.0)
+    # First leg sent 2 summaries; the fresh re-tick leg sent the
+    # same again — duplicates count across BOTH legs.
     assert ack["aggregate_summaries"] == 2
-    assert ack["duplicates"] == 2  # 2nd summary + 2nd DM to same
+    assert ack["retick_performed"] is True
+    assert ack["retick_new_sends"] == 4
+    assert ack["duplicates"] == 6  # 3 excess summaries + 3 excess DMs
     assert ack["own_account_bulk_dm"] == 2
     assert ack["phone_exposed"] is True
     assert ack["start_bot_button"] is True
@@ -244,7 +248,10 @@ def test_buttons_runner_native_both_kinds_tap_dispatches_once():
     assert ack == {
         "sent": True, "render": "native", "route": "whatsmeow",
         "tap_received": True, "dispatched_once": True,
-        "duplicate_dispatches": 0, "kind_tapped": "quick_reply"}
+        "duplicate_dispatches": 0, "kind_tapped": "quick_reply",
+        "kinds_tapped": ["list", "quick_reply"],
+        "dispatch_scope": "probe_handler_registry",
+        "runtime_dispatch_proven": False}
     # each card rode its authored form, direct (not durable)
     assert [s["buttons_form"] for s in gw.sent] == ["quick", "list"]
     # bound wire ids, never a bare command

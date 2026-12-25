@@ -11,13 +11,13 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-76 working tree
-- **Test files:** 2,973 (`tests/test_*.py`)
-- **Test functions:** 60,262 test functions (`def test_` in
+- **Test files:** 2,976 (`tests/test_*.py`)
+- **Test functions:** 60,298 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,815,083 non-blank, non-comment lines across 7,065 files (1,888,812 lines in `nomorals/` across 4,049 files)
+- **Python in repo :** 2,816,573 non-blank, non-comment lines across 7,068 files (1,889,470 lines in `nomorals/` across 4,049 files)
 - **Tool census:** 1187 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1187 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -207,7 +207,9 @@ chunks/nodes still queued for resume. Full-suite green still
 owed, not claimed.
 
 Drill guards: 27 mechanisms, **26 proven / 1 proven-with-gap /
-0 failed** fake legs (deploy handshake closed wave 64; clock:
+0 failed** fake legs, proofs bound to a guard build digest
+(digest mismatch/missing/future-dated = stale; health ok
+requires fresh-or-gap for the current build) (deploy handshake closed wave 64; clock:
 duration-shaped time.time() sites tree-wide 420 -> 182 (wave 65)
 -> **0 (wave 66)**, wall-unshaped 1,063 -> 530 ratcheted — mostly
 SQL tuple params with no provable column; remaining gap is those
@@ -294,5 +296,5 @@ executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 60,262 test functions / 2,973 test files; commands 1016
+Census 60,298 test functions / 2,976 test files; commands 1016
 (566 public), parity missing 0.

@@ -85,6 +85,7 @@ __all__ = [
     "group_scope_token",
     "is_own_account_surface",
     "is_bot_surface",
+    "ephemeral_outcome_unknown",
     "redact_phones",
     "is_own_system_notification",
     "mark_system_notification",
@@ -316,6 +317,44 @@ def is_bot_surface(platform: Any) -> bool:
     (or via ephemeral in-group delivery — see economy_jobs)."""
     p = str(platform or "").strip().lower()
     return "bot" in p or p in ("discord", "slack")
+
+
+def ephemeral_outcome_unknown(result: Any) -> bool:
+    """True when an ephemeral send may already be live (wave 86,
+    breaker F8): explicit delivery_unknown/queued flags, or an
+    error that is not a clean terminal refusal. Adapters flatten
+    a lost ack into ``{"ok": False, "error": ...}`` with no flag,
+    so a timeout/connection/5xx/unclassifiable error must NOT
+    fall through to a DM copy; only a terminal refusal (400/403,
+    not-admin, bad request — Telegram provably did not accept
+    it) earns the DM fallback."""
+    if result is None:
+        return False
+    if isinstance(result, dict):
+        if result.get("ok"):
+            return False
+        if result.get("delivery_unknown") or result.get("queued"):
+            return True
+        error: Any = str(result.get("error") or "")
+        if not error:
+            return True
+    elif isinstance(result, BaseException):
+        if getattr(result, "delivery_unknown", False) \
+                or getattr(result, "queued", False):
+            return True
+        error = result
+    else:
+        if getattr(result, "ok", False):
+            return False
+        if getattr(result, "delivery_unknown", False) \
+                or getattr(result, "queued", False):
+            return True
+        error = str(getattr(result, "error", "") or "")
+        if not error:
+            return True
+    from .send_retry import classify_send_outcome
+
+    return classify_send_outcome(error) != "failed_terminal"
 
 
 def normalize_notification_text(text: Any) -> str:
@@ -2239,12 +2278,22 @@ def deliver_pending_sparks(
                        chat_id=str(dm_id or row.get("dm_id")),
                        kind="dm",
                        peer=str(dm_id or row.get("dm_id")))
+        # Wave 86 (breaker F4/F6): producer identity rides to
+        # the gateway — fingerprint-only dedupe could eat a
+        # distinct identical card or miss a re-rendered copy.
+        _event_id = "pending-sparks:{}:{}".format(
+            row.get("pending_id") or "",
+            hashlib.sha256(
+                "|".join(sorted(
+                    c.event_key for c in claims)).encode()
+            ).hexdigest()[:16])
         try:
             try:
                 result = send(
                     platform, chat, text,
                     buttons=buttons, parse_mode="",
                     system_notification=True,
+                    notification_event_id=_event_id,
                     notification_class="sparks")
             except TypeError:
                 result = send(platform, chat, text,

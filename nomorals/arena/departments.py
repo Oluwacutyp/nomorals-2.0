@@ -6006,9 +6006,9 @@ class DepartmentHub:
                               "seasonal": "seasonal"}.get(prefix)
                     action_id = ""
                     if raw.startswith("ix:"):
-                        parts = raw.split(":")
-                        action_id = parts[2] if len(parts) == 3 \
-                            else ""
+                        from ..social.chat.interactive import (
+                            resolve_wire_action_id)
+                        action_id = resolve_wire_action_id(raw)
                     elif raw.startswith("arena:"):
                         action_id = raw.split(":", 1)[1]
                     if source is None and action_id.startswith(
@@ -6092,8 +6092,13 @@ class DepartmentHub:
                     # achievements (menu receipt = exactly
                     # once; views/refusals feed nothing)
                     result = out.get("result") or {}
-                    tap_id = raw.split(":", 1)[1] \
-                        if ":" in raw else raw
+                    if raw.startswith("ix:"):
+                        from ..social.chat.interactive import (
+                            resolve_wire_action_id)
+                        tap_id = resolve_wire_action_id(raw)
+                    else:
+                        tap_id = raw.split(":", 1)[1] \
+                            if ":" in raw else raw
                     if isinstance(result, dict) \
                             and result.get("ok") \
                             and not result.get("duplicate") \
@@ -6189,12 +6194,34 @@ class DepartmentHub:
                     cmd[1].split() if cmd[1] else [],
                     role=role, op_id=op_id, now=now)
         # bound ix: tap — registry already enforced binding;
-        # the action tail names the leaf
+        # the action tail (plain, or ~<index> indirection for
+        # long ids) names the leaf.  A bound tap whose
+        # registration expired/was consumed is stale: answer
+        # honestly, never re-dispatch its tail unbound (a stale
+        # stall/play/tip/gift tap must move no money).
+        def _stale(action_id=""):
+            named = f" ({action_id})" if action_id else ""
+            return {"ok": False, "command": None,
+                    "result": {"ok": False,
+                               "reason": "stale_action"},
+                    "reply": f"That button{named} expired or "
+                             "isn't a live action anymore — "
+                             "open /arena_home for a fresh "
+                             "menu.",
+                    "notify": []}
+
         action_id = ""
         if raw.startswith("ix:"):
-            parts = raw.split(":")
-            if len(parts) == 3:
-                action_id = parts[2]
+            from ..social.chat.interactive import (
+                resolve_wire_action_id, wire_binding_state)
+            if wire_binding_state(raw, now=now) in (
+                    "expired", "consumed"):
+                return _stale(resolve_wire_action_id(raw))
+            action_id = resolve_wire_action_id(raw)
+            if not action_id:
+                # indirect tail, registration gone: stale,
+                # never guessed and never silently eaten
+                return _stale()
         elif raw.startswith("arena:"):
             action_id = raw.split(":", 1)[1].strip()
         elif raw.startswith("land:"):
@@ -6270,7 +6297,14 @@ class DepartmentHub:
                 return self._combat_action(
                     action_id, tenant, member, op_id=op_id,
                     now=now)
-            return None
+            if action_id == "design" or action_id.startswith(
+                    "design_"):
+                return None  # design_wiring owns its taps
+            # A button-shaped payload nobody live claims is a
+            # stale tap, not ordinary chat: answer in words
+            # (wave-86 breaker: unknown arena:/ix: taps were
+            # silently eaten on every path but the runtime's).
+            return _stale(action_id)
         if session:
             actions = session.get("actions") or []
             picked = None

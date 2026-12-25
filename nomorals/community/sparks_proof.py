@@ -307,7 +307,8 @@ def run_sparks_live_proof(
         check("ledger-identities", bool(
             sim["duplicates"] == 0 and sim["delivered"] > 0),
             f"{sim['delivered']} delivered identities, "
-            f"{sim['duplicates']} duplicates, "
+            f"{sim['duplicates']} identity collisions "
+            "(PK-guarded, not send duplicates), "
             f"{sim['pending']} pending")
 
     live = None
@@ -318,8 +319,12 @@ def run_sparks_live_proof(
             live = {"available": False, "rows": [], "counts": {},
                     "pending": 0, "duplicate_identities": 0,
                     "error": f"{type(exc).__name__}: {exc}"[:160]}
+    sim_ok = all(c["ok"] for c in checks)
     return {
-        "ok": all(c["ok"] for c in checks),
+        # sim_ok is the verdict; "ok" kept as a compat alias.
+        # Neither is live proof (live_proof_owed stays True).
+        "ok": sim_ok,
+        "sim_ok": sim_ok,
         "checks": checks,
         "simulated_ledger": sim,
         "live_ledger": live,
@@ -330,9 +335,11 @@ def run_sparks_live_proof(
 
 def render_sparks_proof(result: dict[str, Any]) -> str:
     """One-screenshot verdict (plain text, every surface)."""
-    verdict = ("ONE CLEAN MESSAGE PER PERSON — PASS"
-               if result.get("ok") else
-               "NOT CLEAN — FAIL (see ✗ lines)")
+    verdict = ("SIMULATION PASS — one clean message per person "
+               "on fake legs; live proof still owed"
+               if result.get("sim_ok", result.get("ok")) else
+               "SIMULATION FAIL — NOT CLEAN (see ✗ lines); "
+               "live proof still owed")
     lines = [
         "✨ sparks live-proof prep — fake legs, no live traffic",
         verdict,
@@ -362,7 +369,9 @@ def render_sparks_proof(result: dict[str, Any]) -> str:
         lines.append(
             f"ledger (live, read-only): {counts or 'empty'} · "
             f"pending={live.get('pending', 0)} · "
-            f"duplicates={live.get('duplicate_identities', 0)}")
+            f"identity_collisions="
+            f"{live.get('duplicate_identities', 0)} "
+            "(PK-guarded; not a send-duplicate count)")
         for row in (live.get("rows") or [])[:5]:
             lines.append(
                 f"  {row['identity']} {row['state']} "

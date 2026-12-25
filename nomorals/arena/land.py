@@ -2190,8 +2190,9 @@ def parse_land_reply(text: Any, menu: Menu) -> str | None:
     if not raw:
         return None
     if raw.startswith("ix:"):
-        parts = raw.split(":", 2)
-        raw = parts[2] if len(parts) == 3 else ""
+        from ..social.chat.interactive import (
+            resolve_wire_action_id)
+        raw = resolve_wire_action_id(raw)
     for prefix in ("arena:", "land:"):
         if raw.startswith(prefix):
             raw = raw[len(prefix):]

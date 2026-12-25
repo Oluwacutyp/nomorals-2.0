@@ -826,7 +826,8 @@ def _tick_group(surface: Any, key: str, platform: str,
         return
 
     def _deliver(chat: Any, text: str,
-                 button_rows: list) -> tuple[bool, str, bool]:
+                 button_rows: list,
+                 event_id: str = "") -> tuple[bool, str, bool]:
         """``(ok, error, in_flight)`` — ``in_flight`` (wave 81)
         is a delivery-unknown or adapter-queued outcome: the
         card may already be live or sits in the adapter outbox
@@ -842,14 +843,29 @@ def _tick_group(surface: Any, key: str, platform: str,
                 # fingerprints it and inbound echoes are
                 # recognised.  The old bare send carried no
                 # marker at all.
+                # Wave 86 (breaker F6/F16): canonical event id
+                # rides to the gateway (identity, not rendered-
+                # text fingerprint), and the per-group opt-in
+                # is named explicitly for the gateway start-gate.
                 result = send(
                     platform, chat, text, buttons=button_rows,
                     parse_mode=mode, system_notification=True,
-                    notification_class="sparks")
+                    notification_event_id=event_id,
+                    notification_class="sparks",
+                    allow_own_account_dm=bool(
+                        cfg.get("allow_userbot_dm")))
             except TypeError:
-                result = send(platform, chat, text,
-                              buttons=button_rows,
-                              parse_mode=mode)
+                try:
+                    result = send(
+                        platform, chat, text,
+                        buttons=button_rows, parse_mode=mode,
+                        system_notification=True,
+                        notification_event_id=event_id,
+                        notification_class="sparks")
+                except TypeError:
+                    result = send(platform, chat, text,
+                                  buttons=button_rows,
+                                  parse_mode=mode)
         except Exception as exc:  # noqa: BLE001 - one bad DM
             return False, str(exc), bool(
                 getattr(exc, "delivery_unknown", False)
@@ -961,7 +977,12 @@ def _tick_group(surface: Any, key: str, platform: str,
                     if stamp_key else None
                 if claim is not None and not claim.claimed:
                     summary["dm_suppressed"] += 1
-                    if stamp_key:
+                    # Breaker F7: only already_delivered commits
+                    # the stamp; in-flight/unknown/exhausted
+                    # winners may still fail, and a committed
+                    # stamp would mute the re-nudge forever.
+                    if stamp_key and claim.reason \
+                            == "already_delivered":
                         delivered_stamps[stamp_key] = \
                             out["pending"][stamp_key]
                     continue
@@ -1128,33 +1149,50 @@ def _tick_group(surface: Any, key: str, platform: str,
                             append_action_lines(
                                 strip_html(text), button_rows,
                                 platform))
-                    except Exception:  # noqa: BLE001
-                        eres = None
-                except Exception:  # noqa: BLE001
-                    eres = None
+                    except Exception as exc:  # noqa: BLE001
+                        eres = exc
+                except Exception as exc:  # noqa: BLE001
+                    eres = exc
                 eok = eres if isinstance(eres, bool) else bool(
                     isinstance(eres, dict) and eres.get("ok"))
                 if eok:
                     summary["dm_ephemeral"] += 1
                     _delivered(f"{platform}-ephemeral")
                     continue
-                if isinstance(eres, dict) and (
-                        eres.get("delivery_unknown")
-                        or eres.get("queued")):
-                    # Wave 81: ephemeral dispatch may be live /
-                    # queued once — falling through to DM would
-                    # duplicate it. Claims stay in flight.
+                from ..social.chat.notification_ledger import (
+                    ephemeral_outcome_unknown)
+
+                if ephemeral_outcome_unknown(eres):
+                    # Wave 81/86 (breaker F8): ephemeral dispatch
+                    # may be live / queued once — including a
+                    # lost ack flattened to ok=False+timeout with
+                    # no flag. Falling through to DM would
+                    # duplicate it. Claims stay in flight; mark
+                    # them unknown so reconciliation/escalation
+                    # owns the verdict, not lease takeover.
+                    for claim in claims:
+                        if ledger is not None:
+                            ledger.mark_delivery_unknown(
+                                claim,
+                                error="ephemeral delivery "
+                                      "unknown",
+                                now=now)
                     summary["dm_in_flight"] = \
                         summary.get("dm_in_flight", 0) + 1
                     continue
-                # Not admin / not delivered: fall through to DM
-                # (started members), then pending.  Ephemeral
-                # delivery is best-effort by API design, so a
-                # refusal is not a failure verdict.
+                # Clean terminal refusal (not admin / 400):
+                # Telegram provably did not accept it — fall
+                # through to DM (started members), then pending.
             chat = chat_ref(
                 platform=platform, chat_id=person["dm_id"],
                 kind="dm", peer=person["dm_id"])
-            ok, error, in_flight = _deliver(chat, text, button_rows)
+            ok, error, in_flight = _deliver(
+                chat, text, button_rows,
+                event_id="sparks-card:{}:{}:{}".format(
+                    _group_scope(key), _claim_person(person),
+                    hashlib.sha256(
+                        "|".join(sorted(event_keys)).encode()
+                    ).hexdigest()[:16]))
             if ok:
                 _delivered(platform)
             elif in_flight:
@@ -1167,8 +1205,13 @@ def _tick_group(surface: Any, key: str, platform: str,
                     summary.get("dm_in_flight", 0) + 1
             elif any(marker in error.lower() for marker in (
                     "can't initiate", "cant initiate",
+                    "initiate conversation",
+                    "can't send messages", "cant send messages",
                     "chat not found", "bot was blocked",
-                    "peer_id_invalid", "user is deactivated")):
+                    "blocked by user", "forbidden",
+                    "chat_write_forbidden",
+                    "peer_id_invalid", "user is deactivated",
+                    "start-gate:")):
                 # Never started / blocked: queue pending, do
                 # NOT mark failed — a failover mark is exactly
                 # how the userbot surface got the copy.
@@ -1265,6 +1308,7 @@ def _tick_group(surface: Any, key: str, platform: str,
             # no personal claims, so its identity is built from
             # the same per-person event ids directly.
             summary_claim = None
+            _summary_event_id = ""
             if ledger is not None:
                 event_ids = list(summary_event_ids)
                 if not event_ids:
@@ -1282,17 +1326,22 @@ def _tick_group(surface: Any, key: str, platform: str,
                 digest = hashlib.sha256(
                     "|".join(sorted(set(event_ids)))
                     .encode()).hexdigest()[:16]
+                _summary_event_id = _event_id(
+                    key, "summary", digest)
                 summary_claim = ledger.claim_group_summary(
                     group_key=key,
-                    event_key="id:" + _event_id(
-                        key, "summary", digest),
+                    event_key="id:" + _summary_event_id,
                     notification_class="economy",
                     surface=platform, now=now)
                 if not summary_claim.claimed:
                     summary["summary_suppressed"] += 1
-                    if not want_dm:
+                    if not want_dm and summary_claim.reason \
+                            == "already_delivered":
                         # Delivered elsewhere IS delivered:
-                        # summary-only stamps commit.
+                        # summary-only stamps commit. In-flight /
+                        # unknown / exhausted winners may still
+                        # fail — stamps stay uncommitted so a
+                        # later pass re-nudges (breaker F7).
                         for out in people_out:
                             delivered_stamps.update(
                                 out["pending"])
@@ -1301,7 +1350,8 @@ def _tick_group(surface: Any, key: str, platform: str,
                     chat_ref.parse(key, kind="group"), text,
                     _dedupe_buttons(
                         group_buttons,
-                        home_action=_scoped("quests", key)))
+                        home_action=_scoped("quests", key)),
+                    event_id=_summary_event_id)
                 if summary_claim is not None:
                     if summary_sent:
                         ledger.mark_delivered(

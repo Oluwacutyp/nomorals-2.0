@@ -243,6 +243,7 @@ class Outbox:
         system_notification: bool = False,
         notification_event_id: str = "",
         notification_class: str = "",
+        intent_id: str = "",
     ) -> str:
         """Enqueue one send. Returns the job id (the receipt handle).
 
@@ -322,6 +323,12 @@ class Outbox:
                     notification_event_id)
             if notification_class:
                 payload["notification_class"] = str(notification_class)
+        if intent_id:
+            # Wave 86 (breaker F10): intent identity persisted
+            # in the row, not only inside the idempotency key —
+            # the drain forwards it to the adapter, whose
+            # offline queue dedupes on it after a lost ack.
+            payload["intent_id"] = str(intent_id)
         job_id = self.queue.enqueue(
             topic, payload,
             max_attempts=self.max_attempts,
@@ -739,6 +746,7 @@ class Outbox:
                 payload.get("notification_event_id") or ""),
             "notification_class": str(
                 payload.get("notification_class") or ""),
+            "intent_id": str(payload.get("intent_id") or ""),
             "text_preview": (str(payload.get("text") or "")[:120]),
         }
 

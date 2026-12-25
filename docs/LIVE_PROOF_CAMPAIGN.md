@@ -121,9 +121,14 @@ route/session down in the deployment.
 ### Steps 3b–3d — Sparks exactly-once, WhatsApp buttons, start-bot (wave 30)
 
 The sparks/buttons live test Stephanie runs from her phone, in
-order: `sparks-exactly-once` (one summary, identical re-trigger
-deduped, zero bulk DM), `whatsapp-buttons` (native card, her tap
-dispatches once — numbered fallback fails), `sparks-start-bot`
+order: `sparks-exactly-once` (one summary or zero when all
+covered personally, fresh re-tick leg over twin keys sends
+nothing, ephemeral counted, zero bulk DM; identical re-trigger
+is a labelled endpoint cache replay, not ledger evidence),
+`whatsapp-buttons` (native cards, her tap on EACH kind
+dispatches once through the probe registry — runtime menu
+dispatch not proven by this probe; numbered fallback fails),
+`sparks-start-bot`
 (queued card delivered exactly once via the Start deep link; there
 is no start-bot bypass and none is probed). Full checklist,
 endpoint contracts owed deployment-side, and the honest bypass

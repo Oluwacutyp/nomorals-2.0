@@ -226,6 +226,10 @@ class DeliveryOutcome:
         #: send failures (preferred + the one failover), so fallbacks
         #: never become a third copy.
         self.suppressed_already_delivered = False
+        #: Wave 86: claim lost to in-flight / delivery-unknown /
+        #: queued winner — NOT delivered, NOT a failover opening.
+        #: The row stays pending for reconciliation.
+        self.suppressed_unknown = False
         self.delivered_surface = ""
         self.actual_failures = 0
         self.event_key = ""
@@ -939,7 +943,10 @@ class Notifier:
                          else STATE_DIGEST)
                 result = self._store(kind, title, body, delivered=0,
                                      delivery_state=state,
-                                     doc_json=doc_json)
+                                     doc_json=doc_json,
+                                     event_key=_event_key,
+                                     person_key=_person,
+                                     notification_class=_notif_class)
                 result["attempts"] = []
                 result["tier"] = decision.tier
                 result["tier_reason"] = decision.reason
@@ -1017,7 +1024,10 @@ class Notifier:
                     # still record it — the owner can read the queue with /notify
                     result = self._store(kind, title, body, delivered=0,
                                          delivery_state=STATE_MUTED,
-                                         doc_json=doc_json)
+                                         doc_json=doc_json,
+                                         event_key=_event_key,
+                                         person_key=_person,
+                                         notification_class=_notif_class)
                     result["attempts"] = []
                     self._ack_decision(
                         decision, STATE_MUTED,
@@ -1029,7 +1039,10 @@ class Notifier:
                     if gate is not None:
                         result = self._store(kind, title, body, delivered=0,
                                              delivery_state=gate,
-                                             doc_json=doc_json)
+                                             doc_json=doc_json,
+                                             event_key=_event_key,
+                                             person_key=_person,
+                                             notification_class=_notif_class)
                         result["attempts"] = []
                         self._ack_decision(
                             decision, gate,
@@ -1054,7 +1067,10 @@ class Notifier:
                             result = self._store(
                                 kind, title, body, delivered=0,
                                 delivery_state=STATE_HELD_BRAIN,
-                                doc_json=doc_json)
+                                doc_json=doc_json,
+                                event_key=_event_key,
+                                person_key=_person,
+                                notification_class=_notif_class)
                             result["attempts"] = []
                             self._ack_decision(
                                 decision, STATE_HELD_BRAIN,
@@ -1077,7 +1093,10 @@ class Notifier:
                             result = self._store(
                                 kind, title, body, delivered=0,
                                 delivery_state=STATE_HELD_BRAIN,
-                                doc_json=doc_json)
+                                doc_json=doc_json,
+                                event_key=_event_key,
+                                person_key=_person,
+                                notification_class=_notif_class)
                             result["attempts"] = []
                             self._ack_decision(
                                 decision, STATE_HELD_BRAIN,
@@ -1097,7 +1116,10 @@ class Notifier:
             if not critical:
                 held = self._focus_gate(
                     kind, title, body, decision=decision,
-                    alert_hints=alert_hints, doc_json=doc_json)
+                    alert_hints=alert_hints, doc_json=doc_json,
+                    event_key=_event_key,
+                    person_key=_person,
+                    notification_class=_notif_class)
                 if held is not None:
                     return held
         nid = new_id()
@@ -1112,7 +1134,10 @@ class Notifier:
             if _termux_sent:
                 result = self._store(kind, title, body, delivered=1,
                                      delivery_state=STATE_SENT, channel="termux",
-                                     nid=nid, doc_json=doc_json)
+                                     nid=nid, doc_json=doc_json,
+                                     event_key=_event_key,
+                                     person_key=_person,
+                                     notification_class=_notif_class)
                 attempts = [self._termux_attempt(title)]
                 self._record_attempts(nid, attempts)
                 result["attempts"] = attempts
@@ -1121,11 +1146,14 @@ class Notifier:
                 self._ack_decision(decision, STATE_SENT, nid=nid,
                                    channel="termux")
                 return result
-            if _termux_claim.reason in ("already_delivered", "in_flight"):
+            if _termux_claim.reason == "already_delivered":  # in-flight/unknown parks pending below, never deduped-delivered (wave 86)
                 result = self._store(kind, title, body, delivered=1,
                                      delivery_state=STATE_DEDUPED,
                                      channel=_termux_claim.surface,
-                                     nid=nid, doc_json=doc_json)
+                                     nid=nid, doc_json=doc_json,
+                                     event_key=_event_key,
+                                     person_key=_person,
+                                     notification_class=_notif_class)
                 result["attempts"] = []
                 result["deduped"] = True
                 result["event_key"] = _event_key
@@ -1140,7 +1168,10 @@ class Notifier:
             # at once); backoff engages after an attempt actually fails.
             result = self._store(kind, title, body, delivered=0,
                                  delivery_state=STATE_PENDING, nid=nid,
-                                 doc_json=doc_json)
+                                 doc_json=doc_json,
+                                 event_key=_event_key,
+                                 person_key=_person,
+                                 notification_class=_notif_class)
             result["attempts"] = []
             self._ack_decision(decision, STATE_PENDING, nid=nid,
                                detail="no live gateway — parked for "
@@ -1162,7 +1193,10 @@ class Notifier:
                 kind, title, body, delivered=1,
                 delivery_state=STATE_DEDUPED,
                 channel=outcome.delivered_surface, nid=nid,
-                doc_json=doc_json)
+                doc_json=doc_json,
+                event_key=_event_key,
+                person_key=_person,
+                notification_class=_notif_class)
             self._record_attempts(nid, outcome.attempts)
             result["attempts"] = outcome.attempts
             result["deduped"] = True
@@ -1174,11 +1208,38 @@ class Notifier:
                 detail="already delivered exactly once on another "
                        "surface")
             return result
+        if outcome.suppressed_unknown:
+            # Wave 86: winner in flight / ack lost — park pending
+            # under the SAME stored identity; redelivery meets
+            # the ledger withholding, never a second copy, and
+            # never a deduped-delivered record for a maybe-send.
+            result = self._store(
+                kind, title, body, delivered=0,
+                delivery_state=STATE_PENDING,
+                channel=outcome.delivered_surface, nid=nid,
+                doc_json=doc_json,
+                event_key=_event_key,
+                person_key=_person,
+                notification_class=_notif_class)
+            self._record_attempts(nid, outcome.attempts)
+            result["attempts"] = outcome.attempts
+            result["delivery_unknown"] = True
+            result["event_key"] = _event_key
+            result["notification_class"] = _notif_class
+            self._ack_decision(
+                decision, STATE_PENDING, nid=nid,
+                channel=outcome.delivered_surface,
+                detail="delivery unconfirmed on another surface "
+                       "— withheld pending reconciliation")
+            return result
         if reached:
             result = self._store(kind, title, body, delivered=1,
                                  delivery_state=STATE_SENT,
                                  channel=outcome.first_channel, nid=nid,
-                                 doc_json=doc_json)
+                                 doc_json=doc_json,
+                                 event_key=_event_key,
+                                 person_key=_person,
+                                 notification_class=_notif_class)
             self._record_attempts(nid, outcome.attempts)
             result["attempts"] = outcome.attempts
             result["event_key"] = _event_key
@@ -1200,7 +1261,10 @@ class Notifier:
         if _termux_sent:
             result = self._store(kind, title, body, delivered=1,
                                  delivery_state=STATE_SENT, channel="termux",
-                                 nid=nid, doc_json=doc_json)
+                                 nid=nid, doc_json=doc_json,
+                                 event_key=_event_key,
+                                 person_key=_person,
+                                 notification_class=_notif_class)
             attempts = outcome.attempts + [self._termux_attempt(title)]
             self._record_attempts(nid, attempts)
             result["attempts"] = attempts
@@ -1217,7 +1281,10 @@ class Notifier:
         result = self._store(kind, title, body,
                              delivered=1 if reached else 0,
                              delivery_state=state, nid=nid,
-                             doc_json=doc_json)
+                             doc_json=doc_json,
+                             event_key=_event_key,
+                             person_key=_person,
+                             notification_class=_notif_class)
         self._record_attempts(nid, outcome.attempts)
         result["attempts"] = outcome.attempts
         self._ack_decision(
@@ -1279,7 +1346,10 @@ class Notifier:
 
     def _focus_gate(self, kind: str, title: str, body: str, *,
                     decision: Any, alert_hints: Any,
-                    doc_json: str = "") -> dict[str, Any] | None:
+                    doc_json: str = "", event_key: str = "",
+                    person_key: str = "",
+                    notification_class: str = "",
+                    ) -> dict[str, Any] | None:
         """Focus gate (audit R3-55): consult the interruption policy
         before paging the owner during a focus session.
 
@@ -1326,8 +1396,11 @@ class Notifier:
             return None
         state = (STATE_HELD_FOCUS if verdict["decision"] == "defer"
                  else STATE_LOGGED)
-        result = self._store(kind, title, body, delivered=0,
-                             delivery_state=state, doc_json=doc_json)
+        result = self._store(
+            kind, title, body, delivered=0,
+            delivery_state=state, doc_json=doc_json,
+            event_key=event_key, person_key=person_key,
+            notification_class=notification_class)
         result["attempts"] = []
         self._ack_decision(decision, state,
                            nid=str(result.get("id") or ""),
@@ -1495,8 +1568,26 @@ class Notifier:
                retry_count: int = 0, next_retry_at: float = 0.0,
                nid: str | None = None,
                doc_json: str = "",
+               event_key: str = "",
+               person_key: str = "",
+               notification_class: str = "",
                ) -> dict[str, Any]:
         nid = nid or new_id()
+        # Wave 86 (breaker F3): producer identity persists
+        # beside the row. Without it redelivery re-derived a
+        # fingerprint identity and sent a second copy past a
+        # delivery_unknown withholding. Self-migrating columns
+        # (same shape as the doc_json fallback chain below).
+        if self.db is not None and (event_key or person_key):
+            for _col in ("event_key", "person_key",
+                         "notification_class"):
+                try:
+                    with self.db.transaction():
+                        self.db.execute(
+                            "ALTER TABLE notifications "
+                            f"ADD COLUMN {_col} TEXT")
+                except Exception:  # noqa: BLE001 - exists / no table
+                    pass
         if self.db is not None:
             try:
                 with self.db.transaction():
@@ -1542,6 +1633,17 @@ class Notifier:
                         except Exception as exc:  # noqa: BLE001
                             record_failure("notifier._store.terminal", exc)
                             pass
+            if event_key or person_key:
+                try:
+                    with self.db.transaction():
+                        self.db.execute(
+                            "UPDATE notifications SET event_key = ?, "
+                            "person_key = ?, "
+                            "notification_class = ? WHERE id = ?",
+                            (event_key or None, person_key or None,
+                             notification_class or None, nid))
+                except Exception:  # noqa: BLE001 - identity best-effort
+                    pass
         return {"id": nid, "kind": kind, "title": title,
                 "delivered": bool(delivered),
                 "delivery_state": delivery_state,
@@ -1908,10 +2010,15 @@ class Notifier:
             # Exactly-once stand-downs (wave 17): once one surface has
             # delivered — or another path/process already did — every
             # remaining surface is already-delivered, NOT a retry.
-            if outcome.delivered or outcome.suppressed_already_delivered:
+            if outcome.delivered or outcome.suppressed_already_delivered \
+                    or outcome.suppressed_unknown:
                 attempt["error"] = (
                     "already-delivered — exactly-once ledger "
-                    f"(winner: {outcome.delivered_surface or '?'})")
+                    f"(winner: {outcome.delivered_surface or '?'})"
+                    if not outcome.suppressed_unknown else
+                    "delivery unconfirmed elsewhere — withheld, "
+                    f"no failover (winner: "
+                    f"{outcome.delivered_surface or '?'})")
                 continue
             if _ledger_exhausted or outcome.actual_failures >= 2:
                 attempt["error"] = (
@@ -1985,8 +2092,16 @@ class Notifier:
                 attempt["error"] = (
                     f"{_claim.reason} — exactly-once ledger "
                     f"(winner: {_claim.surface or '?'})")
-                if _claim.reason in ("already_delivered", "in_flight"):
+                if _claim.reason == "already_delivered":
                     outcome.suppressed_already_delivered = True
+                    outcome.delivered_surface = _claim.surface
+                elif _claim.reason in (
+                        "in_flight", "delivery_unknown",
+                        "queued", "delivery_unknown_escalated",
+                        "queued_escalated") \
+                        or _claim.delivery_unknown \
+                        or _claim.queued:
+                    outcome.suppressed_unknown = True
                     outcome.delivered_surface = _claim.surface
                 elif _claim.reason == "exhausted":
                     _ledger_exhausted = True
@@ -3025,9 +3140,19 @@ class Notifier:
                 except Exception as exc:  # noqa: BLE001 - fall back to string
                     record_failure("notifier._redeliver_row.doc", exc)
                     doc = None
-            outcome = self._deliver(row["kind"], row.get("title", ""),
-                                    row.get("body", ""), doc=doc,
-                                    channels=channels)
+            # Wave 86 (breaker F3): redelivery claims the SAME
+            # producer identity stored at publish — never a
+            # re-derived fingerprint/person that bypasses a
+            # delivery_unknown withholding. Legacy rows without
+            # stored identity keep the historical derivation.
+            outcome = self._deliver(
+                row["kind"], row.get("title", ""),
+                row.get("body", ""), doc=doc,
+                channels=channels,
+                person=str(row.get("person_key") or ""),
+                event_key=str(row.get("event_key") or ""),
+                notification_class=str(
+                    row.get("notification_class") or ""))
         # record this pass's per-channel attempts against the row, so
         # /notify shows every retry's channel detail, not just the last.
         self._record_attempts(str(row.get("id") or ""), outcome.attempts)
@@ -3039,8 +3164,9 @@ class Notifier:
             # sent on the winning surface, never re-send.
             reached = 1
             channel = outcome.delivered_surface or channel
-        elif reached == 0:
+        elif reached == 0 and not outcome.suppressed_unknown:
             # Termux under the same claim (one failover at most).
+            # Suppressed-unknown withholds: no bonus copy.
             from ..social.chat.notification_ledger import (
                 canonical_event_key as _canonical_event_key,
             )
@@ -3053,7 +3179,8 @@ class Notifier:
                 str(row.get("body", "")))
             _termux_sent, _claim = self._termux_once(
                 str(row.get("title", "")), str(row.get("body", "")),
-                person=self._notification_person(),
+                person=(str(row.get("person_key") or "")
+                        or self._notification_person()),
                 event_key=outcome.event_key or _canonical_event_key(
                     notification_class=_cls,
                     title=str(row.get("title", "")),
@@ -3064,7 +3191,7 @@ class Notifier:
                 self._record_attempts(str(row.get("id") or ""),
                                       [self._termux_attempt(
                                           str(row.get("title", "")))])
-            elif _claim.reason in ("already_delivered", "in_flight"):
+            elif _claim.reason == "already_delivered":
                 reached = 1
                 channel = _claim.surface or channel
         try:

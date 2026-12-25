@@ -59,7 +59,9 @@ from .chunking import (
 from .failures import record_failure
 from .notification_ledger import (
     destination_scope,
+    ephemeral_outcome_unknown,
     is_bot_surface,
+    is_own_account_surface,
     is_own_system_notification,
     mark_system_notification,
     notification_ledger_for,
@@ -1848,6 +1850,13 @@ class ChatGateway:
             output_meta=payload.get("output_meta"),
             origin_command=payload.get("origin_command"),
             mentions=payload.get("mentions"),
+            # Wave 86 (breaker F10): intent identity rides the
+            # durable row to the adapter (WA offline dedupe keys
+            # on it); legacy rows fall back to the notification
+            # event id they already carry.
+            intent_id=str(payload.get("intent_id")
+                          or payload.get("notification_event_id")
+                          or ""),
             # The row's fresh mark counts only on its first delivery
             # attempt (deliver_chat stamps _attempts from the job;
             # the queue's lease increments it before the send, so a
@@ -2087,20 +2096,38 @@ class ChatGateway:
                     system_notification=system_notification,
                     notification_event_id=notification_event_id,
                     notification_class=notification_class,
+                    # Per-chunk intent, same shape as direct path.
+                    intent_id=(f"{intent_id}:{i}/{total}"
+                               if intent_id else ""),
                 ))
             return job_ids
+
+        def _receipt(job_ids: list[str]) -> SendResult:
+            # Wave 86 (breaker F11): a notification row sitting in
+            # the outbox has NOT delivered — ok=True here made
+            # claim ledgers mark delivered and a later dead-letter
+            # became silent loss. Named queued verdict instead;
+            # conversational sends keep the receipt-handle shape.
+            if system_notification or notification_event_id:
+                return SendResult(
+                    ok=False, platform=platform,
+                    message_id=job_ids[0] if job_ids else "",
+                    error="queued for delivery on reconnect "
+                          "(durable outbox row)",
+                    queued=True)
+            return SendResult(
+                ok=True, platform=platform,
+                message_id=job_ids[0] if job_ids else "")
 
         if ordered:
             with self._lock_for(chat):
                 job_ids = _submit()
                 if not self.durable_drain_sync:
-                    return SendResult(ok=True, platform=platform,
-                                      message_id=job_ids[0] if job_ids else "")
+                    return _receipt(job_ids)
                 return self._collect_durable(platform, chat, job_ids)
         job_ids = _submit()
         if not self.durable_drain_sync:
-            return SendResult(ok=True, platform=platform,
-                              message_id=job_ids[0] if job_ids else "")
+            return _receipt(job_ids)
         return self._collect_durable(platform, chat, job_ids)
 
     def _collect_durable(
@@ -2145,10 +2172,14 @@ class ChatGateway:
                         delivery_unknown=bool(
                             stored.get("delivery_unknown")),
                         queued=bool(stored.get("queued")))
+                # Wave 86 (breaker F11): the row WILL drain once;
+                # a clean-failure verdict opened failover/next-tick
+                # copies that landed beside the original.
                 return SendResult(
                     ok=False, platform=platform,
                     error="queued for retry (see: nm sent --to "
-                          f"{chat.key})")
+                          f"{chat.key})",
+                    queued=True)
             if not outcome["ok"]:
                 return SendResult(
                     ok=False, platform=platform,
@@ -2354,7 +2385,8 @@ class ChatGateway:
 
     def _submit_outbox_lane(self, chat: ChatRef, deliver: Callable,
                             *, send_id: str = "",
-                            priority: Any = None) -> Any | None:
+                            priority: Any = None,
+                            retry_transient: bool = True) -> Any | None:
         """Submit one prepared send to its chat lane.  Returns the
         future, or None when lanes are off/unavailable (caller runs
         inline — the fallback is always the old path)."""
@@ -2395,6 +2427,11 @@ class ChatGateway:
                         result = deliver()
                     except BaseException as exc:  # noqa: BLE001
                         last = exc
+                        if not retry_transient:
+                            # Notification send raised after (maybe)
+                            # claiming: re-entry meets in_flight and
+                            # must not manufacture a verdict.
+                            raise
                         with self._outbox_lane_lock:
                             self._outbox_lane_stats["retries"] += 1
                         time.sleep(0.05 * (attempt + 1))
@@ -2405,7 +2442,15 @@ class ChatGateway:
                     # retry a partial multi-chunk delivery (earlier
                     # chunks landed; re-sending duplicates them) or
                     # a durable queued-for-retry row.
-                    if not getattr(result, "ok", False) \
+                    # Wave 86 (breaker F2): notification sends
+                    # never lane-retry — each round re-enters the
+                    # claim ledger, consuming the ONE cross-surface
+                    # failover on same-surface retries and ending
+                    # in an exhausted suppression. The inner
+                    # classified retry already ran; the ledger's
+                    # failover is the next pass, not this lane.
+                    if retry_transient \
+                            and not getattr(result, "ok", False) \
                             and attempt < 2:
                         error = str(getattr(result, "error", "")
                                     or "")
@@ -2421,7 +2466,9 @@ class ChatGateway:
                             or getattr(result, "queued", False))
                         if not exactly_once and not partial \
                                 and "queued for retry" \
-                                not in error:
+                                not in error \
+                                and not error.startswith(
+                                    "deduped:"):
                             from .send_retry import \
                                 classify_send_error
 
@@ -2518,14 +2565,25 @@ class ChatGateway:
 
                     try:
                         out = verb(chat, actor, strip_html(text))
-                    except Exception:  # noqa: BLE001 - fall to DM
-                        out = None
-                except Exception:  # noqa: BLE001 - fall to DM
-                    out = None
+                    except Exception as exc:  # noqa: BLE001
+                        out = exc
+                except Exception as exc:  # noqa: BLE001
+                    out = exc
                 if isinstance(out, dict) and out.get("ok"):
                     return SendResult(
                         ok=True, platform=chat.platform,
                         message_id=str(out.get("message_id") or ""))
+                if ephemeral_outcome_unknown(out):
+                    # Wave 86 (breaker F8): ack may be lost after
+                    # Telegram accepted the ephemeral — a DM
+                    # fallthrough delivers the same card twice.
+                    _err = (str(out.get("error") or "")
+                            if isinstance(out, dict)
+                            else str(out or ""))
+                    return SendResult(
+                        ok=False, platform=chat.platform,
+                        error=_err or "ephemeral delivery unknown",
+                        delivery_unknown=True)
         if actor:
             dm = ChatRef(platform=chat.platform, chat_id=actor,
                          kind=ChatKind.DM)
@@ -2533,7 +2591,10 @@ class ChatGateway:
                 sent = self.send(chat.platform, dm, text,
                                  buttons=buttons,
                                  reply_to=reply_to, fresh=True)
-            if sent is not None and sent.ok:
+            if sent is not None and (sent.ok
+                                     or sent.non_retryable):
+                # Unknown/queued DM: no pointer on top of a
+                # maybe-live copy.
                 return sent
         # Last rung: a bare pointer where the command was asked
         # (never the content, never into a foreign room).
@@ -2650,6 +2711,7 @@ class ChatGateway:
         notification_event_id: str = "",
         notification_class: str = "",
         buttons_form: str = "",
+        allow_own_account_dm: bool = False,
         _lane_bypass: bool = False,
     ) -> SendResult:
         """Send one message on one platform. Ordered per chat by default.
@@ -2714,8 +2776,16 @@ class ChatGateway:
         distinct events with identical text both deliver — else
         by content fingerprint, and recorded so the inbound
         echo is recognised as our own — never conversation.  A
-        suppressed duplicate returns ``ok=True`` with a
-        ``deduped:`` message id: the person already has it.
+        suppressed duplicate preserves the ledger verdict
+        (wave 86): only ``already_delivered`` returns ``ok=True``
+        with a ``deduped:`` message id; ``in_flight`` /
+        ``delivery_unknown`` return ok=False + delivery_unknown
+        (winner may still fail — never mark delivered, never
+        fail over), ``exhausted`` returns ok=False clean failure.
+        ``allow_own_account_dm`` is the producer's explicit
+        per-group opt-in for a personal-class DM on an
+        own-account surface; without it the gateway start-gate
+        refuses (breaker F16).
         Unsolicited ``output_kind`` pushes (no ``origin_command``,
         not ``fresh``) get the same guard; conversational replies
         and command answers never do.
@@ -2827,6 +2897,7 @@ class ChatGateway:
                         notification_event_id=notification_event_id,
                         notification_class=notification_class,
                         buttons_form=buttons_form,
+                        allow_own_account_dm=allow_own_account_dm,
                         _lane_bypass=True)
 
                 if _lane_frame is None:
@@ -2841,7 +2912,11 @@ class ChatGateway:
                 # does — lane dedupe must not depend on which
                 # field the producer used.
                 send_id=send_id or notification_event_id,
-                priority=priority)
+                priority=priority,
+                retry_transient=not (
+                    system_notification or notification_event_id
+                    or (output_kind is not None
+                        and not origin_command and not fresh)))
             if _future is not None:
                 return _future.result()
         # Outbound exactly-once guard (wave 17): a system notification
@@ -2861,6 +2936,36 @@ class ChatGateway:
             system_notification or notification_event_id
             or (output_kind is not None and not origin_command
                 and not fresh))
+        # Start-gate at the choke point (wave 86, breaker F16):
+        # a personal-class system DM on an own-account surface
+        # (WA paired account / Telegram userbot) speaks AS the
+        # owner to a member who may never have started the bot.
+        # The economy tick queues pending instead; any other
+        # producer/route/retry reaching here without the explicit
+        # per-group opt-in is refused BEFORE claiming, so no
+        # failover is consumed and no copy lands. Owner's own
+        # chats are exempt (notifier to self is not bulk DM).
+        if _is_notification_send and not allow_own_account_dm \
+                and notification_class in (
+                    "sparks", "economy", "mining") \
+                and str(chat.kind or "") == ChatKind.DM \
+                and is_own_account_surface(chat.platform) \
+                and chat.key not in self.owner_chats \
+                and f"{chat.platform}:{chat.chat_id}" \
+                not in self.owner_chats \
+                and str(chat.chat_id or "") not in (
+                    getattr(self, "owner_sender_ids", None)
+                    or ()):
+            self._bump("start_gate_refused")
+            _log.info(
+                "gateway.send: start-gate refused personal %s DM "
+                "to %s on own-account surface (no opt-in)",
+                notification_class, chat.key)
+            return SendResult(
+                ok=False, platform=platform,
+                error="start-gate: personal notification DM on "
+                      "own-account surface without opt-in "
+                      "(queue pending for bot start instead)")
         if _is_notification_send and text.strip():
             # Phone redaction at the system-send boundary: a
             # quoted/labelled number never rides a system card
@@ -2891,10 +2996,36 @@ class ChatGateway:
                         "notification to %s (%s, winner: %s)",
                         chat.key, _notif_claim.reason,
                         _notif_claim.surface or "?")
+                    # Wave 86 (breaker F1): preserve the verdict.
+                    # Only already_delivered is success; in_flight
+                    # / delivery_unknown / queued withhold as
+                    # unknown (winner may still fail — callers
+                    # must neither mark delivered nor fail over);
+                    # exhausted is a clean failure nobody has.
+                    _reason = str(_notif_claim.reason or "")
+                    _mid = (_notif_claim.message_id
+                            or f"deduped:{_reason}")
+                    if _reason == "already_delivered":
+                        return SendResult(
+                            ok=True, platform=platform,
+                            message_id=_mid)
+                    if _reason in ("in_flight",
+                                   "delivery_unknown") \
+                            or _notif_claim.delivery_unknown \
+                            or _notif_claim.queued:
+                        return SendResult(
+                            ok=False, platform=platform,
+                            message_id=_mid,
+                            error=f"deduped:{_reason} — delivery "
+                                  "unconfirmed, withheld",
+                            delivery_unknown=bool(
+                                _notif_claim.delivery_unknown
+                                or not _notif_claim.queued),
+                            queued=bool(_notif_claim.queued))
                     return SendResult(
-                        ok=True, platform=platform,
-                        message_id=(_notif_claim.message_id
-                                    or f"deduped:{_notif_claim.reason}"))
+                        ok=False, platform=platform,
+                        message_id=_mid,
+                        error=f"deduped:{_reason} — not delivered")
         use_durable = durable if durable is not None else self.durable_outbox
         if use_durable and self.outbox is not None:
             result = self._send_durable(

@@ -545,8 +545,8 @@ class DesignWiring:
         elif raw.startswith("arena:"):
             action_id = raw.split(":", 1)[1].strip()
         elif raw.startswith("ix:"):
-            parts = raw.split(":")
-            action_id = parts[2] if len(parts) == 3 else ""
+            from .interactive import resolve_wire_action_id
+            action_id = resolve_wire_action_id(raw)
         session = self.menu_session(tenant, member, now=now)
         if action_id:
             if session:

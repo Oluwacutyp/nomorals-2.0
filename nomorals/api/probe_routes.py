@@ -17,12 +17,19 @@ never phone numbers, whatever the runner returns):
 
 * ``POST /probe/sparks`` — body
   ``{"probe": "sparks-exactly-once", "probe_event_id": "..."}``.
-  First call runs one sparks pass via the injected runner and
-  acks ``triggered, aggregate_summaries, duplicates,
+  First call runs the sparks passes via the injected runner
+  (first pass + fresh re-tick leg over the test group and its
+  twin-surface keys, ephemeral leg counted) and acks
+  ``triggered, aggregate_summaries, duplicates,
   own_account_bulk_dm, phone_exposed, pending_queued,
-  start_bot_button`` (plus optional ``personal_cards_sent``).
-  The identical ``probe_event_id`` again is deduped by
-  construction: ``deduped=true, new_sends=0``, runner untouched.
+  start_bot_button, personal_cards_sent, ephemeral_cards_sent,
+  ready_members, twin_groups_ticked, retick_performed,
+  retick_new_sends, claim_scope``.  Aggregate expectation is
+  coverage-aware: 1 when someone is uncovered, 0 when every
+  ready member was reached personally.  The identical
+  ``probe_event_id`` again is an in-process cache replay,
+  labelled ``evidence=endpoint_cache_replay_not_retick`` —
+  it is NOT ledger evidence; the re-tick leg is.
 * ``POST /probe/buttons`` — body
   ``{"probe": "whatsapp-buttons", "kinds": ["quick_reply",
   "list"]}``.  Acks ``sent, render, route, tap_received,
@@ -95,10 +102,14 @@ attach after the API starts): explicit kwargs to
     sparks_runner(probe_event_id, timeout_s) -> mapping | object
         triggered, aggregate_summaries, duplicates,
         own_account_bulk_dm, phone_exposed, pending_queued,
-        start_bot_button [, personal_cards_sent]
+        start_bot_button, personal_cards_sent,
+        ephemeral_cards_sent, ready_members, twin_groups_ticked,
+        retick_performed, retick_new_sends
     buttons_runner(kinds: tuple[str, ...], timeout_s)
         sent, render, route, tap_received, dispatched_once,
-        duplicate_dispatches [, kind_tapped]
+        duplicate_dispatches, kinds_tapped (every requested kind
+        tapped for ok), dispatch_scope=probe_handler_registry,
+        runtime_dispatch_proven=false [, kind_tapped]
     start_bot_runner(phase, timeout_s)
         bypass_attempted, start_received, deep_link_valid,
         pending_delivered, menu_dispatched
@@ -307,7 +318,9 @@ class ProbeState:
         }
         for field in ("aggregate_summaries", "duplicates",
                       "own_account_bulk_dm", "pending_queued",
-                      "personal_cards_sent", "duplicate_dispatches",
+                      "personal_cards_sent", "ephemeral_cards_sent",
+                      "ready_members", "twin_groups_ticked",
+                      "retick_new_sends", "duplicate_dispatches",
                       "pending_delivered", "new_sends"):
             value = ack.get(field)
             if isinstance(value, int) and not isinstance(value, bool):
@@ -361,13 +374,36 @@ def _sparks_ack(result: Any, latency_ms: float) -> dict[str, Any]:
     phone_exposed = _req_bool(result, "phone_exposed")
     pending = _req_int(result, "pending_queued")
     start_button = _req_bool(result, "start_bot_button")
-    personal = _opt_int(result, "personal_cards_sent")
-    if not triggered and (summaries or duplicates or bulk or pending):
+    # Wave-86 breaker F1/F2: these legs are REQUIRED evidence,
+    # not optional decoration.  A runner that cannot count the
+    # ephemeral leg, tick twin keys, or perform a fresh re-tick
+    # cannot mint an exactly-once ack from this endpoint.
+    personal = _req_int(result, "personal_cards_sent")
+    ephemeral = _req_int(result, "ephemeral_cards_sent")
+    ready = _req_int(result, "ready_members")
+    twins = _req_int(result, "twin_groups_ticked")
+    retick = _req_bool(result, "retick_performed")
+    retick_sends = _req_int(result, "retick_new_sends")
+    if not triggered and (summaries or duplicates or bulk or pending
+                          or personal or ephemeral or retick_sends):
         # Sends reported for a pass that never triggered are
         # incoherent; no reading of this ack is safe to relay.
         raise _Malformed("triggered")
-    ok = (triggered and summaries == 1 and duplicates == 0
+    if ready and personal + ephemeral > ready:
+        # More personal cards than ready members is a duplicate
+        # fan-out the duplicates count failed to name.
+        raise _Malformed("personal_cards_sent")
+    # Coverage-aware aggregate (wave-63 semantics): the aggregate
+    # is a door for uncovered members.  Exactly one is right
+    # when someone is uncovered; zero is right when everyone
+    # ready was reached personally and nothing queued.  Zero
+    # with nobody reached proves nothing and fails.
+    covered_all = bool(ready and pending == 0
+                       and personal + ephemeral >= ready)
+    aggregate_ok = summaries == 1 or (summaries == 0 and covered_all)
+    ok = (triggered and aggregate_ok and duplicates == 0
           and bulk == 0 and not phone_exposed
+          and retick and retick_sends == 0
           and (pending == 0 or start_button))
     ack: dict[str, Any] = {
         "ok": ok,
@@ -380,18 +416,30 @@ def _sparks_ack(result: Any, latency_ms: float) -> dict[str, Any]:
         "phone_exposed": phone_exposed,
         "pending_queued": pending,
         "start_bot_button": start_button,
+        "personal_cards_sent": personal,
+        "ephemeral_cards_sent": ephemeral,
+        "ready_members": ready,
+        "twin_groups_ticked": twins,
+        "retick_performed": retick,
+        "retick_new_sends": retick_sends,
+        # Legs actually exercised, built here from counts —
+        # never runner free text.  twin=0 narrows the claim in
+        # the ack itself instead of silently implying it.
+        "claim_scope": (
+            "fresh_retick+ephemeral_counted"
+            + ("+twin_keys" if twins else ";no_twin_key_found")),
         "deduped": False,
         "latency_ms": round(latency_ms, 1),
     }
-    if personal is not None:
-        ack["personal_cards_sent"] = personal
     if not ok:
         ack["error_code"] = (
             "phone_exposed" if phone_exposed else
             "own_account_bulk_dm" if bulk else
             "duplicates" if duplicates else
             "not_triggered" if not triggered else
-            "aggregate_summaries_not_one" if summaries != 1 else
+            "retick_not_performed" if not retick else
+            "retick_sent_again" if retick_sends else
+            "aggregate_summaries_not_one" if not aggregate_ok else
             "start_bot_button_missing" if pending and not start_button
             else "not_triggered")
     return ack
@@ -414,6 +462,28 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
     kind_tapped = _field(result, "kind_tapped")
     if kind_tapped is not None and kind_tapped not in _BUTTON_KINDS:
         raise _Malformed("kind_tapped")
+    kinds_tapped = _field(result, "kinds_tapped")
+    if kinds_tapped is None:
+        kinds_tapped = [kind_tapped] if kind_tapped else []
+    if (not isinstance(kinds_tapped, (list, tuple))
+            or any(k not in _BUTTON_KINDS for k in kinds_tapped)
+            or len(set(kinds_tapped)) != len(kinds_tapped)):
+        raise _Malformed("kinds_tapped")
+    kinds_tapped = list(kinds_tapped)
+    # The probe pre-empts runtime dispatch by design; the ack
+    # must carry that narrowing, fixed here, not runner text.
+    dispatch_scope = _field(result, "dispatch_scope")
+    if dispatch_scope is None:
+        dispatch_scope = "probe_handler_registry"
+    if dispatch_scope != "probe_handler_registry":
+        raise _Malformed("dispatch_scope")
+    runtime_proven = _field(result, "runtime_dispatch_proven")
+    if runtime_proven is None:
+        runtime_proven = False
+    if runtime_proven is not False:
+        # This endpoint can never ack runtime-menu dispatch:
+        # the observer claims the tap before the runtime hook.
+        raise _Malformed("runtime_dispatch_proven")
     if tap and not sent:
         raise _Malformed("tap_received")
     if dispatched and not tap:
@@ -421,8 +491,11 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
     if kind_tapped is not None and not tap:
         raise _Malformed("kind_tapped")
     route_known = route in _BUTTON_ROUTES
+    # One tap covers only its own kind: every requested kind
+    # must have been tapped for an ok ack.
+    all_kinds_tapped = set(kinds_tapped) >= set(kinds)
     ok = (sent and render == "native" and route_known and tap
-          and dispatched and dup == 0)
+          and dispatched and dup == 0 and all_kinds_tapped)
     ack: dict[str, Any] = {
         "ok": ok,
         "probe": "whatsapp-buttons",
@@ -436,6 +509,9 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
         "tap_received": tap,
         "dispatched_once": dispatched,
         "duplicate_dispatches": dup,
+        "kinds_tapped": kinds_tapped,
+        "dispatch_scope": dispatch_scope,
+        "runtime_dispatch_proven": False,
         "deduped": False,
         "latency_ms": round(latency_ms, 1),
     }
@@ -447,6 +523,7 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
             "render_not_native" if render != "native" else
             "route_unknown" if not route_known else
             "tap_not_received" if not tap else
+            "kinds_not_all_tapped" if not all_kinds_tapped else
             "duplicate_dispatches" if dup else
             "not_dispatched_once")
     return ack
@@ -793,7 +870,11 @@ def register_probe_routes(
                 replay["deduped"] = True
                 return status, replay
             # The contract's second ack: this call triggered no
-            # pass and sent nothing, by construction.
+            # pass and sent nothing, by construction.  Labelled
+            # for what it is — an in-process cache replay, NOT a
+            # re-tick and NOT ledger evidence (breaker F1).  The
+            # ledger stand-down evidence is the fresh re-tick leg
+            # inside the first ack (retick_new_sends).
             replay = {
                 "ok": cached.get("ok") is True,
                 "probe": "sparks-exactly-once",
@@ -801,6 +882,9 @@ def register_probe_routes(
                 "triggered": False,
                 "deduped": True,
                 "new_sends": 0,
+                "evidence": "endpoint_cache_replay_not_retick",
+                "retick_new_sends": cached.get("retick_new_sends"),
+                "claim_scope": cached.get("claim_scope", ""),
                 "first_ok": cached.get("ok") is True,
             }
             if cached.get("error_code"):

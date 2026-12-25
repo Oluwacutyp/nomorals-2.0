@@ -280,34 +280,49 @@ PROBES: dict[str, dict[str, Any]] = {
         "where": "triggered from the Devon deployment against ONE "
                  "designated test group; Stephanie watches that group "
                  "+ her DM on her phone",
-        "summary": "Trigger one sparks pass for a probe event, then "
-                   "trigger the SAME probe event again: the first pass "
-                   "must send exactly one aggregate summary (personal "
-                   "cards at most once per person, zero own-account "
-                   "bulk DM, no phone exposed, Start-bot button "
-                   "present whenever cards queue pending) and the "
-                   "second must be deduped with zero new sends. This "
-                   "is the wave-29 live bug (same card x9 in a minute) "
+        "summary": "Trigger the sparks probe for a probe event: the "
+                   "deployment runs a first pass AND a fresh re-tick "
+                   "leg over the test group plus its twin-surface "
+                   "keys, counting the ephemeral leg too. The first "
+                   "pass must send exactly one aggregate summary — or "
+                   "zero when every ready member was reached "
+                   "personally (wave-63 door semantics) — personal/"
+                   "ephemeral cards at most once per person, zero "
+                   "own-account bulk DM, no phone exposed, Start-bot "
+                   "button present whenever cards queue pending; the "
+                   "fresh re-tick must send nothing "
+                   "(retick_new_sends=0 — the ledger evidence). "
+                   "Re-POSTing the identical probe event is only an "
+                   "endpoint cache replay and is labelled as such; "
+                   "it proves nothing about the ledger. This is the "
+                   "wave-29 live bug (same card x9 in a minute) "
                    "proven fixed by round-trip, not by a status flag.",
         "steps": [
             "POST {probe, probe_event_id} to the deployment sparks "
             "probe endpoint (bearer from env, live only). The "
             "deployment runs one economy/sparks pass for the test "
             "group under that probe event id and acks counts only.",
-            "Require ack: triggered=true, aggregate_summaries=1, "
-            "duplicates=0, own_account_bulk_dm=0, phone_exposed=false; "
-            "if pending_queued>0 then start_bot_button=true.",
-            "POST the identical probe_event_id again (the retry / "
-            "second-surface / saturation-replay shape).",
-            "Require ack: deduped=true and new_sends=0. Any second "
-            "summary, duplicate card, or bulk DM fails the probe and "
-            "mints nothing.",
+            "Require ack: triggered=true, aggregate_summaries=1 (or "
+            "0 with every ready member reached personally), "
+            "duplicates=0, own_account_bulk_dm=0, phone_exposed=false, "
+            "ephemeral_cards_sent counted, retick_performed=true and "
+            "retick_new_sends=0; if pending_queued>0 then "
+            "start_bot_button=true.",
+            "POST the identical probe_event_id again: this is an "
+            "endpoint cache replay only, labelled "
+            "evidence=endpoint_cache_replay_not_retick.",
+            "Require ack: deduped=true, new_sends=0, and that "
+            "evidence label. Any re-tick send, second summary, "
+            "duplicate card, or bulk DM fails the probe and mints "
+            "nothing.",
             "Stephanie corroborates on her phone: one summary in the "
             "group, at most one personal card, no raw phone anywhere.",
         ],
-        "sends": "two POSTs to the deployment probe endpoint, which "
-                 "runs two sparks passes for the one test group (the "
-                 "second must send nothing)",
+        "sends": "two POSTs to the deployment probe endpoint; the "
+                 "first runs a sparks pass plus a fresh re-tick leg "
+                 "over the test group and its twin keys (the re-tick "
+                 "must send nothing), the second is a labelled "
+                 "cache replay",
         "env_required": ["LIVE_PROOF_SPARKS_PROBE_URL"],
         "env_optional": ["LIVE_PROOF_SPARKS_BEARER (only if the "
                          "endpoint needs auth)",
@@ -316,7 +331,7 @@ PROBES: dict[str, dict[str, Any]] = {
                          "devon-sparks-test)"],
         "unlocks": "surface proof for the sparks surface (fresh 6h); "
                    "the exactly-once sparks claim itself",
-        "remedy": "Second pass sent again: ledger not shared across "
+        "remedy": "Re-tick leg sent again: ledger not shared across "
                   "surfaces/processes -- check NM_NOTIFICATION_LEDGER_"
                   "PATH points every surface at one file (wave 29). "
                   "own_account_bulk_dm>0: allow_userbot_dm is on for "
@@ -331,9 +346,13 @@ PROBES: dict[str, dict[str, Any]] = {
         "where": "triggered from the Devon deployment; Stephanie taps "
                  "the button in WhatsApp (self-chat or the test "
                  "group) on her phone",
-        "summary": "Send ONE native WhatsApp interactive card "
-                   "(quick-reply / list) to Stephanie and require her "
-                   "tap to come back and dispatch exactly once. A "
+        "summary": "Send native WhatsApp interactive cards "
+                   "(quick-reply AND list) to Stephanie and require "
+                   "her tap on EACH kind to come back and dispatch "
+                   "exactly once through the probe handler/registry "
+                   "(dispatch_scope=probe_handler_registry; runtime "
+                   "arena-menu dispatch is pre-empted by the probe "
+                   "and is NOT proven by this). A "
                    "numbered-text fallback does NOT pass: it proves "
                    "the fallback, not buttons (wave-28 route cells "
                    "stay partial/unverified until this lands).",
@@ -343,23 +362,25 @@ PROBES: dict[str, dict[str, Any]] = {
             "live only). The deployment sends one bound interactive "
             "card (ix: token, member-scoped, single-use) and waits "
             "for the tap.",
-            "Stephanie taps a button on her phone.",
+            "Stephanie taps a button on EACH card on her phone.",
             "Require ack: sent=true, render='native' (route named: "
             "baileys / whatsmeow / cloud), tap_received=true, "
-            "dispatched_once=true, duplicate_dispatches=0.",
+            "kinds_tapped covers both kinds, dispatched_once=true, "
+            "duplicate_dispatches=0, runtime_dispatch_proven=false.",
             "A redelivered tap replaying as duplicate is fine and "
             "expected; a second dispatch is a failure.",
         ],
         "sends": "one POST to the deployment probe endpoint, which "
-                 "sends exactly one interactive card to Stephanie",
+                 "sends one interactive card per kind to Stephanie",
         "env_required": ["LIVE_PROOF_BUTTONS_PROBE_URL"],
         "env_optional": ["LIVE_PROOF_BUTTONS_BEARER (only if the "
                          "endpoint needs auth)",
                          "LIVE_PROOF_BUTTONS_ACCOUNT_LABEL (default: "
                          "devon-whatsapp-buttons)"],
         "unlocks": "surface proof for whatsapp (fresh 6h); promotes "
-                   "the tapped kind x route cell from partial/"
-                   "unverified on evidence only",
+                   "each tapped kind x route cell from partial/"
+                   "unverified on evidence only (registry dispatch "
+                   "scope, not runtime menu function)",
         "remedy": "render='numbered': the route degraded -- the ack "
                   "must name why (unacked-interactive learning, "
                   "bridge verb missing); fix that, do not claim "
@@ -1240,10 +1261,17 @@ def _live_sparks_exactly_once(env: Mapping[str, str],
                            "pass triggered -- no proof, no record")
     summaries = _ack_int(first, "aggregate_summaries",
                          "sparks-exactly-once")
-    if summaries != 1:
+    personal = _ack_int(first, "personal_cards_sent",
+                        "sparks-exactly-once")
+    ephemeral = _ack_int(first, "ephemeral_cards_sent",
+                         "sparks-exactly-once")
+    ready = _ack_int(first, "ready_members", "sparks-exactly-once")
+    twins = _ack_int(first, "twin_groups_ticked",
+                     "sparks-exactly-once")
+    if summaries > 1:
         raise ProbeFailure(
             f"first sparks pass sent {summaries} aggregate "
-            "summaries, expected exactly 1 -- the wave-29 duplicate "
+            "summaries, expected at most 1 -- the wave-29 duplicate "
             "class; fix root cause, then re-run")
     duplicates = _ack_int(first, "duplicates", "sparks-exactly-once")
     if duplicates != 0:
@@ -1262,6 +1290,25 @@ def _live_sparks_exactly_once(env: Mapping[str, str],
             "ack does not confirm phone_exposed=false -- stop; the "
             "redaction path must be proven before this test widens")
     pending = _ack_int(first, "pending_queued", "sparks-exactly-once")
+    if summaries == 0 and not (
+            ready > 0 and pending == 0
+            and personal + ephemeral >= ready):
+        raise ProbeFailure(
+            "first sparks pass sent no aggregate summary and did "
+            "not reach every ready member personally -- nothing "
+            "was proven delivered; fix root cause, then re-run")
+    if first.get("retick_performed") is not True:
+        raise ProbeFailure(
+            "ack does not confirm a fresh re-tick leg ran -- an "
+            "endpoint cache replay is not ledger evidence; "
+            "exactly-once is not proven")
+    retick_sends = _ack_int(first, "retick_new_sends",
+                            "sparks-exactly-once")
+    if retick_sends != 0:
+        raise ProbeFailure(
+            f"fresh re-tick leg sent {retick_sends} new "
+            "message(s) -- the ledger did not stand down; "
+            "exactly-once is not proven")
     if pending > 0 and first.get("start_bot_button") is not True:
         raise ProbeFailure(
             f"{pending} card(s) queued pending but no Start-bot "
@@ -1275,6 +1322,12 @@ def _live_sparks_exactly_once(env: Mapping[str, str],
             "re-triggering the same probe event was not deduped -- "
             "a retry/second surface would re-send; exactly-once is "
             "not proven")
+    if second.get("evidence") != \
+            "endpoint_cache_replay_not_retick":
+        raise ProbeFailure(
+            "identical-event replay was not labelled as an "
+            "endpoint cache replay -- it must never be read as "
+            "re-tick/ledger evidence")
     new_sends = _ack_int(second, "new_sends", "sparks-exactly-once")
     if new_sends != 0:
         raise ProbeFailure(
@@ -1287,13 +1340,17 @@ def _live_sparks_exactly_once(env: Mapping[str, str],
         account_label=(env.get("LIVE_PROOF_SPARKS_ACCOUNT_LABEL")
                        or "devon-sparks-test"),
         probe="sparks-exactly-once",
-        round_trip_command="sparks pass x2 (same probe event)",
+        round_trip_command="sparks pass + fresh re-tick leg "
+                           "(+ labelled cache replay)",
         round_trip_target="test group")
-    return record, ("sparks pass sent exactly one aggregate summary "
-                    f"({pending} pending, 0 duplicates, 0 bulk DM) "
-                    "and the identical re-trigger deduped with 0 "
-                    "new sends; corroborate one summary in the "
-                    "group on the phone")
+    return record, (f"sparks pass sent {summaries} aggregate "
+                    f"summary(ies), {personal} personal + "
+                    f"{ephemeral} ephemeral card(s) for {ready} "
+                    f"ready member(s) across {twins} twin key(s) "
+                    f"({pending} pending, 0 duplicates, 0 bulk DM), "
+                    "the fresh re-tick leg sent nothing, and the "
+                    "identical re-trigger was a labelled cache "
+                    "replay; corroborate on the phone")
 
 
 def _live_whatsapp_buttons(env: Mapping[str, str],
@@ -1326,6 +1383,19 @@ def _live_whatsapp_buttons(env: Mapping[str, str],
             "tap parsing missed it on this route")
     if body.get("dispatched_once") is not True:
         raise ProbeFailure("tap did not dispatch exactly once")
+    kinds_tapped = body.get("kinds_tapped")
+    if not isinstance(kinds_tapped, list) or \
+            set(kinds_tapped) < {"quick_reply", "list"}:
+        raise ProbeFailure(
+            "ack does not confirm a tap on EACH kind "
+            f"(kinds_tapped={kinds_tapped!r}) -- one tap covers "
+            "only its own kind")
+    if body.get("runtime_dispatch_proven") is not False or \
+            body.get("dispatch_scope") != "probe_handler_registry":
+        raise ProbeFailure(
+            "ack does not carry the narrowed dispatch scope "
+            "(probe_handler_registry, runtime not proven) -- "
+            "this probe pre-empts runtime menu dispatch")
     dup = _ack_int(body, "duplicate_dispatches", "whatsapp-buttons")
     if dup != 0:
         raise ProbeFailure(
@@ -1340,8 +1410,9 @@ def _live_whatsapp_buttons(env: Mapping[str, str],
         round_trip_command="interactive card tap",
         round_trip_target=route)
     return record, (f"native WhatsApp buttons rendered via {route}, "
-                    "tap received and dispatched exactly once "
-                    f"({latency}ms)")
+                    "each kind tapped and dispatched exactly once "
+                    "through the probe registry (runtime menu "
+                    f"dispatch not proven) ({latency}ms)")
 
 
 def _live_sparks_start_bot(env: Mapping[str, str],

@@ -1372,6 +1372,13 @@ _DEPARTMENT_PAYLOAD_PREFIXES = (
 # seasonal: wave-56 native payloads
 
 
+def _ix_action_id(bare: str) -> str:
+    """Full action id a bound wire id names (indirection
+    resolved through the registry; "" when stale/unknown)."""
+    from ..social.chat.interactive import resolve_wire_action_id
+    return resolve_wire_action_id(bare)
+
+
 def _hub_session_claims(session, raw: str) -> bool:
     """Does this hub menu session resolve the reply?  Mirror of
     DepartmentHub._handle_menu_inner session resolution, as a
@@ -1383,8 +1390,9 @@ def _hub_session_claims(session, raw: str) -> bool:
     bare = raw.lstrip("/")
     action_id = ""
     if bare.startswith("ix:"):
-        parts = bare.split(":")
-        action_id = parts[2] if len(parts) == 3 else ""
+        from ..social.chat.interactive import (
+            resolve_wire_action_id)
+        action_id = resolve_wire_action_id(bare)
     elif bare.startswith("arena:"):
         action_id = bare.split(":", 1)[1].strip()
     if action_id:
@@ -1505,8 +1513,7 @@ def handle_arena_menu_text(
              "saga_choose_3", "saga_rep", "saga_npc",
              "saga_history"))
         or (bare.startswith("ix:")
-            and len(bare.split(":")) == 3
-            and bare.split(":")[2] in (
+            and _ix_action_id(bare) in (
                 "saga_choose_1", "saga_choose_2",
                 "saga_choose_3", "saga_rep", "saga_npc",
                 "saga_history"))

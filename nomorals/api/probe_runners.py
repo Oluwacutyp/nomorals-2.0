@@ -6,16 +6,20 @@ named the remaining debt: no real runner was wired, so every probe
 answered 503 ``runner_not_wired``.  This module is that wiring —
 adapters over the machinery that already exists, nothing parallel:
 
-* **Sparks** runs ONE real economy-claim pass
-  (``run_economy_claim_tick_once``) scoped by ``only_groups`` to
-  the one designated test group, through the live gateway, and
-  counts what actually went out by wrapping the tick's sender:
-  aggregate summaries to the group, personal cards, own-account
-  bulk DMs, duplicates, a phone-shaped string in any sent text,
-  the Start-bot deep-link button, and the tick's pending queue
-  count.  The shared notification ledger below the tick is the
-  durable exactly-once; the endpoint's probe-event dedupe is the
-  replay guard above it.
+* **Sparks** runs TWO real economy-claim passes
+  (``run_economy_claim_tick_once``): a first pass plus a fresh
+  re-tick leg, scoped by ``only_groups`` to the designated test
+  group AND its twin-surface keys (same room id, same platform
+  family — bot + userbot views of one room — discovered from the
+  surface store, or named by ``NM_PROBE_SPARKS_TWIN_GROUP``).
+  It counts what actually went out on every leg: the tick's
+  sender (aggregate summaries, personal DM cards) AND the
+  ephemeral leg, which bypasses that sender, via a counting
+  adapter proxy around ``send_ephemeral``.  ``retick_new_sends``
+  is the second leg's send count — the ledger stand-down
+  evidence.  The endpoint's identical-event replay is only an
+  in-process cache hit and is labelled as such; it proves
+  nothing about the ledger (wave-86 breaker F1/F2).
 * **Buttons** registers one bound interactive card per requested
   kind (``social.chat.interactive`` registry, member-scoped,
   single-use, ``ix:`` wire ids), sends each through the gateway
@@ -24,13 +28,21 @@ adapters over the machinery that already exists, nothing parallel:
   card into a quick-reply card or vice versa), reads the render
   verdict off each ``SendResult.buttons_form`` (interactive/list
   is native, text is the numbered fallback, unknown is unknown),
-  then waits for Stephanie's tap on the gateway's inbound
-  observer funnel and dispatches it through ``dispatch_tap``
-  synchronously in the observer — before the runtime's arena hook
-  sees it, so the runtime replays the receipt as duplicate and
-  replies nothing.  A deliberate re-dispatch of the same tap
-  message id must replay as duplicate; that is the
-  exactly-once evidence, counted, never assumed.
+  then waits for Stephanie's tap on EACH requested kind on the
+  gateway's inbound observer funnel and dispatches it through
+  ``dispatch_tap`` synchronously in the observer — before the
+  runtime's arena hook sees it, so the runtime replays the
+  receipt as duplicate and replies nothing.  Tap context
+  (tenant/room/member/platform) is derived from the tap MESSAGE
+  itself, never from the configured chat, so a tap arriving in
+  the wrong room or with no sender is refused by the registry's
+  own cross-room/member checks instead of being forged into
+  shape.  Claim scope is therefore bridge render + registry
+  dispatch of the probe handler — NOT runtime arena-menu
+  dispatch, which this probe pre-empts by design and the ack
+  names (``runtime_dispatch_proven=false``).  A deliberate
+  re-dispatch of each tap message id must replay as duplicate;
+  that is the exactly-once evidence, counted, never assumed.
 * **Start-bot** arms the same observer funnel for the configured
   member's ``/start`` on a bot surface, snapshots the pending
   queue *before* the gateway's claim-before-deliver pass runs
@@ -50,6 +62,9 @@ inventing a pass:
 
 * ``NM_PROBE_SPARKS_GROUP`` — test group key
   (``whatsapp:<jid>@g.us`` / ``telegram-bot:<id>`` / ...).
+* ``NM_PROBE_SPARKS_TWIN_GROUP`` — optional explicit twin-surface
+  key for the same room; twin keys are also auto-discovered
+  from the surface store (same room id + platform family).
 * ``NM_PROBE_BUTTONS_CHAT`` — WhatsApp chat key or bare JID the
   cards go to (self-chat or the test group).
 * ``NM_PROBE_BUTTONS_MEMBER`` — sender id allowed to tap
@@ -101,6 +116,7 @@ class ProbeRunnerConfig:
     endpoint body cannot name a group, chat, or member."""
 
     sparks_group: str = ""
+    sparks_twin_group: str = ""
     buttons_chat: str = ""
     buttons_member: str = ""
     start_dm_id: str = ""
@@ -128,6 +144,7 @@ def probe_runner_config(
 
     return ProbeRunnerConfig(
         sparks_group=_get("NM_PROBE_SPARKS_GROUP"),
+        sparks_twin_group=_get("NM_PROBE_SPARKS_TWIN_GROUP"),
         buttons_chat=_get("NM_PROBE_BUTTONS_CHAT"),
         buttons_member=_get("NM_PROBE_BUTTONS_MEMBER"),
         start_dm_id=_get("NM_PROBE_START_DM_ID"),
@@ -215,12 +232,71 @@ def _send_ok(result: Any) -> bool:
 # ── sparks ────────────────────────────────────────────────────────
 
 
+class _EphemeralCountingAdapter:
+    """Adapter proxy that counts the ephemeral leg.
+
+    The tick calls ``adapter.send_ephemeral`` directly, bypassing
+    the wrapped ``send`` callable — without this proxy ephemeral
+    cards (the wave-63 group-triple leg) are invisible to the
+    probe.  Everything else delegates untouched.  A
+    delivery-unknown/queued verdict counts as sent for duplicate
+    purposes: a second copy after it would be a duplicate on the
+    phone even though the first verdict was not a clean ok.
+    """
+
+    def __init__(self, inner: Any, record: Callable[..., None]):
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "_record", record)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_inner"), name)
+
+    def send_ephemeral(self, chat: Any, user_id: Any, text: Any,
+                       *args: Any, **kw: Any) -> Any:
+        inner = object.__getattribute__(self, "_inner")
+        result = inner.send_ephemeral(chat, user_id, text,
+                                      *args, **kw)
+        ok = result if isinstance(result, bool) else bool(
+            isinstance(result, dict) and result.get("ok"))
+        in_flight = bool(isinstance(result, dict) and (
+            result.get("delivery_unknown") or result.get("queued")))
+        object.__getattribute__(self, "_record")(
+            chat=chat, user_id=str(user_id or ""),
+            text=str(text or ""), buttons=kw.get("buttons"),
+            ok=bool(ok or in_flight))
+        return result
+
+
+def _twin_group_keys(surface: Any, group_key: str,
+                     explicit: str) -> list[str]:
+    """Twin-surface keys for the test room: same room id, same
+    platform family (``telegram-bot``/``telegram-userbot``,
+    ``whatsapp``/``whatsapp-*``), different key — discovered from
+    the surface store, plus the operator-named twin if any.  The
+    family guard keeps a same-id room on an unrelated platform
+    out of the probe scope."""
+    platform, _, room = group_key.partition(":")
+    family = platform.split("-", 1)[0]
+    twins: list[str] = []
+    data = getattr(getattr(surface, "store", None), "data", None)
+    if isinstance(data, dict) and room:
+        for key in sorted(str(k) for k in data):
+            k_platform, _, k_room = key.partition(":")
+            if (key != group_key and k_room == room
+                    and k_platform.split("-", 1)[0] == family):
+                twins.append(key)
+    if explicit and explicit != group_key \
+            and explicit not in twins:
+        twins.append(explicit)
+    return twins
+
+
 def _sparks_runner(context: Any, config: ProbeRunnerConfig, *,
                    gateway: Any, surface: Any, ledger: Any,
                    tick: Callable[..., Any] | None,
                    cache: dict[str, Any]) -> Callable[..., Any]:
     def run(probe_event_id: str, timeout_s: float) -> dict[str, Any]:
-        # timeout_s bounds tap/start waits; the sparks pass is
+        # timeout_s bounds tap/start waits; the sparks passes are
         # synchronous and bounded by the group's dm_max_per_pass
         # cap + tick election, so there is no wait to bound here.
         del probe_event_id, timeout_s
@@ -228,14 +304,27 @@ def _sparks_runner(context: Any, config: ProbeRunnerConfig, *,
                 "duplicates": 0, "own_account_bulk_dm": 0,
                 "phone_exposed": False, "pending_queued": 0,
                 "start_bot_button": False,
-                "personal_cards_sent": 0}
+                "personal_cards_sent": 0,
+                "ephemeral_cards_sent": 0,
+                "ready_members": 0,
+                "twin_groups_ticked": 0,
+                "retick_performed": False,
+                "retick_new_sends": 0}
         gw = _resolve_gateway(context, gateway)
         surf = _resolve_surface(context, surface, cache)
         if gw is None or surf is None:
             return zero
         group_key = config.sparks_group
         platform = group_key.partition(":")[0]
+        group_chat_id = group_key.partition(":")[2]
+        twins = _twin_group_keys(surf, group_key,
+                                 config.sparks_twin_group)
+        only_groups = {group_key, *twins}
+        # leg 0 = first pass, leg 1 = fresh re-tick.  Every send
+        # on every leg is recorded with its leg so the re-tick
+        # stand-down is counted, not assumed from a cache.
         sent: list[dict[str, Any]] = []
+        leg = [0]
 
         def _send(plat: str, chat: Any, text: str, *,
                   buttons: Any = None, parse_mode: str = "",
@@ -243,6 +332,7 @@ def _sparks_runner(context: Any, config: ProbeRunnerConfig, *,
             result = gw.send(plat, chat, text, buttons=buttons,
                              parse_mode=parse_mode, **kw)
             sent.append({
+                "leg": leg[0], "via": "send",
                 "platform": str(plat or ""),
                 "kind": str(getattr(chat, "kind", "") or ""),
                 "chat_id": str(getattr(chat, "chat_id", "")
@@ -253,46 +343,89 @@ def _sparks_runner(context: Any, config: ProbeRunnerConfig, *,
             })
             return result
 
+        def _record_ephemeral(*, chat: Any, user_id: str,
+                              text: str, buttons: Any,
+                              ok: bool) -> None:
+            sent.append({
+                "leg": leg[0], "via": "ephemeral",
+                "platform": str(getattr(chat, "platform", "")
+                                or platform),
+                "kind": "ephemeral",
+                "chat_id": user_id,
+                "room_id": str(getattr(chat, "chat_id", "")
+                               or ""),
+                "text": text, "buttons": buttons, "ok": ok,
+            })
+
         adapters = getattr(gw, "adapters", None)
         adapters = dict(adapters) if isinstance(adapters, dict) \
             else None
-        if adapters is not None and platform not in adapters:
-            # The tick skips groups whose platform has no adapter
-            # in the map; passing None lets the send itself fail
-            # honestly instead of the group silently not running.
-            adapters = None
+        if adapters is not None:
+            if platform not in adapters and not any(
+                    key.partition(":")[0] in adapters
+                    for key in only_groups):
+                # The tick skips groups whose platform has no
+                # adapter in the map; passing None lets the send
+                # itself fail honestly instead of the group
+                # silently not running.
+                adapters = None
+            else:
+                adapters = {
+                    name: (_EphemeralCountingAdapter(
+                        adapter, _record_ephemeral)
+                        if callable(getattr(
+                            adapter, "send_ephemeral", None))
+                        else adapter)
+                    for name, adapter in adapters.items()}
         run_tick = tick
         if run_tick is None:
             from ..community.economy_jobs import run_economy_claim_tick_once
 
             run_tick = run_economy_claim_tick_once
-        summary = run_tick(
-            context=context, surface=surf, send=_send,
-            adapters=adapters,
-            notification_ledger=_resolve_ledger(
-                context, ledger, gw, surf),
-            only_groups={group_key})
+        resolved_ledger = _resolve_ledger(
+            context, ledger, gw, surf)
+        summaries_by_leg = []
+        for leg_index in (0, 1):
+            leg[0] = leg_index
+            summaries_by_leg.append(run_tick(
+                context=context, surface=surf, send=_send,
+                adapters=adapters,
+                notification_ledger=resolved_ledger,
+                only_groups=set(only_groups)))
+        summary = summaries_by_leg[0] or {}
         from ..social.chat.notification_ledger import is_own_account_surface, redact_phones
 
-        group_chat_id = group_key.partition(":")[2]
-        summaries = [s for s in sent if s["ok"]
+        ok_sent = [s for s in sent if s["ok"]]
+        first = [s for s in ok_sent if s["leg"] == 0]
+        summaries = [s for s in first if s["via"] == "send"
                      and s["kind"] == "group"
                      and s["chat_id"] == group_chat_id]
-        personal = [s for s in sent if s["ok"]
+        all_summaries = [s for s in ok_sent if s["via"] == "send"
+                         and s["kind"] == "group"
+                         and s["chat_id"] == group_chat_id]
+        personal = [s for s in first if s["via"] == "send"
                     and s["kind"] == "dm"]
+        ephemeral = [s for s in first if s["via"] == "ephemeral"]
         bulk = [s for s in personal
                 if is_own_account_surface(s["platform"])]
-        per_chat: dict[str, int] = {}
-        for s in personal:
-            per_chat[s["chat_id"]] = per_chat.get(s["chat_id"], 0) + 1
-        duplicates = max(0, len(summaries) - 1) + sum(
-            n - 1 for n in per_chat.values() if n > 1)
+        # Per-person excess across BOTH legs and BOTH personal
+        # routes (DM chat id and ephemeral user id are the same
+        # person key on the bot surface): a re-tick copy or an
+        # ephemeral+DM pair for one person is a duplicate.
+        per_person: dict[str, int] = {}
+        for s in ok_sent:
+            if (s["via"] == "ephemeral"
+                    or (s["via"] == "send" and s["kind"] == "dm")):
+                per_person[s["chat_id"]] = \
+                    per_person.get(s["chat_id"], 0) + 1
+        duplicates = max(0, len(all_summaries) - 1) + sum(
+            n - 1 for n in per_person.values() if n > 1)
         phone_exposed = any(
             redact_phones(s["text"]) != s["text"] for s in sent)
+        # Tappable button only: a ?start=sparks string in summary
+        # TEXT is not a button and no longer satisfies this.
         start_button = False
         for s in summaries:
-            if "?start=sparks" in s["text"]:
-                start_button = True
             for row in s["buttons"] or []:
                 for button in row or []:
                     action = str(button[1]) if len(button) > 1 \
@@ -309,6 +442,13 @@ def _sparks_runner(context: Any, config: ProbeRunnerConfig, *,
             "pending_queued": int(summary.get("dm_pending") or 0),
             "start_bot_button": start_button,
             "personal_cards_sent": len(personal),
+            "ephemeral_cards_sent": len(ephemeral),
+            "ready_members": int(
+                summary.get("ready_members") or 0),
+            "twin_groups_ticked": len(twins),
+            "retick_performed": True,
+            "retick_new_sends": sum(
+                1 for s in ok_sent if s["leg"] == 1),
         }
 
     return run
@@ -330,7 +470,9 @@ def _buttons_runner(context: Any, config: ProbeRunnerConfig, *,
 
         zero = {"sent": False, "render": "none", "route": "",
                 "tap_received": False, "dispatched_once": False,
-                "duplicate_dispatches": 0}
+                "duplicate_dispatches": 0, "kinds_tapped": [],
+                "dispatch_scope": "probe_handler_registry",
+                "runtime_dispatch_proven": False}
         gw = _resolve_gateway(context, gateway)
         if gw is None:
             return zero
@@ -376,7 +518,9 @@ def _buttons_runner(context: Any, config: ProbeRunnerConfig, *,
         if not cards:
             return zero
 
-        tap_state: dict[str, Any] = {}
+        # One tap per requested kind: a single tap no longer
+        # covers both kinds.  tap_states is keyed by kind.
+        tap_states: dict[str, dict[str, Any]] = {}
         tap_event = threading.Event()
         handler_calls: list[str] = []
 
@@ -388,7 +532,12 @@ def _buttons_runner(context: Any, config: ProbeRunnerConfig, *,
             # Synchronous in the gateway funnel, before the
             # runtime handler: claim + dispatch our own bound tap
             # here; the runtime then replays the receipt as a
-            # duplicate and answers nothing.
+            # duplicate and answers nothing.  Context comes from
+            # the MESSAGE (its chat key, its sender, its
+            # platform) — never the configured chat/member — so
+            # a wrong-room or sender-less tap hits the registry's
+            # cross-room/member refusal instead of being forged
+            # into a dispatch (wave-86 breaker F3).
             text = str(getattr(message, "text", "") or "").strip()
             bare = text.lstrip("/")
             if not bare.startswith("ix:"):
@@ -396,29 +545,37 @@ def _buttons_runner(context: Any, config: ProbeRunnerConfig, *,
             parts = bare.split(":")
             if len(parts) != 3 or parts[1] not in cards:
                 return
-            if tap_event.is_set():
+            kind_tapped = cards[parts[1]]["kind"]
+            if kind_tapped in tap_states:
                 return
             msg_chat = getattr(message, "chat", None)
+            msg_platform = str(
+                getattr(msg_chat, "platform", "") or "")
+            msg_chat_id = str(
+                getattr(msg_chat, "chat_id", "") or "")
+            msg_key = (f"{msg_platform}:{msg_chat_id}"
+                       if msg_platform and msg_chat_id else "")
             result = ix.dispatch_tap(
                 text,
                 ix.TapContext(
-                    tenant=chat.key, room=chat.key,
+                    tenant=msg_key, room=msg_key,
                     member=str(getattr(message, "sender_id", "")
-                               or member),
+                               or ""),
                     message_id=str(
                         getattr(message, "message_id", "") or ""),
-                    platform=str(getattr(msg_chat, "platform", "")
-                                 or platform)),
+                    platform=msg_platform),
                 _handler, registry=reg)
-            tap_state.update({
+            tap_states[kind_tapped] = {
                 "token": parts[1], "text": text,
                 "message_id": str(
                     getattr(message, "message_id", "") or ""),
                 "sender_id": str(
                     getattr(message, "sender_id", "") or ""),
+                "room_key": msg_key, "platform": msg_platform,
                 "status": result.status, "ok": result.ok,
-            })
-            tap_event.set()
+            }
+            if len(tap_states) >= len(cards):
+                tap_event.set()
 
         unsubscribe = gw.add_inbound_observer(_observer)
         forms: dict[str, str] = {}
@@ -472,33 +629,54 @@ def _buttons_runner(context: Any, config: ProbeRunnerConfig, *,
                     "wa-")
             except Exception:  # noqa: BLE001 - unknown route
                 route = ""
+        kinds_tapped = sorted(tap_states)
         ack: dict[str, Any] = {
             "sent": sent, "render": render, "route": route,
-            "tap_received": bool(tap_state),
+            "tap_received": bool(tap_states),
             "dispatched_once": False, "duplicate_dispatches": 0,
+            "kinds_tapped": kinds_tapped,
+            # Narrowed claim, named in the ack itself: this
+            # probe pre-empts runtime dispatch, so it proves
+            # bridge render + registry dispatch of the probe
+            # handler only — never arena-menu function.
+            "dispatch_scope": "probe_handler_registry",
+            "runtime_dispatch_proven": False,
         }
-        if tap_state:
-            ack["kind_tapped"] = cards[tap_state["token"]]["kind"]
-            # Exactly-once evidence: re-dispatch the identical
-            # tap message id; it must replay as duplicate and
-            # never re-run the handler.
-            again = ix.dispatch_tap(
-                tap_state["text"],
-                ix.TapContext(
-                    tenant=chat.key, room=chat.key,
-                    member=tap_state["sender_id"] or member,
-                    message_id=tap_state["message_id"],
-                    platform=platform),
-                _handler, registry=reg)
-            receipt = reg.receipt(
-                chat.key, chat.key, tap_state["message_id"]) or {}
+        if tap_states:
+            ack["kind_tapped"] = next(iter(tap_states))
+            # Exactly-once evidence per kind: re-dispatch each
+            # identical tap message id in its message-derived
+            # context; it must replay as duplicate and never
+            # re-run the handler.  dispatched_once requires
+            # EVERY requested kind dispatched exactly once with
+            # a dispatched receipt — a first tap replaying as
+            # duplicate with zero handler calls no longer counts.
+            duplicate_dispatches = 0
+            all_once = len(tap_states) == len(cards)
+            for kind_tapped, state in tap_states.items():
+                again = ix.dispatch_tap(
+                    state["text"],
+                    ix.TapContext(
+                        tenant=state["room_key"],
+                        room=state["room_key"],
+                        member=state["sender_id"],
+                        message_id=state["message_id"],
+                        platform=state["platform"] or platform),
+                    _handler, registry=reg)
+                receipt = reg.receipt(
+                    state["room_key"], state["room_key"],
+                    state["message_id"]) or {}
+                if not (state["status"] == "dispatched"
+                        and receipt.get("status") == "dispatched"):
+                    all_once = False
+                if again.status == "dispatched":
+                    duplicate_dispatches += 1
+            duplicate_dispatches += max(
+                0, len(handler_calls) - len(tap_states))
             ack["dispatched_once"] = bool(
-                tap_state["status"] in ("dispatched", "duplicate")
-                and receipt.get("status") == "dispatched"
-                and len(handler_calls) <= 1)
-            ack["duplicate_dispatches"] = max(
-                0, len(handler_calls) - 1) + (
-                    1 if again.status == "dispatched" else 0)
+                all_once
+                and len(handler_calls) == len(tap_states))
+            ack["duplicate_dispatches"] = duplicate_dispatches
         return ack
 
     return run

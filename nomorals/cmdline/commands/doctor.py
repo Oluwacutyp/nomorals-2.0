@@ -66,7 +66,12 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
                              indent=2, default=str))
         else:
             print(render_sparks_proof(result))
-        return 0 if result["ok"] else 1
+        # Exit code is the SIMULATION verdict, gated also on
+        # the live ledger being readable when attached — a sim
+        # PASS above an unreadable live ledger must not exit 0.
+        live = result.get("live_ledger")
+        live_readable = live is None or bool(live.get("available"))
+        return 0 if result.get("sim_ok") and live_readable else 1
     if getattr(args, "build_native", False):
         from ... import native as _native
         ok, msg = _native.build()

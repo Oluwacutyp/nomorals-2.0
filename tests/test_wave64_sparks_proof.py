@@ -41,7 +41,7 @@ def test_render_is_one_screenshot_and_honest():
     result = run_sparks_live_proof(
         now=NOW, live_ledger=NotificationLedger(None))
     text = render_sparks_proof(result)
-    assert "ONE CLEAN MESSAGE PER PERSON — PASS" in text
+    assert "SIMULATION PASS" in text
     assert "no live traffic" in text
     assert "live proof still owed" in text
     assert len(text.splitlines()) <= 20
@@ -104,7 +104,7 @@ def test_doctor_sparks_command_parity():
         pass
 
     out = _RT()._control_doctor("sparks")
-    assert "ONE CLEAN MESSAGE PER PERSON" in out
+    assert "SIMULATION PASS" in out
     assert "live proof still owed" in out
     assert "usage: /doctor" in _RT()._control_doctor("bogus")
 

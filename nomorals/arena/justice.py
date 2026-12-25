@@ -540,9 +540,10 @@ def parse_button(text: Any, actions: list[dict[str, Any]], *,
         return None
     ids = [str(a["id"]) for a in actions]
     if raw.startswith("ix:"):
-        parts = raw.split(":", 2)
-        return parts[2] if len(parts) == 3 and \
-            parts[2] in ids else None
+        from ..social.chat.interactive import (
+            resolve_wire_action_id)
+        action_id = resolve_wire_action_id(raw)
+        return action_id if action_id in ids else None
     if raw.startswith(prefix + ":"):
         action_id = raw[len(prefix) + 1:].strip()
         return action_id if action_id in ids else None

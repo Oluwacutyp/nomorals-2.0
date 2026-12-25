@@ -71,16 +71,24 @@ SPARKS_ENV = {"LIVE_PROOF_SPARKS_PROBE_URL":
               "https://deployment.invalid/probe/sparks",
               "LIVE_PROOF_SPARKS_BEARER": FAKE_BEARER}
 SPARKS_FIRST_OK = {"triggered": True, "aggregate_summaries": 1,
-                   "personal_cards_sent": 0, "duplicates": 0,
+                   "personal_cards_sent": 0, "ephemeral_cards_sent": 0,
+                   "ready_members": 2, "twin_groups_ticked": 1,
+                   "retick_performed": True, "retick_new_sends": 0,
+                   "duplicates": 0,
                    "own_account_bulk_dm": 0, "phone_exposed": False,
                    "pending_queued": 2, "start_bot_button": True}
-SPARKS_SECOND_OK = {"deduped": True, "new_sends": 0}
+SPARKS_SECOND_OK = {"deduped": True, "new_sends": 0,
+                    "evidence":
+                    "endpoint_cache_replay_not_retick"}
 
 BUTTONS_ENV = {"LIVE_PROOF_BUTTONS_PROBE_URL":
                "https://deployment.invalid/probe/buttons"}
 BUTTONS_OK = {"sent": True, "render": "native", "route": "baileys",
               "tap_received": True, "dispatched_once": True,
-              "duplicate_dispatches": 0}
+              "duplicate_dispatches": 0,
+              "kinds_tapped": ["quick_reply", "list"],
+              "dispatch_scope": "probe_handler_registry",
+              "runtime_dispatch_proven": False}
 
 START_ENV = {"LIVE_PROOF_START_BOT_PROBE_URL":
              "https://deployment.invalid/probe/start-bot"}
@@ -147,7 +155,7 @@ def test_sparks_exactly_once_success_same_event_id():
     assert record["probe"] == "sparks-exactly-once"
     assert validate_probe_record("surface", record)["valid"]
     assert FAKE_BEARER not in json.dumps(record)
-    assert "exactly one aggregate summary" in verdict
+    assert "fresh re-tick leg sent nothing" in verdict
 
 
 @pytest.mark.parametrize("first,second,match", [
@@ -164,7 +172,7 @@ def test_sparks_exactly_once_success_same_event_id():
      SPARKS_SECOND_OK, "Start-bot button"),
     (SPARKS_FIRST_OK, {"deduped": False, "new_sends": 3},
      "not deduped"),
-    (SPARKS_FIRST_OK, {"deduped": True, "new_sends": 1},
+    (SPARKS_FIRST_OK, {**SPARKS_SECOND_OK, "new_sends": 1},
      "new message"),
     ({"triggered": True}, SPARKS_SECOND_OK, "aggregate_summaries"),
 ])

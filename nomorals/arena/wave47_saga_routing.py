@@ -589,9 +589,11 @@ def _action_from_text(text: str,
         return None
     bare = raw.lstrip("/")
     if bare.startswith("ix:"):
-        parts = bare.split(":")
-        if len(parts) == 3 and _SAGA_ACTION_RE.match(parts[2]):
-            return parts[2]
+        from ..social.chat.interactive import (
+            resolve_wire_action_id)
+        action_id = resolve_wire_action_id(bare)
+        if _SAGA_ACTION_RE.match(action_id):
+            return action_id
         return None
     if bare.startswith("arena:"):
         action_id = bare.split(":", 1)[1].strip()

@@ -433,8 +433,12 @@ def render_telegram(menu: Menu, bound=None) -> dict[str, Any]:
     """Telegram inline keyboard, 2 per row, callback budget checked
     (an over-budget button is omitted, never truncated).  With a
     bound menu the callback_data is the bound wire id
-    (``ix:<token>:<action>``), so TG taps get the same
-    tenant/member/expiry/exactly-once binding as WhatsApp."""
+    (``ix:<token>:<action>``, or ``ix:<token>:~<index>`` by
+    indirection when the action id would bust the 47-byte signed
+    budget — wave-86 breaker: long carnival/masquerade/seasonal
+    child ids sank the whole keyboard), so TG taps get the same
+    tenant/member/expiry/exactly-once binding as WhatsApp and
+    every bound button fits the signed budget by construction."""
     rows: list[list[dict[str, str]]] = []
     row: list[dict[str, str]] = []
     for action in menu.actions:
@@ -460,12 +464,14 @@ def parse_reply(text: Any, menu: Menu) -> str | None:
         return None
     if raw.startswith("ix:"):
         # bound wire id: the registry owns resolution/binding;
-        # the action tail still names the menu action
-        parts = raw.split(":")
-        if len(parts) == 3:
-            action_id = LEGACY_ACTION_IDS.get(parts[2], parts[2])
-            if action_id in menu.action_ids():
-                return action_id
+        # a plain tail names the menu action, an indirect tail
+        # (~<index>, long ids) resolves through the registration
+        from ..social.chat.interactive import (
+            resolve_wire_action_id)
+        action_id = resolve_wire_action_id(raw)
+        action_id = LEGACY_ACTION_IDS.get(action_id, action_id)
+        if action_id in menu.action_ids():
+            return action_id
         return None
     if raw.startswith("arena:"):
         action_id = raw.split(":", 1)[1].strip()

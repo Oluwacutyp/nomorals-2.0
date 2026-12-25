@@ -19524,8 +19524,12 @@ class PartnerRuntime(
                          "cup:",
                          # wave 55: native carnival/guild/saga
                          # payloads were gated out here, so
-                         # binding never saw the tap
-                         "carnival:", "guild:", "saga:")
+                         # binding never saw the tap; wave 86:
+                         # seasonal: was still gated out the
+                         # same way (binding/control/hub all
+                         # claim it, this gate silently ate it)
+                         "carnival:", "guild:", "saga:",
+                         "seasonal:")
         if not is_tap and not bare.startswith("arena:") \
                 and not bare.startswith(dept_prefixes) \
                 and not bare.isdigit():

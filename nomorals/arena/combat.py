@@ -2193,9 +2193,11 @@ def combat_menu_reply(text: Any, menu: Menu) -> str | None:
     if not raw:
         return None
     if raw.startswith("ix:"):
-        parts = raw.split(":")
-        if len(parts) == 3 and parts[2] in menu.action_ids():
-            return parts[2]
+        from ..social.chat.interactive import (
+            resolve_wire_action_id)
+        action_id = resolve_wire_action_id(raw)
+        if action_id in menu.action_ids():
+            return action_id
         return None
     if raw.startswith("arena:"):
         action_id = raw.split(":", 1)[1].strip()
