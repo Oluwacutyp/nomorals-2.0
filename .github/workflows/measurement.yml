@@ -8,6 +8,8 @@ on:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
       - tests/test_registry_incidents.py
+      - tests/test_core_infra_pass40.py
+      - tests/test_tools.py
       - tests/registry_census.py
       - .github/workflows/measurement.yml
       - .github/workflows/shared-measurement.yml
@@ -17,6 +19,8 @@ on:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
       - tests/test_registry_incidents.py
+      - tests/test_core_infra_pass40.py
+      - tests/test_tools.py
       - tests/registry_census.py
       - .github/workflows/measurement.yml
       - .github/workflows/shared-measurement.yml
