@@ -1293,8 +1293,44 @@ class DevonEndpoints:
         return self._media_response(dest)
 
     def h_devon_meme(self, request: Request) -> tuple[int, str, bytes]:
-        _data, src = self._input_image(request)
         body = request.json() if request.raw[:1] in (b"{",) else {}
+        action = str(body.get("action") or "").strip()
+        if action:
+            # Wave-102 query composition on the existing route
+            # (zero census); no action keeps the legacy shape.
+            # caption/styles/status need no image upload.
+            from nomorals.tools.meme import meme_query
+
+            image = None
+            if action.lower() == "make":
+                image, _src = self._input_image(request)
+            out = meme_query(
+                action, image=image,
+                top=str(body.get("top") or ""),
+                bottom=str(body.get("bottom") or ""),
+                caption=str(body.get("caption") or ""),
+                style=str(body.get("style") or "classic"),
+                color=str(body.get("color") or ""),
+                limit=body.get("limit", 20),
+                offset=body.get("offset", 0))
+            if not out.get("ok"):
+                if out.get("error_kind") == "unavailable":
+                    raise Unavailable(
+                        "meme_unavailable",
+                        str(out.get("error") or "")[:400],
+                        "install Pillow (pip install Pillow) — "
+                        "meme rendering is local, no key, "
+                        "no network") from None
+                raise HttpError(
+                    400, "bad_input",
+                    str(out.get("error") or "bad meme query")[:400])
+            if action.lower() == "make":
+                dest = self.jobs.media_dir / \
+                    f"meme_{secrets.token_hex(8)}.png"
+                dest.write_bytes(bytes(out.pop("png")))
+                return self._media_response(dest)
+            return 200, "application/json", _json_bytes(out)
+        _data, src = self._input_image(request)
         top = str(body.get("top") or "")
         bottom = str(body.get("bottom") or "")
         tail = f"meme {top} | {bottom}".strip()
