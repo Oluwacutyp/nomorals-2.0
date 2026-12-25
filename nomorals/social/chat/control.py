@@ -3679,6 +3679,7 @@ def _menu_home_card(sections: list, *, public_only: bool,
     if compact >= 2:
         masthead = [line for line in masthead
                     if "total commands" in line
+                    or "mode:" in line
                     or line.startswith("👋")]
     for masthead_line in masthead:
         card.line(masthead_line)
@@ -3698,7 +3699,11 @@ def _menu_home_card(sections: list, *, public_only: bool,
                         f"{emoji} {_name('help', title)} "
                         f"({_number('help', len(items))})"
                         for emoji, title, items in members)
-                card.block_lines([joined], title=cluster_title)
+                # Plain line, not a titled block: the funnel's
+                # dialect conversion double-escapes & in compact
+                # titles and mangles the </b> of a block title.
+                joined = joined.replace(" & ", " and ")
+                card.line(f"{cluster_title}: {joined}")
                 continue
             if ci:
                 card.block_lines([DIVIDER])
