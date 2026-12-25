@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -926,7 +926,7 @@ def detect_entry(entry: ProvisionEntry) -> tuple[bool, str]:
             found = find_soundfont()
             return bool(found), found or "no soundfont installed"
         if entry.delegate == "facemesh":
-            from ..media.facemesh.provision import model_path, MODEL_MIN_BYTES
+            from ..media.facemesh.provision import MODEL_MIN_BYTES, model_path
             p = model_path()
             ok = p.is_file() and p.stat().st_size >= MODEL_MIN_BYTES
             return ok, str(p)
@@ -976,7 +976,10 @@ def detect_entry(entry: ProvisionEntry) -> tuple[bool, str]:
             return ok, str(base)
         if entry.delegate == "sam":
             from ..media.imggen.mask_provision import (
-                SAM_CHECKPOINT_MB, SAM_CHECKPOINT_NAME, models_dir)
+                SAM_CHECKPOINT_MB,
+                SAM_CHECKPOINT_NAME,
+                models_dir,
+            )
             p = models_dir() / SAM_CHECKPOINT_NAME
             ok = p.is_file() and p.stat().st_size >= SAM_CHECKPOINT_MB * 1_000_000 * 0.9
             return ok, str(p)

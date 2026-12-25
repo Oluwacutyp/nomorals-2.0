@@ -16,7 +16,6 @@ The gateway uses this automatically on outbound files bigger than
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 import zipfile

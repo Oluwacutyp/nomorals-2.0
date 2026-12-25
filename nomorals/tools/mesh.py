@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.policy import Capability
-from ..mesh import HttpTransport, LocalTransport, MeshTasks, NodeRegistry
+from ..mesh import HttpTransport, LocalTransport, NodeRegistry
 from ..storage.db import Database
 
 __all__ = ["register", "mesh", "mesh_sync"]

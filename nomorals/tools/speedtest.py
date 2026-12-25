@@ -33,12 +33,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from ..core.lanes import work_kind
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 from ..core.limits import register_cap, tail
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability

@@ -504,8 +504,7 @@ def register(registry: Any) -> None:
             member = DEVON_MEMBER_ID \
                 if actor.key == DEVON_PLAYER_KEY \
                 else actor.key.split(":", 1)[-1]
-            from ..community.group_exchange import (
-                GemExchange, render_gem_purses)
+            from ..community.group_exchange import GemExchange, render_gem_purses
             gx = GemExchange(db, surface.estate)
             cfg = surface.exchange_cfg(key)
             return {"ok": True, "group": key,
@@ -572,8 +571,7 @@ def register(registry: Any) -> None:
             settings = _growth_settings(surface, key)
             econ = surface.economy
             if action == "welcome":
-                from ..community.group_growth import (
-                    evaluate_welcome_chain, welcome_quest_id)
+                from ..community.group_growth import evaluate_welcome_chain, welcome_quest_id
                 prog = econ.quest_progress(key, member)
                 claimed = [qid for qid, q in prog.items()
                            if q.get("period") == "welcome"
@@ -611,8 +609,10 @@ def register(registry: Any) -> None:
                         "note": "\n".join(lines)}
             if action == "referral":
                 from ..community.group_growth import (
-                    make_referral_code, referral_link_name,
-                    referral_summary)
+                    make_referral_code,
+                    referral_link_name,
+                    referral_summary,
+                )
                 # Records persist on the surface when the
                 # coordinator wires them; until then the code +
                 # standing shape still answer honestly.
@@ -696,8 +696,7 @@ def register(registry: Any) -> None:
                              "yet.")}
 
         if action == "addbot":
-            from ..community.group_growth import (
-                addbot_link, addbot_links, make_referral_code)
+            from ..community.group_growth import addbot_link, addbot_links, make_referral_code
             username = (bot or "").strip().lstrip("@")
             if not username:
                 settings_obj = getattr(context, "settings", None)

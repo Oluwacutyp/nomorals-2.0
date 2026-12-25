@@ -8,7 +8,9 @@ self-test, batch. Unknown actions return ``ok: False`` naming
 the real actions (never a silent no-op).
 """
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 ACTIONS = ("health", "metrics", "learning", "qa", "status",

@@ -24,17 +24,17 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from ..core.policy import Capability
 from ..recruitment import operations as _ops
 from ..recruitment import surface as _surface_mod
 from ..recruitment.learning import department_learning_stats
 from ..recruitment.scraper import scrape_all, scrape_vacancy
-from ..recruitment.tiering import explain_candidate
-from ..core.policy import Capability
 from ..recruitment.store import (
     RecruitmentError,
     RecruitmentStore,
     recruitment_path,
 )
+from ..recruitment.tiering import explain_candidate
 
 __all__ = ["RECRUITMENT_QUERY_ACTIONS", "format_recruitment_query",
            "recruitment_query", "register"]

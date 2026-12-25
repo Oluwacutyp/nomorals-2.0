@@ -27,11 +27,21 @@ import json
 import re
 from typing import Any
 
-from ..core.barcode import (analyze, card_number, ean_check_digit,
-                            encode_code128, encode_ean13, encode_upca,
-                            luhn_valid, recover_code128, recover_ean,
-                            recover_luhn, recover_scanline,
-                            scanline_from_any, upc_check_digit)
+from ..core.barcode import (
+    analyze,
+    card_number,
+    ean_check_digit,
+    encode_code128,
+    encode_ean13,
+    encode_upca,
+    luhn_valid,
+    recover_code128,
+    recover_ean,
+    recover_luhn,
+    recover_scanline,
+    scanline_from_any,
+    upc_check_digit,
+)
 from ..core.errors import ToolError
 from ..core.limits import register_cap
 from ..core.policy import Capability

@@ -25,13 +25,13 @@ from typing import Any
 
 from ..core.policy import Capability
 from ..system_profile import (
+    apps_inventory,
     cached_system_profile,
     detect_system_profile,
     format_system_profile,
     learning_stats,
     live_profile,
     metrics,
-    apps_inventory,
     system_profile_health,
 )
 

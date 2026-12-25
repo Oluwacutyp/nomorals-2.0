@@ -38,6 +38,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.policy import Capability
 from ..wiki import (
     backlinks_for,
     broken_links,
@@ -60,14 +61,13 @@ from ..wiki import (
     sitemap,
     template_body,
 )
-from ..wiki.nav import CANONICAL_PAGES
-from ..wiki.pages import PAGE_TYPES
-from ..wiki.store import WikiStore, wiki_path
 from ..wiki import operations as _ops
 from ..wiki.index import duplicate_pages, related_pages
 from ..wiki.learning import department_learning_stats
+from ..wiki.nav import CANONICAL_PAGES
+from ..wiki.pages import PAGE_TYPES
+from ..wiki.store import WikiStore, wiki_path
 from ..wiki.templates import canonical_body
-from ..core.policy import Capability
 
 __all__ = ["parse_wiki_question", "register"]
 

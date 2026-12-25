@@ -543,8 +543,7 @@ def agent_for(registry: Any, role: str) -> Any | None:
     context = getattr(registry, "context", None)
     if key in ("coding", "coder"):
         return CodingRoleAgent(context, registry)
-    from ..agents.role_specs import (
-        BUILTIN_ROLES, ROLE_ALIASES, RoleAgent)
+    from ..agents.role_specs import BUILTIN_ROLES, ROLE_ALIASES, RoleAgent
 
     spec = BUILTIN_ROLES.get(ROLE_ALIASES.get(key, key))
     if spec is None:

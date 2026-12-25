@@ -52,14 +52,14 @@ import json
 import time
 from typing import Any
 
+import nomorals.integrations.sentinel_bridge as bridge
+
 from ..agents.financial_expert import FinancialExpert
 from ..core.ids import new_id
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..storage.kv import KVStore
-
-import nomorals.integrations.sentinel_bridge as bridge
 
 __all__ = ["register", "LiveTradingDisabled",
            "set_exchange_client_factory", "trading"]
@@ -1457,8 +1457,10 @@ def goldenswing_status_action(context: Any) -> dict[str, Any]:
     else a fresh env-built one (config truth; no process is
     started by reading status)."""
     from ..connectors.mt5_bridge import (
-        GoldenSwingConfig, GoldenSwingSupervisor,
-        render_supervisor_status)
+        GoldenSwingConfig,
+        GoldenSwingSupervisor,
+        render_supervisor_status,
+    )
 
     extras = getattr(context, "extras", None)
     supervisor = extras.get("goldenswing_supervisor") \
@@ -1621,8 +1623,7 @@ def register(registry: Any) -> None:
             if not getattr(_trading_settings(context), "enabled", True):
                 return {"ok": False,
                         "error": "trading is disabled (NM_TRADING_ENABLED=0 / settings.trading.enabled=false)"}
-        from ..finance.feed_validation import (
-            FEED_TOOL_ACTIONS, feed_tool_action)
+        from ..finance.feed_validation import FEED_TOOL_ACTIONS, feed_tool_action
 
         if action in FEED_TOOL_ACTIONS:
             return feed_tool_action(

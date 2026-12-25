@@ -1,6 +1,8 @@
 """agency department tool surface (wave 8). Corporation: nomorals.agency.department."""
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 

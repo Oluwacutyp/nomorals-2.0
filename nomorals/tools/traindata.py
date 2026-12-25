@@ -138,9 +138,13 @@ def mix(context: Any, *, sources: str = "", persona: str = "",
     manifest + Colab script into the training data dir and registers
     the messages-format JSONL.
     """
-    from ..training.finetune import (DEFAULT_TARGET_ROWS, build_persona_mix,
-                                     load_persona, write_colab_notebook,
-                                     write_colab_script)
+    from ..training.finetune import (
+        DEFAULT_TARGET_ROWS,
+        build_persona_mix,
+        load_persona,
+        write_colab_notebook,
+        write_colab_script,
+    )
 
     names = [s.strip() for s in (sources or "").split(",") if s.strip()]
     if not names:
@@ -230,8 +234,8 @@ def _colab_source_specs(resolved: list[tuple[str, str]]) -> list[dict[str, Any]]
     Weights/caps are borrowed from the default recipe when the source
     is a known one, so the in-Colab mix mirrors the phone-side mix.
     """
-    from ..training.free_datasets import FREE_DATASET_CATALOG
     from ..training.finetune import DEFAULT_COLAB_SOURCES
+    from ..training.free_datasets import FREE_DATASET_CATALOG
 
     specs: list[dict[str, Any]] = []
     for name, path in resolved:

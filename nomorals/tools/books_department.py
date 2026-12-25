@@ -11,7 +11,9 @@ count/census picks it up; this file deliberately does not edit
 the shared registry.
 """
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 

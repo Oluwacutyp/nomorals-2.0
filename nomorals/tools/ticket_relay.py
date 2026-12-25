@@ -26,12 +26,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.policy import Capability
 from ..relay import github as _github_mod
 from ..relay import surface as _surface_mod
 from ..relay.jobs import TICKET_RELAY_TOOL
 from ..relay.relay import RelayEngine
 from ..relay.store import TicketRelayStore, ticket_relay_path
-from ..core.policy import Capability
 
 __all__ = ["register"]
 

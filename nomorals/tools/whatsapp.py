@@ -97,8 +97,9 @@ def _str_list(name: str, props: dict[str, Any]) -> dict[str, Any]:
 def register(registry: Any) -> None:
     """Register all WhatsApp group/community/channel tools."""
     from ..social.render import (
-        render_channel, render_community, render_group_card,
-        render_group_list, render_members,
+        render_group_card,
+        render_group_list,
+        render_members,
     )
 
     def _wa() -> Any:

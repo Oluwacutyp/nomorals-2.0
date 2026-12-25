@@ -381,8 +381,7 @@ def register(registry: Any) -> None:
     )
     def studio_formats(format: str = "") -> dict[str, Any]:
         """Format registry (§1.5b)."""
-        from ..media.edit_engine.formats import (
-            FormatError, formats_data, resolve_format)
+        from ..media.edit_engine.formats import FormatError, formats_data, resolve_format
         if format:
             try:
                 resolved = resolve_format(format)
@@ -418,8 +417,8 @@ def register(registry: Any) -> None:
     def studio_render_timeline(timeline: dict, *,
                                out_name: str = "timeline.mp4") -> dict[str, Any]:
         """Render a timeline."""
-        from ..media.edit_engine.timeline import Timeline
         from ..media.edit_engine.render import render_timeline
+        from ..media.edit_engine.timeline import Timeline
         tl = Timeline.from_dict(timeline)
         out = _out_dir(context, "renders") / out_name
         return render_timeline(tl, out=str(out))
@@ -484,8 +483,7 @@ def register(registry: Any) -> None:
                         still_duration: float = 1.0,
                         out_name: str = "") -> dict[str, Any]:
         """List or apply an edit template."""
-        from ..media.edit_engine.templates import (
-            apply_template, list_templates)
+        from ..media.edit_engine.templates import apply_template, list_templates
         name = str(template or "").strip()
         if not name:
             return {"ok": True, "templates": list_templates()}

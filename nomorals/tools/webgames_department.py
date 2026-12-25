@@ -1,6 +1,8 @@
 """webgames department tool surface (wave 8). Corporation: nomorals.webgames.department."""
 from __future__ import annotations
+
 from typing import Any
+
 __all__=["register"]
 def register(registry: Any) -> Any:
     @registry.register("webgames_department", description="webgames department: health, metrics, learning, QA. Complete corporation, standalone-proven on fakes, learns success and failure.", capability="fs.read", parameters={"action":"str — health|metrics|learning|qa"})

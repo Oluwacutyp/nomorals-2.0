@@ -359,7 +359,6 @@ def register(registry: Any) -> None:
                  face_box: list[float] | None = None,
                  prefer: str = "auto") -> dict[str, Any]:
         try:
-            from ..media.directed.lipsync import ModelUnavailable
             from ..media.directed.lipsync import lip_sync as _ls
             res = _ls(video, audio,
                       face_box=tuple(face_box) if face_box else None,
@@ -460,7 +459,7 @@ def register(registry: Any) -> None:
     )
     def talk_photo(image: str, audio: str) -> dict[str, Any]:
         try:
-            from ..media.directed.lipsync import ModelUnavailable, sadtaker_animate
+            from ..media.directed.lipsync import sadtaker_animate
             res = sadtaker_animate(image, audio)
         except Exception as exc:  # noqa: BLE001 - includes ImportError
             # and ModelUnavailable (both surface as an honest error)
@@ -536,7 +535,6 @@ def register(registry: Any) -> None:
                   face_box: list[float] | None = None,
                   prefer: str = "auto") -> dict[str, Any]:
         try:
-            from ..media.directed.lipsync import ModelUnavailable
             from ..media.directed.lipsync import dub_video as _dub
             res = _dub(video, translated_text, voice,
                        face_box=tuple(face_box) if face_box else None,

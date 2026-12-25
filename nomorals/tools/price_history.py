@@ -23,7 +23,6 @@ true start date, the day watching began.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import os
 import re
 import time
@@ -39,10 +38,10 @@ from ..commerce.price_history import (
     format_watches,
     parse_price_request,
 )
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
 from ..core.paths import nm_home
 from ..core.policy import Capability
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["register", "build_fetcher", "init_price_history_tool"]
 

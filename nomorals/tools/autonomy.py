@@ -86,9 +86,10 @@ nervous system through plain language:
 """
 
 from __future__ import annotations
-from ..core.policy import Capability
 
 from typing import Any
+
+from ..core.policy import Capability
 
 
 def _db(context: Any) -> Any:
@@ -317,8 +318,7 @@ def register(registry: Any) -> None:
     )
     def _presence_heartbeat_tool() -> dict[str, Any]:
         from ..autonomy.idle import workspace_db
-        from ..autonomy.presence import (
-            deliver_pending_surfaces, heartbeat)
+        from ..autonomy.presence import deliver_pending_surfaces, heartbeat
 
         ws = getattr(getattr(_context, "settings", None),
                      "workspace_dir", None) or "."
@@ -1147,8 +1147,7 @@ def register(registry: Any) -> None:
         result_protocol="dict_ok",
     )
     def _channel_heartbeat_tick_tool() -> dict[str, Any]:
-        from ..agents.channel_heartbeat import \
-            run_channel_heartbeat_once
+        from ..agents.channel_heartbeat import run_channel_heartbeat_once
         from ..agents.notifier import resolve_gateway
 
         try:
@@ -1179,8 +1178,7 @@ def register(registry: Any) -> None:
     )
     def _economy_claim_tick_tool() -> dict[str, Any]:
         from ..agents.notifier import resolve_gateway
-        from ..community.economy_jobs import \
-            run_economy_claim_tick_once
+        from ..community.economy_jobs import run_economy_claim_tick_once
 
         try:
             gateway = resolve_gateway(_context)
@@ -1478,8 +1476,7 @@ def register(registry: Any) -> None:
                     return {"ok": False, "channel": key,
                             "error": "queue is at the channel's "
                                      "configured queue_cap"}
-            from ..agents.channel_heartbeat import \
-                channel_transport
+            from ..agents.channel_heartbeat import channel_transport
             from ..agents.notifier import resolve_gateway
 
             gateway = resolve_gateway(_context)
@@ -2241,9 +2238,9 @@ def register(registry: Any) -> None:
                               "readiness|run_shift"},
     )
     def _agency_tool(action: str = "status") -> dict[str, Any]:
-        from ..agency.initiatives import InitiativeStore
-        from ..agency.systems import ActiveSystems, SYSTEM_NAMES
         from ..agency.expansion import EXPANSION_SYSTEMS
+        from ..agency.initiatives import InitiativeStore
+        from ..agency.systems import SYSTEM_NAMES, ActiveSystems
         from ..agency.views import now_view, reconciled_agenda
         from ..autonomy.idle import workspace_db
 
@@ -2345,8 +2342,10 @@ def register(registry: Any) -> None:
                                 reaction: str = "") -> dict[str, Any]:
         from ..autonomy.idle import workspace_db
         from ..autonomy.presence import (
-            deliver_pending_surfaces, feedback_from_reaction,
-            pending_surfaces)
+            deliver_pending_surfaces,
+            feedback_from_reaction,
+            pending_surfaces,
+        )
 
         ws = getattr(getattr(_context, "settings", None),
                      "workspace_dir", None) or "."

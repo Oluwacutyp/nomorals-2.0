@@ -251,10 +251,9 @@ def _meta_approve_latest(df: Any) -> dict[str, Any]:
                           "run `nm trade meta fit SYMBOL` first",
                 "method": "rule"}
     try:
-        from ..ta.pipeline import committee_position
         from ..ta.regime import RegimeDetector
-        from ..ta.strategies import list_strategies, run_zoo
         from ..ta.signals import fuse_all
+        from ..ta.strategies import list_strategies, run_zoo
 
         frames = run_zoo(list_strategies(), df)
         if not frames:
@@ -360,9 +359,14 @@ def ta_risk(context: Any, action: str = "size", **kw: Any
     Kelly fraction + drawdown shrink. allow: equity, current_exposure,
     correlation → pre-trade gate verdict.
     """
-    from ..ta.risk import (PROFILES, RiskManager, chandelier_exit,
-                           kelly_drawdown_shrink, portfolio_heat,
-                           position_size)
+    from ..ta.risk import (
+        PROFILES,
+        RiskManager,
+        chandelier_exit,
+        kelly_drawdown_shrink,
+        portfolio_heat,
+        position_size,
+    )
 
     action = (action or "size").strip().lower()
     if action not in _RISK_ACTIONS:
@@ -598,7 +602,6 @@ def _meta_features(df: Any) -> tuple[Any, Any, Any]:
     """(vote, agreement, regime frame) for the meta gate, from the live
     committee — the same inputs ``ta/pipeline.py`` uses, but built once
     here so a trained gate can be re-used instead of re-fit per call."""
-    from ..ta.pipeline import committee_position
     from ..ta.regime import RegimeDetector
     from ..ta.signals import fuse_all
     from ..ta.strategies import list_strategies, run_zoo
@@ -856,7 +859,7 @@ def _probe_connector(context: Any, source: str) -> dict[str, Any]:
     Reports configured vs live-proven honestly — a locked vault is
     'not probed', never 'down'."""
     try:
-        from ..accounts.vault import VaultLockedError, open_vault
+        from ..accounts.vault import open_vault
 
         vault = open_vault(getattr(context, "db", None),
                            context=context, actor="ta-status")
@@ -902,8 +905,7 @@ def ta_status(context: Any, probe: bool = True) -> dict[str, Any]:
     # live orders. Live is INERT unless every one passes.
     gates: dict[str, Any] = {"live_enabled": False}
     try:
-        from .trading import (_daily_live_loss_pct, _error_count,
-                              _trading_settings, _valid_unlock)
+        from .trading import _daily_live_loss_pct, _error_count, _trading_settings, _valid_unlock
 
         db = getattr(context, "db", None)
         if db is None:

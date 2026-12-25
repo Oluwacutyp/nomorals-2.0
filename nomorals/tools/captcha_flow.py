@@ -598,8 +598,7 @@ class CaptchaFlow:
                 # slider markup is invisible to the token detector —
                 # the browser layer's slider detection names it.
                 try:
-                    from ..browser.slider_solver import (
-                        detect_slider_challenge)
+                    from ..browser.slider_solver import detect_slider_challenge
                     if detect_slider_challenge(html, page_url) is not None:
                         kind = "slider"
                 except Exception:  # noqa: BLE001 - detection is additive
@@ -609,7 +608,9 @@ class CaptchaFlow:
                 if kind in ("", "unknown"):
                     try:
                         from ..browser.question_solver import (
-                            QUESTION_KIND, detect_question_challenge)
+                            QUESTION_KIND,
+                            detect_question_challenge,
+                        )
                         if detect_question_challenge(html) is not None:
                             kind = QUESTION_KIND
                     except Exception:  # noqa: BLE001 - detection additive

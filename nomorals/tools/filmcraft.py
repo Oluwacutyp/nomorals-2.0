@@ -45,6 +45,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..core.policy import Capability
 from ..media.effects import effects as fx_effects
 from ..media.effects.camera import Camera3D
 from ..media.effects.composition import Composition, Layer, render_composition_video
@@ -53,7 +54,6 @@ from ..media.effects.store import CompositionStore, effects_path
 from ..media.film.project import FilmError, FilmProject
 from ..media.film.render import render_project
 from ..media.film.store import FilmStore, film_path
-from ..core.policy import Capability
 
 __all__ = ["register"]
 

@@ -86,7 +86,6 @@ from ..media import trellis as _trellis
 from ..media import unirig as _unirig
 from ..media.ace_step import CHECKPOINT_ENV
 from ..media.dj_engine import read_feedback_log
-from ..media.imggen import checkpoint_dir as _imggen_checkpoint_dir
 from ..media.imggen import registry as _imggen_registry
 
 # NOTE: nomorals.voice.fetch is imported lazily inside _piper_voice_path:
@@ -2222,6 +2221,7 @@ def _install_vosk_model(entry: Any, *, repair: bool = False) -> dict[str, Any]:
     model). The zip is fetched through ``core.provision.ensure_resource``
     (resume + validation); extraction is into the registry dest dir."""
     import zipfile
+
     from ..core.paths import nm_path
     steps: list[str] = []
     dest = nm_path(entry.dest) if entry.dest else nm_path(
@@ -2328,7 +2328,8 @@ def _delegate_install(name: str, entry: Any, *, context: Any = None,
         if delegate == "vosk-model":
             return _install_vosk_model(entry, repair=repair)
         if delegate == "lipsync":
-            from ..media.directed.lipsync import BACKENDS as LS, provision_backends
+            from ..media.directed.lipsync import BACKENDS as LS
+            from ..media.directed.lipsync import provision_backends
             result = provision_backends(list(LS))
             return _report(bool(result.get("ok")),
                            "installed" if result.get("ok") else "failed",
@@ -2344,6 +2345,7 @@ def _delegate_install(name: str, entry: Any, *, context: Any = None,
                 # it directly so snapshot_download re-fetches.
                 try:
                     import shutil as _sh
+
                     from ..voice.fetch import default_cache_dir
                     _sh.rmtree(default_cache_dir(
                         delegate.split(":", 1)[1]), ignore_errors=True)
@@ -2429,7 +2431,10 @@ def _provision_house_entry(*, context: Any = None,
     steps: list[str] = []
     try:
         from ..agents.partner.runtime_meta import (
-            DevonHouseProvisioner, _literary_house, _provision_house)
+            DevonHouseProvisioner,
+            _literary_house,
+            _provision_house,
+        )
         from ..books.literary_house import LiteraryHouse
         # 1. The house's per-role local models, through the registry
         # first: the small tier's 0.6B + the standard tier's 4B GGUFs
@@ -2590,6 +2595,7 @@ def provision_models(backends: Any = None, *,
         else:
             # Independent extra items in parallel; 0 = unlimited.
             from concurrent.futures import as_completed
+
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             workers = len(extra) if concurrency == 0 else concurrency
             with ThreadPoolExecutor(max_workers=workers, work_kind="io") as pool:  # model downloads/install io

@@ -129,9 +129,17 @@ def helpdesk_query(action="status", *, query="", kind="",
     any catalog/ledger touch, no second catalog or store, read-only
     (knowing what exists never needs a grant)."""
     from ..social.chat.helpdesk import (
-        HelpLedger, accuracy_probe, answer_how, command_docs,
-        default_ledger, doc_for, help_config, search_commands,
-        suggest_for, suggest_unknown)
+        HelpLedger,
+        accuracy_probe,
+        answer_how,
+        command_docs,
+        default_ledger,
+        doc_for,
+        help_config,
+        search_commands,
+        suggest_for,
+        suggest_unknown,
+    )
     action = str(action or "status").strip().lower()
     if action not in HELPDESK_QUERY_ACTIONS:
         return _hq_err(f"unknown helpdesk action {action!r} — one of "

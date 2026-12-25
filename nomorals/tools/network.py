@@ -19,21 +19,19 @@ deliberately absent.
 from __future__ import annotations
 
 import ipaddress
-import json
 import os
 import socket
 import struct
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from ..core.lanes import work_kind
-from typing import Any, Callable
+from typing import Any
 
 from ..core.errors import ToolError
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.http import HttpClient, default_proxy_handler
+from ..core.lanes import work_kind
 from ..core.limits import cap_value, register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability

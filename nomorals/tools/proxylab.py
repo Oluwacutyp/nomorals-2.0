@@ -32,7 +32,6 @@ SOCKS4 server — in-process).
 from __future__ import annotations
 
 import base64
-import concurrent.futures
 import ipaddress
 import json
 import os
@@ -41,21 +40,21 @@ import socket
 import struct
 import threading
 import time
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
-import urllib.request
 from urllib.parse import urlparse
 
 from ..core.errors import ToolError
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.http import ProxyExhaustedError
+from ..core.lanes import work_kind
 from ..core.logging_setup import get_logger
 from ..core.paths import nm_home
 from ..core.policy import Capability
 from ..storage.kv import KVStore
 from .proxylab_failures import record_failure
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from ..core.lanes import work_kind
 
 _log = get_logger(__name__)
 
@@ -913,8 +912,7 @@ class ProxyScraper:
         the ones that actually yield proxies become registered sources
         for every future scrape.
         """
-        from .proxysources import (DISCOVERY_SEEDS, extract_list_candidates,
-                                   github_search_repos)
+        from .proxysources import DISCOVERY_SEEDS, extract_list_candidates, github_search_repos
 
         seed_list = list(seeds or DISCOVERY_SEEDS)
         repo_candidates: list[str] = []
@@ -2157,8 +2155,8 @@ def retry_after_delay(headers: dict[str, str] | None,
         pass
     # HTTP-date form: parse and diff against now
     try:
-        import email.utils as _eu
         import datetime as _dt
+        import email.utils as _eu
         dt = _eu.parsedate_to_datetime(str(raw))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=_dt.timezone.utc)

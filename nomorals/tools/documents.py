@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from ..core.policy import Capability
-from ..documents.limits import max_read_chars as _max_read_chars
 from ..documents import compare_documents as _compare_documents
 from ..documents import full_text as _full_text
 from ..documents.citations import (
@@ -22,9 +21,6 @@ from ..documents.citations import (
 )
 from ..documents.contracts import (
     format_contract_reply as _format_contract_reply,
-)
-from ..documents.expose import (
-    convert_document as _convert_document,
 )
 from ..documents.expose import (
     convert_file as _convert_file,
@@ -62,6 +58,7 @@ from ..documents.expose import (
 from ..documents.expose import (
     verify_document_citations as _verify_document_citations,
 )
+from ..documents.limits import max_read_chars as _max_read_chars
 
 __all__ = ["register", "documents_query", "format_documents_query"]
 
@@ -365,8 +362,7 @@ def documents_query(action="status", *, source="", text="",
             return {"ok": True, "action": action,
                     **_document_capabilities(), "source": _SOURCE}
         if action == "department" or action in _DEPARTMENT_ACTIONS:
-            from ..documents.department import (
-                run_documents_department)
+            from ..documents.department import run_documents_department
             sub = subaction if action == "department" else action
             return {"ok": True, "action": action,
                     "department": run_documents_department(

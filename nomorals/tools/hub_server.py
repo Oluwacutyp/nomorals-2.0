@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core.policy import Capability
-from ..hub.server import HubServer, hub_config, serve as _serve
+from ..hub.server import HubServer, hub_config
+from ..hub.server import serve as _serve
 from ..storage.db import Database
 
 __all__ = ["register", "hub_server", "hub_server_sync"]

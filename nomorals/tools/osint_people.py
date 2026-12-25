@@ -31,17 +31,17 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from ..core.errors import ToolError
-from ..core.logging_setup import get_logger
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.http import http_urlopen
+from ..core.lanes import work_kind
+from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from .network import dns_query
 from .osint import osint_domain, osint_ip
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from ..core.lanes import work_kind
 
 _log = get_logger(__name__)
 
@@ -334,8 +334,7 @@ def phone_lookup(context: Any, phone: str, *,
     bridge need live sessions, so they report ``down`` here and
     run in full from ``/phone`` / ``/lookup``).
     """
-    from ..agents.phone_osint import phone_dossier
-    from ..agents.phone_osint import render_phone_dossier
+    from ..agents.phone_osint import phone_dossier, render_phone_dossier
 
     raw = (phone or "").strip()
     if not raw:

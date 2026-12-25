@@ -79,8 +79,7 @@ def register(registry: Any) -> None:
     def retrieve_tool(query: str, *, top: int = 5, mode: str = "hybrid",
                       diversify: bool = False,
                       min_score: float = -1.0) -> dict[str, Any]:
-        from ..retrieval.spine import (
-            RetrievalSpine, adapt_corpus, adapt_library)
+        from ..retrieval.spine import RetrievalSpine, adapt_corpus, adapt_library
 
         corpora: list[Any] = []
         notes: list[str] = []

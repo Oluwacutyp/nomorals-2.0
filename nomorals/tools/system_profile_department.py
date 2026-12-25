@@ -1,6 +1,8 @@
 """system_profile_department tool surface (wave 10). Corporation: nomorals.system_profile.department."""
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 

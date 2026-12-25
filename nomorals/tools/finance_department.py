@@ -1,6 +1,8 @@
 """finance department tool surface (wave 11B). Corporation: nomorals.finance.department."""
 from __future__ import annotations
+
 from typing import Any
+
 __all__=["register"]
 def register(registry: Any) -> Any:
     @registry.register("finance_department", description="finance department: health, metrics, learning, QA, proof, ledger audit. Complete corporation, standalone-proven, learns success and failure.", capability="fs.read", parameters={"action":"str — health|metrics|learning|qa|proof|audit"})

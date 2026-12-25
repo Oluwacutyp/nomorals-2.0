@@ -58,16 +58,14 @@ def _page(rows, limit, offset):
 
 
 def _platform_rows():
-    from nomorals.media.platforms import (
-        SUPPORTED_PLATFORMS, platform_label)
+    from nomorals.media.platforms import SUPPORTED_PLATFORMS, platform_label
     return [{"platform": p, "label": platform_label(p)}
             for p in SUPPORTED_PLATFORMS]
 
 
 def _inspect(url, limit, offset):
     from nomorals.media.downloader import is_short_link
-    from nomorals.media.platforms import (
-        detect_platform, is_media_file_url, platform_label)
+    from nomorals.media.platforms import detect_platform, is_media_file_url, platform_label
     parsed = urllib.parse.urlparse(url)
     platform = detect_platform(url)
     params = [{"name": k, "value": v} for k, v in

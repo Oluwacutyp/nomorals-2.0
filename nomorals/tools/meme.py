@@ -145,8 +145,7 @@ def meme_query(action="make", *, image=None, top="",
 
 def _render(data, *, top, bottom, color):
     try:
-        from nomorals.media_edit.images import (load_image,
-                                               op_meme)
+        from nomorals.media_edit.images import load_image, op_meme
     except ImportError as exc:
         raise RuntimeError(
             "meme rendering needs Pillow "

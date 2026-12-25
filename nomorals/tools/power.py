@@ -222,8 +222,7 @@ def power_query(action="status", *, params=None, power_class="",
     enqueue/poll/complete/fail/tick delegating to the organ
     exactly. Validation before any monitor/scheduler touch;
     provenance named; deferred tasks paged with known total."""
-    from ..power.scheduler import (CONSTRAINT_KEYS, POWER_CLASSES,
-                                   TASK_TIERS)
+    from ..power.scheduler import CONSTRAINT_KEYS, POWER_CLASSES, TASK_TIERS
     action = str(action or "status").strip().lower()
     if action not in _QUERY_ACTIONS:
         return _qbad(f"unknown power action {action!r}")

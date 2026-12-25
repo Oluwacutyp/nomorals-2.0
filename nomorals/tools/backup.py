@@ -34,8 +34,8 @@ from __future__ import annotations
 from typing import Any
 
 from ..core.logging_setup import get_logger
-from ..scheduler.failures import record_failure
 from ..core.policy import Capability
+from ..scheduler.failures import record_failure
 
 __all__ = ["register", "BACKUP_QUERY_ACTIONS",
            "backup_query", "format_backup_query"]
@@ -417,8 +417,7 @@ def register(registry: Any) -> None:
                         "problems": problems}
             from pathlib import Path
 
-            from ..backup.manifest import (
-                MANIFEST_NAME, load_manifest, verify_manifest_files)
+            from ..backup.manifest import MANIFEST_NAME, load_manifest, verify_manifest_files
             from ..backup.verify import verify_database_file
 
             backup_dir = Path(settings.backup_dir)
@@ -674,8 +673,7 @@ def backup_query(action="status", *, limit=20, offset=0, system="",
                 return _bq_err(
                     "no database file yet — nothing to check",
                     kind="unavailable", action=action)
-            from ..storage.health import (
-                format_storage_reply, storage_health)
+            from ..storage.health import format_storage_reply, storage_health
 
             health = storage_health(handle, settings,
                                     full=bool(full))
@@ -716,8 +714,7 @@ def backup_query(action="status", *, limit=20, offset=0, system="",
                                    (latest.name if latest
                                     else None)),
                         "problems": problems}
-            from ..backup.manifest import (
-                MANIFEST_NAME, load_manifest, verify_manifest_files)
+            from ..backup.manifest import MANIFEST_NAME, load_manifest, verify_manifest_files
             from ..backup.verify import verify_database_file
 
             backup_dir = Path(settings.backup_dir)

@@ -37,9 +37,9 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterator
 
 from ..core.errors import ToolError
+from ..core.http import http_urlopen
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
-from ..core.http import http_urlopen
 from ..core.paths import nm_path
 
 __all__ = [
