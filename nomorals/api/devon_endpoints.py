@@ -1606,34 +1606,33 @@ class DevonEndpoints:
         return 200, "application/json", _json_bytes(result)
 
     def h_devon_quran(self, request: Request) -> tuple[int, str, bytes]:
-        from nomorals.tools import faith
+        from nomorals.tools.quran import quran_query
 
-        edition = (request.query.get("edition") or "asad").strip()
+        action = (request.query.get("action") or "").strip()
+        if not action:
+            action = ("search" if request.query.get("search")
+                      else "surah" if request.query.get("surah")
+                      else "ayah")
         try:
-            if request.query.get("search"):
-                out = faith.quran_search(request.query["search"], edition)
-            elif request.query.get("surah"):
-                raw = request.query["surah"].strip()
-                number = (int(raw) if raw.isdigit()
-                          else faith.surah_by_name(raw))
-                if number is None:
-                    raise HttpError(404, "surah_not_found",
-                                    f"unknown surah {raw!r}")
-                out = faith.quran_surah(number, edition)
-            elif request.query.get("ref") or request.query.get("q"):
-                out = faith.quran_ayah(
-                    request.query.get("ref") or request.query["q"],
-                    edition)
-            else:
-                raise HttpError(
-                    400, "bad_input",
-                    "send ?ref=2:255, ?surah=36 or ?search=patience")
-        except HttpError:
-            raise
-        except ValueError as exc:
-            raise HttpError(400, "bad_input", str(exc)[:400]) from None
-        except Exception as exc:  # noqa: BLE001 - text rung down
-            raise HttpError(502, "quran_failed", str(exc)[:300]) from None
+            limit = int(request.query.get("limit") or 10)
+            offset = int(request.query.get("offset") or 0)
+        except ValueError:
+            raise HttpError(400, "bad_input",
+                            "limit/offset must be integers") from None
+        out = quran_query(
+            action,
+            ref=(request.query.get("ref") or request.query.get("surah")
+                 or ""),
+            query=(request.query.get("search")
+                   or request.query.get("q") or ""),
+            edition=(request.query.get("edition") or "asad").strip(),
+            limit=limit, offset=offset)
+        if not out.get("ok"):
+            kind = out.get("error_kind")
+            status = 400 if kind == "bad_input" else 502
+            code = "bad_input" if status == 400 else "quran_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "quran failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_streaming(self, request: Request) -> tuple[int, str, bytes]:
