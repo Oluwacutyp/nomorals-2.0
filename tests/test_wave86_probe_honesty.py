@@ -297,5 +297,7 @@ def test_doctor_sparks_simulation_scoped():
     assert result["sim_ok"] is True
     assert result["live_proof_owed"] is True
     text = render_sparks_proof(result)
-    assert text.splitlines()[1].startswith("SIMULATION PASS")
-    assert "live proof still owed" in text.splitlines()[1]
+    assert text.splitlines()[1].startswith(
+        "SIMULATION PASS · LIVE-LEDGER NOT-ATTACHED · "
+        "LIVE-PROOF OWED")
+    assert "ok" not in result and result["schema"] == 2

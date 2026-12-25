@@ -4890,9 +4890,10 @@ class RuntimeMetaMixin:
             except Exception as exc:  # noqa: BLE001 - report cause
                 from ...core.errors import exc_str
 
-                return ("sparks live-proof prep failed to run: "
-                        f"{exc_str(exc)} — nothing was sent; "
-                        "live proof still owed.")
+                return ("SIMULATION UNKNOWN · LIVE-LEDGER "
+                        "UNKNOWN · LIVE-PROOF OWED — sparks "
+                        "prep failed to run: "
+                        f"{exc_str(exc)} — nothing was sent.")
         if str(tail or "").strip():
             return ("usage: /doctor · /doctor sparks "
                     "(sparks exactly-once live-proof prep, "

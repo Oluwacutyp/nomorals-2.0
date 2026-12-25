@@ -13,16 +13,22 @@ from __future__ import annotations
 import re
 
 from nomorals.community.sparks_proof import (
-    render_sparks_proof, run_sparks_live_proof)
+    live_ledger_verdict, render_sparks_proof,
+    run_sparks_live_proof, sparks_exit_code)
 from nomorals.social.chat.notification_ledger import (
     NotificationLedger)
 
 NOW = 1766577600.0  # fixed noon-UTC-ish anchor; module normalizes
 
 
-def test_proof_passes_exact_live_conditions():
+def test_simulation_passes_replayed_conditions():
     result = run_sparks_live_proof(now=NOW)
-    assert result["ok"], result["checks"]
+    assert result["sim_ok"], result["checks"]
+    assert "ok" not in result  # schema 2: no live-reading alias
+    assert result["schema"] == 2
+    assert result["live_proof"] == "owed"
+    assert result["live_ledger_verdict"] == "not_attached"
+    assert sparks_exit_code(result) == 3
     names = [c["name"] for c in result["checks"]]
     assert names == ["dm-double", "group-triple-17",
                      "distinct-event", "pending-aggregate",
@@ -41,6 +47,10 @@ def test_render_is_one_screenshot_and_honest():
     result = run_sparks_live_proof(
         now=NOW, live_ledger=NotificationLedger(None))
     text = render_sparks_proof(result)
+    # Missing table = UNKNOWN (could not look), never clean.
+    assert result["live_ledger_verdict"] == "unknown"
+    assert "SIMULATION PASS · LIVE-LEDGER UNKNOWN · " \
+        "LIVE-PROOF OWED" in text
     assert "SIMULATION PASS" in text
     assert "no live traffic" in text
     assert "live proof still owed" in text
@@ -104,7 +114,8 @@ def test_doctor_sparks_command_parity():
         pass
 
     out = _RT()._control_doctor("sparks")
-    assert "SIMULATION PASS" in out
+    assert "SIMULATION PASS · LIVE-LEDGER NOT-ATTACHED · " \
+        "LIVE-PROOF OWED" in out
     assert "live proof still owed" in out
     assert "usage: /doctor" in _RT()._control_doctor("bogus")
 
@@ -114,3 +125,73 @@ def test_cli_doctor_sparks_flag():
 
     args = _parser().parse_args(["doctor", "--sparks", "--json"])
     assert args.sparks is True and args.json is True
+    args = _parser().parse_args(
+        ["doctor", "--sparks", "--sim-only"])
+    assert args.sim_only is True
+
+
+def _result(live, sim_ok=True, sim_only=False):
+    return {"sim_ok": sim_ok, "live_ledger": live,
+            "sim_only": sim_only,
+            "live_ledger_verdict": live_ledger_verdict(
+                live, sim_only=sim_only)}
+
+
+def test_exit_matrix_and_unknown_vs_empty():
+    clean = {"available": True, "rows": [], "counts": {},
+             "pending": 0, "duplicate_identities": 0, "stuck": []}
+    assert _result(clean)["live_ledger_verdict"] == "clean"
+    assert sparks_exit_code(_result(clean)) == 0
+    assert sparks_exit_code(_result(clean, sim_ok=False)) == 1
+    stuck = {**clean, "counts": {"delivery_unknown_escalated": 1},
+             "stuck": [{"identity": "abc", "state":
+                        "delivery_unknown_escalated",
+                        "age_s": 3600, "reason": "ack lost",
+                        "escalated": True}]}
+    assert sparks_exit_code(_result(stuck)) == 2
+    assert sparks_exit_code(_result(None)) == 3
+    assert sparks_exit_code(_result(
+        {"available": False, "missing_table": True})) == 3
+    assert sparks_exit_code(_result(
+        {"available": False, "error": "boom"})) == 3
+    # Missing fields (partial update) degrade to UNKNOWN.
+    assert live_ledger_verdict({"available": True}) == "unknown"
+    # Explicit --sim-only scopes exit to simulation, labelled.
+    assert sparks_exit_code(_result(None, sim_only=True)) == 0
+    text = render_sparks_proof({**_result(None, sim_only=True),
+                                "checks": [],
+                                "simulated_ledger": {}})
+    assert "LIVE-LEDGER NOT-CHECKED (--sim-only)" in text
+
+
+def test_stuck_surfacing_headline_and_render():
+    live = {"available": True, "rows": [],
+            "counts": {"delivery_unknown_escalated": 1},
+            "pending": 0, "duplicate_identities": 0,
+            "stuck": [{"identity": "0123456789",
+                       "state": "delivery_unknown_escalated",
+                       "age_s": 11520, "reason": "ack lost",
+                       "escalated": True}]}
+    text = render_sparks_proof({**_result(live), "checks": [],
+                                "simulated_ledger": {}})
+    assert "LIVE-LEDGER ANOMALIES (1 stuck, 1 escalated)" in text
+    assert "⚠ stuck 0123456789 delivery_unknown_escalated" in text
+    assert "age=3h12m" in text and "reason=ack lost" in text
+
+
+def test_inspect_recent_stuck_read_only():
+    ledger = NotificationLedger(None)
+    claim = ledger.claim(
+        person="economy:telegram:-100111:abc",
+        event_key="id:economy:telegram:-100111:nudge:daily:y",
+        notification_class="sparks", surface="telegram-bot",
+        chat_key="2348000000001", now=NOW)
+    ledger.mark_delivery_unknown(
+        claim, error="ack lost 2348000000001", now=NOW)
+    view = ledger.inspect_recent(now=NOW + 3600)
+    assert view["available"] is True
+    (stuck,) = view["stuck"]
+    assert stuck["state"] == "delivery_unknown"
+    assert stuck["age_s"] == 3600
+    assert "2348000000001" not in repr(view)
+    assert claim.token not in repr(view)

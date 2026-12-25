@@ -57,21 +57,29 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
         # alone so the verdict is one screenshot on the RDP and
         # the exit code is the verdict.
         from ...community.sparks_proof import (
-            render_sparks_proof, run_sparks_live_proof)
+            render_sparks_proof, run_sparks_live_proof,
+            sparks_exit_code)
 
-        result = run_sparks_live_proof(
-            live_ledger=_sparks_live_ledger(settings))
+        sim_only = bool(getattr(args, "sim_only", False))
+        try:
+            result = run_sparks_live_proof(
+                live_ledger=(None if sim_only
+                             else _sparks_live_ledger(settings)),
+                sim_only=sim_only)
+        except Exception as exc:  # noqa: BLE001 - exit 4 contract
+            print("SIMULATION UNKNOWN · LIVE-LEDGER UNKNOWN · "
+                  "LIVE-PROOF OWED — tool failed: "
+                  f"{type(exc).__name__}: {exc}"[:200])
+            return 4
         if getattr(args, "json", False):
             print(json.dumps({"sparks_proof": result},
                              indent=2, default=str))
         else:
             print(render_sparks_proof(result))
-        # Exit code is the SIMULATION verdict, gated also on
-        # the live ledger being readable when attached — a sim
-        # PASS above an unreadable live ledger must not exit 0.
-        live = result.get("live_ledger")
-        live_readable = live is None or bool(live.get("available"))
-        return 0 if result.get("sim_ok") and live_readable else 1
+        # Exit 0-3 contract (sparks_exit_code): sim PASS above
+        # anomalies/unknown/not-attached never exits 0; explicit
+        # --sim-only scopes the contract to SIMULATION.
+        return sparks_exit_code(result)
     if getattr(args, "build_native", False):
         from ... import native as _native
         ok, msg = _native.build()

@@ -1666,12 +1666,14 @@ class NotificationLedger:
         moment = self._clock() if now is None else float(now)
         out: dict[str, Any] = {
             "available": False, "rows": [], "counts": {},
-            "pending": 0, "duplicate_identities": 0}
+            "pending": 0, "duplicate_identities": 0,
+            "stuck": [], "missing_table": False}
         try:
             tables = {str(r.get("name") or "") for r in self._select(
                 "SELECT name FROM sqlite_master WHERE type='table' "
                 "AND name IN (?, ?)", (_TABLE, _PENDING_TABLE))}
             if _TABLE not in tables:
+                out["missing_table"] = True
                 return out
             out["available"] = True
             wanted = [str(c).strip().lower() for c in (classes or [])
@@ -1731,6 +1733,36 @@ class NotificationLedger:
                     in _ESCALATED_FOR.values(),
                 })
             out["rows"] = rows
+            # Stuck/escalated, oldest first, read-only (never
+            # stuck_deliveries: it writes DDL via _ensure()).
+            stuck_where = (where + " AND " if where else "WHERE ") \
+                + "state IN (" + ",".join(
+                    "?" * len(STUCK_STATES)) + ")"
+            stuck = []
+            for row in self._select(
+                    "SELECT person_key, event_key, state, "
+                    "surface, attempts, updated_at, error, "
+                    f"retry_after FROM {_TABLE} {stuck_where} "
+                    "ORDER BY updated_at ASC, event_key LIMIT 5",
+                    params + tuple(STUCK_STATES)):
+                stuck.append({
+                    "identity": hashlib.sha256(
+                        f"{row.get('person_key')}|"
+                        f"{row.get('event_key')}".encode()
+                    ).hexdigest()[:10],
+                    "state": str(row.get("state") or ""),
+                    "surface": str(row.get("surface") or ""),
+                    "attempts": int(row.get("attempts") or 0),
+                    "age_s": max(0.0, moment - float(
+                        row.get("updated_at") or moment)),
+                    "reason": redact_phones(
+                        str(row.get("error") or ""))[:160],
+                    "escalate_at": float(
+                        row.get("retry_after") or 0),
+                    "escalated": str(row.get("state") or "")
+                    in _ESCALATED_FOR.values(),
+                })
+            out["stuck"] = stuck
             if _PENDING_TABLE in tables:
                 pend = self._select(
                     f"SELECT COUNT(*) AS n FROM {_PENDING_TABLE} "

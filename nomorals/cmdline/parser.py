@@ -729,9 +729,16 @@ def _build_cmd_doctor_0(sub: Any, _shared: dict[str, Any]) -> None:
                              "pending aggregate/WhatsApp legs on "
                              "fake transports (no live traffic), "
                              "inspect the delivery-identity ledger "
-                             "read-only, one verdict; exit 1 if "
-                             "not clean (same check as /doctor "
-                             "sparks in chat)")
+                             "read-only; three-plane verdict "
+                             "SIMULATION · LIVE-LEDGER · "
+                             "LIVE-PROOF OWED; exit 0 clean, "
+                             "1 sim fail, 2 anomalies, 3 unknown/"
+                             "not-attached, 4 tool failure")
+    doctor.add_argument("--sim-only", action="store_true",
+                        help="with --sparks: scope the verdict/"
+                             "exit contract to SIMULATION only "
+                             "(headline says LIVE-LEDGER "
+                             "NOT-CHECKED); never the default")
     doctor.add_argument("--json", action="store_true",
                         help="emit JSON instead of prose")
 

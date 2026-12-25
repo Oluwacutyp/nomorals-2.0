@@ -34,7 +34,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-__all__ = ["run_sparks_live_proof", "render_sparks_proof", "main"]
+__all__ = ["run_sparks_live_proof", "render_sparks_proof",
+           "live_ledger_verdict", "sparks_exit_code", "main"]
 
 _BOT_GROUP = "telegram-bot:-100111"
 _USERBOT_GROUP = "telegram:-100111"
@@ -129,9 +130,62 @@ def _clean_card(card: dict[str, Any], group_key: str) -> bool:
         card.get("buttons")))
 
 
+_STUCK_STATES = ("delivery_unknown", "queued",
+                 "delivery_unknown_escalated", "queued_escalated")
+
+
+def live_ledger_verdict(live: Any, *, sim_only: bool = False) -> str:
+    """Three-plane LIVE-LEDGER verdict; unknown stays unknown.
+
+    ``clean`` only when attached, readable, fields present, and
+    no stuck/escalated/identity-collision rows. Missing table or
+    read error is ``unknown`` (could not look), an empty readable
+    ledger is ``clean`` with 0 rows named in render, no ledger
+    handed in is ``not_attached``, ``--sim-only`` is
+    ``not_checked``. Never derived from send ok/suppression."""
+    if sim_only:
+        return "not_checked"
+    if live is None:
+        return "not_attached"
+    if not isinstance(live, dict) or live.get("error") \
+            or not live.get("available") \
+            or "counts" not in live or "rows" not in live \
+            or "stuck" not in live:
+        return "unknown"
+    counts = live.get("counts") or {}
+    if live.get("stuck") or int(
+            live.get("duplicate_identities") or 0) > 0 or any(
+            int(counts.get(s) or 0) > 0 for s in _STUCK_STATES):
+        return "anomalies"
+    return "clean"
+
+
+def sparks_exit_code(result: dict[str, Any]) -> int:
+    """Exit contract: 0 sim pass+ledger clean (or explicit
+    --sim-only), 1 sim fail, 2 anomalies, 3 unknown/not-attached.
+    Tool failure is 4, raised by callers wrapping the run."""
+    if not result.get("sim_ok"):
+        return 1
+    verdict = result.get("live_ledger_verdict") or live_ledger_verdict(
+        result.get("live_ledger"),
+        sim_only=bool(result.get("sim_only")))
+    return {"clean": 0, "not_checked": 0, "anomalies": 2}.get(
+        verdict, 3)
+
+
+def _age(seconds: Any) -> str:
+    s = max(0, int(float(seconds or 0)))
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        return f"{s // 3600}h{(s % 3600) // 60:02d}m"
+    return f"{s // 86400}d{(s % 86400) // 3600}h"
+
+
 def run_sparks_live_proof(
         *, now: float | None = None,
-        live_ledger: Any = None) -> dict[str, Any]:
+        live_ledger: Any = None,
+        sim_only: bool = False) -> dict[str, Any]:
     """Replay the live triple/double on fake legs; verdict dict.
 
     ``live_ledger`` (optional) is inspected READ-ONLY and shown
@@ -312,19 +366,24 @@ def run_sparks_live_proof(
             f"{sim['pending']} pending")
 
     live = None
-    if live_ledger is not None:
+    if live_ledger is not None and not sim_only:
         try:
             live = live_ledger.inspect_recent(limit=5)
         except Exception as exc:  # noqa: BLE001 - report, not crash
             live = {"available": False, "rows": [], "counts": {},
                     "pending": 0, "duplicate_identities": 0,
+                    "stuck": [],
                     "error": f"{type(exc).__name__}: {exc}"[:160]}
     sim_ok = all(c["ok"] for c in checks)
     return {
-        # sim_ok is the verdict; "ok" kept as a compat alias.
-        # Neither is live proof (live_proof_owed stays True).
-        "ok": sim_ok,
+        # Schema 2: no top-level "ok" (it read as live success);
+        # sim_ok is simulation only, live planes named apart.
+        "schema": 2,
         "sim_ok": sim_ok,
+        "live_ledger_verdict": live_ledger_verdict(
+            live, sim_only=sim_only),
+        "live_proof": "owed",
+        "sim_only": bool(sim_only),
         "checks": checks,
         "simulated_ledger": sim,
         "live_ledger": live,
@@ -334,48 +393,68 @@ def run_sparks_live_proof(
 
 
 def render_sparks_proof(result: dict[str, Any]) -> str:
-    """One-screenshot verdict (plain text, every surface)."""
-    verdict = ("SIMULATION PASS — one clean message per person "
-               "on fake legs; live proof still owed"
-               if result.get("sim_ok", result.get("ok")) else
-               "SIMULATION FAIL — NOT CLEAN (see ✗ lines); "
-               "live proof still owed")
+    """One-screenshot three-plane verdict (every surface)."""
+    sim = "PASS" if result.get("sim_ok") else "FAIL"
+    live = result.get("live_ledger")
+    verdict = result.get("live_ledger_verdict") or live_ledger_verdict(
+        live, sim_only=bool(result.get("sim_only")))
+    label = {"clean": "CLEAN*", "anomalies": "ANOMALIES",
+             "unknown": "UNKNOWN", "not_attached": "NOT-ATTACHED",
+             "not_checked": "NOT-CHECKED (--sim-only)"}[verdict]
+    stuck = (live or {}).get("stuck") or []
+    if verdict == "anomalies" and stuck:
+        esc = sum(1 for r in stuck if r.get("escalated"))
+        label += f" ({len(stuck)} stuck" + (
+            f", {esc} escalated)" if esc else ")")
     lines = [
         "✨ sparks live-proof prep — fake legs, no live traffic",
-        verdict,
+        f"SIMULATION {sim} · LIVE-LEDGER {label} · "
+        "LIVE-PROOF OWED",
     ]
     for c in result.get("checks") or []:
         lines.append(f"{'✓' if c['ok'] else '✗'} {c['name']}: "
                      f"{c['detail']}")
-    sim = result.get("simulated_ledger") or {}
+    sim_led = result.get("simulated_ledger") or {}
     surfaces = ", ".join(
         f"{k}×{v}" for k, v in sorted(
-            (sim.get("surfaces") or {}).items()))
+            (sim_led.get("surfaces") or {}).items()))
     lines.append(f"ledger (sim): {surfaces or 'none'}")
-    live = result.get("live_ledger")
-    if live is None:
-        lines.append("ledger (live): not attached here — "
+    if verdict == "not_checked":
+        lines.append("ledger (live): NOT-CHECKED (--sim-only) — "
+                     "simulation verdict only")
+    elif live is None:
+        lines.append("ledger (live): NOT-ATTACHED here — "
                      "run /doctor sparks in chat or "
                      "nm doctor --sparks on the host")
-    elif not live.get("available"):
-        lines.append("ledger (live): no delivery identities "
-                     "recorded yet"
-                     + (f" ({live['error']})"
-                        if live.get("error") else ""))
+    elif verdict == "unknown":
+        cause = live.get("error") or (
+            "ledger table missing" if live.get("missing_table")
+            else "ledger fields missing/unreadable")
+        lines.append(f"ledger (live): UNKNOWN — could not look "
+                     f"({cause}); not clean")
     else:
-        counts = ", ".join(
-            f"{k}={v}" for k, v in sorted(
-                (live.get("counts") or {}).items()))
+        counts = live.get("counts") or {}
+        total = sum(int(v or 0) for v in counts.values())
+        counts_s = ", ".join(
+            f"{k}={v}" for k, v in sorted(counts.items()))
         lines.append(
-            f"ledger (live, read-only): {counts or 'empty'} · "
-            f"pending={live.get('pending', 0)} · "
+            f"ledger (live, read-only): "
+            f"{counts_s or 'CLEAN* (0 rows — nothing to inspect)'}"
+            f" · rows={total} · pending={live.get('pending', 0)} · "
             f"identity_collisions="
             f"{live.get('duplicate_identities', 0)} "
             "(PK-guarded; not a send-duplicate count)")
+        for row in stuck[:5]:
+            lines.append(
+                f"  ⚠ stuck {row['identity']} {row['state']} "
+                f"age={_age(row.get('age_s'))} "
+                f"reason={row.get('reason') or '(none recorded)'}")
         for row in (live.get("rows") or [])[:5]:
             lines.append(
                 f"  {row['identity']} {row['state']} "
-                f"via {row['surface'] or '?'} · {row['event']}")
+                f"via {row['surface'] or '?'} · {row['event']}"
+                + (f" · attempts={row['attempts']}"
+                   if int(row.get("attempts") or 0) > 1 else ""))
     lines.append(
         "live proof still owed: next real tick should show "
         "exactly 1 ephemeral/DM card per person, 0 aggregate "
@@ -386,12 +465,20 @@ def render_sparks_proof(result: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     import json
 
-    result = run_sparks_live_proof()
-    if argv and "--json" in argv:
+    args = list(argv or [])
+    try:
+        result = run_sparks_live_proof(
+            sim_only="--sim-only" in args)
+    except Exception as exc:  # noqa: BLE001 - exit 4, no traceback UX
+        print("SIMULATION UNKNOWN · LIVE-LEDGER UNKNOWN · "
+              f"LIVE-PROOF OWED — tool failed: "
+              f"{type(exc).__name__}: {exc}"[:200])
+        return 4
+    if "--json" in args:
         print(json.dumps(result, indent=2, default=str))
     else:
         print(render_sparks_proof(result))
-    return 0 if result["ok"] else 1
+    return sparks_exit_code(result)
 
 
 if __name__ == "__main__":
