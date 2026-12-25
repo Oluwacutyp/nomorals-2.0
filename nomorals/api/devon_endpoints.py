@@ -417,6 +417,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/burn-note", "devon_burn_note"),
     ("GET", "/v1/devon/helpdesk", "devon_helpdesk"),
     ("POST", "/v1/devon/helpdesk", "devon_helpdesk"),
+    ("GET", "/v1/devon/git", "devon_git"),
+    ("POST", "/v1/devon/git", "devon_git"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -507,6 +509,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/burn-note": "Burn-note seal/read/list/purge/burned/sweep + reads (JSON {action, text, code, expire, password, note_id, limit, offset}; text/code/password POST-only, never in a query string; first read burns)",
     "GET /v1/devon/helpdesk": "Helpdesk status/home/groups/catalogue/search/how/command/related/suggest/gaps/recent/frequent/config/accuracy paged (?action=how&query=download+a+video | ?action=catalogue&limit=5&offset=5; live catalog, read-only)",
     "POST /v1/devon/helpdesk": "Helpdesk reads (JSON {action, query, kind, group, chat_key, public_only, platform, limit, offset}; read-only, commands cited exactly)",
+    "GET /v1/devon/git": "Git status/home/operations/branches/log/diff paged (?action=log&limit=5&offset=5 | ?action=status&repo=<path>; reads only)",
+    "POST /v1/devon/git": "Git commit/push/stash/restore + reads (JSON {action, repo, ref, paths, message, remote, branch, path, limit, offset}; writes POST-only, scoped commit refusal kept)",
 }
 
 
@@ -3819,6 +3823,66 @@ class DevonEndpoints:
                                 or "helpdesk_failed"),
                             str(out.get("error")
                                 or "helpdesk failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_git(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 140: composed git query; GET reads, writes POST-only.
+        from nomorals.tools.git import git_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        keys = ("action", "repo", "ref", "paths", "message",
+                "remote", "branch", "path", "limit", "offset")
+        q = {k: src.get(k) for k in keys}
+        action = str(q.get("action") or "status").strip().lower()
+        if not is_post and action in ("commit", "push", "stash",
+                                      "restore"):
+            raise HttpError(400, "bad_input",
+                            f"{action} is POST-only")
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        for name in ("repo", "ref", "message", "remote", "branch",
+                     "path"):
+            if q.get(name) is not None and \
+                    not isinstance(q[name], str):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a string")
+        raw_paths = q.get("paths")
+        if raw_paths is None or raw_paths == "":
+            paths = None
+        elif isinstance(raw_paths, str):
+            paths = [p for p in raw_paths.split(",") if p.strip()]
+        elif isinstance(raw_paths, list) and all(
+                isinstance(p, str) for p in raw_paths):
+            paths = raw_paths
+        else:
+            raise HttpError(400, "bad_input",
+                            "paths must be a list of strings")
+        out = git_query(
+            action=action, repo=q.get("repo") or None,
+            ref=q.get("ref") or "", paths=paths,
+            message=q.get("message") or "",
+            remote=q.get("remote") or "origin",
+            branch=q.get("branch") or "",
+            path=q.get("path") or "", **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "git_failed"),
+                            str(out.get("error")
+                                or "git failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
