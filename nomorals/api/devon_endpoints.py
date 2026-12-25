@@ -387,6 +387,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/games", "devon_games"),
     ("GET", "/v1/devon/deals", "devon_deals"),
     ("POST", "/v1/devon/deals", "devon_deals"),
+    ("GET", "/v1/devon/wisdom", "devon_wisdom"),
+    ("POST", "/v1/devon/wisdom", "devon_wisdom"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -447,6 +449,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/games": "Games start/join/move/invent/tournament/onboarding/trivia_bank + reads (JSON {action, game, q, players, move, room, theme, chat, name, rounds, stake, sub, tournament, daily, timed, difficulty, variant, step, limit, offset}; trivia purge stays owner-only)",
     "GET /v1/devon/deals": "Deals status/sites/scan/compare/steals/hunt/flash/watchlist/alerts/history paged (?action=scan&query=iphone+15&limit=5&offset=5 | ?action=sites | ?action=status; marketplace prices as returned)",
     "POST /v1/devon/deals": "Deals track/check_watchlists + reads (JSON {action, query, sites, max_price, threshold, url, user_id, target_price, category, min_discount, limit, offset})",
+    "GET /v1/devon/wisdom": "Wisdom status/corpus/traditions/seeds/ask/synthesize/read/digest/brief paged passages+provenance (?q=creation | ?action=traditions&limit=5&offset=5 | ?action=read&work=gospel-of-thomas | ?action=status; WisdomKeeper corpus)",
+    "POST /v1/devon/wisdom": "Wisdom ingest queue + reads (JSON {action, query, tradition, mode, work, chapter, page, slug, url, title, sub, limit, offset})",
 }
 
 
@@ -2797,6 +2801,72 @@ class DevonEndpoints:
                                 or "deals_failed"),
                             str(out.get("error")
                                 or "deals failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_wisdom(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 125: composed wisdom query over WisdomKeeper.
+        # Context home is the organ home (NM_HOME) so endpoint,
+        # brain tools and /wisdom chat read the same corpus.
+        # Ingest queueing is POST-only.
+        from types import SimpleNamespace
+
+        from nomorals.tools.wisdom import wisdom_query
+
+        fields = ("action", "query", "q", "tradition", "mode",
+                  "work", "chapter", "page", "slug", "url",
+                  "title", "sub", "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+        else:
+            q = {k: request.query.get(k) for k in fields}
+        action = str(q.get("action") or
+                     ("ask" if (q.get("query") or q.get("q"))
+                      else "status"))
+        if not is_post and action == "ingest":
+            raise HttpError(400, "bad_input",
+                            "wisdom ingest is POST-only")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 10), ("offset", 0),
+                              ("page", 1)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        chapter = q.get("chapter")
+        if isinstance(chapter, str) and chapter.isdigit():
+            chapter = int(chapter)
+        home = os.environ.get("NM_HOME") or os.path.expanduser("~/.nomorals")
+        context = SimpleNamespace(
+            settings=SimpleNamespace(home_path=home))
+        out = wisdom_query(
+            action=action,
+            query=str(q.get("query") or q.get("q") or ""),
+            tradition=str(q.get("tradition") or ""),
+            mode=str(q.get("mode") or "keyword"),
+            work=str(q.get("work") or ""), chapter=chapter,
+            page=numbers["page"], slug=str(q.get("slug") or ""),
+            url=str(q.get("url") or ""),
+            title=str(q.get("title") or ""),
+            sub=str(q.get("sub") or "status"),
+            limit=numbers["limit"], offset=numbers["offset"],
+            context=context)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "wisdom_failed"),
+                            str(out.get("error")
+                                or "wisdom failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:

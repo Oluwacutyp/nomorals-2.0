@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["register"]
+__all__ = ["register", "wisdom_query", "format_wisdom_query"]
 
 
 def register(registry: Any) -> None:
@@ -228,3 +228,220 @@ def register(registry: Any) -> None:
         if act == "status":
             return reg.wisdom_status()
         return {"error": f"unknown action {act!r} — status|health"}
+
+
+# --- wisdom_query: composed parity surface (wave 125) ---
+_ACTIONS = ("status", "home", "corpus", "traditions", "seeds",
+            "ask", "synthesize", "read", "digest", "brief",
+            "ingest", "sources")
+_MODES = ("keyword", "semantic", "hybrid")
+_SOURCE = "WisdomKeeper corpus (provenance per passage)"
+
+
+def _bad(msg):
+    return {"ok": False, "error_kind": "bad_input", "error": msg,
+            "source": _SOURCE}
+
+
+def _page(rows, limit, offset):
+    rows = list(rows or [])
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def wisdom_query(action="status", *, query="", tradition="",
+                 mode="keyword", work="", chapter=None, page=1,
+                 slug="", url="", title="", sub="status",
+                 limit=10, offset=0, context=None, keeper=None,
+                 organ=None):
+    """Composed wisdom surface: paged traditions/seeds/passages,
+    validation before any corpus/store touch, passage provenance
+    preserved, empty corpus named unavailable — never a faked
+    synthesis. Mutations (ingest queue) delegate to the organ."""
+    action = str(action or "status").strip().lower()
+    if action not in _ACTIONS:
+        return _bad(f"unknown wisdom action {action!r}")
+    for name, val in (("limit", limit), ("offset", offset),
+                      ("page", page)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return _bad(f"{name} must be an integer")
+    if limit < 1 or offset < 0 or page < 1:
+        return _bad("limit >= 1, offset >= 0, page >= 1")
+    mode = str(mode or "keyword").strip().lower()
+    if mode not in _MODES:
+        return _bad(f"mode must be among {', '.join(_MODES)}")
+    if action in ("status", "home"):
+        return {"ok": True, "action": action,
+                "actions": list(_ACTIONS), "modes": list(_MODES),
+                "source": _SOURCE,
+                "note": "ask/synthesize/read hit the ingested "
+                        "corpus; ingest queues for the organ tick"}
+    if action in ("ask", "synthesize") and not str(query).strip():
+        return _bad(f"wisdom {action} needs query")
+    if action == "read" and not str(work).strip():
+        return _bad("wisdom read needs work")
+    if action == "digest" and not str(slug).strip():
+        return _bad("wisdom digest needs slug")
+    if action == "ingest" and not (str(url).strip()
+                                   and str(title).strip()):
+        return _bad("wisdom ingest needs url and title")
+    if action == "ingest" and not str(url).strip().startswith(
+            ("http://", "https://")):
+        return _bad("wisdom ingest url must be http(s)")
+    if action == "sources" and str(sub).strip().lower() not in (
+            "status", "health"):
+        return _bad("wisdom sources sub must be status|health")
+    try:
+        if keeper is None and action not in ("ingest", "sources"):
+            import importlib
+            if context is None:
+                import os
+                from types import SimpleNamespace
+                home = (os.environ.get("NM_HOME")
+                        or os.path.expanduser("~/.nomorals"))
+                context = SimpleNamespace(
+                    settings=SimpleNamespace(home_path=home))
+            keeper = importlib.import_module(
+                "nomorals.wisdom.keeper").WisdomKeeper(context)
+        if action == "corpus":
+            return {"ok": True, "action": action,
+                    **keeper.status()["corpus"], "source": _SOURCE}
+        if action == "traditions":
+            rows = keeper.traditions()
+            if tradition:
+                rows = [r for r in rows if str(
+                    r.get("tradition", "")).lower()
+                    == str(tradition).strip().lower()]
+                if not rows:
+                    return {"ok": False,
+                            "error_kind": "not_found",
+                            "error": f"unknown tradition "
+                                     f"{tradition!r}",
+                            "source": _SOURCE}
+            page_rows, meta = _page(rows, limit, offset)
+            return {"ok": True, "action": action,
+                    "traditions": page_rows, **meta,
+                    "source": _SOURCE}
+        if action == "seeds":
+            page_rows, meta = _page(keeper.seeds(), limit, offset)
+            return {"ok": True, "action": action,
+                    "seeds": page_rows, **meta, "source": _SOURCE}
+        if action == "ask":
+            st = keeper.status()["corpus"]
+            if not st.get("ingested"):
+                return {"ok": False, "error_kind": "unavailable",
+                        "error": "corpus empty — run /wisdom "
+                                 "seed first", "source": _SOURCE}
+            ans = keeper.ask(query, top=offset + limit + 1,
+                             tradition=str(tradition or ""),
+                             mode=mode)
+            rows = [{"work": p.work, "section": p.section,
+                     "snippet": (p.snippet or "").strip(),
+                     "url": p.url or "", "canon": p.canon_status}
+                    for p in ans.passages]
+            page_rows, meta = _page(rows, limit, offset)
+            meta["total_is_floor"] = len(rows) > offset + limit
+            return {"ok": True, "action": action, "query": query,
+                    "synthesis": ans.synthesis,
+                    "passages": page_rows, **meta,
+                    "source": _SOURCE}
+        if action == "synthesize":
+            if organ is None:
+                import importlib
+                organ = importlib.import_module(
+                    "nomorals.wisdom.autonomy").WisdomOrgan(context)
+            out = organ.synthesize(query, top=limit)
+            return {"ok": True, "action": action, **out,
+                    "source": _SOURCE}
+        if action == "read":
+            try:
+                got = keeper.read_work(work, chapter=chapter,
+                                       page=page)
+            except Exception as exc:  # unknown/un-ingested named
+                return {"ok": False, "error_kind": "not_found",
+                        "error": f"{type(exc).__name__}: {exc}"[:400],
+                        "source": _SOURCE}
+            return {"ok": True, "action": action, **got,
+                    "source": _SOURCE}
+        if action == "digest":
+            got = keeper.digest(slug)
+            if not got:
+                return {"ok": False, "error_kind": "not_found",
+                        "error": f"no digest for {slug!r}",
+                        "source": _SOURCE}
+            return {"ok": True, "action": action, **got,
+                    "source": _SOURCE}
+        if action == "brief":
+            if organ is None:
+                import importlib
+                organ = importlib.import_module(
+                    "nomorals.wisdom.autonomy").WisdomOrgan(context)
+            rows, meta = _page(
+                organ.recent_digests(limit=offset + limit + 1),
+                limit, offset)
+            return {"ok": True, "action": action,
+                    "corpus": keeper.status()["corpus"],
+                    "recent_digests": rows, **meta,
+                    "source": _SOURCE}
+        if action == "ingest":
+            if organ is None:
+                import importlib
+                organ = importlib.import_module(
+                    "nomorals.wisdom.autonomy").WisdomOrgan(context)
+            qid = organ.queue_ingest(url, title, tradition)
+            return {"ok": True, "action": action,
+                    "queued_id": qid, "title": title,
+                    "note": "the wisdom organ ingests it on "
+                            "its own tick", "source": _SOURCE}
+        # sources
+        import importlib
+        reg = importlib.import_module(
+            "nomorals.wisdom.ingestor"
+        ).wisdom_registry_for_context(context)
+        if reg is None:
+            from ..media.source_registry import DEFAULT_REGISTRY
+            reg = DEFAULT_REGISTRY
+        out = (reg.verify_health()
+               if str(sub).strip().lower() == "health"
+               else reg.wisdom_status())
+        return {"ok": True, "action": action, **out,
+                "source": _SOURCE}
+    except Exception as exc:  # upstream named, never faked
+        return {"ok": False, "error_kind": "upstream",
+                "error": f"{type(exc).__name__}: {exc}"[:400],
+                "source": _SOURCE}
+
+
+def format_wisdom_query(out):
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"Wisdom: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    if action in ("status", "home"):
+        return ("Wisdom ready — ask/synthesize/read/digest "
+                "over the ingested corpus, provenance named.")
+    if action == "ask":
+        lines = [str(out.get("synthesis") or "")]
+        for p in out.get("passages") or []:
+            lines.append(f"- {p.get('work')} "
+                         f"{p.get('section')}: "
+                         f"{str(p.get('snippet') or '')[:200]}")
+        return "\n".join(x for x in lines if x)
+    for key in ("traditions", "seeds", "recent_digests"):
+        if key in out:
+            rows = out.get(key) or []
+            lines = [f"Wisdom {action}: "
+                     f"{out.get('count', len(rows))} shown"
+                     + (" (more available)"
+                        if out.get("has_more") else "")]
+            for r in rows[:10]:
+                if isinstance(r, dict):
+                    lines.append("- " + str(
+                        r.get("tradition") or r.get("name")
+                        or r.get("id") or r.get("slug")
+                        or r.get("title") or r))
+                else:
+                    lines.append(f"- {r}")
+            return "\n".join(lines)
+    return f"Wisdom {action}: done (source: {out.get('source')})."
