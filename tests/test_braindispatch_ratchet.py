@@ -201,8 +201,73 @@ class BooksDeclarationTrancheTests(unittest.TestCase):
             TOOL_CENSUS,
         )
 
-        self.assertEqual(NEEDS_BRAIN_DECLARED_TRUE, 17)
-        self.assertEqual(NEEDS_BRAIN_DERIVED_TRUE_CEILING, 66)
+        self.assertEqual(NEEDS_BRAIN_DECLARED_TRUE, 25)
+        self.assertEqual(NEEDS_BRAIN_DERIVED_TRUE_CEILING, 58)
+        self.assertEqual(
+            NEEDS_BRAIN_DECLARED_TRUE
+            + NEEDS_BRAIN_DERIVED_TRUE_CEILING,
+            NEEDS_BRAIN_CENSUS)
+        self.assertEqual(
+            TOOL_CENSUS - NEEDS_BRAIN_DECLARED_TRUE
+            - NEEDS_BRAIN_DECLARED_FALSE,
+            NEEDS_BRAIN_UNDECLARED_CEILING)
+
+class EvolutionMediaDirectorTrancheTests(unittest.TestCase):
+    """Tranche 3: 8 derived-True tools declare needs_brain.
+
+    AST-level: each named registration must carry needs_brain=True
+    exactly once, no sibling registration in either file declares
+    it (movie_show and the other evolve_* tools stay derived/
+    undeclared as measured), and census pins account for the move.
+    """
+
+    FILES = {
+        "agents/evolution.py": {
+            "evolve_plan", "evolve_research", "evolve_auto",
+            "evolve_apply",
+        },
+        "tools/media_director.py": {
+            "script_coverage", "movie_plan", "movie_shoot",
+            "movie_regen",
+        },
+    }
+
+    def test_tools_declare_needs_brain_true(self) -> None:
+        base = Path(registry_module.__file__).resolve().parent.parent
+        for rel, want in self.FILES.items():
+            tree = ast.parse((base / rel).read_text(encoding="utf-8"))
+            declared = {}
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                if not ast.unparse(node.func).endswith(".register"):
+                    continue
+                if not (node.args
+                        and isinstance(node.args[0], ast.Constant)
+                        and isinstance(node.args[0].value, str)):
+                    continue
+                flags = [kw.value for kw in node.keywords
+                         if kw.arg == "needs_brain"]
+                if flags:
+                    declared[node.args[0].value] = flags
+            self.assertEqual(set(declared), want, rel)
+            for name, flags in declared.items():
+                self.assertEqual(len(flags), 1, name)
+                self.assertIsInstance(flags[0], ast.Constant, name)
+                self.assertIs(flags[0].value, True, name)
+
+    def test_census_pins_account_for_tranche(self) -> None:
+        from tests.registry_census import (
+            NEEDS_BRAIN_CENSUS,
+            NEEDS_BRAIN_DECLARED_FALSE,
+            NEEDS_BRAIN_DECLARED_TRUE,
+            NEEDS_BRAIN_DERIVED_TRUE_CEILING,
+            NEEDS_BRAIN_UNDECLARED_CEILING,
+            TOOL_CENSUS,
+        )
+
+        self.assertEqual(NEEDS_BRAIN_DECLARED_TRUE, 25)
+        self.assertEqual(NEEDS_BRAIN_DERIVED_TRUE_CEILING, 58)
         self.assertEqual(
             NEEDS_BRAIN_DECLARED_TRUE
             + NEEDS_BRAIN_DERIVED_TRUE_CEILING,

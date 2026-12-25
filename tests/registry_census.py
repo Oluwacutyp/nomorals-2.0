@@ -177,10 +177,16 @@ NEEDS_BRAIN_CENSUS = 83
 #: write_rewrite) now declare needs_brain=True at registration.
 #: Declared-True 8 -> 17, derived-True ceiling 75 -> 66, undeclared
 #: ceiling 1167 -> 1158 (1187 - 17 - 12); census total still 83.
-NEEDS_BRAIN_DECLARED_TRUE = 17
+#: Braindispatch tranche 3 (evolution + media_director): the 8
+#: derived-True tools evolve_plan, evolve_research, evolve_auto,
+#: evolve_apply, script_coverage, movie_plan, movie_shoot and
+#: movie_regen now declare needs_brain=True at registration.
+#: Declared-True 17 -> 25, derived-True ceiling 66 -> 58,
+#: undeclared ceiling 1158 -> 1150 (1187 - 25 - 12); total 83.
+NEEDS_BRAIN_DECLARED_TRUE = 25
 NEEDS_BRAIN_DECLARED_FALSE = 12
-NEEDS_BRAIN_DERIVED_TRUE_CEILING = 66
-NEEDS_BRAIN_UNDECLARED_CEILING = 1158
+NEEDS_BRAIN_DERIVED_TRUE_CEILING = 58
+NEEDS_BRAIN_UNDECLARED_CEILING = 1150
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.
