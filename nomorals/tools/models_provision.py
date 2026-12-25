@@ -1893,7 +1893,7 @@ def learner_status(store: Any = None) -> list[dict[str, Any]]:
 
 
 # ── unified registry orchestration (provisioning round) ──────────────
-# BACKENDS (legacy 22) + provisioning_registry.EXTRA_ENTRIES = the ONE
+# BACKENDS (legacy 23) + provisioning_registry.EXTRA_ENTRIES = the ONE
 # registry /models orchestrates. Verbs: status/plan/install/force/
 # repair/verify/uninstall/purge/update. Lock, progress, cancel,
 # cumulative disk at the NM_HOME volume, honest verdict.

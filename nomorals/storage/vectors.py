@@ -47,6 +47,23 @@ def _load_numpy() -> Any | None:
     return load_optional("numpy")
 
 
+def _load_native() -> Any:
+    """Import ``nomorals.native`` honouring ``sys.modules``.
+
+    ``from .. import native`` resolves the attribute already bound
+    on the package once any earlier code imported the submodule,
+    bypassing a ``sys.modules`` entry that says the extension is
+    absent (the None sentinel) — so where native had been imported
+    before, the fallback never fired and ``_native`` stayed True
+    (wave 71). ``import_module`` consults ``sys.modules`` every
+    time and raises for the sentinel, as a missing extension
+    should.
+    """
+    import importlib
+
+    return importlib.import_module("nomorals.native")
+
+
 def normalize(vector: Sequence[float]) -> list[float]:
     """L2-normalize. A zero vector is returned unchanged."""
     norm = math.sqrt(sum(v * v for v in vector))
@@ -158,7 +175,7 @@ class VectorStore:
         self._native_flat: Any = None
         if use_native:
             try:
-                from .. import native as _native
+                _native = _load_native()
                 self._native = bool(_native.available())
             except Exception as e:  # no extension is not an error
                 record_failure('vectors.VectorStore.__init__', e)
@@ -784,7 +801,7 @@ class VectorStore:
         if self._native:
             idx = list(candidates)
             if idx:
-                from .. import native as _native
+                _native = _load_native()
                 if len(idx) == total and idx[0] == 0:
                     if self._native_flat is None:
                         from array import array as _array

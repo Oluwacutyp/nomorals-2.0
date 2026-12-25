@@ -2682,39 +2682,42 @@ class ChatGateway:
 
             _lane_frame = current_audience()
 
+            # The lane retries deliver() wholesale on a transient
+            # result/exception (see _submit_outbox_lane). ``fresh``
+            # is a first-attempt-only mark across EVERY retry layer:
+            # when the inner chunk retry is budget-exhausted and the
+            # lane round is the retry that lands, re-presenting
+            # fresh=True releases WhatsApp's send-once guard for a
+            # dispatch that is not fresh (wave-71 campaign:
+            # fresh_seen [True, True]). Only the lane's first round
+            # carries it.
+            _lane_rounds = [0]
+
             def _ordered_send():
+                _lane_rounds[0] += 1
+                _fresh = fresh and _lane_rounds[0] == 1
+
+                def _deliver():
+                    return self.send(
+                        platform, chat, text, reply_to=reply_to,
+                        ordered=ordered, buttons=buttons,
+                        reply_keyboard=reply_keyboard,
+                        parse_mode=parse_mode, durable=durable,
+                        durable_kind=durable_kind, fresh=_fresh,
+                        output_kind=output_kind,
+                        output_meta=output_meta,
+                        origin_command=origin_command,
+                        mentions=mentions, system=system,
+                        system_notification=system_notification,
+                        notification_event_id=notification_event_id,
+                        notification_class=notification_class,
+                        buttons_form=buttons_form,
+                        _lane_bypass=True)
+
                 if _lane_frame is None:
-                    return self.send(
-                        platform, chat, text, reply_to=reply_to,
-                        ordered=ordered, buttons=buttons,
-                        reply_keyboard=reply_keyboard,
-                        parse_mode=parse_mode, durable=durable,
-                        durable_kind=durable_kind, fresh=fresh,
-                        output_kind=output_kind,
-                        output_meta=output_meta,
-                        origin_command=origin_command,
-                        mentions=mentions, system=system,
-                        system_notification=system_notification,
-                        notification_event_id=notification_event_id,
-                        notification_class=notification_class,
-                        buttons_form=buttons_form,
-                        _lane_bypass=True)
+                    return _deliver()
                 with handler_audience(_lane_frame):
-                    return self.send(
-                        platform, chat, text, reply_to=reply_to,
-                        ordered=ordered, buttons=buttons,
-                        reply_keyboard=reply_keyboard,
-                        parse_mode=parse_mode, durable=durable,
-                        durable_kind=durable_kind, fresh=fresh,
-                        output_kind=output_kind,
-                        output_meta=output_meta,
-                        origin_command=origin_command,
-                        mentions=mentions, system=system,
-                        system_notification=system_notification,
-                        notification_event_id=notification_event_id,
-                        notification_class=notification_class,
-                        buttons_form=buttons_form,
-                        _lane_bypass=True)
+                    return _deliver()
 
             _future = self._submit_outbox_lane(
                 chat, _ordered_send,

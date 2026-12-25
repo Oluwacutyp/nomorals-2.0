@@ -72,6 +72,11 @@ def test_vram_floors_sane():
 
 def test_prefer_ltx_reports_floor(monkeypatch):
     import nomorals.media.videogen.capabilities as C
+    # Pin the profile too: on a termux-profile host (or NM_PROFILE=
+    # termux leaked from a neighbouring test) neural_capability
+    # short-circuits with the phone/termux reason before ever
+    # reaching the VRAM floor this test pins.
+    monkeypatch.setattr(C, "get_profile_kind", lambda: "workstation")
     monkeypatch.setattr(C, "torch_cuda_available", lambda: True)
     monkeypatch.setattr(C, "cuda_vram_gb", lambda: 4.0)
     monkeypatch.setattr(C, "diffusers_available", lambda: True)

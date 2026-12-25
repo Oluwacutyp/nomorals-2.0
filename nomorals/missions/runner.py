@@ -1726,7 +1726,13 @@ class MissionRunner:
 
         if outcome.ok:
             st.completed.add(step.name)
-            mission.state["completed_steps"] = sorted(st.completed)
+            # Union, never replace: a parallel sibling may already
+            # be checkpointed in completed_steps ahead of its
+            # plan-order settle (wave 71) — replacing would erase
+            # that checkpoint and re-run its effect on resume.
+            mission.state["completed_steps"] = sorted(
+                st.completed
+                | set(mission.state.get("completed_steps") or []))
             mission.state.setdefault("outputs", {})[step.name] = outcome.payload
             self._settle_step(mission, step, outcome, st.step_index)
             return "continue"
@@ -1841,22 +1847,50 @@ class MissionRunner:
             # (wave-26 campaign: cancel during step a still ran b, c).
             wave = min(slots, max_parallel)
             batch, pending = pending[:wave], pending[wave:]
-            # Settle each OK outcome the moment it lands, not when
-            # the whole wave drains: a sibling blocked forever (or
-            # a process kill mid-wave) must not hold a finished
-            # step's checkpoint hostage — its effect already
-            # happened, and an uncheckpointed completion re-runs
-            # on resume (wave-53 recovery drill: s3 done, s4
-            # blocked, completed_steps read [s1, s2]). Failures
-            # still settle after the wave in plan order, so
-            # fail-fast/replan see every completed sibling.
+            # Checkpoint each OK outcome the moment it lands, but
+            # SETTLE in plan order. The two were conflated (wave 53
+            # settled on land so a blocked sibling could not hold a
+            # finished step's checkpoint hostage — its effect
+            # already happened, and an uncheckpointed completion
+            # re-runs on resume), which broke the plan-order settle
+            # contract: on_step/ledger/bus fired fast-before-slow
+            # (wave-71 campaign). Split them: landing persists
+            # completed_steps+output immediately (resume never
+            # re-runs it), while the full settle — steps ledger,
+            # charge, on_step, verdict mirror — drains strictly in
+            # plan order as predecessors land. A failure landing
+            # blocks the drain past it, so fail-fast/replan still
+            # see the wave exactly as the sequential driver would.
             settled_ok: set[str] = set()
+            landed_ok: dict[str, tuple[Any, StepOutcome]] = {}
+            checkpointed: set[str] = set()
+            drain_at = 0
+
+            def _checkpoint_ok(step: Any, outcome: StepOutcome) -> None:
+                checkpointed.add(step.name)
+                mission.state["completed_steps"] = sorted(
+                    st.completed | checkpointed)
+                mission.state.setdefault("outputs", {})[step.name] = \
+                    outcome.payload
+                self._heartbeat(mission)
+                self._sync_external_status(mission)
+                self.store.save(mission)
 
             def _settle_ok(step: Any, outcome: StepOutcome) -> None:
-                if outcome.ok and step.name not in settled_ok:
-                    settled_ok.add(step.name)
+                nonlocal drain_at
+                if not outcome.ok or step.name in landed_ok:
+                    return
+                landed_ok[step.name] = (step, outcome)
+                _checkpoint_ok(step, outcome)
+                while drain_at < len(batch):
+                    nxt = batch[drain_at]
+                    if nxt.name not in landed_ok:
+                        break
+                    drain_at += 1
+                    settled_ok.add(nxt.name)
+                    nstep, noutcome = landed_ok[nxt.name]
                     self._settle_outcome(
-                        mission, step, outcome, st,
+                        mission, nstep, noutcome, st,
                         plan_steps=plan_steps)
 
             for step, outcome in self._execute_batch(

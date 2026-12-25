@@ -1481,62 +1481,105 @@ def speed_proof(pairs: int = 16, *, workers: int = 8) -> dict[str, Any]:
     provider sends), so the proof runs the same AEO fan-out and the
     same send drain serially and in parallel with identical
     injected latency — identical work, identical verdicts. Then:
-    flood background lanes with slow work and time an
-    owner-interactive job — it must not wait behind the backlog.
-    Background still completes (aging: delayed, never starved).
+    flood background lanes with work that blocks until released
+    and run an owner-interactive job — it must complete while the
+    background is still blocked. Background still completes
+    (aging: delayed, never starved).
+
+    The verdict is structural, not wall-clock (wave 71): under
+    campaign parallel load a 0.3s owner bound / parallel<serial
+    comparison measures the machine's other tenants, not this
+    architecture.  Max in-flight seam calls (serial 1, parallel
+    >1) and owner-completes-before-release prove the lanes
+    themselves; timings are still reported.
     """
     from .aeo import AEOTracker
     from .send import SendEngine
 
+    class _InFlight:
+        """Wrap a seam, recording max concurrent calls."""
+
+        def __init__(self, fn: Callable[..., Any]) -> None:
+            self.fn, self.lock = fn, threading.Lock()
+            self.current = self.maximum = 0
+
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            with self.lock:
+                self.current += 1
+                self.maximum = max(self.maximum, self.current)
+            try:
+                return self.fn(*args, **kwargs)
+            finally:
+                with self.lock:
+                    self.current -= 1
+
     count = max(4, int(pairs))
     prompts = [f"prompt {i}?" for i in range(count // 2)]
     engines = ["chatgpt", "claude"]
-    caller = synthetic_engine_caller("Acme", latency_s=0.02)
+    base_caller = synthetic_engine_caller("Acme", latency_s=0.02)
     with tempfile.TemporaryDirectory(
             prefix="nm-marketing-speed-") as tmp:
         tracker = AEOTracker(f"{tmp}/aeo.db")
+        serial_caller = _InFlight(base_caller)
         started = time.perf_counter()
         serial = tracker.track_visibility(
             "Acme", prompts=prompts, engines=engines,
-            engine_caller=caller, workers=1)
+            engine_caller=serial_caller, workers=1)
         aeo_serial_s = time.perf_counter() - started
+        parallel_caller = _InFlight(base_caller)
         started = time.perf_counter()
         parallel = tracker.track_visibility(
             "Acme", prompts=prompts, engines=engines,
-            engine_caller=caller, workers=workers)
+            engine_caller=parallel_caller, workers=workers)
         aeo_parallel_s = time.perf_counter() - started
 
-        def _drain(width: int, name: str) -> tuple[float, dict]:
+        def _drain(width: int, name: str) -> tuple[float, dict, int]:
             engine = SendEngine(f"{tmp}/{name}.db")
+            sender = _InFlight(
+                lambda to, s, b: time.sleep(0.02) or True)
             engine.register_provider(
                 "synthetic", kind="smtp", rate_per_minute=0,
-                sender=lambda to, s, b: time.sleep(0.02) or True)
+                sender=sender)
             engine.save_template("t", "body", "subject")
             for i in range(count):
                 engine.enqueue(f"u{i}@example.invalid", "t", {},
                                "synthetic")
             started = time.perf_counter()
             stats = engine.process(workers=width)
-            return time.perf_counter() - started, stats
+            return (time.perf_counter() - started, stats,
+                    sender.maximum)
 
-        send_serial_s, send_serial = _drain(1, "serial")
-        send_parallel_s, send_parallel = _drain(workers, "parallel")
+        send_serial_s, send_serial, send_serial_max = _drain(
+            1, "serial")
+        send_parallel_s, send_parallel, send_parallel_max = _drain(
+            workers, "parallel")
+
+    release = threading.Event()
+    background_started = threading.Event()
+
+    def _blocker() -> None:
+        background_started.set()
+        release.wait(timeout=15)
 
     with MarketingPipeline(workers=workers, owner_reserve=2) as pipe:
-        blockers = [pipe.submit(lambda: time.sleep(0.6),
-                                background=True)
+        blockers = [pipe.submit(_blocker, background=True)
                     for _ in range(workers * 2)]
-        time.sleep(0.05)  # let background occupy its lanes
+        background_started.wait(timeout=10)
         started = time.perf_counter()
         owner_future = pipe.submit(lambda: "owner-done", owner=True)
         owner_result = owner_future.result(timeout=10)
         owner_wait_s = time.perf_counter() - started
+        owner_before_release = not release.is_set() and not all(
+            b.done() for b in blockers)
+        release.set()
         for blocker in blockers:
             blocker.result(timeout=10)
         lane_stats = pipe.stats()["lanes"]
-    ok = (aeo_parallel_s < aeo_serial_s
-          and send_parallel_s < send_serial_s
-          and owner_wait_s < 0.3
+    ok = (serial_caller.maximum == 1
+          and parallel_caller.maximum > 1
+          and send_serial_max == 1
+          and send_parallel_max > 1
+          and owner_before_release
           and serial.share == parallel.share
           and send_serial == send_parallel)
     record_marketing_outcome(
@@ -1561,6 +1604,12 @@ def speed_proof(pairs: int = 16, *, workers: int = 8) -> dict[str, Any]:
                          if send_parallel_s else None),
         "send_stats_serial": send_serial,
         "send_stats_parallel": send_parallel,
+        "aeo_max_in_flight_serial": serial_caller.maximum,
+        "aeo_max_in_flight_parallel": parallel_caller.maximum,
+        "send_max_in_flight_serial": send_serial_max,
+        "send_max_in_flight_parallel": send_parallel_max,
+        "owner_completed_before_background_release":
+            owner_before_release,
         "owner_wait_s_under_saturation": round(owner_wait_s, 3),
         "owner_result": owner_result,
         "lanes": lane_stats,

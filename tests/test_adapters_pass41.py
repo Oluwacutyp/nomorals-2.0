@@ -66,7 +66,8 @@ class TestWhatsAppFlushRendering:
         sent: list[tuple[str, str]] = []
 
         def _record(chat, text, *, reply_to="", buttons=None,
-                    mentions=None, fresh=False):
+                    mentions=None, fresh=False, buttons_form="",
+                    reprobe=False):
             sent.append((chat.chat_id, text))
             return (SendResult(ok=True, platform="whatsapp",
                                message_id="m1"), True)

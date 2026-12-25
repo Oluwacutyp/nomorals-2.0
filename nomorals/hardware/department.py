@@ -1420,50 +1420,97 @@ def speed_proof(robots: int = 16, *, workers: int = 8
     identical injected backend latency, and probes the same
     targets serially and in parallel — identical work, identical
     verdicts, no real device touched. Then: flood background
-    lanes and time an owner-interactive job.
+    lanes with work that blocks until released and run an
+    owner-interactive job — it must complete while the background
+    is still blocked.
+
+    The verdict is structural, not wall-clock (wave 71): under
+    campaign parallel load a 0.3s owner bound / lanes<serial
+    comparison measures the machine's other tenants, not this
+    architecture.  Max in-flight device-seam calls (serial 1,
+    lanes >1) and owner-completes-before-release prove the lanes
+    themselves; timings are still reported.
     """
+    class _InFlight:
+        """Wrap a seam, recording max concurrent calls."""
+
+        def __init__(self, fn: Callable[..., Any]) -> None:
+            self.fn, self.lock = fn, threading.Lock()
+            self.current = self.maximum = 0
+
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            with self.lock:
+                self.current += 1
+                self.maximum = max(self.maximum, self.current)
+            try:
+                return self.fn(*args, **kwargs)
+            finally:
+                with self.lock:
+                    self.current -= 1
+
+    def _tracked_fleet(prefix: str) -> tuple[list, _InFlight]:
+        fleet = [_synthetic_robot(f"{prefix}-{i}", latency_s=0.02)
+                 for i in range(count)]
+        tracker = _InFlight(lambda fn, *a: fn(*a))
+        for robot in fleet:
+            original = robot.backend.mogo
+            robot.backend.mogo = (  # type: ignore[method-assign]
+                lambda m1, m2, _o=original: tracker(_o, m1, m2))
+        return fleet, tracker
+
     count = max(4, int(robots))
-    serial_fleet = [_synthetic_robot(f"speed-serial-{i}",
-                                     latency_s=0.02)
-                    for i in range(count)]
+    serial_fleet, fleet_serial_tracker = _tracked_fleet(
+        "speed-serial")
     started = time.perf_counter()
     for robot in serial_fleet:
         robot_op(robot, "drive", m1=50, m2=50, seconds=0.05,
                  record=False)
     fleet_serial_s = time.perf_counter() - started
 
-    lane_fleet = [_synthetic_robot(f"speed-lane-{i}",
-                                   latency_s=0.02)
-                  for i in range(count)]
+    lane_fleet, fleet_lane_tracker = _tracked_fleet("speed-lane")
+    release = threading.Event()
+    background_started = threading.Event()
+
+    def _blocker() -> None:
+        background_started.set()
+        release.wait(timeout=15)
+
     with HardwarePipeline(workers=workers, owner_reserve=2) as pipe:
         started = time.perf_counter()
         driven = fleet_drive(lane_fleet, 50, 50, seconds=0.05,
                              pipeline=pipe, record=False)
         fleet_lane_s = time.perf_counter() - started
         targets = [f"dev-{i}" for i in range(count)]
-        probe_fn = synthetic_probe(latency_s=0.02)
+        probe_serial_tracker = _InFlight(
+            synthetic_probe(latency_s=0.02))
         started = time.perf_counter()
         for target in targets:
-            probe_fn(target)
+            probe_serial_tracker(target)
         probe_serial_s = time.perf_counter() - started
+        probe_lane_tracker = _InFlight(
+            synthetic_probe(latency_s=0.02))
         started = time.perf_counter()
-        probed = probe_many(targets, probe_fn=probe_fn,
+        probed = probe_many(targets, probe_fn=probe_lane_tracker,
                             pipeline=pipe)
         probe_lane_s = time.perf_counter() - started
-        blockers = [pipe.submit(lambda: time.sleep(0.6),
-                                background=True)
+        blockers = [pipe.submit(_blocker, background=True)
                     for _ in range(workers * 2)]
-        time.sleep(0.05)  # let background occupy its lanes
+        background_started.wait(timeout=10)
         started = time.perf_counter()
         owner_future = pipe.submit(lambda: "owner-done", owner=True)
         owner_result = owner_future.result(timeout=10)
         owner_wait_s = time.perf_counter() - started
+        owner_before_release = not release.is_set() and not all(
+            b.done() for b in blockers)
+        release.set()
         for blocker in blockers:
             blocker.result(timeout=10)
         lane_stats = pipe.stats()["lanes"]
-    ok = (fleet_lane_s < fleet_serial_s
-          and probe_lane_s < probe_serial_s
-          and owner_wait_s < 0.3
+    ok = (fleet_serial_tracker.maximum == 1
+          and fleet_lane_tracker.maximum > 1
+          and probe_serial_tracker.maximum == 1
+          and probe_lane_tracker.maximum > 1
+          and owner_before_release
           and all(d.get("ok") for d in driven)
           and all(p.get("ok") for p in probed))
     record_hardware_outcome(
@@ -1486,6 +1533,13 @@ def speed_proof(robots: int = 16, *, workers: int = 8
                           if probe_lane_s else None),
         "fleet_ok": sum(1 for d in driven if d.get("ok")),
         "probe_ok": sum(1 for p in probed if p.get("ok")),
+        "fleet_max_in_flight_serial": fleet_serial_tracker.maximum,
+        "fleet_max_in_flight_lanes": fleet_lane_tracker.maximum,
+        "probe_max_in_flight_serial":
+            probe_serial_tracker.maximum,
+        "probe_max_in_flight_lanes": probe_lane_tracker.maximum,
+        "owner_completed_before_background_release":
+            owner_before_release,
         "owner_wait_s_under_saturation": round(owner_wait_s, 3),
         "owner_result": owner_result,
         "lanes": lane_stats,

@@ -33,6 +33,25 @@ import pytest
 from nomorals.media.download_kit import ResumeReport
 
 
+@pytest.fixture(autouse=True)
+def _isolated_failure_memory(tmp_path, monkeypatch):
+    """The download chain reads/writes the DURABLE per-URL failure
+    memory (NM_HOME-resolved, 6h TTL): a URL another test — or an
+    earlier campaign shard sharing the home — failed on
+    (youtube.com/watch?v=abc, cdn.example.test/track.mp3 are
+    fixture URLs across the suite) is refused at the guard as
+    "this link failed recently" before the stubbed fetch ever
+    runs.  This file was missing the isolation every sibling
+    download test carries; each test gets a fresh home and an
+    empty memory, and leaves neither behind."""
+    from nomorals.media import download_failures
+
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nm-home"))
+    download_failures.clear_failures()
+    yield
+    download_failures.clear_failures()
+
+
 # ── helpers ───────────────────────────────────────────────────────────
 
 

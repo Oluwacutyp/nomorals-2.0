@@ -62,6 +62,7 @@ __all__ = [
 #: Devon's job to fix, but a broken network must not turn every
 #: rendered open into a pip run.
 _PROVISION_ATTEMPTED = False
+_PROVISION_LOCK = threading.Lock()
 
 #: Profiles that cannot host a Chromium build. Provisioning there
 #: would burn a constrained device for an install that can never
@@ -259,16 +260,23 @@ def ensure_playwright(*, runner: Callable[..., Any] | None = None,
 
     Under a test runner the environment is never mutated (the
     availability state is simulated by the tests there instead).
+    An explicitly injected ``runner`` is that simulation seam: it
+    replaces the real subprocess entirely, so neither the pytest
+    guard nor the profile gate applies to it — the caller has
+    taken responsibility for what runs.  (Before, the pep668
+    retry tests had to delete ``pytest`` from ``sys.modules`` to
+    reach their fake runner; under campaign parallelism another
+    thread re-imported pytest first, the guard fired, and the
+    runner was never called — wave 71.)
     """
     global _PROVISION_ATTEMPTED
     if playwright_usable():
         return True
-    if _PROVISION_ATTEMPTED:
+    # Guards that never attempted an install do not burn the one
+    # attempt: a later call that may install still gets it.
+    if runner is None and "pytest" in sys.modules:
         return False
-    _PROVISION_ATTEMPTED = True
-    if "pytest" in sys.modules:
-        return False
-    if not _profile_allows_install(profile_kind):
+    if runner is None and not _profile_allows_install(profile_kind):
         _log.info(
             "browser engine self-provision skipped: this profile "
             "cannot host a Chromium build; rendered tabs report "
@@ -276,6 +284,10 @@ def ensure_playwright(*, runner: Callable[..., Any] | None = None,
         _record("browser.provision.profile",
                 RuntimeError("profile cannot host a Chromium build"))
         return False
+    with _PROVISION_LOCK:
+        if _PROVISION_ATTEMPTED:
+            return False
+        _PROVISION_ATTEMPTED = True
     run = runner or _run
     steps = [
         ([sys.executable, "-m", "pip", "install", "playwright"],

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-import sqlite3
 from pathlib import Path
 
 import pytest
@@ -281,25 +280,28 @@ class TestRoadmapNumbers:
         assert m, "ROADMAP must carry a 'schema version: N' line"
         assert int(m.group(1)) == latest_version() == len(MIGRATIONS)
 
-    def test_table_count_matches_live_db_when_present(self):
-        db = ROOT / "data" / "nomorals.db"
-        if not db.exists():
-            pytest.skip("no live data/nomorals.db in this checkout")
+    def test_table_count_matches_fresh_migration_census(self):
+        # ROADMAP's pinned count is the FRESH-migration count (its
+        # own "How counted" note): a long-lived data/nomorals.db
+        # carries runtime-created tables beyond the migration set,
+        # so comparing the pin to that live DB fails on any host
+        # where Devon has actually run (128 pinned vs 129 live).
+        # The census constants are proven against a real fresh
+        # migration by test_audit_fix_docs.TestSchemaPin; here the
+        # ROADMAP line is proven against the census, with no
+        # live-DB skip.
+        from tests.registry_census import (
+            REAL_TABLE_CENSUS,
+            TOTAL_TABLE_CENSUS,
+        )
+
         text = ROADMAP.read_text()
-        m = re.search(r"(?m)^tables:\s*(\d+) real", text)
-        assert m, "ROADMAP must carry a 'tables: N real …' line"
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        try:
-            tables = [r[0] for r in con.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'")]
-        finally:
-            con.close()
-        real = [t for t in tables
-                if not (t.endswith(("_fts", "_fts_config", "_fts_content",
-                                    "_fts_data", "_fts_docsize", "_fts_idx")))
-                and t not in ("sqlite_sequence", "schema_migrations",
-                              "schema_migrations_repeatable")]
-        assert int(m.group(1)) == len(real)
+        m = re.search(
+            r"(?m)^tables:\s*(\d+) real \((\d+) total incl\. FTS shadow tables\)",
+            text)
+        assert m, "ROADMAP must carry a 'tables: N real (M total …)' line"
+        assert int(m.group(1)) == REAL_TABLE_CENSUS
+        assert int(m.group(2)) == TOTAL_TABLE_CENSUS
 
     def test_stale_v7_claim_is_gone(self):
         text = ROADMAP.read_text()

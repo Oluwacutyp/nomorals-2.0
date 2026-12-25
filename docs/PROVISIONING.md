@@ -3,7 +3,7 @@
 One registry, one orchestrator, every subsystem's installable needs.
 
 - Registry: `nomorals/tools/provisioning_registry.py` (declarative extra
-  entries) + the legacy 22 backends in `nomorals/tools/models_provision.py`.
+  entries) + the legacy 23 backends in `nomorals/tools/models_provision.py`.
 - Orchestrator: `nomorals/tools/models_provision.py`
   (`provision_models`, `plan_models`, `verify_models`, `purge_models`,
   `update_report`, `key_health`).
@@ -21,7 +21,8 @@ ACE-Step `uv sync` in the process cwd, `nm models setup` unreachable,
 lifecycle download shape, piper kwarg, madmom Windows paths).
 
 After: **111 registry entries, ~1008.8 GB nominal if everything were
-installed** — the 22 legacy backends (48.7 GB) plus 89 extra entries.
+installed** — the 23 legacy backends plus 88 extra entries (rembg is
+a legacy backend only; it is not re-registered as an extra entry).
 The default working set — what bare `/models install` actually pulls
 — is **83 entries, ~237.6 GB nominal**; the other **28 entries
 (~771.2 GB) are opt-in** (see below) and install only by explicit

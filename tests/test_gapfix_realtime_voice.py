@@ -528,15 +528,25 @@ def test_inprocess_round_trip():
 
 def test_tcp_round_trip():
     server = _skip_server()
-    port = _free_port()
     stop = threading.Event()
+    ready = threading.Event()
+    bound = {}
+    # Port 0 + on_listen/ready_event: the OS assigns the port and the
+    # client connects only once the listener is accepting. The old
+    # probe-a-free-port-then-connect shape raced twice (another
+    # process could take the probed port; the client could connect
+    # before the server thread bound) and refused under campaign
+    # load (wave 71).
     thread = threading.Thread(
         target=rt.serve_tcp,
-        args=(server, "127.0.0.1", port),
-        kwargs={"stop_event": stop}, daemon=True)
+        args=(server, "127.0.0.1", 0),
+        kwargs={"stop_event": stop, "ready_event": ready,
+                "on_listen": lambda h, p: bound.update(host=h, port=p)},
+        daemon=True)
     thread.start()
     try:
-        client = rt.TcpClient("127.0.0.1", port)
+        assert ready.wait(timeout=10), "TCP sidecar never started listening"
+        client = rt.TcpClient(bound["host"], bound["port"])
         first = rt.VocodeAudioRequest(
             float_audio=[0.1] * 5, request_batch_number=1,
             buffer_size_minimum=10, skip_vocode=True)

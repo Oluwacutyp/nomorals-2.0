@@ -2569,6 +2569,10 @@ class WhatsAppAdapter(ChatAdapter):
                 if report["sent"] or report["dropped"] or report["held"]:
                     _log.info("whatsapp outbox flush: %s", report)
             except Exception as exc:  # noqa: BLE001
+                # Ledger, not just debug: a flush that dies leaves
+                # queued replies undelivered with no trace (wave 71).
+                record_failure(
+                    "whatsapp.WhatsAppAdapter._flush_outbox_async", exc)
                 _log.debug("whatsapp outbox flush failed: %s", exc)
 
         threading.Thread(target=_job, name="wa-outbox-flush", daemon=True).start()
@@ -2673,6 +2677,10 @@ class WhatsAppAdapter(ChatAdapter):
                     return False
             return True
         except Exception as exc:  # noqa: BLE001
+            # Ledger, not just debug: this swallow hid a seam
+            # TypeError that left entries queued forever (wave 71).
+            record_failure(
+                "whatsapp.WhatsAppAdapter._deliver_entry", exc)
             _log.debug("whatsapp outbox entry failed: %s", exc)
             return False
 

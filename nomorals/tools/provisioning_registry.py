@@ -1,5 +1,5 @@
 """The unified provisioning registry — ONE declarative list of
-everything Devon needs installed, beyond the legacy 22 backends in
+everything Devon needs installed, beyond the legacy 23 backends in
 ``models_provision.BACKENDS`` (which this registry extends, never
 duplicates: legacy entries are derived from ``_BACKEND_INFO`` there).
 

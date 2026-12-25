@@ -1556,8 +1556,16 @@ def render_scene(scene: Scene3D, *,
     function an auditor can recompute from the document alone.
     With no serving rung this raises :class:`Scene3DError` (the
     registry refusal) — it never falls back to a stub render.
+
+    A rung that probes available but then *fails the render* (its
+    binary vanished or was rebuilt under it, the external engine
+    died mid-frame — wave-71 campaign renderer-error) does not
+    end the render: the next capable rung serves, and the failure
+    rides the resolution record's ``render_failures`` so the
+    substitution is evidence, never silent. An explicitly named
+    rung stays strict — the caller asked for that engine, so its
+    failure is the answer.
     """
-    renderer, record = resolve_renderer(scene, name=name)
     frame_list = (sorted({int(f) for f in frames})
                   if frames is not None
                   else list(range(scene.duration_frames + 1)))
@@ -1566,18 +1574,54 @@ def render_scene(scene: Scene3D, *,
     out_dir = Path(workdir) if workdir else Path(
         tempfile.mkdtemp(prefix="scene3d-"))
     out_dir.mkdir(parents=True, exist_ok=True)
-    result = renderer.render_frames(scene, frames=frame_list,
-                                    workdir=out_dir)
-    if not isinstance(result, dict) or "frames" not in result:
-        raise Scene3DError(
-            f"renderer {renderer.name!r} returned a record without "
-            f"'frames' — the contract is an image-sequence record "
-            f"(frames_dir/pattern/framerate/frames)")
-    result = dict(result)
-    result["renderer"] = renderer.name
-    result["resolution"] = record
-    result["state_hashes"] = {
-        str(f): _state_hash(scene_state_at(scene, f))
-        for f in frame_list}
-    result["scene_hash"] = scene.doc_hash or scene.compute_hash()
-    return result
+    candidates = [name] if name is not None else registered_renderers()
+    if not candidates:
+        # Preserve the registry's own no-rung refusal wording.
+        resolve_renderer(scene, name=name)
+    render_failures: list[dict[str, Any]] = []
+    last_error: Exception | None = None
+    for candidate in candidates:
+        try:
+            renderer, record = resolve_renderer(scene, name=candidate)
+        except Scene3DError as exc:
+            # Probe/capability refusal for this rung; a named rung
+            # re-raises, an unnamed walk records and moves on. The
+            # final raise below carries every refusal.
+            if name is not None:
+                raise
+            render_failures.append(
+                {"renderer": candidate, "reason": str(exc)})
+            last_error = exc
+            continue
+        try:
+            result = renderer.render_frames(
+                scene, frames=frame_list, workdir=out_dir)
+            if not isinstance(result, dict) or "frames" not in result:
+                raise Scene3DError(
+                    f"renderer {renderer.name!r} returned a record "
+                    f"without 'frames' — the contract is an "
+                    f"image-sequence record "
+                    f"(frames_dir/pattern/framerate/frames)")
+        except Exception as exc:  # noqa: BLE001 - next rung serves
+            if name is not None:
+                raise
+            render_failures.append({
+                "renderer": renderer.name,
+                "reason": f"{type(exc).__name__}: {exc}"})
+            last_error = exc
+            continue
+        result = dict(result)
+        result["renderer"] = renderer.name
+        if render_failures:
+            record = {**record, "render_failures": render_failures}
+        result["resolution"] = record
+        result["state_hashes"] = {
+            str(f): _state_hash(scene_state_at(scene, f))
+            for f in frame_list}
+        result["scene_hash"] = scene.doc_hash or scene.compute_hash()
+        return result
+    detail = "; ".join(
+        f"{e['renderer']}: {e['reason']}" for e in render_failures)
+    raise Scene3DError(
+        f"no registered 3D renderer could render the scene: "
+        f"{detail}") from last_error

@@ -15,6 +15,7 @@ import gzip
 import hashlib
 import mimetypes
 import os
+import re
 import shutil
 import time
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator
 
 from ..core.errors import ConstraintViolation, NotFound, StorageError
 from ..core.logging_setup import get_logger
+from ..core.paths import real_path
 from ..core.style import active_theme, header, kv_lines, styled_table
 from .atomic_write import fsync_dir
 from .db import Database, atomic_write_bytes
@@ -82,7 +84,18 @@ class BlobStore:
         ),
     ) -> None:
         self.db = db
-        self.root = Path(root).expanduser()
+        # A root minted from an auto-vivified attribute
+        # (Path(ctx.db.path) on a MagicMock context succeeds via
+        # __fspath__ -> "MagicMock/mock.db.path/<id>") is not a
+        # location anyone chose: rooting the store there creates
+        # that litter tree in the cwd, illegal filenames and all
+        # (wave 71).  Refuse before mkdir; wiring callers already
+        # treat a failed store construction as "unavailable".
+        resolved = real_path(root)
+        if resolved is None:
+            raise StorageError(
+                f"blob store root is not a real path: {root!r}")
+        self.root = resolved.expanduser()
         self.root.mkdir(parents=True, exist_ok=True)
         self.compress_above = compress_above
         self.compressible = compressible
@@ -91,7 +104,17 @@ class BlobStore:
 
     # ── paths ────────────────────────────────────────────────────────────────
     def path_for(self, sha256: str, compressed: bool = False) -> Path:
-        """Two-level fan-out keeps any single directory small."""
+        """Two-level fan-out keeps any single directory small.
+
+        The address must be a real SHA-256 hex digest: anything
+        else (a mock row's auto-vivified ``row["sha256"]``, a
+        truncated id) stringified into a filename is how
+        ``<MagicMock …>.gz`` files landed in the tree (wave 71).
+        """
+        if not isinstance(sha256, str) \
+                or not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            raise StorageError(
+                f"blob address is not a sha256 digest: {sha256!r}")
         suffix = ".gz" if compressed else ""
         return self.root / sha256[:2] / sha256[2:4] / f"{sha256}{suffix}"
 
@@ -622,19 +645,43 @@ class BlobStore:
         ])
 
     # ── metadata ─────────────────────────────────────────────────────────────
+    @staticmethod
+    def _info_from_row(row: Any) -> BlobInfo | None:
+        """A BlobInfo only from a row with real field types.
+
+        An auto-vivifying db stand-in answers query_one with a
+        MagicMock whose every field is another MagicMock; trusting
+        it made put() take the dedup path for a blob that does not
+        exist and mint mock-repr filenames (wave 71).  A row that
+        is not shaped like the table is no row.
+        """
+        try:
+            sha = row["sha256"]
+            size, stored = row["size"], row["stored"]
+            refcount, created = row["refcount"], row["created_at"]
+            mime, compressed = row["mime"], row["compressed"]
+        except Exception:  # noqa: BLE001 - unshaped row = no row
+            return None
+        if not isinstance(sha, str) \
+                or not re.fullmatch(r"[0-9a-f]{64}", sha):
+            return None
+        if not all(isinstance(v, (int, float))
+                   and not isinstance(v, bool)
+                   for v in (size, stored, refcount, created)):
+            return None
+        if not isinstance(mime, str) \
+                or not isinstance(compressed, (int, bool)):
+            return None
+        return BlobInfo(
+            sha256=sha, size=int(size), mime=mime,
+            compressed=bool(compressed), stored=int(stored),
+            refcount=int(refcount), created_at=float(created))
+
     def info(self, sha256: str) -> BlobInfo | None:
         row = self.db.query_one(f"SELECT * FROM {self.TABLE} WHERE sha256 = ?", (sha256,))
         if row is None:
             return None
-        return BlobInfo(
-            sha256=row["sha256"],
-            size=row["size"],
-            mime=row["mime"],
-            compressed=bool(row["compressed"]),
-            stored=row["stored"],
-            refcount=row["refcount"],
-            created_at=row["created_at"],
-        )
+        return self._info_from_row(row)
 
     def exists(self, sha256: str) -> bool:
         return self.info(sha256) is not None
@@ -695,10 +742,8 @@ class BlobStore:
         if sha256 is not None:
             rows = [self.info(sha256)]
         else:
-            rows = [
-                BlobInfo(r["sha256"], r["size"], r["mime"], bool(r["compressed"]), r["stored"], r["refcount"], r["created_at"])
-                for r in self.db.query(f"SELECT * FROM {self.TABLE}")
-            ]
+            rows = [self._info_from_row(r)
+                    for r in self.db.query(f"SELECT * FROM {self.TABLE}")]
         for info in rows:
             if info is None:
                 continue
@@ -725,7 +770,8 @@ class BlobStore:
         The ``.trash`` directory is excluded: trashed blobs are accounted for
         by :meth:`list_trash`, not orphans.
         """
-        indexed = {r["sha256"] for r in self.db.query(f"SELECT sha256 FROM {self.TABLE}")}
+        indexed = {r["sha256"] for r in self.db.query(f"SELECT sha256 FROM {self.TABLE}")
+                   if isinstance(r["sha256"], str)}
         trash = self._trash_dir.resolve()
         found: list[str] = []
         for path in self.root.rglob("*"):

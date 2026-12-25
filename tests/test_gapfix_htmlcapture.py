@@ -10,7 +10,6 @@ page — plus the bounds and the honest reporting around it.
 from __future__ import annotations
 
 import io
-import sys
 import types
 from pathlib import Path
 
@@ -167,15 +166,13 @@ def test_injected_factory_capture_is_reported_honestly(tmp_path):
 
 
 # ── self-provision: PEP 668 retry ──────────────────────────────────────────
-
-
-def _no_pytest(monkeypatch):
-    monkeypatch.delitem(sys.modules, "pytest", raising=False)
+# The injected runner is the simulation seam: it must be reached
+# as-is under pytest (no deleting pytest from sys.modules — that
+# hack raced campaign parallelism and the runner was never called).
 
 
 def test_ensure_playwright_retries_pep668_with_break_system_packages(
         monkeypatch):
-    _no_pytest(monkeypatch)
     state = {"ok": False}
     monkeypatch.setattr(provision, "playwright_usable",
                         lambda: state["ok"])
@@ -205,7 +202,6 @@ def test_ensure_playwright_retries_pep668_with_break_system_packages(
 
 
 def test_ensure_playwright_gives_up_after_the_retry(monkeypatch):
-    _no_pytest(monkeypatch)
     monkeypatch.setattr(provision, "playwright_usable", lambda: False)
     monkeypatch.setattr(provision, "_PROVISION_ATTEMPTED", False)
     commands: list[list[str]] = []
