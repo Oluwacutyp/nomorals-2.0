@@ -3163,7 +3163,8 @@ class ToolRegistry:
             self._needs_brain_cache_path = Path(needs_brain_cache)
             self._needs_brain_cache_disabled = False
         self._tools: dict[str, ToolSpec] = {}
-        self._incidents: list[dict[str, str]] = []
+        self._incidents: list[dict[str, Any]] = []
+        self._incident_keys: set[tuple] = set()
         self.calls: list[dict[str, Any]] = []
         self._call_limit = 2000
         self.stats = {"calls": 0, "denied": 0, "errors": 0, "seconds": 0.0}
@@ -3208,15 +3209,26 @@ class ToolRegistry:
     INCIDENT_KINDS = ("duplicate", "override", "community-skip",
                       "partial-module", "custom-collision", "adoption-skip")
 
-    def record_incident(self, kind: str, name: str, reason: str) -> None:
+    def record_incident(self, kind: str, name: str, reason: str,
+                        existing: str = "", incoming: str = "") -> None:
         if kind not in self.INCIDENT_KINDS:
             raise ValidationError(f"unknown incident kind {kind!r}")
         if not str(reason or "").strip():
             raise ValidationError("incident reason required")
-        self._incidents.append({"kind": kind, "name": str(name), "reason": str(reason)})
+        key = (kind, str(name), existing, incoming)
+        with self._lock:
+            if key in self._incident_keys:
+                return
+            self._incident_keys.add(key)
+            self._incidents.append({
+                "seq": len(self._incidents) + 1, "kind": kind,
+                "name": str(name), "reason": str(reason),
+                "existing": existing, "incoming": incoming,
+                "ts": time.monotonic()})
 
-    def incidents(self) -> list[dict[str, str]]:
-        return [dict(i) for i in self._incidents]
+    def incidents(self) -> tuple[dict[str, Any], ...]:
+        with self._lock:
+            return tuple(dict(i) for i in self._incidents)
 
     def register_capability_extension(self, capability: str) -> None:
         """Register an extension capability (outside Capability.ALL).
