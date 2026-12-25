@@ -403,6 +403,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/audio", "devon_audio"),
     ("GET", "/v1/devon/power", "devon_power"),
     ("POST", "/v1/devon/power", "devon_power"),
+    ("GET", "/v1/devon/location", "devon_location"),
+    ("POST", "/v1/devon/location", "devon_location"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -479,6 +481,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/audio": "Audio speak/transcribe + reads (JSON {action, text, path, home, engine, voice, pace, speed, gap_ms, provider, language, limit, offset}; credentials from server env only, never echoed)",
     "GET /v1/devon/power": "Power status/home/classes/tiers/constraints/scheduler/deferred/ledger paged (?action=deferred&power_class=heavy&limit=5&offset=5 | ?action=status; heavy waits for good power)",
     "POST /v1/devon/power": "Power enqueue/poll/complete/fail/tick + reads (JSON {action, params, power_class, tier, task_type, job_id, worker, limit, offset})",
+    "GET /v1/devon/location": "Location status/home/scopes/precisions/consent/fences/reminders/share/share_decisions paged (?action=fences&limit=5&offset=5 | ?action=status; consent-gated, owner-supplied pins, never tracking)",
+    "POST /v1/devon/location": "Location grant/revoke/fence_add/fence_remove/remind/unremind/rearm/pin/share_start/share_stop + reads (JSON {action, sub, scope, shape, point, points, lat, lon, radius_m, label, ref, fence, fire_on, message, chat, minutes, precision, limit, offset}; share ceiling 0=unlimited)",
 }
 
 
@@ -3374,6 +3378,94 @@ class DevonEndpoints:
                                 or "power_failed"),
                             str(out.get("error")
                                 or "power failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_location(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 133: composed location query over consent/fence/
+        # reminder/live-share organ. GET serves reads; mutations
+        # (incl. pin evaluation and sub-alias forms) are POST-only.
+        # Owner only: person/root are never taken from the caller.
+        from nomorals.tools.location import location_query
+
+        fields = ("action", "sub", "scope", "shape", "point",
+                  "points", "lat", "lon", "radius_m", "label", "ref",
+                  "id", "fence", "fire_on", "message", "chat",
+                  "minutes", "precision", "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+            params = q.get("params") if isinstance(
+                body.get("params"), dict) else {}
+            params = {k: v for k, v in params.items()
+                      if k not in ("person", "root")}
+            for k in fields:
+                if k in body and k not in params:
+                    params[k] = body[k]
+            q["params"] = params
+        else:
+            q = {k: request.query.get(k) for k in fields}
+            q["params"] = {}
+        action = str(q.get("action") or "status").strip().lower()
+        sub = str(q.get("sub") or "").strip().lower()
+        effective = {
+            ("consent", "grant"): "grant",
+            ("consent", "revoke"): "revoke",
+            ("consent", "list"): "consent",
+            ("fence", "add"): "fence_add",
+            ("fence", "list"): "fences",
+            ("fence", "remove"): "fence_remove",
+            ("remind", "add"): "remind",
+            ("remind", "list"): "reminders",
+            ("remind", "remove"): "unremind",
+            ("remind", "rearm"): "rearm",
+            ("share", "start"): "share_start",
+            ("share", "stop"): "share_stop",
+            ("share", "status"): "share",
+            ("share", "decisions"): "share_decisions",
+        }.get((action, sub), action)
+        if not is_post and effective not in (
+                "status", "home", "scopes", "precisions", "consent",
+                "fences", "reminders", "share", "share_decisions"):
+            raise HttpError(400, "bad_input",
+                            "location mutations are POST-only")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        out = location_query(
+            action=action, params=q.get("params"), sub=sub,
+            scope=str(q.get("scope") or ""),
+            shape=str(q.get("shape") or ""),
+            point=q.get("point") or "", points=q.get("points") or "",
+            lat=q.get("lat"), lon=q.get("lon"),
+            radius_m=q.get("radius_m"),
+            label=str(q.get("label") or ""),
+            ref=str(q.get("ref") or q.get("id") or ""),
+            fence=str(q.get("fence") or ""),
+            fire_on=str(q.get("fire_on") or ""),
+            message=str(q.get("message") or ""),
+            chat=str(q.get("chat") or ""), minutes=q.get("minutes"),
+            precision=str(q.get("precision") or ""),
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "location_failed"),
+                            str(out.get("error")
+                                or "location failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
