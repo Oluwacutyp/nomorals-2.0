@@ -43,6 +43,7 @@ __all__ = [
     "GraphDeclaration",
     "graph_declaration_census",
     "graph_declarations_for",
+    "validate_tool_metadata",
 ]
 
 #: The graph dimensions every tool is censused on, in report order.
@@ -68,6 +69,34 @@ class GraphDeclaration:
     status: str  # DECLARED | DERIVED | UNKNOWN
     value: tuple[str, ...] = ()
     rule: str = ""
+
+
+def validate_tool_metadata(name: str, metadata: Any) -> dict[str, Any]:
+    """Validate author ``metadata`` at registration time.
+
+    Returns a shallow copy safe to store on the spec. ``metadata``
+    must be a dict (or None) with string keys; a ``graph`` entry is
+    validated by the same rules the census applies, so a typo'd
+    dimension or malformed value is refused where the author wrote
+    it instead of surfacing only when the census runs. Other keys
+    are author data and pass through untouched.
+    """
+    if metadata is None:
+        return {}
+    if not isinstance(metadata, dict):
+        raise ValueError(
+            f"tool {name!r}: metadata must be a dict, got "
+            f"{type(metadata).__name__}")
+    for key in metadata:
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError(
+                f"tool {name!r}: metadata keys must be non-blank "
+                f"strings, got {key!r}")
+    if "graph" in metadata:
+        probe = type("_MetadataProbe", (), {
+            "name": name, "metadata": metadata})()
+        _declared_graph(probe)
+    return dict(metadata)
 
 
 def _declared_graph(spec: Any) -> dict[str, tuple[str, ...]]:
