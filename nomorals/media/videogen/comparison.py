@@ -78,6 +78,7 @@ Writes ``comparison.json`` + ``COMPARISON.md`` into the out dir.
 
 from __future__ import annotations
 
+import copy
 import datetime
 import hashlib
 import json
@@ -577,7 +578,60 @@ def probe_file(path: str | os.PathLike[str]) -> dict[str, Any]:
     return result
 
 
+#: Whole-file QA measurements memoised by (name, path, size,
+#: mtime_ns, extra) — same contract as the probe memo (wave 69).
+#: The comparison suite measures the same fixture/sample renders
+#: in many tests and measure_quality re-measures renders row
+#: assembly already QA'd; each measurement is one or more full
+#: 1080x1920 ffmpeg decode passes, so re-measuring an unchanged
+#: file was pure repeated CPU and a named timeout leaf.  A
+#: re-rendered file stats differently and is re-measured; callers
+#: get a deep copy, never the memo itself.  Bounded: the cache
+#: clears wholesale past 128 entries (renders are few, results
+#: are small dicts).
+_MEASURE_CACHE: dict[tuple, dict[str, Any]] = {}
+_MEASURE_LOCK = threading.Lock()
+
+
+def _memo(name: str, path: str | os.PathLike[str], extra: tuple,
+          compute) -> dict[str, Any]:
+    try:
+        stat = Path(path).stat()
+        key = (name, str(path), stat.st_size, stat.st_mtime_ns, extra)
+    except OSError:
+        return compute()
+    with _MEASURE_LOCK:
+        hit = _MEASURE_CACHE.get(key)
+    if hit is not None:
+        return copy.deepcopy(hit)
+    result = compute()
+    with _MEASURE_LOCK:
+        if len(_MEASURE_CACHE) >= 128:
+            _MEASURE_CACHE.clear()
+        _MEASURE_CACHE[key] = copy.deepcopy(result)
+    return result
+
+
 _PARALLEL_LOCAL = threading.local()
+
+
+def _ffmpeg_thread_args() -> list[str]:
+    """Decoder thread budget for QA passes (wave 69).
+
+    ffmpeg defaults to a thread per host core; three parallel QA
+    jobs therefore spawned ~12 decoder threads on a 1.5-CPU box
+    and thrashed.  Inside a parallel QA job each pass gets its
+    share of the usable-CPU budget (NM_CPU_BUDGET-aware via
+    profile.cpu_count); a standalone pass gets the whole budget.
+    """
+    try:
+        from ...core.profile import cpu_count
+
+        budget = cpu_count()
+    except Exception:  # noqa: BLE001 - sizing hint only
+        budget = 2
+    lanes = max(1, int(getattr(_PARALLEL_LOCAL, "workers", 1) or 1))
+    return ["-threads", str(max(1, budget // lanes))]
 
 
 def _parallel(fn, items):
@@ -606,23 +660,34 @@ def _parallel(fn, items):
         workers = 2
     from concurrent.futures import ThreadPoolExecutor
 
+    lanes = max(1, min(workers, len(items)))
+
     def run(item):
         _PARALLEL_LOCAL.depth = 1
+        _PARALLEL_LOCAL.workers = lanes
         try:
             return fn(item)
         finally:
             _PARALLEL_LOCAL.depth = 0
+            _PARALLEL_LOCAL.workers = 1
 
-    with ThreadPoolExecutor(
-            max_workers=max(1, min(workers, len(items)))) as pool:
+    with ThreadPoolExecutor(max_workers=lanes) as pool:
         return list(pool.map(run, items))
 
 
 def decode_errors(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Decode the whole file; any error line is a failure (§4.3).
+
+    Memoised per unchanged file (see _MEASURE_CACHE)."""
+    return _memo("decode", path, (),
+                 lambda: _decode_errors_uncached(path))
+
+
+def _decode_errors_uncached(path: str | os.PathLike[str]) -> dict[str, Any]:
     """Decode the whole file; any error line is a failure (§4.3)."""
     proc = subprocess.run(
-        [_ffmpeg_path(), "-hide_banner", "-v", "error", "-i", str(path),
-         "-f", "null", "-"],
+        [_ffmpeg_path(), "-hide_banner", "-v", "error",
+         *_ffmpeg_thread_args(), "-i", str(path), "-f", "null", "-"],
         capture_output=True, text=True, timeout=300)
     errors = [ln.strip() for ln in (proc.stderr or "").splitlines()
               if ln.strip()]
@@ -638,7 +703,8 @@ def _grab_gray(path: str, t: float, *, size: int = 64) -> Any | None:
     except ImportError:
         return None
     proc = subprocess.run(
-        [_ffmpeg_path(), "-v", "error", "-ss", f"{t:.2f}", "-i", path,
+        [_ffmpeg_path(), "-v", "error", *_ffmpeg_thread_args(),
+         "-ss", f"{t:.2f}", "-i", path,
          "-vf", f"scale={size}:{size},format=gray", "-frames:v", "1",
          "-f", "rawvideo", "-"],
         capture_output=True, timeout=60)
@@ -691,6 +757,14 @@ def phash_distance(a: int, b: int) -> int:
 
 
 def measure_frames_vary(path: str | os.PathLike[str], *,
+                        duration_s: float) -> dict[str, Any]:
+    """Sampled frames must actually differ (§4.3); memoised."""
+    return _memo("frames_vary", path, (round(float(duration_s), 3),),
+                 lambda: _measure_frames_vary_uncached(
+                     path, duration_s=duration_s))
+
+
+def _measure_frames_vary_uncached(path: str | os.PathLike[str], *,
                         duration_s: float) -> dict[str, Any]:
     """Sampled frames must actually differ (§4.3).
 
@@ -763,6 +837,12 @@ def _sample_luma(path: str, *, fractions: tuple[float, ...]
 
 
 def measure_lighting(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Lighting gate (§4.3); memoised per unchanged file."""
+    return _memo("lighting", path, (),
+                 lambda: _measure_lighting_uncached(path))
+
+
+def _measure_lighting_uncached(path: str | os.PathLike[str]) -> dict[str, Any]:
     """Lighting: no crushed blacks, no blown highlights (§4.3).
 
     Measured per frame from decoded luma (mean, p1, p99, and the
@@ -807,7 +887,8 @@ def _frame_crcs(path: str) -> list[str]:
     """Exact per-frame CRCs (ffmpeg framecrc) — equal neighbours are
     exact-duplicate frames."""
     proc = subprocess.run(
-        [_ffmpeg_path(), "-hide_banner", "-v", "error", "-i", path,
+        [_ffmpeg_path(), "-hide_banner", "-v", "error",
+         *_ffmpeg_thread_args(), "-i", path,
          "-map", "0:v", "-f", "framecrc", "-"],
         capture_output=True, text=True, timeout=300)
     crcs: list[str] = []
@@ -834,8 +915,9 @@ def _luma_series(path: str) -> list[float]:
         return []
     n = max(1, int(round(fps * duration)))
     proc = subprocess.run(
-        [_ffmpeg_path(), "-v", "error", "-i", path,
-         "-vf", "scale=64:36,format=gray", "-f", "rawvideo", "-"],
+        [_ffmpeg_path(), "-v", "error", *_ffmpeg_thread_args(),
+         "-i", path, "-vf", "scale=64:36,format=gray",
+         "-f", "rawvideo", "-"],
         capture_output=True, timeout=300)
     raw = proc.stdout or b""
     frame_bytes = 64 * 36
@@ -847,6 +929,12 @@ def _luma_series(path: str) -> list[float]:
 
 
 def measure_motion(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Motion smoothness (§4.3); memoised per unchanged file."""
+    return _memo("motion", path, (),
+                 lambda: _measure_motion_uncached(path))
+
+
+def _measure_motion_uncached(path: str | os.PathLike[str]) -> dict[str, Any]:
     """Motion smoothness (§4.3): zero duplicated frames; judder
     events (frame-to-frame luma change reversing direction within 3
     frames) ≤ 1 per 10 s."""
@@ -1060,6 +1148,12 @@ def measure_safe_area_contrast(*, text_boxes: list[dict[str, Any]] | None,
 
 
 def measure_loudness(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Measured loudness (§4.3/T3); memoised per unchanged file."""
+    return _memo("loudness", path, (),
+                 lambda: _measure_loudness_uncached(path))
+
+
+def _measure_loudness_uncached(path: str | os.PathLike[str]) -> dict[str, Any]:
     """Measured loudness (ffmpeg loudnorm first pass, §4.3/T3).
 
     :func:`edit_engine.audio.loudness_measure` returns the loudnorm
@@ -1181,7 +1275,12 @@ def measure_quality(path: str | os.PathLike[str], task_id: str, *,
             return QaDept.check(p, expected_size=expected,
                                 expected_duration=expected_duration)
 
-        jobs["qa_dept"] = _qa
+        # Evidence passes memoised per unchanged file (wave 69):
+        # QaDept/measure_render each seek-sample the render, and
+        # the same sample/fixture is QA'd by several tests.
+        jobs["qa_dept"] = lambda: _memo(
+            "qa_dept", p, (expected, round(float(expected_duration), 3)),
+            _qa)
 
     def _edit_gate():
         try:
@@ -1198,7 +1297,11 @@ def measure_quality(path: str | os.PathLike[str], task_id: str, *,
         except Exception as exc:  # noqa: BLE001 - gate evidence optional
             return {"status": "unmeasured", "reason": str(exc)[:200]}
 
-    jobs["edit_gate"] = _edit_gate
+    jobs["edit_gate"] = (
+        (lambda: _memo("edit_gate", p,
+                       (round(float(expected_duration), 3),),
+                       _edit_gate))
+        if document is None else _edit_gate)
     names = list(jobs)
     results = dict(zip(names, _parallel(
         lambda name: jobs[name](), names), strict=True))

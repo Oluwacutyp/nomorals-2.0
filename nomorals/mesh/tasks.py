@@ -620,7 +620,9 @@ class MeshTasks:
         landed = self.queue.complete(
             job_id, result=result, lease_token=lease_token or None)
         if landed:
-            self._clear_progress(job_id)
+            # Keep the final progress checkpoint as the job's
+            # receipt (job detail after complete); dead/cancel
+            # still clear it.
             _emit("mesh.task.completed", {"job_id": job_id})
         return bool(landed)
 

@@ -396,6 +396,9 @@ class TestConfigDelegation:
             "export NM_PARTNER_PLATFORMS=local\n",
             encoding="utf-8")
         monkeypatch.chdir(tmp_path)
+        # .env loads from NM_HOME; a cwd .env needs the explicit
+        # NM_LOAD_CWD_ENV opt-in (untrusted-directory guard).
+        monkeypatch.setenv("NM_HOME", str(tmp_path))
         monkeypatch.delenv("NM_LOG_LEVEL", raising=False)
         monkeypatch.delenv("NM_PARTNER_PLATFORMS", raising=False)
         settings = load_settings()

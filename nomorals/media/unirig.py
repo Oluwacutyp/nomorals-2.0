@@ -440,5 +440,6 @@ def register(registry: Any) -> None:
         ok, reason = gpu_gate()
         if not ok:
             return {"ok": False, "status": "gpu-refused", "detail": reason,
+                    "error": reason,
                     "rigged": None, "blender_snippet": ""}
         return rig_mesh(mesh, out, seed=seed, timeout=timeout)

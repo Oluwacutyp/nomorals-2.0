@@ -55,21 +55,23 @@ def test_temp_mail_cascade_skips_unconfigured_own_domain():
 
     def _fake_get(name):
         seen.append(name)
-        if name == "owndomain":
-            return mock.Mock(probe=lambda: False)
         if name == "mailtm":
             provider = mock.Mock()
             provider.probe.return_value = True
             provider.grab_address.return_value = tm.TempAddress(
                 address="inbox@mail.tm", provider="mailtm")
             return provider
-        raise AssertionError(f"cascade should not reach {name}")
+        # owndomain unconfigured + the rest down: probe False.
+        return mock.Mock(probe=lambda: False)
 
     with mock.patch.object(tm, "get_provider", side_effect=_fake_get):
         addr = tm.grab_address_cascade()
     assert addr.provider == "mailtm"
     assert addr.address == "inbox@mail.tm"
-    assert seen == ["owndomain", "mailtm"]
+    # Providers probe in parallel; grabbing stays preference-order,
+    # so every provider is probed but mailtm (first usable) wins.
+    assert set(seen) == {"owndomain", "mailtm", "1secmail",
+                         "guerrillamail"}
 
 
 def test_mail_message_code_extraction():

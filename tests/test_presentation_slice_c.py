@@ -27,7 +27,9 @@ T0 = 1_800_000_000.0
 
 
 def _flat(msg) -> dict:
-    return {data: label for row in (msg.buttons or [])
+    # Button data carries an exactly-once token suffix
+    # ("balance #ab12cd34"); the command is the part before it.
+    return {data.split(" #")[0]: label for row in (msg.buttons or [])
             for label, data in row}
 
 

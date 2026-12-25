@@ -97,9 +97,12 @@ class SplitTests(unittest.TestCase):
         self.assertIsNone(split_command_stack("/exec echo a && echo b"))
 
     def test_invalid_segment_blocks_stacking(self):
-        # /status takes 0 args: the whole message falls back to the
-        # single-command path, which reports the usage error.
-        self.assertIsNone(split_command_stack("/status extra\n/mood"))
+        # /providers takes 0 args (error kind): the whole message
+        # falls back to the single-command path, which reports the
+        # usage error. (/status takes a tail now — errors topic.)
+        self.assertIsNone(split_command_stack("/providers extra\n/mood"))
+        self.assertEqual(split_command_stack("/status extra\n/mood"),
+                         ["/status extra", "/mood"])
 
     def test_unknown_command_blocks_stacking(self):
         self.assertIsNone(split_command_stack("/status\n/nope"))
@@ -211,7 +214,7 @@ class StackRunTests(unittest.TestCase):
     def setUp(self):
         self.rt = _bare_runtime()
         self.calls = []
-        self.rt._control_status = lambda: self.calls.append("status") or "STATUS-OK"
+        self.rt._control_status = lambda tail="": self.calls.append("status") or "STATUS-OK"
         self.rt._control_mood = lambda tail: self.calls.append(f"mood:{tail}") or f"MOOD:{tail}"
         self.rt._control_search = lambda tail, mode=None, chat_key=None: (
             self.calls.append(f"search:{tail}") or f"SEARCH:{tail}")
@@ -236,7 +239,7 @@ class StackRunTests(unittest.TestCase):
         self.assertIn("MOOD:got STATUS-OK", out)
 
     def test_failure_stops_stack(self):
-        def boom():
+        def boom(tail=""):
             self.calls.append("status")
             raise RuntimeError("boom")
         self.rt._control_status = boom
@@ -308,10 +311,12 @@ class StackRunTests(unittest.TestCase):
         self.assertNotIn("──", out)
 
     def test_semicolon_single_command_is_not_a_command(self):
-        # "/status;" is not a registered kind, so the whole message falls
-        # through as ordinary text — no stack, nothing ran.
+        # "/status;" is not a registered kind: no stack, nothing
+        # ran; the single-command path answers unknown-command
+        # honestly instead of silence.
         out = self._owner("/status; /mood")
-        self.assertEqual(out, "")
+        text = getattr(out, "text", out)
+        self.assertIn("UNKNOWN COMMAND", text)
         self.assertEqual(self.calls, [])
 
     def test_nl_unaffected(self):
@@ -343,9 +348,16 @@ class StopTests(unittest.TestCase):
             _snapshot_adapters=lambda: dict(self.running))
 
     def _owner(self, text, platform="telegram"):
-        chat = SimpleNamespace(key=f"{platform}:1", platform=platform)
+        # WhatsApp owner surface = self-chat (meta stamped by the
+        # adapter); a contact DM private-lanes personal replies.
+        chat = SimpleNamespace(key=f"{platform}:1", platform=platform,
+                               kind="dm", chat_id="1")
+        msg = _msg(chat, text)
+        msg.sender_id = "1"
+        if platform == "whatsapp":
+            msg.meta = {"self_chat": True, "from_owner": True}
         return self.rt.handle_control(text, f"{platform}:1",
-                                       message=_msg(chat, text))
+                                       message=msg)
 
     def test_bare_stop_stops_the_arriving_platform(self):
         from nomorals.social.chat.control import parse_control

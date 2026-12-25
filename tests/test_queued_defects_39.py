@@ -271,7 +271,7 @@ class _FakeDriver:
         self._step = step
 
     def provision(self, service_id: str, progress=None,
-                  cancel=None) -> ProvisionResult:
+                  cancel=None, force_new_account=None) -> ProvisionResult:
         # Mirror ProvisionDriver.provision's contract (slice 37):
         # the runtime passes progress/cancel hooks on every drive.
         if progress is not None:

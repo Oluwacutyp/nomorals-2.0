@@ -135,6 +135,23 @@ def cpu_count() -> int:
         import math
 
         count = min(count, max(1, math.ceil(quota)))
+    # Explicit lane budget (wave 69): a parent that already runs N
+    # lanes in parallel (suite campaign chunks, nested meta-suites)
+    # sets NM_CPU_BUDGET=<cpus per lane> so pools inside a lane size
+    # to their share instead of each claiming the whole host —
+    # 3 campaign chunks x 4 nested suites x multithreaded ffmpeg on
+    # a 1.5-CPU box is how the timeout leaves starved.  The budget
+    # only ever caps; unset/invalid means no cap.  It also covers
+    # hosts where the quota is enforced outside the container and
+    # no cgroup file is visible to read it from.
+    budget = os.environ.get("NM_CPU_BUDGET", "").strip()
+    if budget:
+        try:
+            import math
+
+            count = min(count, max(1, math.ceil(float(budget))))
+        except ValueError:
+            pass
     return max(1, count)
 
 

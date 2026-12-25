@@ -505,13 +505,12 @@ class SweepTests(unittest.TestCase):
     def test_sweep_survives_one_bad_account(self):
         import nomorals.accounts.health as health_mod
         real = health_mod.check_account_health
-        calls = {"n": 0}
-
-        def flaky(*args, **kwargs):
-            calls["n"] += 1
-            if calls["n"] == 1:
+        def flaky(manager, sessions, service, username, **kwargs):
+            # The sweep is parallel: crash u1 by identity, never by
+            # call order (first-call races hit either account).
+            if username == "u1":
                 raise RuntimeError("boom")
-            return real(*args, **kwargs)
+            return real(manager, sessions, service, username, **kwargs)
 
         with mock.patch.object(health_mod, "check_account_health",
                                side_effect=flaky):

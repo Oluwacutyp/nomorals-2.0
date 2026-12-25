@@ -227,6 +227,7 @@ def test_crypto_rung_generates_cert_without_openssl(tmp_path):
     openssl fallback silently carried every generation. With
     openssl 'missing', pristine raises RuntimeError; the fixed
     rung generates through cryptography itself."""
+    pytest.importorskip("cryptography")
     cert = tmp_path / "cert.pem"
     key = tmp_path / "key.pem"
     with mock.patch.object(proxy_mod.subprocess, "run",

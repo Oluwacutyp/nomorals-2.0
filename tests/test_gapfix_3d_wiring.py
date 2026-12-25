@@ -29,6 +29,12 @@ def _registry():
     return ToolRegistry().register_builtins()
 
 
+def _call(registry, name, **kwargs):
+    from nomorals.core.policy import CapabilitySet
+
+    return registry.call(name, capabilities=CapabilitySet.all(), **kwargs)
+
+
 class RegistryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -62,25 +68,21 @@ class TrellisToolTests(unittest.TestCase):
         with patch("nomorals.media.trellis.probe_gpu",
                    return_value=dict(NO_GPU)), \
                 patch("nomorals.media.trellis.image_to_3d") as run:
-            out = self.r.call("trellis_image_to_3d",
+            out = _call(self.r, "trellis_image_to_3d",
                               image="photo.jpg", out="out.glb")
-        self.assertTrue(out.ok)
-        data = out.value
-        self.assertFalse(data["ok"])
-        self.assertEqual(data["status"], "gpu-refused")
-        self.assertIn("24", data["detail"])
-        self.assertIn("no NVIDIA GPU", data["detail"])
+        self.assertFalse(out.ok)
+        self.assertIn("24", str(out.error))
+        self.assertIn("no NVIDIA GPU", str(out.error))
         run.assert_not_called()
 
     def test_tool_refuses_small_gpu(self):
         with patch("nomorals.media.trellis.probe_gpu",
                    return_value=dict(SMALL_GPU)), \
                 patch("nomorals.media.trellis.image_to_3d") as run:
-            out = self.r.call("trellis_image_to_3d",
+            out = _call(self.r, "trellis_image_to_3d",
                               image="photo.jpg", out="out.glb")
-        data = out.value
-        self.assertFalse(data["ok"])
-        self.assertEqual(data["status"], "gpu-refused")
+        self.assertFalse(out.ok)
+        self.assertIn("24", str(out.error))
         run.assert_not_called()
 
     def test_tool_reaches_wrapper_when_gate_passes(self):
@@ -90,7 +92,7 @@ class TrellisToolTests(unittest.TestCase):
                    return_value=dict(BIG_GPU)), \
                 patch("nomorals.media.trellis.image_to_3d",
                       return_value=made) as run:
-            out = self.r.call("trellis_image_to_3d", image="photo.jpg",
+            out = _call(self.r, "trellis_image_to_3d", image="photo.jpg",
                               out="out.glb", resolution="512", seed=7)
         self.assertTrue(out.ok)
         self.assertEqual(out.value, made)
@@ -109,12 +111,10 @@ class UnirigToolTests(unittest.TestCase):
         with patch("nomorals.media.unirig._trellis_probe_gpu",
                    return_value=dict(NO_GPU)), \
                 patch("nomorals.media.unirig.rig_mesh") as run:
-            out = self.r.call("unirig_rig_mesh",
+            out = _call(self.r, "unirig_rig_mesh",
                               mesh="mesh.glb", out="rigged.fbx")
-        data = out.value
-        self.assertFalse(data["ok"])
-        self.assertEqual(data["status"], "gpu-refused")
-        self.assertIn("8", data["detail"])
+        self.assertFalse(out.ok)
+        self.assertIn("8", str(out.error))
         run.assert_not_called()
 
     def test_tool_reaches_wrapper_when_gate_passes(self):
@@ -124,7 +124,7 @@ class UnirigToolTests(unittest.TestCase):
                    return_value=dict(SMALL_GPU)), \
                 patch("nomorals.media.unirig.rig_mesh",
                       return_value=made) as run:
-            out = self.r.call("unirig_rig_mesh", mesh="mesh.glb",
+            out = _call(self.r, "unirig_rig_mesh", mesh="mesh.glb",
                               out="rigged.fbx", seed=99)
         self.assertTrue(out.ok)
         self.assertEqual(out.value, made)
@@ -198,15 +198,14 @@ class BlenderToolTests(unittest.TestCase):
 
     def test_connect_refuses_without_live_blender(self):
         with self._patch_session([], connect_ok=False):
-            out = self.r.call("blender_live", action="connect")
-        data = out.value
-        self.assertFalse(data["ok"])
-        self.assertIn("No live Blender found", data["error"])
+            out = _call(self.r, "blender_live", action="connect")
+        self.assertFalse(out.ok)
+        self.assertIn("No live Blender found", str(out.error))
 
     def test_status_uses_live_session(self):
         calls: list = []
         with self._patch_session(calls):
-            out = self.r.call("blender_live", action="status")
+            out = _call(self.r, "blender_live", action="status")
         data = out.value
         self.assertTrue(data["ok"])
         self.assertIn("Blender 4.2", data["text"])
@@ -216,14 +215,14 @@ class BlenderToolTests(unittest.TestCase):
     def test_scene_action(self):
         calls: list = []
         with self._patch_session(calls):
-            out = self.r.call("blender_live", action="scene")
+            out = _call(self.r, "blender_live", action="scene")
         self.assertTrue(out.value["ok"])
         self.assertIn("Cube", out.value["text"])
 
     def test_import_runs_the_glb_snippet(self):
         calls: list = []
         with self._patch_session(calls):
-            out = self.r.call("blender_live", action="import",
+            out = _call(self.r, "blender_live", action="import",
                               path="chair.glb")
         self.assertTrue(out.value["ok"])
         codes = [c[1] for c in calls if isinstance(c, tuple)]
@@ -234,7 +233,7 @@ class BlenderToolTests(unittest.TestCase):
     def test_import_runs_the_fbx_snippet(self):
         calls: list = []
         with self._patch_session(calls):
-            out = self.r.call("blender_live", action="import",
+            out = _call(self.r, "blender_live", action="import",
                               path="rigged.fbx")
         self.assertTrue(out.value["ok"])
         codes = [c[1] for c in calls if isinstance(c, tuple)]
@@ -242,8 +241,8 @@ class BlenderToolTests(unittest.TestCase):
 
     def test_unknown_action_refuses(self):
         with self._patch_session([]):
-            out = self.r.call("blender_live", action="dance")
-        self.assertFalse(out.value["ok"])
+            out = _call(self.r, "blender_live", action="dance")
+        self.assertFalse(out.ok)
 
 
 class CommandRegistryTests(unittest.TestCase):

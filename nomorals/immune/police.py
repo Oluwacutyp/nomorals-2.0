@@ -42,7 +42,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from ..core.limits import register_cap
+from ..core.limits import cap_value, register_cap
 
 __all__ = [
     "RUNGS",
@@ -528,7 +528,16 @@ def _exceeds_cancer(sample: Dict[str, Any]) -> bool:
         sample.get("process_growth", sample.get("growth", 0)))
     if sample.get("unbounded") is True:
         return True
-    if CANCER_MAX_PROCESSES and spawned >= CANCER_MAX_PROCESSES:
+    # Live cap read (env knob honoured without reimport); the
+    # pre-registry name NM_IMMUNE_CANCER_MAX_PROCESSES (docs +
+    # older .env files) still works as an alias.
+    import os
+
+    if os.environ.get("NM_IMMUNE_CANCER_MAX_PROCESSES") is not None:
+        cap = cap_value("NM_IMMUNE_CANCER_MAX_PROCESSES", 100)
+    else:
+        cap = cap_value("NM_IMMUNE_POLICE_CANCER_MAX_PROCESSES", 100)
+    if cap and spawned >= cap:
         return True
     if spawned >= 20 and growth >= 3:
         return True

@@ -101,15 +101,30 @@ class HubSweepFixture(unittest.TestCase):
 
 class OpsTest(HubSweepFixture):
     def test_index_no_auth(self):
+        # Unauthenticated probe answers minimally (wave 22): no
+        # version/routes deployment facts without the token.
         status, _, raw = self.get("/", token=None)
         self.assertEqual(status, 200)
         doc = _json(raw)
         self.assertEqual(doc["service"], "nomorals-hub")
+        self.assertNotIn("routes", doc)
+        self.assertNotIn("version", doc)
+        # Authenticated index carries the full route table.
+        status, _, raw = self.get("/")
+        self.assertEqual(status, 200)
+        doc = _json(raw)
         self.assertIn("GET  /health", doc["routes"])
         self.assertIn("POST /mesh/poll", doc["routes"])
 
     def test_health_rich_no_auth(self):
+        # Unauthenticated /health is the minimal liveness shape;
+        # the rich payload requires auth.
         status, _, raw = self.get("/health", token=None)
+        self.assertEqual(status, 200)
+        doc = _json(raw)
+        self.assertTrue(doc["ok"])
+        self.assertNotIn("version", doc)
+        status, _, raw = self.get("/health")
         self.assertEqual(status, 200)
         doc = _json(raw)
         self.assertTrue(doc["ok"])
@@ -580,7 +595,7 @@ class HardeningTest(unittest.TestCase):
         hub = self._srv(certfile=cert, keyfile=key)
         self.assertTrue(hub.url.startswith("https://"))
         ctx = ssl._create_unverified_context()
-        status, _, raw = _http(hub.url, "GET", "/health", token=None,
+        status, _, raw = _http(hub.url, "GET", "/health", 
                                ctx=ctx)
         self.assertEqual(status, 200)
         self.assertTrue(_json(raw)["tls"])

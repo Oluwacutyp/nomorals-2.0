@@ -51,6 +51,7 @@ from __future__ import annotations
 import math
 import statistics
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -124,6 +125,45 @@ def probe_render(path: str | Path) -> dict[str, Any]:
             "bytes": int(probe.get("bytes") or 0)}
 
 
+_PAR_LOCAL = threading.local()
+
+
+def _par_map(fn, items):
+    """Order-preserving parallel map for subprocess-bound QC work.
+
+    Wave 69: _measure ran ~27 frame grabs, a black scan, loudnorm,
+    judder and signalstats strictly serially — 47 s of evidence
+    pass on a 6 s render under load, dominating every
+    measure_quality call.  The axes/grabs are independent ffmpeg
+    subprocesses; they run concurrently sized to the usable-CPU
+    budget (NM_CPU_BUDGET-aware), one level deep, results and
+    order identical to the serial shape.
+    """
+    items = list(items)
+    if len(items) <= 1 or getattr(_PAR_LOCAL, "depth", 0):
+        return [fn(item) for item in items]
+    try:
+        from ...core.profile import cpu_count
+
+        workers = min(cpu_count(), 3)
+    except Exception:  # noqa: BLE001 - sizing hint only
+        workers = 2
+    if workers <= 1:
+        return [fn(item) for item in items]
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run(item):
+        _PAR_LOCAL.depth = 1
+        try:
+            return fn(item)
+        finally:
+            _PAR_LOCAL.depth = 0
+
+    with ThreadPoolExecutor(
+            max_workers=max(1, min(workers, len(items)))) as pool:
+        return list(pool.map(run, items))
+
+
 def _grab(path: Path, t: float, width: int, workdir: Path,
           tag: str) -> tuple[Any, str | None]:
     """One frame at ``t`` as a PIL image, or (None, named reason)."""
@@ -183,8 +223,12 @@ def _sample_frames(path: Path, duration: float, workdir: Path, *,
                    ) -> list[dict[str, Any]]:
     """The five-pass QC samples: [{pass, t, image, stats, reason}]."""
     samples: list[dict[str, Any]] = []
-    for i, (pidx, t) in enumerate(_sample_times(duration, frames_per_pass)):
-        image, reason = _grab(path, t, _SAMPLE_WIDTH, workdir, f"qc-{i:02d}")
+    times = _sample_times(duration, frames_per_pass)
+    grabs = _par_map(
+        lambda it: _grab(path, it[1][1], _SAMPLE_WIDTH, workdir,
+                         f"qc-{it[0]:02d}"),
+        list(enumerate(times)))
+    for (pidx, t), (image, reason) in zip(times, grabs, strict=True):
         stats = None
         if image is not None:
             try:
@@ -212,6 +256,12 @@ def _black_scan(path: Path, span: float, probed: float,
     run_start = 0.0
     run_len = 0
     step = span / n if n else 0.0
+    grabs = _par_map(
+        lambda i: (None, "past end")
+        if (i + 0.5) * step > probed + 1e-6
+        else _grab(path, (i + 0.5) * step, _BLACK_WIDTH, workdir,
+                   f"blk-{i:03d}"),
+        list(range(n)))
     for i in range(n):
         t = (i + 0.5) * step
         if t > probed + 1e-6:
@@ -220,7 +270,7 @@ def _black_scan(path: Path, span: float, probed: float,
             prev_key = None
             run_len = 0
             continue
-        image, _reason = _grab(path, t, _BLACK_WIDTH, workdir, f"blk-{i:03d}")
+        image, _reason = grabs[i]
         if image is None:
             missing += 1
             black += 1
@@ -537,6 +587,28 @@ def _measure(document: Any, path: str | Path, *,
             meas[key] = value
             meth[axis] = MEASURER_RUNGS[axis]
 
+    # Independent subprocess-bound axes run concurrently (wave
+    # 69); assembly below stays in the original order.
+    def _judder():
+        from .qa_measure import detect_duplicated_frames
+
+        return detect_duplicated_frames(p)
+
+    def _signalstats():
+        from .qa_measure import measure_lighting_signalstats
+
+        return measure_lighting_signalstats(p)
+
+    _jobs = {"loudness": lambda: _measure_loudness(p, probe)}
+    if probe["has_video"]:
+        _jobs["black_scan"] = lambda: _black_scan(
+            p, span, measured_dur, wd)
+        _jobs["judder"] = _judder
+        _jobs["signalstats"] = _signalstats
+    _names = list(_jobs)
+    _results = dict(zip(_names, _par_map(
+        lambda name: _jobs[name](), _names), strict=True))
+
     if not probe["has_video"]:
         for axis in ("exposure_clipping", "black_frames", "aesthetic"):
             evid[axis] = {"reason": "render has no video stream"}
@@ -544,7 +616,7 @@ def _measure(document: Any, path: str | Path, *,
     else:
         value, ev = _measure_exposure(samples)
         _take("exposure_clipping", "exposure", value, ev)
-        scan = _black_scan(p, span, measured_dur, wd)
+        scan = _results["black_scan"]
         evid["black_frames"] = scan
         if scan["fraction"] is None:
             unmeas["black_frames"] = "black scan sampled no frames"
@@ -554,7 +626,7 @@ def _measure(document: Any, path: str | Path, *,
         value, ev = _measure_aesthetic(samples)
         _take("aesthetic", "image_features", value, ev)
 
-    value, ev = _measure_loudness(p, probe)
+    value, ev = _results["loudness"]
     _take("loudness", "loudness", value, ev)
     value, ev = _measure_caption_drift(document, p, transcriber)
     _take("caption_sync_drift", "caption_drift_s", value, ev)
@@ -565,9 +637,7 @@ def _measure(document: Any, path: str | Path, *,
     # way the lyric QA measures them, so the two QA systems can no
     # longer disagree about one render.
     if probe["has_video"]:
-        from .qa_measure import (
-            detect_duplicated_frames, measure_lighting_signalstats)
-        judder = detect_duplicated_frames(p)
+        judder = _results["judder"]
         evid["judder"] = judder
         if judder.get("measured"):
             meas["judder"] = judder
@@ -575,7 +645,7 @@ def _measure(document: Any, path: str | Path, *,
         else:
             unmeas["judder"] = str(judder.get(
                 "reason", "judder not measurable"))
-        lighting = measure_lighting_signalstats(p)
+        lighting = _results["signalstats"]
         evid["lighting_signalstats"] = lighting
         if lighting.get("measured"):
             meas["lighting_signalstats"] = lighting
