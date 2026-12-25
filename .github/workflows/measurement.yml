@@ -7,6 +7,7 @@ on:
     paths:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
+      - tests/test_registry_incidents.py
       - tests/registry_census.py
       - .github/workflows/measurement.yml
       - .github/workflows/shared-measurement.yml
@@ -15,6 +16,7 @@ on:
     paths:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
+      - tests/test_registry_incidents.py
       - tests/registry_census.py
       - .github/workflows/measurement.yml
       - .github/workflows/shared-measurement.yml
