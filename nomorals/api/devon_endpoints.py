@@ -377,6 +377,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/travel", "devon_travel"),
     ("GET", "/v1/devon/flight", "devon_flight"),
     ("POST", "/v1/devon/flight", "devon_flight"),
+    ("GET", "/v1/devon/artist", "devon_artist"),
+    ("POST", "/v1/devon/artist", "devon_artist"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -426,6 +428,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/travel": "Travel watch/grid/check/trip/client mutations (JSON {action, sub, origin, destination, date, id, text, name, kind, limit, offset})",
     "GET /v1/devon/flight": "Flight track/area/watches/feed/status live ADS-B paged (?flight=BA249 | ?action=area&near=LOS&limit=5&offset=5 | ?action=status; never schedule-filled)",
     "POST /v1/devon/flight": "Flight watch/unwatch mutations (JSON {action, flight, destination, expect_at, limit, offset})",
+    "GET /v1/devon/artist": "Artist IDE status/list/show/capabilities paged scenes+collections (?action=list&limit=5&offset=5 | ?id=<scene_id> | ?action=status; ArtCraft port, own rungs)",
+    "POST /v1/devon/artist": "Artist IDE create/delete/character/layer/pose/camera/location/shot/stage/compose/generate/edit/cutout/upscale/video (JSON {action, id, title, name, prompt, mode, image, limit, offset})",
     "GET /v1/devon/map": "Devon Atlas packs/find/near/route/view/overlays/overlay/marks/status paged tickets with receipts (?action=find&q=Ilawe | ?action=near&point=7.62,5.22 | ?action=route&start=Ilawe&end=Ado+Ekiti&limit=5&offset=5 | ?action=status; local packs, federation owner-gated)",
 }
 
@@ -2395,6 +2399,107 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "flight failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_artist(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 120: composed artist query over the scene store +
+        # engine. Home is the organ home (NM_HOME) so endpoint,
+        # brain tool and chat read the same scenes.
+        from nomorals.tools.artist import artist_query
+
+        fields = ("action", "id", "title", "width", "height", "kind",
+                  "name", "path", "text", "color", "opacity", "x",
+                  "y", "shape", "font_size", "pose", "joints", "fov",
+                  "z", "backdrop", "notes", "prompt", "mode",
+                  "duration_s", "lines", "character", "depth",
+                  "scale", "image", "mask", "backend", "narrate",
+                  "strength", "seed", "ref_image", "lora", "limit",
+                  "offset")
+        if request.handler.command == "POST":
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+        else:
+            q = dict(request.query)
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 10), ("offset", 0),
+                              ("width", 0), ("height", 0),
+                              ("font_size", 0), ("seed", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        floats: dict[str, float] = {}
+        for name, default in (("opacity", 1.0), ("x", 0.0),
+                              ("y", 0.0), ("fov", 0.0), ("z", 0.0),
+                              ("duration_s", 0.0), ("depth", 1.0),
+                              ("scale", 0.0), ("strength", 0.6)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number")
+            try:
+                floats[name] = float(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number") from None
+        joints = q.get("joints")
+        if isinstance(joints, str) and joints:
+            try:
+                joints = json.loads(joints)
+            except ValueError:
+                raise HttpError(400, "bad_input",
+                                "joints must be a JSON object") \
+                    from None
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        action = str(q.get("action") or
+                     ("show" if q.get("id") else "status"))
+        out = artist_query(
+            action=action, id=str(q.get("id") or ""),
+            title=str(q.get("title") or ""),
+            width=numbers["width"], height=numbers["height"],
+            kind=str(q.get("kind") or ""),
+            name=str(q.get("name") or ""),
+            path=str(q.get("path") or ""),
+            text=str(q.get("text") or ""),
+            color=str(q.get("color") or ""),
+            opacity=floats["opacity"], x=floats["x"], y=floats["y"],
+            shape=str(q.get("shape") or ""),
+            font_size=numbers["font_size"],
+            pose=str(q.get("pose") or ""), joints=joints or None,
+            fov=floats["fov"], z=floats["z"],
+            backdrop=str(q.get("backdrop") or ""),
+            notes=str(q.get("notes") or ""),
+            prompt=str(q.get("prompt") or ""),
+            mode=str(q.get("mode") or ""),
+            duration_s=floats["duration_s"],
+            lines=str(q.get("lines") or ""),
+            character=str(q.get("character") or ""),
+            depth=floats["depth"], scale=floats["scale"],
+            image=str(q.get("image") or ""),
+            mask=str(q.get("mask") or ""),
+            backend=str(q.get("backend") or ""),
+            narrate=q.get("narrate") in (True, "true", "1"),
+            strength=floats["strength"], seed=numbers["seed"],
+            ref_image=str(q.get("ref_image") or ""),
+            lora=str(q.get("lora") or ""),
+            limit=numbers["limit"], offset=numbers["offset"],
+            home=home)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind") or "artist_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "artist failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
