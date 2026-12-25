@@ -157,7 +157,9 @@ NEEDS_BRAIN_CENSUS = 83
 #: 1015 after wave-57 (+ /fleet owner-only, +7 deep seasonal
 #: primaries arena_seasonal_{arc,combo,personal,economy,
 #: countdown,chain,traditions}; measured live 2026-12-24).
-CONTROL_COMMAND_CENSUS = 1015
+#: 1016 after convtxt picker lane (+ /convtxt alias kind,
+#: owner-only; measured live 2026-12-25).
+CONTROL_COMMAND_CENSUS = 1016
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).

@@ -44,7 +44,7 @@ __all__ = ["Museum", "museum_card", "apkforge_exhibitor",
            "library_exhibitor", "characters_exhibitor",
            "trendops_exhibitor", "downloads_exhibitor",
            "museum_store_exhibitor", "knowledge_exhibitor",
-           "vault_exhibitor",
+           "vault_exhibitor", "artifacts_exhibitor",
            "render_hall", "render_shelf_page", "render_card_detail"]
 
 #: Cards per shelf-board page (the /drafts board's page size — one
@@ -89,7 +89,11 @@ def museum_card(*, id: str, title: str, kind: str, shelf: str,
     """Build a card in the shared shape. ``sendable``: None means
     "decide at census time from the path"; an explicit False always
     wins (exhibit-only by design — digest/source cards use it so a
-    store file can never be marked sendable by accident)."""
+    store file can never be marked sendable by accident); an
+    explicit True is the exhibitor asserting a real send path
+    through its owning store (saved-artifact cards: the blob may
+    be gzip-compressed, so /museum send delegates to /artifact
+    send, which materializes the real bytes)."""
     card: dict[str, Any] = {
         "id": id, "title": title, "kind": kind, "shelf": shelf,
         "path": path, "hash": hash, "size": size,
@@ -101,11 +105,13 @@ def museum_card(*, id: str, title: str, kind: str, shelf: str,
 
 
 def _finalize(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Compute sendable for every card that did not explicitly opt
-    out: a real file at the path, and only then. An explicit False
-    (digest/source cards) is never overridden — that is the guard
-    against shipping a whole store file as if it were an exhibit."""
-    pending = [c for c in cards if c.get("sendable") is not False]
+    """Compute sendable for every card that did not explicitly
+    decide: a real file at the path, and only then. An explicit
+    False (digest/source cards) is never overridden — that is the
+    guard against shipping a whole store file as if it were an
+    exhibit — and an explicit True (saved artifacts, sent through
+    their owning store) is never overridden either."""
+    pending = [c for c in cards if c.get("sendable") is None]
 
     def _decide(card: dict[str, Any]) -> None:
         p = Path(str(card.get("path") or ""))
@@ -516,6 +522,88 @@ def vault_exhibitor(vault: Any) -> list[dict[str, Any]]:
     return cards
 
 
+@learned("exhibitor_artifacts")
+def artifacts_exhibitor(store: Any) -> list[dict[str, Any]]:
+    """Saved artifacts exhibited: every ArtifactStore row (the
+    /artifact store) as a card on the ``artifacts`` shelf, newest
+    first — the /artifact list order. The store is duck-typed
+    (``search``/``aliases``); a store without them exhibits
+    nothing instead of raising — the census core's own rule.
+
+    The card path is the artifact URI, never the blob file: the
+    blob may be gzip-compressed under a hash name, so shipping
+    the path would ship the wrong bytes under the wrong name.
+    ``sendable=True`` asserts the real send path — /museum send
+    delegates artifact cards to /artifact send, which
+    materializes the body under its real name."""
+    search = getattr(store, "search", None)
+    if not callable(search):
+        return []
+    try:
+        arts = list(search(limit=0) or [])
+    except Exception as exc:  # noqa: BLE001 — one shelf never kills census
+        record_failure("museum.artifacts_exhibitor.search", exc)
+        return []
+    try:
+        aliases = store.aliases() if callable(
+            getattr(store, "aliases", None)) else {}
+    except Exception as exc:  # noqa: BLE001 — no alias tags, not no cards
+        record_failure("museum.artifacts_exhibitor.aliases", exc)
+        aliases = {}
+    by_id: dict[str, list[str]] = {}
+    for name, target in (aliases or {}).items():
+        by_id.setdefault(str(target), []).append(str(name))
+    cards: list[dict[str, Any]] = []
+    for art in arts:
+        meta = getattr(art, "metadata", None) or {}
+        title = ""
+        for key in ("title", "name", "filename"):
+            value = meta.get(key)
+            if isinstance(value, str) and value.strip():
+                title = value.strip()
+                break
+        art_type = str(getattr(art, "type", "") or "blob")
+        creator = str(getattr(art, "creator", "") or "")
+        created = float(getattr(art, "created_at", 0) or 0)
+        date = _date_tag(created)
+        tags = ["artifact", art_type]
+        if creator:
+            tags.append(f"creator:{creator}")
+        if date:
+            tags.append(f"date:{date}")
+        tags += [f"alias:{name}"
+                 for name in sorted(by_id.get(str(art.id), []))]
+        cards.append(museum_card(
+            id=f"artifact:{art.id}",
+            title=title or f"{art_type} {art.id}",
+            kind="artifact", shelf="artifacts",
+            path=f"artifact://{art.id}",
+            hash=str(getattr(art, "content_hash", "") or "")[:16],
+            size=int(getattr(art, "size", 0) or 0),
+            provenance={"type": "artifact", "ref": str(art.id),
+                        "uri": f"artifact://{art.id}",
+                        "artifact_type": art_type,
+                        "creator": creator,
+                        "source": str(meta.get("source") or ""),
+                        "source_type": str(getattr(
+                            getattr(art, "provenance", None),
+                            "source_type", "") or ""),
+                        "source_id": str(getattr(
+                            getattr(art, "provenance", None),
+                            "source_id", "") or ""),
+                        "stored_at": created,
+                        "content_hash": str(getattr(
+                            art, "content_hash", "") or ""),
+                        "mime": str(getattr(art, "mime", "") or ""),
+                        "mission_id": str(
+                            getattr(art, "mission_id", "") or ""),
+                        "task_id": str(
+                            getattr(art, "task_id", "") or ""),
+                        "tool": "artifact"},
+            tags=tags, sendable=True))
+    return cards
+
+
 @learned("exhibitor_museum_store")
 def museum_store_exhibitor(museum_root: Path | str | None,
                            archives_root: Path | str | None,
@@ -846,6 +934,15 @@ class Museum:
         (digests, sources) are refused in words — never the store
         file behind them — and a card whose file raced away is
         refused, never zipped as an empty name."""
+        if str(card.get("id") or "").startswith("artifact:"):
+            # The blob behind a saved artifact may be compressed
+            # under a hash name — packing it would ship wrong
+            # bytes. The artifact store owns the real export.
+            ref = str(card["id"]).split(":", 1)[1]
+            raise ValueError(
+                f"saved artifacts pack through their own store — "
+                f"/artifact export {ref} bundles it, "
+                f"/artifact send {ref} sends it")
         path = Path(str(card.get("path") or ""))
         if card.get("sendable") is False and not path.is_dir():
             raise ValueError(
@@ -1246,6 +1343,15 @@ def render_card_detail(card: dict[str, Any], *,
             lines.append(f"domain: {prov['domain']}")
         if prov.get("abstract"):
             lines.append(f"abstract: {prov['abstract']}")
+    if card.get("kind") == "artifact":
+        for label, key in (("creator", "creator"),
+                           ("source", "source"),
+                           ("source_type", "source_type"),
+                           ("source_id", "source_id"),
+                           ("stored_at", "stored_at"),
+                           ("content_hash", "content_hash")):
+            if prov.get(key):
+                lines.append(f"{label}: {prov[key]}")
     tags = card.get("tags") or []
     if tags:
         lines.append("tags: " + ", ".join(str(t) for t in tags))

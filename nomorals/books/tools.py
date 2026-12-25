@@ -156,6 +156,37 @@ def _render_class_shelf(view: dict[str, Any]) -> str:
                      f"{book.get('progress_percent', 0)}%)")
     return "\n".join(lines)
 
+def _render_book_open(view: dict[str, Any]) -> str:
+    """One book opened whole: identity, shelving, companions."""
+    lines = [f"📕 {view.get('title') or view.get('slug')} "
+             f"[{view.get('slug')}]"]
+    if view.get("author"):
+        lines.append(f"  author: {view['author']}")
+    lines.append(f"  {view.get('chapters', 0)} chapter(s) · "
+                 f"{view.get('words', 0)} words"
+                 + (f" · ingested {view['ingested']}"
+                    if view.get("ingested") else ""))
+    classes = view.get("classes") or []
+    lines.append("  shelves: "
+                 + (", ".join(classes) if classes else "unclassified"))
+    if view.get("tags"):
+        lines.append("  tags: " + ", ".join(view["tags"]))
+    if view.get("rating"):
+        lines.append(f"  rating: {'★' * int(view['rating'])}")
+    if view.get("progress_percent"):
+        lines.append(f"  progress: {view['progress_percent']}%")
+    companions = view.get("companions") or []
+    if companions:
+        lines.append("  companions:")
+        for comp in companions:
+            card = comp.get("card") or {}
+            mark = ("missing from the museum" if comp.get("missing")
+                    else card.get("title", comp.get("artifact", "")))
+            lines.append(f"    [{comp.get('artifact')}] {mark}")
+    lines.append(f"  /library send {view.get('slug')} — the PDF here")
+    return "\n".join(lines)
+
+
 #: Built-in demo premise when /novel demo gets no title.
 DEMO_PREMISE = ("A night-market cook in a cultivation city levels "
                 "up by feeding dragons, one impossible dish at a "
@@ -3307,6 +3338,23 @@ def register(registry: Any) -> None:
             "vault",
             lambda: vault_exhibitor(
                 PersonalVault(roots["vault_root"])))
+        # Saved artifacts join here too — the /artifact store
+        # (context db + blobs beside it, the /artifact handler's
+        # own construction) on the artifacts shelf, so the hall,
+        # search, and send reach them like every other holding.
+        db = getattr(context, "db", None)
+        if db is not None:
+            from ..museum import artifacts_exhibitor
+            from ..storage.artifacts import ArtifactStore
+            from ..storage.blob import BlobStore
+
+            db_path = getattr(db, "path", None)
+            blob_dir = (Path(db_path).parent / "blobs" if db_path
+                        else Path("data/blobs"))
+            museum.register_exhibitor(
+                "artifacts",
+                lambda: artifacts_exhibitor(
+                    ArtifactStore(db, BlobStore(db, blob_dir))))
         return museum
 
     def _knowledge_graph() -> Any | None:
@@ -3328,7 +3376,8 @@ def register(registry: Any) -> None:
             "learned state, TrendOps renders, downloaded files (wavs, "
             "downloaded music, archives — the downloads shelves), the "
             "personal vault (view-once captures, saved "
-            "statuses/stories, channel posts), and "
+            "statuses/stories, channel posts), saved artifacts "
+            "(the /artifact store, artifacts shelf), and "
             "the museum's own zips and unpacks — as cards (id/title/kind/"
             "shelf/path/hash/size/provenance/tags/sendable). Non-file "
             "exhibits are exhibit-only, never sendable. A failing shelf "
@@ -3400,19 +3449,21 @@ def register(registry: Any) -> None:
             "on a book), cite (a book's companion artifacts, resolved "
             "live), shelves (the central library view), shelf (one "
             "class shelf), classify (put a book on a class shelf), "
+            "open (one book whole: classes, companions, progress), "
             "export (build a book's PDF)."
         ),
         capability=Capability.FS_WRITE,
         parameters={
             "action": "str — search | find | zip | unzip | companion | "
-                      "cite | shelves | shelf | classify | export",
+                      "cite | shelves | shelf | classify | open | export",
             "query": "str (for search) — words from a title, kind, or date",
             "kind": "str (optional, for search) — exact card kind",
             "date": "str (optional, for search) — YYYY-MM-DD",
             "top": "int (optional, 8) — library passage hits",
             "ref": "str (for find/zip/unzip, companion attach/detach) — "
                    "card id or unique id prefix",
-            "slug": "str (for companion/cite/classify/export) — book slug",
+            "slug": "str (for companion/cite/classify/open/export) — "
+                    "book slug",
             "verb": "str (for companion) — attach | detach | list",
             "note": "str (optional, for companion attach)",
             "class_name": "str (for shelf/classify) — the book class",
@@ -3481,9 +3532,29 @@ def register(registry: Any) -> None:
             return {**view, "card_text": _render_class_shelf(view)}
         if act == "classify":
             return lib.classify(slug, class_name)
+        if act == "open":
+            meta = lib.load(slug)  # raises in words on no such book
+            entry = next((b for b in lib.list_books()
+                          if b.get("slug") == slug), {})
+            view = {
+                "slug": slug,
+                "title": entry.get("title") or meta.get("title", ""),
+                "author": entry.get("author")
+                or meta.get("author", ""),
+                "chapters": entry.get(
+                    "chapters", len(meta.get("chapters", []))),
+                "words": entry.get("words", meta.get("total_words", 0)),
+                "ingested": entry.get("ingested", ""),
+                "rating": entry.get("rating", 0),
+                "tags": entry.get("tags") or [],
+                "progress_percent": entry.get("progress_percent", 0),
+                "classes": lib.book_classes(slug),
+                "companions": museum.companions_for_book(slug),
+            }
+            return {**view, "card_text": _render_book_open(view)}
         if act == "export":
             return lib.export_book_pdf(slug)
         raise ValueError(
             f"unknown museum_library action {action!r} — search | "
             "find | zip | unzip | companion | cite | shelves | "
-            "shelf | classify | export")
+            "shelf | classify | open | export")
