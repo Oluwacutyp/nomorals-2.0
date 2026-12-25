@@ -475,6 +475,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/craftfonts", "devon_craftfonts"),
     ("GET", "/v1/devon/gridcraft", "devon_gridcraft"),
     ("POST", "/v1/devon/gridcraft", "devon_gridcraft"),
+    ("GET", "/v1/devon/figcraft", "devon_figcraft"),
+    ("POST", "/v1/devon/figcraft", "devon_figcraft"),
     ("GET", "/v1/devon/filmcraft", "devon_filmcraft"),
     ("POST", "/v1/devon/filmcraft", "devon_filmcraft"),
 ]
@@ -624,6 +626,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/craftfonts": "CraftFonts install/bundle/render/preview + reads (JSON {action, path, output, script, family, table, text, style, size, weight, max_width, allowlist, limit, offset}; writes POST-only, paths confined to the workspace)",
     "GET /v1/devon/gridcraft": "GridCraft status/home/actions/inspect/sheets/cells/formulas/names/merged/values/recalc/parity/attribution paged (?action=cells&source=book.xlsx&limit=5&offset=5; workspace-confined .xlsx reads)",
     "POST /v1/devon/gridcraft": "GridCraft create/set/formula/style/add/rename/remove/insert_rows/insert_cols/metadata + reads (JSON {action, source, output, sheet, ref, text, name, bold, italic, color, number_format, title, author, at, count, limit, offset}; writes POST-only, paths confined to the workspace)",
+    "GET /v1/devon/figcraft": "FigCraft status/home/actions/inspect/pages/nodes/flows/parity/attribution paged (?action=nodes&source=design.figcraft&limit=5&offset=5; workspace-confined .figcraft reads)",
+    "POST /v1/devon/figcraft": "FigCraft create/add/set/style/text/component/instance/prototype/render/collab + reads (JSON {action, source, output, node, parent, source_id, page, destination, kind, name, text, fill, title, trigger, interaction, x, y, width, height, opacity, corner_radius, limit, offset}; writes/render/collab POST-only, paths confined to the workspace)",
     "GET /v1/devon/filmcraft": "FilmCraft status/home/actions/projects/show/tracks/clips/transitions/markers/validate/effects/compositions/comp_show/layers/probe_aep paged (?action=clips&name=demo&limit=5&offset=5; workspace-confined media reads)",
     "POST /v1/devon/filmcraft": "FilmCraft create/add_clip/insert/split/trim/lift/extract/ripple_delete/transition/title/caption/marker/grade/duck/export_srt/render/delete/comp_create/comp_add_layer/comp_keyframe/comp_expression/comp_effect/comp_camera/comp_preview/comp_render/comp_delete + reads (JSON {action, name, track, source, at, duration, kind, clip, edge, delta, from_id, to_id, text, words, time, label, lift, gamma, gain, saturation, duck_gain, out, width, height, fps, layer, color, image_path, size, blend, opacity, property, value, easing, expr, effect, params, position, rotation, fov_y, limit, offset}; writes POST-only, media confined to the workspace)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
@@ -5855,6 +5859,81 @@ class DevonEndpoints:
                                 or "gridcraft_failed"),
                             str(out.get("error")
                                 or "gridcraft failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 170: composed figcraft query; GET reads only,
+        # writes/render/collab POST-only, workspace-confined.
+        from nomorals.tools.figcraft import figcraft_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "inspect", "pages",
+                 "nodes", "flows", "parity", "attribution")
+        writes = ("create", "add", "set", "style", "text",
+                  "component", "instance", "prototype", "render",
+                  "collab")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown figcraft action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("node", 0), ("parent", 0),
+                               ("source_id", 0), ("page", 0),
+                               ("destination", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        floats = {}
+        for name_, default in (("x", 0.0), ("y", 0.0),
+                               ("width", 0.0), ("height", 0.0),
+                               ("opacity", None),
+                               ("corner_radius", None)):
+            raw = src.get(name_)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                floats[name_] = float(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number") from None
+        text = {}
+        for name_ in ("source", "output", "kind", "name", "text",
+                      "fill", "title", "trigger", "interaction"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["trigger"]:
+            text["trigger"] = "on-click"
+        if not text["interaction"]:
+            text["interaction"] = "navigate"
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = figcraft_query(action=action, home=home,
+                             **text, **nums, **floats)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "figcraft_failed"),
+                            str(out.get("error")
+                                or "figcraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_filmcraft(self, request: Request) -> tuple[int, str, bytes]:
