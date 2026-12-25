@@ -246,3 +246,34 @@ def test_wiring_leg_required_for_proven_and_health_ok(tmp_path):
                                      "held": True}
     assert wiring.claim_status("cross_tenant_leak") == "proven"
     assert wiring.health()["ok"]
+
+
+def test_headline_wiring_clause_conditional_and_settle_by_leads_wiring(
+        tmp_path):
+    wiring = _wiring(tmp_path)
+    wiring.tick(limit=27)
+    headline = wiring.status()["headline"]
+    assert "wiring leg missing until D2" in headline
+    audit = wiring.audit_claims()
+    settle = audit["claims"]["cross_tenant_leak"]["settle_by"]
+    assert settle.startswith("wiring leg (D2) required for proven")
+    # Once wiring legs pass, headline drops the missing clause.
+    for proof in wiring.proofs().values():
+        proof["ladder"]["wiring"] = {"clean_passed": True,
+                                     "held": True}
+    headline = wiring.status()["headline"]
+    assert "wiring leg missing" not in headline
+    assert "live proof owed" in headline
+
+
+def test_proven_with_gap_asymmetry_named(tmp_path):
+    # D0 asymmetry: gapped claim derives proven_with_gap before
+    # the wiring check (no wiring leg needed); gapless twin
+    # without wiring stays guard_probe_passed.  Align in D2.
+    wiring = _wiring(tmp_path)
+    _plant(wiring, "cross_tenant_leak", gap_at_drill="named gap")
+    _plant(wiring, "silent_drop")
+    assert wiring.claim_status("cross_tenant_leak") == \
+        "proven_with_gap"
+    assert wiring.claim_status("silent_drop") == \
+        "guard_probe_passed"

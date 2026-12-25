@@ -1137,10 +1137,15 @@ def _ladder_headline(counts: dict[str, int]) -> str:
              ("proven", "guard_probe_passed", "proven_with_gap",
               "failed", "invalidated_by_build_change",
               "never_drilled", "unproven_record", "stale")]
+    # Wiring-missing clause only when counts show claims actually
+    # waiting on it; once wiring lands (D2) and guard-probe-only
+    # claims clear, the headline must not keep claiming it missing.
+    wiring_clause = ("wiring leg missing until D2, "
+                     if counts.get("guard_probe_passed", 0) else "")
     return (" / ".join(parts)
             + " (proven = reference+guard+wiring, fresh, "
-              "build-bound, gapless; wiring leg missing until D2, "
-              "live proof owed; digest: " + DIGEST_SCOPE + ")")
+              "build-bound, gapless; " + wiring_clause
+              + "live proof owed; digest: " + DIGEST_SCOPE + ")")
 
 
 @dataclass
@@ -1240,6 +1245,13 @@ class LiveDrillWiring:
         if now_v - at > self.proof_ttl_s:
             return "stale"
         claim = GUARD_CLAIMS[mechanism]
+        # Named asymmetry (D0, align in D2): proven_with_gap
+        # derives before the wiring check, so a gapped claim can
+        # count toward health-ok without a wiring leg, while a
+        # gapless claim needs wiring for proven.  D2 should either
+        # require wiring for proven_with_gap too or rename it
+        # guard_probe_passed_with_gap; until then the gap text
+        # itself is the named, tracked exception.
         if claim.gap or proof.get("gap_at_drill") or proof.get("gap"):
             return "proven_with_gap"
         ladder = proof.get("ladder")
@@ -1429,11 +1441,14 @@ class LiveDrillWiring:
                 "current_build_digest": guard_build_digest(mech),
                 "digest_scope": DIGEST_SCOPE,
                 "live_probe": proof.get("live_probe"),
+                # guard_probe_passed settles by wiring, not by
+                # re-drilling: lead with the wiring requirement.
                 "settle_by": (None if status == "proven" else
-                              f"drill_live_one({mech!r})"
-                              + ("; wiring leg (D2) required for "
-                                 "proven" if status ==
-                                 "guard_probe_passed" else "")
+                              ("wiring leg (D2) required for "
+                               "proven; then re-drill via "
+                               f"drill_live_one({mech!r})"
+                               if status == "guard_probe_passed"
+                               else f"drill_live_one({mech!r})")
                               + (f"; close gap: {claim.gap}"
                                  if claim.gap else "")),
             }
