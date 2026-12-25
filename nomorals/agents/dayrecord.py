@@ -1184,7 +1184,7 @@ def register(registry: Any) -> None:
             " artifact; action=evening is the scheduled evening"
             " run (normally fired by the durable job, not by chat)."
         ),
-        capability="memory.write",
+        capability="mem.write",
         parameters={
             "action": ("str — tell | show | derive | evening |"
                        " skip | unskip | export"),
