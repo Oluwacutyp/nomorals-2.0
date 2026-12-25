@@ -339,9 +339,12 @@ class CallbackSeamTests(_AvEnvCase):
         self.assertEqual(result["av"]["verdict"], "infected")
         self.assertEqual(seen, [report])
 
-    def test_no_callback_clean_scan_unchanged(self):
+    def test_no_callback_unknown_scan_unchanged(self):
         """Without a callback the member scan behaves exactly as
-        before — the hook is optional, never load-bearing."""
+        before — the hook is optional, never load-bearing. The
+        builtin floor engine cannot clear a file (EICAR-only
+        signatures), so a no-match member is honestly "unknown",
+        never "clean", and the download still flows (fail-open)."""
         from nomorals.media.downloader import (
             DownloadReport,
             _scan_extracted_members,
@@ -356,9 +359,13 @@ class CallbackSeamTests(_AvEnvCase):
             path=str(home / "pack.zip"), extractor="test")
         result: dict = {"dest": str(dest), "extracted": 1,
                         "blocked": False}
+        os.environ["NM_AV"] = "builtin"
+        from nomorals.core.antivirus import detect_antivirus
+
+        detect_antivirus(refresh=True)
         _scan_extracted_members(report, result, _ctx(home))
         self.assertTrue(report.ok)
-        self.assertEqual(result["av"]["verdict"], "clean")
+        self.assertEqual(result["av"]["verdict"], "unknown")
 
 
 if __name__ == "__main__":

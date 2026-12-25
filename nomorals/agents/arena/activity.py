@@ -164,7 +164,22 @@ _INDEX_SQL = (
     "ON arena_activity (ts)")
 
 # Dbs whose DDLs have already been handed to the write agents.
+# Keyed by id(db) WITH a weakref finalizer: a bare id set leaks
+# across db lifetimes — a freed db's id is reused by the next
+# Database, whose table DDL then never runs and every INSERT
+# silently dies in the write agent (recent_commands empty).
 _ensured_dbs: set[int] = set()
+
+
+def _mark_ensured(db: Any) -> None:
+    key = id(db)
+    _ensured_dbs.add(key)
+    try:
+        import weakref
+
+        weakref.finalize(db, _ensured_dbs.discard, key)
+    except TypeError:
+        pass  # non-weakref-able fake: id pin is the best available
 
 
 def _ensure_table(db: Any) -> bool:
@@ -192,7 +207,7 @@ def _ensure_table(db: Any) -> bool:
         except Exception as exc:  # noqa: BLE001
             record_failure("activity._ensure_table", exc)
             return False
-        _ensured_dbs.add(key)
+        _mark_ensured(db)
         return True
     try:
         _wt = getattr(db, "write_timeout", None)
@@ -200,7 +215,7 @@ def _ensure_table(db: Any) -> bool:
         with _ctx:
             db.execute(_TABLE_SQL)
             db.execute(_INDEX_SQL)
-        _ensured_dbs.add(key)
+        _mark_ensured(db)
         return True
     except Exception as exc:  # noqa: BLE001
         record_failure("activity._ensure_table", exc)
@@ -239,9 +254,19 @@ def record(db: Any, kind: str, detail: str = "") -> None:
 
 
 def recent_commands(db: Any, limit: int = 200) -> list[str]:
-    """Most recent recorded control verbs, newest first."""
+    """Most recent recorded control verbs, newest first.
+
+    Read-your-writes: record() is fire-and-forget through the
+    write agents, so drain (bounded) before reading or a just-
+    recorded command is invisible under load."""
     if db is None:
         return []
+    drain = getattr(db, "drain", None)
+    if callable(drain):
+        try:
+            drain(timeout=2.0)
+        except Exception as exc:  # noqa: BLE001
+            record_failure("activity.recent_commands.drain", exc)
     try:
         rows = db.query(
             "SELECT detail FROM arena_activity WHERE kind = 'command' "

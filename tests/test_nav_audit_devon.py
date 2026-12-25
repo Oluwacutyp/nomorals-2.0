@@ -460,6 +460,15 @@ class ConversationalStampTests(unittest.TestCase):
             runtime._process_inner(_msg(
                 "hello there, how are you", "telegram", ChatKind.DM,
                 owner=True))
+            # The brain turn rides the owner lane asynchronously;
+            # under campaign load the reply may land after
+            # _process_inner returns. Poll bounded, then judge.
+            import time as _time
+
+            deadline = _time.monotonic() + 10.0
+            while len(gateway.sent) <= before and \
+                    _time.monotonic() < deadline:
+                _time.sleep(0.05)
             sends = gateway.sent[before:]
         finally:
             try:

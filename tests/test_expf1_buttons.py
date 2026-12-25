@@ -193,7 +193,8 @@ class WhatsAppFormPersistenceTests(unittest.TestCase):
             # unverified-threshold fields (suite-campaign drift pin).
             self.assertEqual(
                 adapter.buttons_form_state(),
-                {"preference": "quick", "last_form": "",
+                {"preference": "quick", "pinned": False,
+                 "last_form": "",
                  "proven": False, "unacked_interactive": 0,
                  "unacked_list": 0, "unverified_threshold": 3,
                  "list_unverified_threshold": 10,

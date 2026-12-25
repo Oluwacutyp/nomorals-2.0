@@ -9,6 +9,12 @@ tested in PUBLISHED-REFERENCE / SELF-ONLY mode, and the verdict rules
 are tested with fabricated both-sides inputs. Fixtures are synthetic
 (ffmpeg lavfi / PIL) and the tests say so.
 """
+# nm-suite-weight: 360
+# ^ Campaign weight (scripts/suite_shards.py): 39 defs but every
+# task test renders real 1080x1920 video; as a bisect leaf it
+# timed out at 258 s (shard4-chunk012, wave 67).  Weight is in
+# measured-seconds units, like --durations-from weights, so the
+# chunk budget scales to the renders instead of strangling them.
 
 from __future__ import annotations
 

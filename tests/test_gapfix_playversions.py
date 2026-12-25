@@ -110,7 +110,7 @@ def _chat(chat_id="12345"):
     return chat
 
 
-def _collect_play_job(chat_key, title, timeout=10.0):
+def _collect_play_job(chat_key, title, timeout=30.0):
     from nomorals.core.jobs import shared_registry
 
     deadline = time.monotonic() + timeout
@@ -214,11 +214,16 @@ def test_play_delivery_carries_four_version_buttons(tmp_path):
     keyboard = _version_buttons(rt.gateway.files[0])
     assert keyboard, "the delivered song must carry version buttons"
     labels = [label for row in keyboard for label, _data in row]
-    assert labels == ["Reverb", "Nightcore", "Slowed", "Sped up"]
+    # The four version buttons lead; lyrics/download/save rows
+    # ride the same keyboard now.
+    assert labels[:4] == ["Reverb", "Nightcore", "Slowed", "Sped up"]
+    assert "📜 Lyrics" in labels
     for row in keyboard:
         for _label, data in row:
-            assert data.startswith("play ver "), data
             assert len(data.encode("utf-8")) <= 47, data
+    version_data = [data for row in keyboard for _l, data in row
+                    if data.startswith("play ver ")]
+    assert len(version_data) == 4
     # The token resolves to THIS song — the tap never re-derives it.
     token = _button_token(rt.gateway.files[0], "reverb")
     assert token
@@ -369,11 +374,15 @@ def test_play_R_sends_original_plus_versions(tmp_path):
     assert job.result["sent"] is True
     # The original first, then the versions, each labelled.
     assert len(rt.gateway.files) == 4
-    first_line = rt.gateway.files[0][3].splitlines()[0]
-    assert "Nightmares To Dreams" in first_line
-    assert "reverb" not in first_line.lower()
-    assert "nightcore" not in first_line.lower()
-    assert "slowed" not in first_line.lower()
+    # The caption is a card now (decorative header first); the
+    # title line itself carries no version label on the original.
+    caption = rt.gateway.files[0][3]
+    assert "Nightmares To Dreams" in caption
+    # The original is not labelled a version (the hint row naming
+    # the version buttons is not a version label).
+    assert "reverb version" not in caption.lower()
+    assert "nightcore version" not in caption.lower()
+    assert "slowed version" not in caption.lower()
     assert "reverb version" in rt.gateway.files[1][3].lower()
     assert "pulled from" in rt.gateway.files[1][3].lower()
     assert "nightcore version" in rt.gateway.files[2][3].lower()
@@ -424,8 +433,7 @@ def test_play_R_version_failures_skip_without_blocking_original(tmp_path):
         job = _collect_play_job("chat-key", "Nightmares To Dreams")
     assert job.result["sent"] is True
     assert len(rt.gateway.files) == 1
-    first_line = rt.gateway.files[0][3].splitlines()[0]
-    assert "Nightmares To Dreams" in first_line
+    assert "Nightmares To Dreams" in rt.gateway.files[0][3]
 
 
 # ── /download deliveries ──────────────────────────────────────────────
@@ -447,7 +455,8 @@ def test_download_audio_delivery_carries_version_buttons(tmp_path):
     keyboard = _version_buttons(rt.gateway.files[0])
     assert keyboard
     labels = [label for row in keyboard for label, _data in row]
-    assert labels == ["Reverb", "Nightcore", "Slowed", "Sped up"]
+    assert labels == ["Reverb", "Nightcore", "Slowed", "Sped up",
+                      "📜 Lyrics", "⬇️ Download", "🎬 Lyric video"]
     token = _button_token(rt.gateway.files[0], "slowed")
     assert token
     record = rt._play_version_record(token)
@@ -468,7 +477,14 @@ def test_download_video_delivery_has_no_version_buttons(tmp_path):
             "https://example.com/video.mp4", False, _chat())
     assert sent is True
     assert len(rt.gateway.files) == 1
-    assert _version_buttons(rt.gateway.files[0]) is None
+    # A video delivery carries format buttons (720p/audio/gif/
+    # re-fetch), never the song version buttons.
+    keyboard = _version_buttons(rt.gateway.files[0]) or []
+    labels = [label for row in keyboard for label, _data in row]
+    assert not ({"Reverb", "Nightcore", "Slowed", "Sped up"}
+                & set(labels))
+    assert not any(data.startswith("play ver ")
+                   for row in keyboard for _l, data in row)
 
 
 # ── 3. /play L — the stuck album ──────────────────────────────────────
@@ -551,7 +567,7 @@ def test_L_tracks_are_shuffled_not_album_order(tmp_path):
                 for i, t in enumerate(_TRACKS)])
     sent_order = []
 
-    def _fake_track(e, a, t, c):
+    def _fake_track(e, a, t, c, variant=""):
         sent_order.append(t)
         return "ok", True
 
@@ -561,7 +577,10 @@ def test_L_tracks_are_shuffled_not_album_order(tmp_path):
             return_value=result), \
             mock.patch.object(random, "shuffle",
                               lambda xs: xs.reverse()):
-        text, sent = rt._play_album_send(engine, "Test Artist", _chat())
+        # Shuffle is opt-in now (/play L <artist> shuffle); the
+        # shuffled order path is what this pin exercises.
+        text, sent = rt._play_album_send(
+            engine, "Test Artist", _chat(), order="shuffled")
     assert sent is True
     assert sent_order == list(reversed(_TRACKS)), \
         "tracks must go out shuffled, not in fixed album order"

@@ -803,12 +803,41 @@ def wa_gap_bridge_cmd(method: str,
     p = dict(payload)
     chat = str(p.get("chat_id") or p.get("group_id") or "")
     if method == "wa.send_text":
+        # Wave 68: an authored interactive payload used to ride
+        # the plain ``send`` verb as an ``interactive`` key both
+        # bridges ignore — the message landed as bare text, no
+        # buttons, no error. Migrate it onto the bridges' real
+        # authored verbs (send_list / send_buttons, biz node
+        # included); an interactive payload with no carryable
+        # shape refuses by name instead of degrading silently.
+        interactive = p.get("interactive")
+        if isinstance(interactive, Mapping) and interactive:
+            form = str(interactive.get("form") or "")
+            if form == "list" and interactive.get("sections"):
+                return {"cmd": "send_list", "chat": chat,
+                        "body": str(interactive.get("body")
+                                    or p.get("text") or ""),
+                        "button_text": str(
+                            interactive.get("button_text")
+                            or "Choose"),
+                        "sections": list(
+                            interactive.get("sections") or [])}
+            if form in ("quick_reply", "buttons") \
+                    and interactive.get("buttons"):
+                return {"cmd": "send_buttons", "chat": chat,
+                        "body": str(interactive.get("body")
+                                    or p.get("text") or ""),
+                        "buttons": list(
+                            interactive.get("buttons") or [])}
+            raise RouteUnsupported(
+                f"interactive form {form!r} carries no "
+                "sections/buttons the bridges can send — "
+                "refusing to land it as bare text")
         cmd: dict[str, Any] = {"cmd": "send", "chat": chat,
                                "text": str(p.get("text") or "")}
         for key in ("saved_reply", "automation",
                     "broadcast_fanout", "transcript_of",
-                    "reply_to", "interactive",
-                    "interactive_fallback_for", "reminder_id",
+                    "reply_to", "reminder_id",
                     "ai_summary_of"):
             if p.get(key):
                 cmd[key] = p[key]

@@ -1554,7 +1554,20 @@ class LLMRouter:
             try:
                 health_detail = getattr(provider, "health_detail", None)
                 if callable(health_detail):
-                    ok, reason = health_detail()
+                    # verify(timeout_seconds=...) bounds the probe:
+                    # providers that accept a timeout get it, older
+                    # zero-arg probes keep their own budget.
+                    import inspect as _inspect
+
+                    params = _inspect.signature(
+                        health_detail).parameters
+                    if "timeout" in params or any(
+                            p.kind is _inspect.Parameter.VAR_KEYWORD
+                            for p in params.values()):
+                        ok, reason = health_detail(
+                            timeout=timeout_seconds)
+                    else:
+                        ok, reason = health_detail()
                 else:
                     ok, reason = bool(provider.health()), ""
                 if ok:

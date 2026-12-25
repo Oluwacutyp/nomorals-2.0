@@ -182,7 +182,10 @@ def test_1919_ensure_sweeper_job_list_failure_adds():
     second = W.ensure_sweeper_job(context)
     assert second.get("already_scheduled") is True
     assert second.get("job_id") == first.get("job_id")
-    # trigger: list_jobs fails -> treated as "no job yet", add runs
+    # trigger: list_jobs fails. The canonical upsert seam reads the
+    # job row directly (Scheduler.ensure_job), never list_jobs, so
+    # a broken list path must NOT mint a duplicate: the existing
+    # job is found unchanged and add never runs.
     added = []
 
     def _fake_add(self, name, schedule, kind, payload, routine=False):
@@ -194,7 +197,8 @@ def test_1919_ensure_sweeper_job_list_failure_adds():
         with mock.patch("nomorals.agents.scheduler.Scheduler.add",
                         _fake_add):
             out = W.ensure_sweeper_job(context)
-    assert added == [W.SWEEPER_JOB_NAME]
-    assert out == {"name": W.SWEEPER_JOB_NAME, "scheduled": True,
-                   "job_id": "job-x"}
+    assert added == []
+    assert out == {"name": W.SWEEPER_JOB_NAME, "scheduled": False,
+                   "already_scheduled": True, "status": "unchanged",
+                   "job_id": first.get("job_id")}
     assert _snap() == before

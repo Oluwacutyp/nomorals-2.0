@@ -117,7 +117,7 @@ var (
 // does not report every one.
 var bridgeCapabilities = []string{
 	"unwrap_inbound", "buttons_native", "buttons_list",
-	"nav_token_filter", "biz_node",
+	"nav_token_filter", "biz_node", "interactive_verbs",
 }
 
 // bridgeBuildInfo is the build block the status payload carries.
@@ -134,6 +134,7 @@ func bridgeBuildInfo() map[string]any {
 		// WhatsApp requires beside interactive/list messages;
 		// the Node bridge adds it explicitly (relayContent).
 		"biz_node":    true,
+		"interactive_verbs": true,
 		"source_hash": bridgeSourceHash,
 		"whatsmeow":   whatsmeowPin,
 	}

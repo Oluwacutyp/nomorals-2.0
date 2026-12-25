@@ -97,17 +97,14 @@ CTORS = {"PriorityLaneExecutor", "FarmThreadPoolExecutor",
          "ThreadPoolExecutor", "ProcessPoolExecutor"}
 
 
-def _undeclared_ctors():
-    found = collections.Counter()
+def _ctor_facts(_path, raw):
+    """(undeclared [[func, ctor], ...], declared {kind: count})
+    for one file — cached per file via core.source_index
+    (wave 68: the scan re-read/re-parsed the package per run)."""
+    found = []
     declared = collections.Counter()
-    for path in sorted(PKG.rglob("*.py")):
-        rel = str(path.relative_to(ROOT))
-        if rel.startswith(EXCLUDED_PREFIXES) or "games" in rel \
-                or "economy" in rel:
-            continue
-        src = path.read_text(encoding="utf-8", errors="replace")
-        if not any(name + "(" in src for name in CTORS):
-            continue
+    src = raw.decode("utf-8", errors="replace")
+    if any(name + "(" in src for name in CTORS):
         tree = ast.parse(src)
         stack = [(tree, "<module>")]
         while stack:
@@ -129,9 +126,38 @@ def _undeclared_ctors():
                              for kw in node.keywords):
                         declared["<expr>"] += 1
                     else:
-                        found[(rel, func, name)] += 1
+                        found.append([func, name])
             for child in ast.iter_child_nodes(node):
                 stack.append((child, func))
+    if not found and not declared:
+        return None
+    return [found, dict(declared)]
+
+
+def _undeclared_ctors():
+    import re
+
+    from nomorals.core.source_index import cached_file_facts, python_files
+
+    paths = []
+    for path in python_files(PKG):
+        rel = path.relative_to(ROOT).as_posix()
+        if rel.startswith(EXCLUDED_PREFIXES) or "games" in rel \
+                or "economy" in rel:
+            continue
+        paths.append(path)
+    facts = cached_file_facts(
+        "workkind-ctors", ROOT, paths,
+        prefilter=re.compile(
+            rb"(?:PriorityLaneExecutor|FarmThreadPoolExecutor|"
+            rb"ThreadPoolExecutor|ProcessPoolExecutor)\("),
+        extract=_ctor_facts)
+    found = collections.Counter()
+    declared = collections.Counter()
+    for rel, (undeclared, kinds) in facts.items():
+        for func, name in undeclared:
+            found[(rel, func, name)] += 1
+        declared.update(kinds)
     return found, declared
 
 

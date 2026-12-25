@@ -653,7 +653,8 @@ class LLMProvider(abc.ABC):
         """Cheap liveness probe. Defaults to optimistic."""
         return True
 
-    def health_detail(self) -> tuple[bool, str]:
+    def health_detail(self, *, timeout: float | None = None
+                      ) -> tuple[bool, str]:
         """Liveness probe plus the failure reason (``""`` when live).
 
         The bool-only :meth:`health` swallows *why* a provider is dead,

@@ -118,7 +118,11 @@ class ReprobeTests(unittest.TestCase):
         self.assertTrue(result.ok, result)
         self.assertNotEqual(calls[-1].get("buttons_style"), "text")
 
-    def test_non_help_other_chat_keeps_learned_text(self) -> None:
+    def test_non_help_other_chat_reprobes_native_wave68(self) -> None:
+        # Wave 68 audit: wave 48 scoped the reprobe to
+        # self-chat/help, leaving every other chat/command
+        # suppressed by the learned text verdict forever.
+        # No tap is not a route failure anywhere.
         adapter, calls = _adapter(self._tmp.name)
         _learned_text(adapter)
         other = ChatRef(platform="whatsapp", chat_id=OTHER,
@@ -127,7 +131,7 @@ class ReprobeTests(unittest.TestCase):
                               buttons=[[("Refresh", "status")]],
                               origin_command="status")
         self.assertTrue(result.ok, result)
-        self.assertEqual(calls[-1].get("buttons_style"), "text")
+        self.assertNotEqual(calls[-1].get("buttons_style"), "text")
 
     def test_fallback_only_on_actual_route_failure(self) -> None:
         # Bridge refuses the interactive form and degrades THIS

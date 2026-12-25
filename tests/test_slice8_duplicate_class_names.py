@@ -64,21 +64,38 @@ TA_MODULES = [
 
 
 def scan_duplicates():
-    """{class name: sorted [relative file, ...]} for names defined in >=2 files."""
+    """{class name: sorted [relative file, ...]} for names defined in >=2 files.
+
+    Per-file top-level class names are cached via
+    core.source_index (wave 68: this scan re-parsed the whole
+    package per run, 160 s recorded); a syntax-error file is a
+    cached negative, exactly the old skip.
+    """
+    import re
     from collections import defaultdict
 
-    found = defaultdict(list)
-    for path in sorted((ROOT / "nomorals").rglob("*.py")):
-        rel = str(path.relative_to(ROOT))
-        if any(ex in rel.replace("\\", "/") for ex in EXCLUDED):
-            continue
+    from nomorals.core.source_index import cached_file_facts, python_files
+
+    paths = [p for p in python_files(ROOT / "nomorals")
+             if not any(ex in p.relative_to(ROOT).as_posix()
+                        for ex in EXCLUDED)]
+
+    def extract(_path, raw):
         try:
-            tree = ast.parse(path.read_text(errors="ignore"))
+            tree = ast.parse(raw.decode("utf-8", errors="ignore"))
         except SyntaxError:
-            continue
-        for node in tree.body:
-            if isinstance(node, ast.ClassDef):
-                found[node.name].append(rel)
+            return None
+        names = [node.name for node in tree.body
+                 if isinstance(node, ast.ClassDef)]
+        return names or None
+
+    facts = cached_file_facts(
+        "duplicate-class-names", ROOT, paths,
+        prefilter=re.compile(rb"(?m)^class\s"), extract=extract)
+    found = defaultdict(list)
+    for rel, names in facts.items():
+        for name in names:
+            found[name].append(rel)
     return {k: sorted(v) for k, v in found.items() if len(v) >= 2}
 
 

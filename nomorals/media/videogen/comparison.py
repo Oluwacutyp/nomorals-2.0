@@ -87,6 +87,7 @@ import re
 import shutil
 import statistics
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -550,11 +551,71 @@ def fixture_manifest(out_dir: str | os.PathLike[str]) -> dict[str, Any]:
 
 # ── low-level measurement ─────────────────────────────────────────────
 
+#: ffprobe results memoised by (path, size, mtime_ns): the QA
+#: passes probe the same finished render repeatedly (quality,
+#: motion, luma series, lighting samples, row assembly) and each
+#: probe is a subprocess.  A re-rendered file stats differently
+#: and is re-probed; callers get a copy, never the memo itself.
+_PROBE_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+
+
 def probe_file(path: str | os.PathLike[str]) -> dict[str, Any]:
     """ffprobe facts for a render: duration, size, fps, streams."""
     from ..edit_engine.qc import probe_render
 
-    return probe_render(str(path))
+    key = None
+    try:
+        stat = Path(path).stat()
+        key = (str(path), stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        pass
+    if key is not None and key in _PROBE_CACHE:
+        return dict(_PROBE_CACHE[key])
+    result = probe_render(str(path))
+    if key is not None:
+        _PROBE_CACHE[key] = dict(result)
+    return result
+
+
+_PARALLEL_LOCAL = threading.local()
+
+
+def _parallel(fn, items):
+    """Order-preserving parallel map for subprocess-bound QA work.
+
+    Wave 68: measure_quality ran ~8 independent ffmpeg decode
+    passes serially per render and the codevideo file timed out
+    its suite chunk at 258 s.  The checks are independent and
+    subprocess-bound, so they run concurrently (sized to usable
+    CPUs); results, order and exception behaviour are identical
+    to the serial shape.  Render timing is never parallelised —
+    wall_s is a measured claim and stays isolated.
+    """
+    items = list(items)
+    if len(items) <= 1 or getattr(_PARALLEL_LOCAL, "depth", 0):
+        # Already inside a parallel QA job: nested pools multiply
+        # ffmpeg processes (quality -> motion/lighting/frames)
+        # and OOM'd a 6 GB box at 4x4 decoders.  One level of
+        # parallelism, bounded, is the architecture.
+        return [fn(item) for item in items]
+    try:
+        from ...core.profile import cpu_count
+
+        workers = min(cpu_count(), 3)
+    except Exception:  # noqa: BLE001 - sizing hint only
+        workers = 2
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run(item):
+        _PARALLEL_LOCAL.depth = 1
+        try:
+            return fn(item)
+        finally:
+            _PARALLEL_LOCAL.depth = 0
+
+    with ThreadPoolExecutor(
+            max_workers=max(1, min(workers, len(items)))) as pool:
+        return list(pool.map(run, items))
 
 
 def decode_errors(path: str | os.PathLike[str]) -> dict[str, Any]:
@@ -641,14 +702,14 @@ def measure_frames_vary(path: str | os.PathLike[str], *,
     difference > 1.0 (0–255 scale) is the tiebreak: frames that differ
     by a pixel are frames that vary. Both numbers are reported.
     """
-    frames: list[Any] = []
-    for frac in (0.25, 0.50, 0.75):
-        frame = _grab_gray(str(path), frac * duration_s)
+    frames = _parallel(
+        lambda frac: _grab_gray(str(path), frac * duration_s),
+        (0.25, 0.50, 0.75))
+    for frame in frames:
         if frame is None:
             return {"status": "unmeasured",
                     "reason": "could not decode sampled frames",
                     "distances": []}
-        frames.append(frame)
     distances = [phash_distance(phash(frames[i]), phash(frames[i + 1]))
                  for i in range(len(frames) - 1)]
     try:
@@ -681,8 +742,10 @@ def _sample_luma(path: str, *, fractions: tuple[float, ...]
     except Exception:
         duration = 0.0
     out: list[dict[str, Any]] = []
-    for frac in fractions:
-        frame = _grab_gray(path, frac * duration, size=160)
+    grabbed = _parallel(
+        lambda frac: _grab_gray(path, frac * duration, size=160),
+        fractions)
+    for frac, frame in zip(fractions, grabbed, strict=True):
         if frame is None:
             out.append({"t": round(frac * duration, 2),
                         "measured": False})
@@ -787,7 +850,8 @@ def measure_motion(path: str | os.PathLike[str]) -> dict[str, Any]:
     """Motion smoothness (§4.3): zero duplicated frames; judder
     events (frame-to-frame luma change reversing direction within 3
     frames) ≤ 1 per 10 s."""
-    crcs = _frame_crcs(str(path))
+    crcs, series = _parallel(
+        lambda fn: fn(str(path)), (_frame_crcs, _luma_series))
     dup_pairs = 0
     dup_runs = 0
     prev = None
@@ -801,7 +865,6 @@ def measure_motion(path: str | os.PathLike[str]) -> dict[str, Any]:
         else:
             run = False
         prev = crc
-    series = _luma_series(str(path))
     judder = 0
     diffs = [series[i + 1] - series[i] for i in range(len(series) - 1)]
     for i in range(len(diffs) - 1):
@@ -1088,27 +1151,79 @@ def measure_quality(path: str | os.PathLike[str], task_id: str, *,
                          "audio_required": bool(task["needs_audio"])}
     if not streams_ok:
         violations.append("streams")
-    dec = decode_errors(p)
+    # Independent decode passes run concurrently (wave 68);
+    # checks/violations are assembled below in the original
+    # order, so the report shape is unchanged.
+    jobs: dict[str, Any] = {
+        "decode": lambda: decode_errors(p),
+        "frames_vary": lambda: measure_frames_vary(
+            p, duration_s=duration),
+        "lighting": lambda: measure_lighting(p),
+        "motion": lambda: measure_motion(p),
+    }
+    if task["needs_audio"]:
+        jobs["loudness"] = lambda: measure_loudness(p)
+    if beat_onsets is not None:
+        def _beat():
+            from ..edit_engine.qa_measure import measure_beat_sync
+
+            return measure_beat_sync(
+                p, [float(b) for b in beat_onsets])
+
+        jobs["beat_sync"] = _beat
+    if words is not None:
+        jobs["caption_sync"] = lambda: measure_caption_sync(
+            p, words=words)
+    if use_qa_dept:
+        def _qa():
+            from ...music.lyric_video.quality import QaDept
+
+            return QaDept.check(p, expected_size=expected,
+                                expected_duration=expected_duration)
+
+        jobs["qa_dept"] = _qa
+
+    def _edit_gate():
+        try:
+            from ..edit_engine.qc import measure_render
+            from ..edit_engine.quality_gate import QualityGate
+
+            bundle = measure_render(
+                document, p, expected_duration=expected_duration)
+            gate = QualityGate().check(
+                document, bundle.get("measurements"))
+            return {"ship": bool(gate.get("ship")),
+                    "axes": gate.get("axes", {}),
+                    "unmeasured": bundle.get("unmeasured", {})}
+        except Exception as exc:  # noqa: BLE001 - gate evidence optional
+            return {"status": "unmeasured", "reason": str(exc)[:200]}
+
+    jobs["edit_gate"] = _edit_gate
+    names = list(jobs)
+    results = dict(zip(names, _parallel(
+        lambda name: jobs[name](), names), strict=True))
+
+    dec = results["decode"]
     checks["decode"] = {"status": "pass" if dec["passed"] else "fail",
                         "passed": dec["passed"],
                         "error_count": dec["error_count"],
                         "errors": dec["errors"][:5]}
     if not dec["passed"]:
         violations.append("decode")
-    fv = measure_frames_vary(p, duration_s=duration)
+    fv = results["frames_vary"]
     checks["frames_vary"] = fv
     if fv.get("status") == "fail":
         violations.append("frames_vary")
-    light = measure_lighting(p)
+    light = results["lighting"]
     checks["lighting"] = light
     if light.get("status") == "fail":
         violations.append("lighting")
-    motion = measure_motion(p)
+    motion = results["motion"]
     checks["motion"] = motion
     if motion.get("status") == "fail":
         violations.append("motion")
     if task["needs_audio"]:
-        loud = measure_loudness(p)
+        loud = results["loudness"]
         checks["loudness"] = loud
         if task_id == "T3" and loud.get("status") == "fail":
             violations.append("loudness")
@@ -1118,16 +1233,14 @@ def measure_quality(path: str | os.PathLike[str], task_id: str, *,
         # the beats (median ≤ 0.15 s, ≥ 80% matched — the
         # qa_measure bar). Unmeasured fails it too: a render with no
         # beat-aligned change has no beat sync to show.
-        from ..edit_engine.qa_measure import measure_beat_sync
-
-        bs = measure_beat_sync(p, [float(b) for b in beat_onsets])
+        bs = results["beat_sync"]
         checks["beat_sync"] = {
             "status": "pass" if bs.get("ok") else "fail",
             "passed": bool(bs.get("ok")), **bs}
         if not bs.get("ok"):
             violations.append("beat_sync")
     if words is not None:
-        sync = measure_caption_sync(p, words=words)
+        sync = results["caption_sync"]
         checks["caption_sync"] = sync
         if sync.get("status") == "fail":
             violations.append("caption_sync")
@@ -1138,25 +1251,10 @@ def measure_quality(path: str | os.PathLike[str], task_id: str, *,
         if sac.get("status") == "fail":
             violations.append("safe_area_contrast")
     if use_qa_dept:
-        from ...music.lyric_video.quality import QaDept
-
-        qa = QaDept.check(p, expected_size=expected,
-                          expected_duration=expected_duration)
+        qa = results["qa_dept"]
         checks["qa_dept"] = {"passed": bool(qa.passed),
                              "checks": qa.checks, "notes": qa.notes}
-    try:
-        from ..edit_engine.qc import measure_render
-        from ..edit_engine.quality_gate import QualityGate
-
-        bundle = measure_render(document, p,
-                                expected_duration=expected_duration)
-        gate = QualityGate().check(document, bundle.get("measurements"))
-        checks["edit_gate"] = {"ship": bool(gate.get("ship")),
-                               "axes": gate.get("axes", {}),
-                               "unmeasured": bundle.get("unmeasured", {})}
-    except Exception as exc:  # noqa: BLE001 - gate evidence is optional
-        checks["edit_gate"] = {"status": "unmeasured",
-                               "reason": str(exc)[:200]}
+    checks["edit_gate"] = results["edit_gate"]
     return {"task": task_id, "path": p, "checks": checks,
             "violations": violations,
             "violation_count": len(violations),
@@ -1720,6 +1818,8 @@ def _audio_variant(src_clip: str, out_path: Path, *, rate: float,
         except Exception:  # noqa: BLE001 - profile is a hint
             kind = "pc"
         mi_mode = "mci" if kind in ("workstation", "pc") else "blend"
+        preset = "veryfast" if kind in ("workstation", "pc") \
+            else "ultrafast"
         vf = (f"scale={half_w}:{half_h},setpts={1.0 / rate}*PTS,"
               f"minterpolate=fps=30:mi_mode={mi_mode},"
               f"scale={width}:{height}:flags=lanczos")
@@ -1727,8 +1827,15 @@ def _audio_variant(src_clip: str, out_path: Path, *, rate: float,
     else:
         vf = f"setpts={1.0 / rate}*PTS"
         timeout = 300.0
+        try:
+            from ...core.profile import detect_profile
+            kind = detect_profile().kind
+        except Exception:  # noqa: BLE001 - profile is a hint
+            kind = "pc"
+        preset = "veryfast" if kind in ("workstation", "pc") \
+            else "ultrafast"
     proc = _run_ffmpeg(["-i", src_clip, "-vf", vf,
-                        "-af", af, "-c:v", "libx264", "-preset", "veryfast",
+                        "-af", af, "-c:v", "libx264", "-preset", preset,
                         "-pix_fmt", "yuv420p",
                         "-c:a", "aac", str(out_path)], timeout=timeout)
     if proc.returncode != 0 or not out_path.exists():

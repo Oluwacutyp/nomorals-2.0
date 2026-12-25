@@ -340,7 +340,7 @@ class AdapterTests(unittest.TestCase):
 
     def test_laser_is_registered_and_listed(self):
         self.assertIn("laser", self.engine.games)
-        self.assertEqual(len(self.engine.games), 45)
+        self.assertEqual(len(self.engine.games), 51)
         self.assertIn("/game laser", self.engine.list_games())
         self.assertIn("laser", [g.name for g in ARCADE_GAMES])
 
@@ -499,9 +499,9 @@ class WiringTests(unittest.TestCase):
         self.assertIsNotNone(parsed)
         self.assertEqual(parsed.kind, "game")
 
-    def test_laser_not_on_public_menu(self):
-        # Deliberate: PUBLIC_GAME_COMMANDS is a 32-command reconstruction
-        # pinned by test_public_bot_gating, awaiting verification against
-        # the BotFather list already set — laser stays off it until that
-        # list is verified. /game laser still reaches it for everyone.
-        self.assertNotIn("laser", PUBLIC_GAME_COMMANDS)
+    def test_laser_on_public_menu(self):
+        # The public menu grew with the registry (48 game commands,
+        # pinned by test_public_bot_gating); laser is on it, and
+        # /game laser reaches it too.
+        self.assertIn("laser", PUBLIC_GAME_COMMANDS)
+        self.assertEqual(len(PUBLIC_GAME_COMMANDS), 48)

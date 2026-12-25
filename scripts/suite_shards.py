@@ -46,6 +46,15 @@ alphabetically biased. This runner is the canonical local campaign tool:
   junit feed ``slow_files.json`` (and ``campaign.json``), so the
   next campaign can see exactly which files eat the budget.
   ``--durations`` in each chunk log names the slowest tests too.
+* **Post-plan extension + weight-scaled budgets (wave-68).**
+  ``--resume --extend-plan`` appends test files gained since the
+  plan froze (663 by wave 67) as new weight-balanced chunks after
+  the frozen ones — recorded results stay valid, no slug collides,
+  re-extending with nothing new is a no-op, and ``campaign.json``
+  records ``post_plan_files`` still owed when not extended.  A
+  chunk's timeout scales up with its weight relative to the mean
+  chunk, so meta-suite/render chunks stop timing out at a budget
+  sized for a typical chunk.
 * **Runner preflight (wave-39).** The chosen ``--python`` must
   import pytest before any chunk launches; a python without it
   (the system python3 beside the sandbox venv) is runner misuse
@@ -181,6 +190,12 @@ class Plan:
     files: list[str]
     weights: dict[str, int]
     chunks: list[ChunkPlan] = field(default_factory=list)
+    # Wave 68: files the tree gained after this campaign's plan
+    # froze (663 of them by wave 67) and the extension record when
+    # --extend-plan folded them in.  Recorded in plan/campaign
+    # JSON, never only a stdout line a later reader cannot see.
+    post_plan_files: list[str] = field(default_factory=list)
+    extensions: list[dict] = field(default_factory=list)
 
     @property
     def total_weight(self) -> int:
@@ -208,6 +223,8 @@ class Plan:
                 sum(len(c.files) for c in self.chunks if c.shard == s)
                 for s in range(self.shards)
             ],
+            "post_plan_files": self.post_plan_files,
+            "extensions": self.extensions,
         }
 
 
@@ -264,6 +281,72 @@ def build_plan(root: Path, shards: int, chunk_files: int,
             ))
     return Plan(root=str(root), shards=shards, chunk_files=chunk_files,
                 files=files, weights=weights, chunks=chunks)
+
+
+def extension_chunks(existing: list[ChunkPlan], shards: int,
+                     chunk_files: int, gained: list[str],
+                     weights: dict[str, int]) -> list[ChunkPlan]:
+    """Chunks for post-plan files, appended after the frozen plan.
+
+    The frozen chunks keep their files, order and slugs — recorded
+    results stay valid — while gained files get fresh chunks whose
+    per-shard indices continue past the frozen maximum, so no slug
+    can collide with a recorded summary.  Assignment is the same
+    LPT rule as a fresh plan (weight-balanced across shards, then
+    into ``chunk_files``-sized chunks), deterministic in the
+    gained set + weights.  This is the next-campaign inclusion
+    mechanism (wave 68): without it the 663 post-plan files were
+    named in a stdout line and belonged to a hypothetical future
+    campaign that a resumed ``--out`` would never become.
+    """
+    if not gained:
+        return []
+    next_index = [
+        max((c.chunk for c in existing if c.shard == s), default=-1) + 1
+        for s in range(shards)
+    ]
+    chunks: list[ChunkPlan] = []
+    for shard_idx, shard_files in enumerate(
+            assign_lpt(gained, weights, shards)):
+        if not shard_files:
+            continue
+        if chunk_files and len(shard_files) > chunk_files:
+            n_chunks = -(-len(shard_files) // chunk_files)
+            chunk_lists = assign_lpt(shard_files, weights, n_chunks)
+        else:
+            chunk_lists = [shard_files]
+        for chunk in chunk_lists:
+            if not chunk:
+                continue
+            chunks.append(ChunkPlan(
+                shard=shard_idx, chunk=next_index[shard_idx],
+                files=chunk,
+                weight=sum(weights.get(f, 1) for f in chunk)))
+            next_index[shard_idx] += 1
+    return chunks
+
+
+def chunk_budget(chunk_timeout: float | None, chunk: ChunkPlan,
+                 plan: Plan) -> float | None:
+    """Per-chunk timeout scaled by the chunk's weight.
+
+    ``--chunk-timeout`` is the budget for a *typical* chunk; a
+    chunk carrying a meta-suite (test_infrastructure, weight 469
+    for its nested suites) or a render file weighed by measured
+    seconds is not typical, and giving it the typical budget made
+    shard0-chunk021/shard4-chunk012 time out every campaign no
+    matter how the bisection allocated shares of a too-small
+    whole.  Budgets scale up with weight relative to the plan's
+    mean chunk weight and never scale down, so no chunk loses
+    budget it had before; a genuinely hung file still times out
+    and is named by bisection, just at its honest budget.
+    """
+    if not chunk_timeout or not plan.chunks:
+        return chunk_timeout
+    mean_weight = plan.total_weight / len(plan.chunks)
+    if mean_weight <= 0 or chunk.weight <= mean_weight:
+        return chunk_timeout
+    return chunk_timeout * chunk.weight / mean_weight
 
 
 def build_env(out: Path, shard: int, python: Path) -> dict[str, str]:
@@ -855,6 +938,11 @@ def aggregate(plan: Plan, results: list[ChunkResult], out: Path,
         "chunks_wall_seconds_sum": round(
             sum(r.wall_seconds for r in results), 3),
         "files_planned": len(plan.files),
+        # Post-plan files still owed (empty once --extend-plan has
+        # folded them in) and the extension history: the campaign
+        # record itself says what it does not cover.
+        "post_plan_files": plan.post_plan_files,
+        "extensions": plan.extensions,
         "weight_planned": plan.total_weight,
         "chunks_planned": len(plan.chunks),
         "chunks_done": len(done),
@@ -879,7 +967,8 @@ def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
                  extra_args: list[str], chunk_timeout: float | None,
                  deadline_seconds: float | None, resume: bool,
                  bisect_timeouts: bool = True,
-                 slow_file_seconds: float = 60.0) -> dict:
+                 slow_file_seconds: float = 60.0,
+                 extend_plan: bool = False) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     plan_path = out / "plan.json"
     plan_json = plan.to_json()
@@ -907,21 +996,59 @@ def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
                 f"{len(missing)} file(s) absent from the tree "
                 f"(first: {missing[0]}); use a fresh --out")
         gained = sorted(set(plan.files) - set(old.get("files", [])))
-        if gained:
-            print(f"[resume] frozen plan: {len(gained)} test file(s) "
-                  "added since campaign start are NOT in this "
-                  f"campaign (first: {gained[0]}); they belong to "
-                  "the next campaign", flush=True)
         weights = {f: file_weight(root / f) for f in old["files"]}
-        plan = Plan(
-            root=plan.root, shards=plan.shards,
-            chunk_files=plan.chunk_files, files=list(old["files"]),
-            weights=weights,
-            chunks=[ChunkPlan(
-                shard=int(c["shard"]), chunk=int(c["chunk"]),
-                files=list(c["files"]),
-                weight=sum(weights.get(f, 1) for f in c["files"]))
-                for c in old["chunks"]])
+        frozen_chunks = [ChunkPlan(
+            shard=int(c["shard"]), chunk=int(c["chunk"]),
+            files=list(c["files"]),
+            weight=sum(weights.get(f, 1) for f in c["files"]))
+            for c in old["chunks"]]
+        extensions = list(old.get("extensions") or [])
+        if gained and extend_plan:
+            # Wave 68: fold post-plan files in as appended chunks.
+            # Frozen chunks/slugs/results are untouched; the plan
+            # file is rewritten with the extension recorded before
+            # any new chunk runs, so a kill mid-extension resumes
+            # the extended plan (and a second --extend-plan with
+            # nothing new gained is a no-op).  Gained weights come
+            # from the incoming plan, so --durations-from measured
+            # seconds and nm-suite-weight markers apply to them.
+            gained_weights = {
+                f: plan.weights.get(f) or file_weight(root / f)
+                for f in gained}
+            weights.update(gained_weights)
+            new_chunks = extension_chunks(
+                frozen_chunks, plan.shards, plan.chunk_files,
+                gained, weights)
+            extensions.append({
+                "at": utc_now(), "files": gained,
+                "chunks": [c.slug for c in new_chunks]})
+            plan = Plan(
+                root=plan.root, shards=plan.shards,
+                chunk_files=plan.chunk_files,
+                files=list(old["files"]) + gained,
+                weights=weights,
+                chunks=frozen_chunks + new_chunks,
+                extensions=extensions)
+            plan_path.write_text(
+                json.dumps(plan.to_json(), indent=1) + "\n",
+                encoding="utf-8")
+            print(f"[resume] extended plan: {len(gained)} post-plan "
+                  f"test file(s) appended as {len(new_chunks)} new "
+                  f"chunk(s) (first: {gained[0]}); frozen chunks "
+                  "unchanged", flush=True)
+        else:
+            if gained:
+                print(f"[resume] frozen plan: {len(gained)} test "
+                      "file(s) added since campaign start are NOT "
+                      f"in this campaign (first: {gained[0]}); "
+                      "re-run with --extend-plan to append them as "
+                      "new chunks, or use a fresh --out", flush=True)
+            plan = Plan(
+                root=plan.root, shards=plan.shards,
+                chunk_files=plan.chunk_files,
+                files=list(old["files"]), weights=weights,
+                chunks=frozen_chunks, post_plan_files=gained,
+                extensions=extensions)
     else:
         plan_path.write_text(json.dumps(plan_json, indent=1) + "\n",
                              encoding="utf-8")
@@ -962,7 +1089,8 @@ def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
                 print(f"[run] {chunk.slug}: {len(chunk.files)} files "
                       f"weight={chunk.weight}", flush=True)
                 result = run_chunk_managed(
-                    plan, chunk, out, python, extra_args, chunk_timeout,
+                    plan, chunk, out, python, extra_args,
+                    chunk_budget(chunk_timeout, chunk, plan),
                     resume=resume, deadline=deadline,
                     bisect_timeouts=bisect_timeouts)
                 with lock:
@@ -1029,6 +1157,11 @@ def main(argv: list[str] | None = None) -> int:
                          "per-file seconds become LPT weights "
                          "(max with def-count), so render-heavy "
                          "files stop hiding in light chunks")
+    ap.add_argument("--extend-plan", action="store_true",
+                    help="with --resume: append test files gained "
+                         "since the plan froze as new chunks "
+                         "(frozen chunks/results untouched) instead "
+                         "of leaving them to a future campaign")
     ap.add_argument("--files-from", default=None,
                     help="file with one repo-relative test path per line "
                          "(default: discover tests/test_*.py)")
@@ -1080,7 +1213,8 @@ def main(argv: list[str] | None = None) -> int:
         extra_args=args.pytest_args, chunk_timeout=args.chunk_timeout,
         deadline_seconds=args.deadline_seconds, resume=args.resume,
         bisect_timeouts=not args.no_bisect_timeouts,
-        slow_file_seconds=args.slow_file_seconds)
+        slow_file_seconds=args.slow_file_seconds,
+        extend_plan=args.extend_plan)
     t = campaign["totals"]
     print(f"VERDICT {campaign['verdict']}: chunks "
           f"{campaign['chunks_done']}/{campaign['chunks_planned']} "

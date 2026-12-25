@@ -92,7 +92,8 @@ SCHEMA = "partner-department/1"
 MODULES = (
     "__init__", "approvals", "brain", "brain_dispatch", "brain_gate",
     "button_picks", "chat_documents", "chat_jobs", "chat_links",
-    "command_claims", "command_lanes", "department", "failures",
+    "command_claims", "command_lanes", "department",
+    "evolution_binding", "failures",
     "group_actors", "group_runtime", "outcome", "owner_replies",
     "peer_deferral", "reply_claims", "reply_guard", "runtime",
     "runtime_anime", "runtime_build", "runtime_camwall",
@@ -264,11 +265,13 @@ SPECIALISTS: tuple[Specialist, ...] = (
           ("build", "intel", "plan", "workflow"),
           "nomorals.agents.partner.runtime_build",
           "Build, intel, plan and workflow surfaces."),
-    _spec("department", ("department",),
+    _spec("department", ("department", "evolution_binding"),
           ("parallel_pipeline", "learning", "metrics", "doctor"),
           "nomorals.agents.partner.department",
           "This organ: registry, pipeline, learning, health/QA, "
-          "standalone proof."),
+          "standalone proof; evolution_binding is the production "
+          "binding of the evolution loop (persistent journal, "
+          "velocity, idle cycle)."),
 )
 
 

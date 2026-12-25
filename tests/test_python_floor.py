@@ -48,8 +48,9 @@ def _tracked_package_files() -> list[Path]:
                   if "__pycache__" not in p.parts)
 
 
-def _floor_violations(path: Path) -> list[str]:
-    raw = path.read_bytes()
+def _floor_violations(path: Path, raw: bytes | None = None) -> list[str]:
+    if raw is None:
+        raw = path.read_bytes()
     try:
         tokens = list(tokenize.tokenize(io.BytesIO(raw).readline))
     except Exception as exc:
@@ -76,10 +77,26 @@ def _floor_violations(path: Path) -> list[str]:
 
 
 def test_no_pep701_multiline_fstrings_in_package():
+    # Tokenizing ~4,000 files per run ate a suite-chunk budget
+    # (168 s recorded); per-file violations are cached via
+    # core.source_index, revalidated by stat/content hash.  The
+    # cache name carries the interpreter version: tokenize
+    # behaviour (FSTRING_* tokens, what even parses) is exactly
+    # what differs across the floor.  No prefilter — a file that
+    # cannot be tokenized at all is a violation whether or not
+    # it mentions an f-string.
+    import sys
+
+    from nomorals.core.source_index import cached_file_facts
+
+    facts = cached_file_facts(
+        f"python-floor-{sys.version_info.major}{sys.version_info.minor}",
+        REPO_ROOT, _tracked_package_files(), prefilter=None,
+        extract=lambda path, raw: _floor_violations(path, raw) or None)
     offenders = []
-    for path in _tracked_package_files():
-        for problem in _floor_violations(path):
-            offenders.append(f"{path.relative_to(REPO_ROOT)}: {problem}")
+    for rel in sorted(facts):
+        for problem in facts[rel]:
+            offenders.append(f"{rel}: {problem}")
     assert not offenders, (
         "Python floor is 3.11 (requires-python >=3.11) but these files "
         "use PEP 701 multiline non-triple f-strings, which 3.11 reads "
