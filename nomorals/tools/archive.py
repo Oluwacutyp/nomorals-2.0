@@ -66,6 +66,9 @@ __all__ = [
     "zip_extract",
     "zip_send",
     "unzip_send",
+    "archive_query",
+    "format_archive_query",
+    "ARCHIVE_QUERY_ACTIONS",
     "register",
 ]
 
@@ -360,6 +363,353 @@ def unzip_send(
             f"unzip_send: extracted {extracted['files']} files but every send "
             f"failed: {failed[0]['error']}")
     return report
+
+
+# ── composed query surface (wave 121) ─────────────────────────────────────
+# One parity organ over the Archivist engine + this module's legacy
+# zip shapes, composed the way waves 83-120 composed the other
+# departments: no-network/no-store ``status``/``home`` naming the
+# actions, paged ``formats`` catalogue and paged ``list`` entries
+# (inspect an archive from the phone WITHOUT extracting it),
+# ``inspect`` by magic bytes (a renamed tarball reports as what it
+# really is), and ``create``/``extract``/``compress``/``append``/
+# ``remove`` delegated to the one engine — extract keeps the legacy
+# zip_extract shape incl. skip-and-report. Honest error kinds:
+# ``bad_input`` (unknown action, bad paging, missing path/sources,
+# unsupported format, not-an-archive, wrong/missing password — all
+# named before or instead of fake work) vs ``not_found`` (workspace
+# path absent) vs ``unavailable`` (7z/rar binary absent, named,
+# never a fake listing). Provenance preserved: real format,
+# filename encoding, encrypted flag, engine source. A supplied
+# password is passed to the engine only — never echoed, logged, or
+# persisted here.
+
+ARCHIVE_QUERY_ACTIONS = (
+    "status", "home", "formats", "inspect", "list",
+    "create", "extract", "compress", "append", "remove",
+)
+_ARCHIVE_SOURCE = ("Archivist engine (nomorals.archives) + "
+                   "tools.archive legacy zip shapes; local, "
+                   "no network")
+#: (format, kind, create, append/remove, engine note) — the honest
+#: capability table the engine itself implements: stdlib formats
+#: always; 7z/rar ride external binaries when installed.
+_ARCHIVE_FORMATS = (
+    ("zip", "container", True, True, "stdlib; AES-256 create via 7z"),
+    ("tar", "container", True, True, "stdlib"),
+    ("tar.gz", "container", True, True, "stdlib"),
+    ("tar.bz2", "container", True, True, "stdlib"),
+    ("tar.xz", "container", True, True, "stdlib"),
+    ("gzip", "single-file", False, False, "stdlib; compress -> .gz"),
+    ("bzip2", "single-file", False, False, "stdlib; compress -> .bz2"),
+    ("xz", "single-file", False, False, "stdlib; compress -> .xz"),
+    ("7z", "container", False, False, "external 7z binary when installed"),
+    ("rar", "container", False, False,
+     "external unrar/unar binary when installed"),
+)
+_CREATE_FORMATS = ("zip", "tar", "tar.gz", "tar.bz2", "tar.xz")
+_COMPRESS_FORMATS = ("gz", "bz2", "xz")
+
+
+def _aq_err(message: str, kind: str = "bad_input") -> dict[str, Any]:
+    return {"ok": False, "error": message, "error_kind": kind,
+            "source": _ARCHIVE_SOURCE}
+
+
+def _aq_int(name: str, value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be an integer") from None
+
+
+def _aq_page(rows: list, limit: int, offset: int) -> tuple[list, dict]:
+    total = len(rows)
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": total,
+                  "has_more": offset + len(page) < total,
+                  "limit": limit, "offset": offset}
+
+
+def _aq_format_rows() -> list[dict[str, Any]]:
+    import shutil
+
+    engines = {"7z": bool(shutil.which("7z") or shutil.which("7za")
+                          or shutil.which("7zr")),
+               "rar": bool(shutil.which("unrar")
+                           or shutil.which("unar"))}
+    rows = []
+    for fmt, kind, create, mutate, note in _ARCHIVE_FORMATS:
+        row = {"format": fmt, "kind": kind, "create": create,
+               "inspect": True, "list": True, "extract": True,
+               "append": mutate, "remove": mutate, "engine": note}
+        if fmt in engines:
+            row["engine_installed"] = engines[fmt]
+        rows.append(row)
+    return rows
+
+
+def _aq_str_list(name: str, value: Any) -> list[str]:
+    if isinstance(value, str):
+        value = [part.strip() for part in value.split(",")
+                 if part.strip()]
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError(f"{name} needs at least one entry")
+    out = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{name} entries must be non-empty strings")
+        out.append(item.strip())
+    return out
+
+
+def _aq_map_error(exc: Exception) -> dict[str, Any]:
+    from ..core.errors import NotFound, ValidationError
+
+    msg = str(exc) or exc.__class__.__name__
+    if isinstance(exc, NotFound):
+        return _aq_err(msg, kind="not_found")
+    if isinstance(exc, ValidationError):
+        return _aq_err(msg)
+    low = msg.lower()
+    if ("needs the 7z" in low or "needs 7z" in low
+            or "needs unrar" in low
+            or "installed to inspect" in low):
+        return _aq_err(msg, kind="unavailable")
+    return _aq_err(msg)
+
+
+def archive_query(action: str = "status", *, path: str = "",
+                  sources: Any = None, name: str = "",
+                  destination: str = "", format: str = "",
+                  members: Any = None, password: str | None = None,
+                  limit: Any = 20, offset: Any = 0,
+                  context: Any = None,
+                  archivist_fn: Any = None) -> dict[str, Any]:
+    """Compose the archive organ. ``archivist_fn`` injectable for
+    tests (callable(context) -> Archivist-shaped object); the real
+    engine is the default. ``context`` carries the workspace
+    (``settings.workspace_dir``), same sandbox as every archive
+    surface. Validation happens before the engine is built."""
+    action = str(action or "").strip().lower()
+    if action not in ARCHIVE_QUERY_ACTIONS:
+        return _aq_err(f"unknown action {action!r} — one of "
+                       f"{', '.join(ARCHIVE_QUERY_ACTIONS)}")
+    try:
+        limit = _aq_int("limit", limit)
+        offset = _aq_int("offset", offset)
+    except ValueError as exc:
+        return _aq_err(str(exc))
+    if limit < 1 or offset < 0:
+        return _aq_err("limit must be >= 1 and offset >= 0")
+
+    if action in ("status", "home"):
+        rows = _aq_format_rows()
+        return {"ok": True, "action": action,
+                "actions": list(ARCHIVE_QUERY_ACTIONS),
+                "formats": [r["format"] for r in rows],
+                "engines": {r["format"]: r["engine_installed"]
+                            for r in rows
+                            if "engine_installed" in r},
+                "caps": {"max_extract_files": MAX_EXTRACT_FILES,
+                         "max_extract_bytes": MAX_EXTRACT_BYTES,
+                         "note": "0 = unlimited"},
+                "source": _ARCHIVE_SOURCE}
+    if action == "formats":
+        page, meta = _aq_page(_aq_format_rows(), limit, offset)
+        return {"ok": True, "action": action, "formats": page,
+                **meta, "source": _ARCHIVE_SOURCE}
+
+    # ── validate per-action inputs before any engine work ──
+    path = str(path or "").strip()
+    fmt = str(format or "").strip().lower().lstrip(".")
+    try:
+        if action in ("inspect", "list", "extract", "compress",
+                      "append", "remove") and not path:
+            raise ValueError(f"{action} needs a workspace archive path")
+        src_list: list[str] = []
+        if action in ("create", "append"):
+            src_list = _aq_str_list("sources", sources)
+        member_list: list[str] = []
+        if action == "remove":
+            member_list = _aq_str_list("members", members)
+        if action == "create" and fmt and fmt not in _CREATE_FORMATS:
+            raise ValueError(
+                f"unsupported create format {fmt!r} — one of "
+                f"{', '.join(_CREATE_FORMATS)}")
+        if action == "compress" and fmt and fmt not in _COMPRESS_FORMATS:
+            raise ValueError(
+                f"unsupported compress format {fmt!r} — one of "
+                f"{', '.join(_COMPRESS_FORMATS)}")
+    except ValueError as exc:
+        return _aq_err(str(exc))
+
+    if archivist_fn is None:
+        def archivist_fn(ctx: Any) -> Any:
+            from ..archives import Archivist
+
+            return Archivist(ctx)
+
+    try:
+        engine = archivist_fn(context)
+        if action == "inspect":
+            out = engine.info(path, password=password)
+            note = str(out.get("note") or "")
+            if note:
+                kind = ("unavailable" if "installed to inspect" in note
+                        else "bad_input")
+                return _aq_err(f"{path}: {note}", kind=kind)
+            return {"ok": True, "action": action, **out,
+                    "source": _ARCHIVE_SOURCE}
+        if action == "list":
+            out = engine.list(path, limit=0, password=password)
+            entries = list(out.get("entries") or [])
+            page, meta = _aq_page(entries, limit, offset)
+            result = {"ok": True, "action": action,
+                      "path": out.get("path", path),
+                      "format": out.get("format", ""),
+                      "entries": page, **meta,
+                      "source": _ARCHIVE_SOURCE}
+            for key in ("encrypted", "filename_encoding"):
+                if key in out:
+                    result[key] = out[key]
+            return result
+        if action == "create":
+            fmt = fmt or "zip"
+            dest = str(destination or "").strip()
+            if not dest:
+                base = Path(str(name or "archive").strip()
+                            or "archive").name or "archive"
+                if base.lower().endswith("." + fmt):
+                    base = base[:-(len(fmt) + 1)]
+                dest = f"archives/{base}.{fmt}"
+            root = _workspace_root(context)
+            out = engine.create(src_list, dest, fmt=fmt,
+                                arc_base=str(root),
+                                password=password)
+            return {"ok": True, "action": action, **out,
+                    "sources": src_list, "source": _ARCHIVE_SOURCE}
+        if action == "extract":
+            # Legacy zip_extract shape (skip-and-report, caps,
+            # refusal only when nothing lands) over the engine.
+            # A password rides the engine directly: zip_extract's
+            # long-standing signature has no password slot.
+            if password is None:
+                out = zip_extract(context, path,
+                                  destination=str(destination or ""))
+            else:
+                raw = engine.extract(
+                    path, dest=str(destination or ""),
+                    max_files=MAX_EXTRACT_FILES,
+                    max_bytes=MAX_EXTRACT_BYTES, password=password)
+                if not raw.get("extracted") and raw.get("skipped_count"):
+                    return _aq_err(
+                        f"unzip: refusing {path}: nothing could be "
+                        f"extracted ({raw['skipped_count']} skipped: "
+                        f"{', '.join(map(repr, raw.get('skipped', [])[:5]))})")
+                out = {"archive": raw.get("path", path),
+                       "destination": raw.get("dest", ""),
+                       "files": raw.get("extracted", 0),
+                       "paths": raw.get("files", []),
+                       "truncated": (raw.get("extracted", 0)
+                                     > len(raw.get("files", []))),
+                       "skipped": raw.get("skipped", []),
+                       "skipped_count": raw.get("skipped_count", 0),
+                       "format": raw.get("format", "")}
+            return {"ok": True, "action": action, **out,
+                    "source": _ARCHIVE_SOURCE}
+        if action == "compress":
+            out = engine.compress(path, fmt=fmt or "gz")
+            return {"ok": True, "action": action, **out,
+                    "source": _ARCHIVE_SOURCE}
+        if action == "append":
+            out = engine.append(path, src_list,
+                                arc_base=str(_workspace_root(context)),
+                                password=password)
+            return {"ok": True, "action": action, **out,
+                    "source": _ARCHIVE_SOURCE}
+        # remove
+        out = engine.remove_members(path, member_list,
+                                    password=password)
+        return {"ok": True, "action": action, **out,
+                "source": _ARCHIVE_SOURCE}
+    except Exception as exc:  # noqa: BLE001 - engine failure is data
+        return _aq_map_error(exc)
+
+
+def format_archive_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering, same on TG and WA."""
+    if not out.get("ok"):
+        return str(out.get("error") or "couldn't do that archive job")
+    action = out.get("action")
+    if action in ("status", "home"):
+        engines = out.get("engines") or {}
+        ext = ", ".join(f"{k} {'ready' if v else 'not installed'}"
+                        for k, v in engines.items())
+        return (f"Archive: {', '.join(out.get('actions', []))}\n"
+                f"Formats: {', '.join(out.get('formats', []))}"
+                + (f"\nExternal engines: {ext}" if ext else "")
+                + f"\n({out.get('source', '')})")
+    if action == "formats":
+        lines = [f"{r['format']} — {r['kind']}, "
+                 f"{'create+extract' if r['create'] else 'extract'}"
+                 f" ({r['engine']})"
+                 for r in out.get("formats", [])]
+        if out.get("has_more"):
+            lines.append(f"… {out['total'] - out['offset'] - out['count']}"
+                         " more formats")
+        return "\n".join(lines)
+    if action == "inspect":
+        bits = [f"{Path(str(out.get('path', ''))).name}: "
+                f"{out.get('format', '?')} archive, "
+                f"{out.get('entries', 0)} entries, "
+                f"{out.get('total_bytes', 0)} bytes inside, "
+                f"{out.get('compressed_bytes', 0)} bytes on disk"]
+        if out.get("encrypted"):
+            bits.append("password-protected")
+        if out.get("filename_encoding"):
+            bits.append(f"names: {out['filename_encoding']}")
+        return ", ".join(bits)
+    if action == "list":
+        lines = [f"{e['name']} ({e['size']} bytes)"
+                 + (" [folder]" if e.get("is_dir") else "")
+                 for e in out.get("entries", [])]
+        head = (f"{Path(str(out.get('path', ''))).name} "
+                f"({out.get('format', '?')}): {out.get('total', 0)} "
+                f"entries, showing {out.get('count', 0)}")
+        if out.get("has_more"):
+            lines.append(f"… {out['total'] - out['offset'] - out['count']}"
+                         " more — ask for the next page")
+        return "\n".join([head, *lines])
+    if action == "create":
+        return (f"Created {Path(str(out.get('path', ''))).name} "
+                f"({out.get('format', '?')}, {out.get('entries', 0)} "
+                f"entries, {out.get('compressed_bytes', 0)} bytes)")
+    if action == "extract":
+        lines = [f"Extracted {out.get('files', 0)} files to "
+                 f"{out.get('destination', '')}"]
+        if out.get("skipped_count"):
+            lines.append(f"Skipped {out['skipped_count']} unsafe/"
+                         f"unreadable entries: "
+                         f"{', '.join(out.get('skipped', [])[:5])}")
+        return "\n".join(lines)
+    if action == "compress":
+        return (f"Compressed to {Path(str(out.get('path', ''))).name} "
+                f"({out.get('compressed_bytes', 0)} bytes)")
+    if action == "append":
+        return (f"Added {len(out.get('added', []))}, replaced "
+                f"{len(out.get('replaced', []))} in "
+                f"{Path(str(out.get('path', ''))).name}")
+    if action == "remove":
+        text = (f"Removed {len(out.get('removed', []))} from "
+                f"{Path(str(out.get('path', ''))).name}; "
+                f"{out.get('entries', 0)} entries left")
+        if out.get("missing"):
+            text += f"; not members: {', '.join(out['missing'])}"
+        return text
+    return str(out.get("source") or "archive done")
 
 
 def register(registry: Any) -> None:

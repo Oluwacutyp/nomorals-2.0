@@ -379,6 +379,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/flight", "devon_flight"),
     ("GET", "/v1/devon/artist", "devon_artist"),
     ("POST", "/v1/devon/artist", "devon_artist"),
+    ("GET", "/v1/devon/archive", "devon_archive"),
+    ("POST", "/v1/devon/archive", "devon_archive"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -431,6 +433,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/artist": "Artist IDE status/list/show/capabilities paged scenes+collections (?action=list&limit=5&offset=5 | ?id=<scene_id> | ?action=status; ArtCraft port, own rungs)",
     "POST /v1/devon/artist": "Artist IDE create/delete/character/layer/pose/camera/location/shot/stage/compose/generate/edit/cutout/upscale/video (JSON {action, id, title, name, prompt, mode, image, limit, offset})",
     "GET /v1/devon/map": "Devon Atlas packs/find/near/route/view/overlays/overlay/marks/status paged tickets with receipts (?action=find&q=Ilawe | ?action=near&point=7.62,5.22 | ?action=route&start=Ilawe&end=Ado+Ekiti&limit=5&offset=5 | ?action=status; local packs, federation owner-gated)",
+    "GET /v1/devon/archive": "Archive status/formats/inspect/list paged entries without extracting (?path=archives/x.zip | ?action=list&path=archives/x.zip&limit=5&offset=5 | ?action=status; magic-byte format, Archivist engine)",
+    "POST /v1/devon/archive": "Archive create/extract/compress/append/remove + reads (JSON {action, path, sources, name, destination, format, members, password, limit, offset}; password POST-only, never echoed)",
 }
 
 
@@ -2500,6 +2504,66 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "artist failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_archive(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 121: composed archive query over the Archivist
+        # engine. Workspace is the organ workspace
+        # (<NM_HOME>/workspace, the settings.workspace_dir
+        # convention) so endpoint, brain tool and /zip chat read
+        # the same files. Password is POST-body only — never a
+        # query string, never echoed back.
+        from types import SimpleNamespace
+
+        from nomorals.tools.archive import archive_query
+
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in
+                 ("action", "path", "sources", "name", "destination",
+                  "format", "members", "password", "limit", "offset")}
+        else:
+            q = dict(request.query)
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(
+            settings=SimpleNamespace(
+                workspace_dir=os.path.join(home, "workspace")))
+        action = str(q.get("action") or
+                     ("inspect" if q.get("path") else "status"))
+        password = q.get("password") if is_post else None
+        out = archive_query(
+            action=action, path=str(q.get("path") or ""),
+            sources=q.get("sources"),
+            name=str(q.get("name") or ""),
+            destination=str(q.get("destination") or ""),
+            format=str(q.get("format") or ""),
+            members=q.get("members"),
+            password=(str(password) if password is not None
+                      else None),
+            limit=numbers["limit"], offset=numbers["offset"],
+            context=context)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind") or "archive_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "archive failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
