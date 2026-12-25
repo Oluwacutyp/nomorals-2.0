@@ -33,9 +33,10 @@ with receipts, and without inventing edges:
   producers blocked on missing declared inputs (named), or the
   step bound reached.
 
-The planner plans; it does not execute. Execution stays with the
-brain / mission layer, which can re-validate a receipt against the
-live registry before running any step.
+The planner plans; it does not execute. The execution layer
+(``composition_execution``) re-validates a receipt against the
+live registry, dry-runs it with named blockers, and executes it
+only through a brain/mission-layer runner — never from here.
 """
 
 from __future__ import annotations
@@ -580,53 +581,116 @@ def _default_specs(now: float | None = None) -> list[Any]:
     return _DEFAULT_SPECS_CACHE[1]
 
 
+def _bool_param(name: str, value: Any) -> bool | dict[str, Any]:
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in {"true", "1", "yes", "on"}:
+            return True
+        if word in {"false", "0", "no", "off"}:
+            return False
+        return _err("bad_input",
+                    f"{name} must be true/false, got {value!r}")
+    if not isinstance(value, bool):
+        return _err("bad_input",
+                    f"{name} must be a bool, got {value!r}")
+    return value
+
+
+def _json_param(name: str, value: Any) -> tuple[Any, Any]:
+    if value is None or isinstance(value, dict):
+        return value, None
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return None, _err("bad_input",
+                              f"{name} must be a JSON object")
+        if isinstance(parsed, dict):
+            return parsed, None
+    return None, _err("bad_input",
+                      f"{name} must be a JSON object")
+
+
 def composition(action: str = "plan", goal: str = "", have: str = "",
                 tool: str = "", max_steps: int = 6,
                 allow_derived: bool = True,
                 allow_widening: bool = False,
+                receipt: Any = None, caller_inputs: Any = None,
+                allow_unknown_inputs: bool = False,
+                allow_non_idempotent: bool = False,
+                allow_unknown_idempotency: bool = False,
+                allow_money_cost: bool = False,
+                allow_missing_caller_inputs: bool = False,
                 specs: Any = None) -> dict[str, Any]:
     act = str(action or "plan").strip().lower()
-    if act not in {"plan", "explain", "graph"}:
-        return _err("bad_input", "action must be plan|explain|graph")
-    if isinstance(allow_derived, str):
-        word = allow_derived.strip().lower()
-        if word in {"true", "1", "yes", "on"}:
-            allow_derived = True
-        elif word in {"false", "0", "no", "off"}:
-            allow_derived = False
-        else:
-            return _err(
-                "bad_input",
-                "allow_derived must be true/false, got "
-                f"{allow_derived!r}")
-    elif not isinstance(allow_derived, bool):
-        return _err(
-            "bad_input",
-            f"allow_derived must be a bool, got {allow_derived!r}")
-    if isinstance(allow_widening, str):
-        word = allow_widening.strip().lower()
-        if word in {"true", "1", "yes", "on"}:
-            allow_widening = True
-        elif word in {"false", "0", "no", "off"}:
-            allow_widening = False
-        else:
-            return _err(
-                "bad_input",
-                "allow_widening must be true/false, got "
-                f"{allow_widening!r}")
-    elif not isinstance(allow_widening, bool):
-        return _err(
-            "bad_input",
-            f"allow_widening must be a bool, got {allow_widening!r}")
+    if act not in {"plan", "explain", "graph", "validate",
+                   "dry_run"}:
+        return _err("bad_input",
+                    "action must be plan|explain|graph|"
+                    "validate|dry_run (execute is brain-layer "
+                    "library only, never a planner action)")
+    flags: dict[str, bool] = {}
+    for name, value in (
+            ("allow_derived", allow_derived),
+            ("allow_widening", allow_widening),
+            ("allow_unknown_inputs", allow_unknown_inputs),
+            ("allow_non_idempotent", allow_non_idempotent),
+            ("allow_unknown_idempotency",
+             allow_unknown_idempotency),
+            ("allow_money_cost", allow_money_cost),
+            ("allow_missing_caller_inputs",
+             allow_missing_caller_inputs)):
+        parsed = _bool_param(name, value)
+        if isinstance(parsed, dict):
+            return parsed
+        flags[name] = parsed
     spec_list = list(specs) if specs is not None else _default_specs()
     if act == "plan":
         return plan_chain(spec_list, goal, have=have,
                           max_steps=max_steps,
-                          allow_derived=allow_derived,
-                          allow_widening=allow_widening)
+                          allow_derived=flags["allow_derived"],
+                          allow_widening=flags["allow_widening"])
     if act == "explain":
         return _explain(spec_list, tool or goal)
-    return _graph(spec_list, goal)
+    if act == "graph":
+        return _graph(spec_list, goal)
+    # validate / dry_run: an explicit receipt, or plan first
+    # from goal/have so the surface is usable in plain words.
+    plan, plan_err = _json_param("receipt", receipt)
+    if plan_err is not None:
+        return plan_err
+    if plan is None:
+        if not str(goal or "").strip():
+            return _err("bad_input",
+                        f"{act} needs a receipt or a goal to "
+                        "plan first")
+        plan = plan_chain(spec_list, goal, have=have,
+                          max_steps=max_steps,
+                          allow_derived=flags["allow_derived"],
+                          allow_widening=flags["allow_widening"])
+        if not plan.get("ok") or not plan.get("found"):
+            return {**plan, "action": act, "ready": False,
+                    "valid": False,
+                    "text": f"{act} blocked: "
+                            + str(plan.get("text") or
+                                  plan.get("error") or "no plan")}
+    from .composition_execution import dry_run, validate_receipt
+
+    if act == "validate":
+        return validate_receipt(plan, spec_list)
+    supplied, supplied_err = _json_param("caller_inputs",
+                                         caller_inputs)
+    if supplied_err is not None:
+        return supplied_err
+    return dry_run(
+        plan, spec_list, caller_inputs=supplied,
+        allow_unknown_inputs=flags["allow_unknown_inputs"],
+        allow_non_idempotent=flags["allow_non_idempotent"],
+        allow_unknown_idempotency=flags[
+            "allow_unknown_idempotency"],
+        allow_money_cost=flags["allow_money_cost"],
+        allow_missing_caller_inputs=flags[
+            "allow_missing_caller_inputs"])
 
 
 def register(registry: Any) -> None:
@@ -640,30 +704,41 @@ def register(registry: Any) -> None:
             "artifact edges, with a receipt per step. Plain words: "
             "'plan a chain to media.artifact', 'what produces "
             "game.card', 'explain the graph declarations of "
-            "card_arena', 'show the composition graph'. Actions: "
+            "card_arena', 'show the composition graph', 'dry-run a "
+            "chain to social.post'. Actions: "
             "plan (goal artifact token, have comma list, max_steps, "
             "allow_derived, allow_widening), explain (tool), "
             "graph (optional goal "
-            "lists producers). Declared inputs are hard "
-            "requirements; derived edges carry their rule; unknown "
-            "inputs/dimensions are labelled on the receipt, never "
-            "assumed away. Plans only — "
-            "execution stays with the brain/mission layer."
+            "lists producers), validate (receipt JSON, or goal to "
+            "plan first; re-validates against the live graph, "
+            "plan_id recomputed, drift named), dry_run (receipt or "
+            "goal, caller_inputs JSON names, explicit policy "
+            "flags; simulates with named blockers, invokes "
+            "nothing, caller values never echoed). Declared inputs "
+            "are hard requirements; derived edges carry their "
+            "rule; unknown inputs/dimensions are labelled on the "
+            "receipt, never assumed away. Execution itself is "
+            "brain-layer library only (composition_execution."
+            "execute with a caller runner) — this tool never "
+            "dispatches a step."
         ),
         capability=Capability.AGENT_PLAN,
         needs_brain=False,
         annotations={"idempotent": True, "read_only": True,
                      "open_world": False},
         metadata={"graph": {
-            "inputs": ["artifact.goal", "artifact.have"],
-            "outputs": ["plan.receipt", "graph.census"],
+            "inputs": ["artifact.goal", "artifact.have",
+                       "plan.receipt"],
+            "outputs": ["plan.receipt", "graph.census",
+                        "execution.receipt"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
             "surfaces": ["brain", "http"],
         }},
         parameters={
-            "action": "str — plan|explain|graph",
+            "action": ("str — plan|explain|graph|validate|"
+                       "dry_run"),
             "goal": "str — artifact token to produce, e.g. media.artifact",
             "have": "str — comma list of artifact tokens already held",
             "tool": "str — tool name for explain",
@@ -674,20 +749,54 @@ def register(registry: Any) -> None:
                 "token to satisfy a narrower wanted one; every "
                 "widened step names its specificity loss. "
                 "Default false: satisfaction is directional"),
+            "receipt": ("str — plan receipt JSON for validate/"
+                        "dry_run; omit with a goal to plan first"),
+            "caller_inputs": (
+                "str — JSON object tool -> {param: value} for "
+                "dry_run; only parameter names are reported, "
+                "values never echoed"),
+            "allow_unknown_inputs": (
+                "bool — dry_run may pass unknown-input steps"),
+            "allow_non_idempotent": (
+                "bool — dry_run may pass declared "
+                "non-idempotent steps"),
+            "allow_unknown_idempotency": (
+                "bool — dry_run may pass unknown-idempotency "
+                "steps"),
+            "allow_money_cost": (
+                "bool — dry_run may pass money-cost steps"),
+            "allow_missing_caller_inputs": (
+                "bool — dry_run may pass steps missing caller "
+                "inputs"),
         },
         examples=["plan a chain to media.artifact",
                   "what produces game.card",
                   "explain the graph declarations of card_arena",
-                  "show the composition graph"],
+                  "show the composition graph",
+                  "dry-run a chain to social.post"],
     )
     def composition_tool(action: str = "plan", goal: str = "",
                          have: str = "", tool: str = "",
                          max_steps: int = 6, allow_derived: bool = True,
-                         allow_widening: bool = False
+                         allow_widening: bool = False,
+                         receipt: str = "", caller_inputs: str = "",
+                         allow_unknown_inputs: bool = False,
+                         allow_non_idempotent: bool = False,
+                         allow_unknown_idempotency: bool = False,
+                         allow_money_cost: bool = False,
+                         allow_missing_caller_inputs: bool = False
                          ) -> dict[str, Any]:
         specs = list(registry._tools.values()) \
             if hasattr(registry, "_tools") else None
-        return composition(action=action, goal=goal, have=have,
-                           tool=tool, max_steps=max_steps,
-                           allow_derived=allow_derived,
-                           allow_widening=allow_widening, specs=specs)
+        return composition(
+            action=action, goal=goal, have=have, tool=tool,
+            max_steps=max_steps, allow_derived=allow_derived,
+            allow_widening=allow_widening,
+            receipt=receipt or None,
+            caller_inputs=caller_inputs or None,
+            allow_unknown_inputs=allow_unknown_inputs,
+            allow_non_idempotent=allow_non_idempotent,
+            allow_unknown_idempotency=allow_unknown_idempotency,
+            allow_money_cost=allow_money_cost,
+            allow_missing_caller_inputs=allow_missing_caller_inputs,
+            specs=specs)

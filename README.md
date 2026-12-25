@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**60,443 test functions across 2,991 test files** (measured 2026-12-24 wave-76 working tree); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
+**60,466 test functions across 2,992 test files** (measured 2026-12-24 wave-76 working tree); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
@@ -229,7 +229,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,821,408 non-blank, non-comment lines of Python across 7,092 files (1,892,522 lines in `nomorals/` across 4,058 files), with 60,443 test functions in 2,991 test files. Measured 2026-12-24 wave-76 working tree with
+around. 2,822,365 non-blank, non-comment lines of Python across 7,094 files (1,893,197 lines in `nomorals/` across 4,059 files), with 60,466 test functions in 2,992 test files. Measured 2026-12-24 wave-76 working tree with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -256,7 +256,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 60,443 test functions (measured 2026-12-24 wave-73); full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 60,466 test functions (measured 2026-12-24 wave-73); full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 

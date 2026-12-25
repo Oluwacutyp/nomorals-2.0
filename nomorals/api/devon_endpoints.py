@@ -409,7 +409,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/profile (?action=search&q=Luffy | ?action=profile&player=Anu)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id})",
-    "GET /v1/devon/composition": "Deterministic composition planner over graph declarations (?action=plan&goal=media.artifact&have=text.raw | ?action=explain&tool=card_arena | ?action=graph&goal=game.card)",
+    "GET /v1/devon/composition": "Deterministic composition planner over graph declarations (?action=plan&goal=media.artifact&have=text.raw | ?action=explain&tool=card_arena | ?action=graph&goal=game.card | ?action=dry_run&goal=social.post&allow_non_idempotent=true | ?action=validate&goal=media.artifact; receipt/caller_inputs JSON query params; execute is never an endpoint action)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
 }
 
@@ -1977,7 +1977,26 @@ class DevonEndpoints:
             allow_derived=(request.query.get("allow_derived")
                            or "true").strip(),
             allow_widening=(request.query.get("allow_widening")
-                            or "false").strip())
+                            or "false").strip(),
+            receipt=(request.query.get("receipt") or "").strip()
+            or None,
+            caller_inputs=(request.query.get("caller_inputs")
+                           or "").strip() or None,
+            allow_unknown_inputs=(
+                request.query.get("allow_unknown_inputs")
+                or "false").strip(),
+            allow_non_idempotent=(
+                request.query.get("allow_non_idempotent")
+                or "false").strip(),
+            allow_unknown_idempotency=(
+                request.query.get("allow_unknown_idempotency")
+                or "false").strip(),
+            allow_money_cost=(
+                request.query.get("allow_money_cost")
+                or "false").strip(),
+            allow_missing_caller_inputs=(
+                request.query.get("allow_missing_caller_inputs")
+                or "false").strip())
         if not out.get("ok"):
             status = {"bad_input": 400, "not_found": 404}.get(
                 str(out.get("error_kind")), 502)
