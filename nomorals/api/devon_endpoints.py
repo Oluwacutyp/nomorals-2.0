@@ -1556,15 +1556,35 @@ class DevonEndpoints:
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_bible(self, request: Request) -> tuple[int, str, bytes]:
-        ref = (request.query.get("ref") or request.query.get("q") or "").strip()
-        if not ref:
+        from nomorals.tools.bible import bible_query
+
+        q = (request.query.get("q") or "").strip()
+        action = (request.query.get("action") or "").strip()
+        if not action:
+            action = ("search" if request.query.get("search")
+                      or q.lower().startswith("search ")
+                      else "passage")
+        try:
+            limit = int(request.query.get("limit") or 10)
+            offset = int(request.query.get("offset") or 0)
+        except ValueError:
             raise HttpError(400, "bad_input",
-                            "send ?ref=John+3:16 (or ?q=… to search)")
-        from nomorals.social.chat.makers import MakerService
-        out = MakerService().bible(ref)
+                            "limit/offset must be integers") from None
+        out = bible_query(
+            action,
+            ref=(request.query.get("ref") or q),
+            query=(request.query.get("search") or q),
+            version=(request.query.get("version") or "kjv").strip(),
+            limit=limit, offset=offset)
         if not out.get("ok"):
-            raise HttpError(502, "bible_failed",
-                            str(out.get("reason") or "bible lookup failed"))
+            kind = out.get("error_kind")
+            status = (400 if kind == "bad_input"
+                      else 404 if kind == "not_found" else 502)
+            code = ("bad_input" if status == 400
+                    else "not_found" if status == 404
+                    else "bible_failed")
+            raise HttpError(status, code,
+                            str(out.get("error") or "bible failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_prayer(self, request: Request) -> tuple[int, str, bytes]:
