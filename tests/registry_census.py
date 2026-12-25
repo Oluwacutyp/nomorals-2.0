@@ -246,6 +246,29 @@ GRAPH_UNKNOWN_CEILING = {
     "surfaces": 0,
 }
 
+#: Schema-vs-handler guard ratchet (2026-12-25): per finding category,
+#: how many TOOLS carry the defect (schema parameter the handler
+#: rejects, variadic name advertised, handler parameter/consumption
+#: the schema hides, swallowed schema parameter, required mismatch,
+#: unreachable required) plus how many tools are UNKNOWN (opaque
+#: **kwargs forwarding / unreadable signature). Ceilings only shrink:
+#: a new tool arriving with a schema its handler rejects fails the
+#: measurement gate until the schema or handler is fixed, or an
+#: exemption with a recorded reason is declared in
+#: metadata["schema_handler"]. Measured by
+#: nomorals/tools/schema_handler_guard.py in the measurement gate;
+#: findings ride the registry-measurement.txt artifact.
+SCHEMA_HANDLER_CEILING = {
+    "rejected": None,
+    "variadic_schema": None,
+    "undeclared_accepted": None,
+    "undeclared_consumed": None,
+    "swallowed_unconsumed": None,
+    "required_mismatch": None,
+    "unreachable_required": None,
+    "unknown": None,
+}
+
 CONTROL_COMMAND_CENSUS = 1016
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
@@ -282,6 +305,7 @@ __all__ = [
     "NEEDS_BRAIN_UNDECLARED_CEILING",
     "GRAPH_DECLARED",
     "GRAPH_UNKNOWN_CEILING",
+    "SCHEMA_HANDLER_CEILING",
     "CONTROL_COMMAND_CENSUS",
     "PUBLIC_COMMAND_CENSUS",
     "SCHEMA_VERSION",

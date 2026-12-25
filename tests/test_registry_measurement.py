@@ -30,6 +30,7 @@ import unittest
 from collections import Counter
 
 from nomorals.tools.graph_declarations import graph_declaration_census
+from nomorals.tools.schema_handler_guard import schema_handler_census
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import (
     GRAPH_DECLARED,
@@ -39,6 +40,7 @@ from tests.registry_census import (
     NEEDS_BRAIN_DECLARED_TRUE,
     NEEDS_BRAIN_DERIVED_TRUE_CEILING,
     NEEDS_BRAIN_UNDECLARED_CEILING,
+    SCHEMA_HANDLER_CEILING,
     TOOL_CENSUS,
 )
 
@@ -150,6 +152,7 @@ class RegistryMeasurementTests(unittest.TestCase):
         # DECLARED flag — post-walk they would census derived
         # verdicts as author declarations.
         graph_census = graph_declaration_census(reg._tools.values())
+        schema_census = schema_handler_census(reg._tools.values())
         tool_names = sorted(reg._tools)
         # derive_all (not a per-tool derived_needs_brain loop) so the
         # disk cache is saved: the workflow caches
@@ -187,6 +190,17 @@ class RegistryMeasurementTests(unittest.TestCase):
                 f"phase_derivation_seconds={derivation_seconds:.2f}",
                 f"graph_declarations={graph_census['dimensions']}",
                 f"graph_rules={graph_census['rules']}",
+                f"schema_handler_status={schema_census['status']}",
+                "schema_handler_category_tools="
+                f"{schema_census['category_tools']}",
+                "schema_handler_category_params="
+                f"{schema_census['category_params']}",
+                f"schema_handler_exempted_tools="
+                f"{schema_census['exempted_tools']}",
+                "schema_handler_findings:",
+                *schema_census["findings"],
+                "schema_handler_unknown_tools:",
+                *schema_census["unknown_tools"],
                 "graph_declared_orphan_inputs="
                 f"{graph_census['declared_orphan_inputs']}",
                 "graph_declared_dead_end_outputs="
@@ -242,6 +256,21 @@ class RegistryMeasurementTests(unittest.TestCase):
                 f"no derivation rule covers it — declare it in "
                 f"metadata['graph'] at registration instead of "
                 f"raising the ceiling")
+        self.assertEqual(
+            sum(schema_census["status"].values()), TOOL_CENSUS)
+        for category, ceiling in SCHEMA_HANDLER_CEILING.items():
+            measured = (schema_census["status"]["unknown"]
+                        if category == "unknown" else
+                        schema_census["category_tools"][category])
+            if ceiling is None:
+                continue
+            self.assertLessEqual(
+                measured, ceiling,
+                f"schema-handler {category} rose above its ceiling: "
+                f"a tool arrived whose advertised schema its handler "
+                f"rejects/hides/swallows — fix the schema or handler, "
+                f"or declare a reasoned metadata['schema_handler'] "
+                f"exemption, instead of raising the ceiling")
         identity_msg = (
             "tool-name identity drift: a tool was renamed, removed, or "
             "substituted (count pins alone cannot see this). If the "
