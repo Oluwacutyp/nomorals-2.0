@@ -401,8 +401,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/prayer": "Prayer today/date/next/qibla/hijri/methods/calendar/status computed locally, paged days (?place=Lagos | ?lat=6.52&lon=3.38&tz=Africa/Lagos | ?action=calendar&place=Lagos&days=30&limit=7&offset=7 | ?action=status)",
     "GET /v1/devon/quran": "Quran lookup quoted exactly (?ref=2:255 | ?surah=36 | ?search=patience, ?edition=asad)",
     "GET /v1/devon/streaming": "Film/show/drama search/details/episodes/sources/subtitles/trending/similar/genres/status, paged (?q=dark | ?action=episodes&ref=tvmaze:169 | ?action=trending&limit=8&offset=8)",
-    "POST /v1/devon/tempmail": "Disposable receive-only inbox (JSON body action=create|inbox|message|delete|domains; password in body, never query)",
-    "GET /v1/devon/tempnumber": "Public temp phone numbers + SMS inbox (?action=list&country=us | ?action=inbox&number=+1...)",
+    "POST /v1/devon/tempmail": "Disposable receive-only inbox create/inbox/message/delete/domains/status, paged (JSON body {action, address, password, provider, message_id, account_id, limit, offset}; no action = legacy create; password in body, never query; mail.tm -> mail.gw)",
+    "GET /v1/devon/tempnumber": "Public temp phone numbers + SMS inbox list/inbox/providers/status, paged (?action=list&country=us&limit=5&offset=5 | ?action=inbox&number=+1... | ?action=providers; public/shared warning on every result)",
     "GET /v1/devon/sports": "Football/cricket scores, fixtures, tables (?sport=cricket&league=ipl&action=live | ?action=team&query=Arsenal, q= also accepted)",
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
@@ -1922,21 +1922,27 @@ class DevonEndpoints:
         from nomorals.tools import temp_comms
 
         body = request.json()
-        try:
-            limit = int(body.get("limit") or 20)
-        except (TypeError, ValueError):
-            raise HttpError(
-                400, "bad_input",
-                f"limit must be an integer, got {body.get('limit')!r}"
-            ) from None
-        out = temp_comms.tempmail(
-            action=str(body.get("action") or "create"),
+        # Wave-112 query composition on the existing route; no
+        # action = legacy create. Password in body, never query.
+        action = str(body.get("action") or "create").strip().lower()
+        mapping = {"create": "mail-create", "inbox": "mail-inbox",
+                   "messages": "mail-inbox", "check": "mail-inbox",
+                   "message": "mail-message", "read": "mail-message",
+                   "delete": "mail-delete",
+                   "domains": "mail-domains", "status": "status",
+                   "home": "home"}
+        if action not in mapping:
+            raise HttpError(400, "bad_input",
+                            f"unknown action {action!r}")
+        out = temp_comms.tempcomms_query(
+            mapping[action],
             address=str(body.get("address") or ""),
             password=str(body.get("password") or ""),
             provider=str(body.get("provider") or ""),
             message_id=str(body.get("message_id") or ""),
             account_id=str(body.get("account_id") or ""),
-            limit=limit)
+            limit=(body["limit"] if body.get("limit") is not None else 20),
+            offset=body.get("offset") or 0)
         if not out.get("ok"):
             status = {"bad_input": 400, "not_found": 404,
                       "refused": 403}.get(str(out.get("error_kind")),
@@ -1950,21 +1956,27 @@ class DevonEndpoints:
     def h_devon_tempnumber(self, request: Request) -> tuple[int, str, bytes]:
         from nomorals.tools import temp_comms
 
-        raw_limit = request.query.get("limit")
-        try:
-            limit = int(raw_limit) if raw_limit else 10
-        except ValueError:
-            raise HttpError(
-                400, "bad_input",
-                f"limit must be an integer, got {raw_limit!r}"
-            ) from None
-        out = temp_comms.tempnumber(
-            action=(request.query.get("action") or "list").strip(),
+        # Wave-112 query composition; no action = legacy list.
+        action = (request.query.get("action")
+                  or "list").strip().lower()
+        mapping = {"list": "number-list", "numbers": "number-list",
+                   "get": "number-list", "grab": "number-list",
+                   "inbox": "number-inbox",
+                   "messages": "number-inbox",
+                   "check": "number-inbox",
+                   "providers": "providers", "status": "status",
+                   "home": "home"}
+        if action not in mapping:
+            raise HttpError(400, "bad_input",
+                            f"unknown action {action!r}")
+        out = temp_comms.tempcomms_query(
+            mapping[action],
             country=(request.query.get("country") or "us").strip(),
             provider=(request.query.get("provider") or "").strip(),
             number=(request.query.get("number") or "").strip(),
             inbox_id=(request.query.get("inbox_id") or "").strip(),
-            limit=limit)
+            limit=request.query.get("limit") or 10,
+            offset=request.query.get("offset") or 0)
         if not out.get("ok"):
             status = 400 if out.get("error_kind") == "bad_input" else 502
             code = "bad_input" if status == 400 else "tempnumber_failed"

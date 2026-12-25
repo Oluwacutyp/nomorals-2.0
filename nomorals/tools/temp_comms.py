@@ -789,3 +789,232 @@ def register(registry: Any) -> None:
         return tempnumber(action=action, country=country,
                           provider=provider, number=number,
                           inbox_id=inbox_id, limit=limit)
+
+
+# --- Wave-112 query composition -------------------------------------
+# One query surface over both halves of this organ, composed the way
+# waves 83-111 composed the other parity departments: paged
+# domains/inbox/numbers/SMS/providers, no-network status/home,
+# validation before any network, error kinds preserved from the
+# rungs (bad_input/refused/not_found) vs upstream, provenance and
+# the public-number warning carried through, plain-words rendering
+# for TG/WA parity. The create password is returned once in the
+# result dict (as before) and never rendered by the formatter.
+
+TEMPCOMMS_QUERY_ACTIONS = (
+    "mail-domains", "mail-create", "mail-inbox", "mail-message",
+    "mail-delete", "number-list", "number-inbox", "providers",
+    "status", "home")
+_MAIL_PROVIDERS = tuple(r[0] for r in _MAIL_RUNGS)
+_SOURCE = ("mail.tm -> mail.gw (keyless Hydra, receive-only); "
+           "temp numbers via accounts.temp_sms (simcodes, 7sim), "
+           "public/shared")
+
+
+def _qerr(message, kind="bad_input"):
+    return {"ok": False, "error": message, "error_kind": kind}
+
+
+def _qint(name, value):
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be an integer") from None
+
+
+def _qpage(rows, limit, offset, total=None):
+    page = rows[offset:offset + limit]
+    known = len(rows) if total is None else total
+    return page, {"count": len(page), "total": known,
+                  "has_more": offset + len(page) < known,
+                  "limit": limit, "offset": offset}
+
+
+class _TempCommsService:
+    """Default adapter over this module's own rungs (injectable)."""
+
+    def domains(self):
+        return tempmail_domains()
+
+    def create(self, provider):
+        return tempmail_create(provider)
+
+    def mail_inbox(self, address, password, provider, limit):
+        return tempmail_inbox(address, password, provider, limit)
+
+    def mail_message(self, address, password, message_id, provider):
+        return tempmail_message(address, password, message_id,
+                                provider)
+
+    def mail_delete(self, address, password, account_id, provider):
+        return tempmail_delete(address, password, account_id,
+                               provider)
+
+    def numbers(self, country, provider, limit):
+        return tempnumber_list(country, provider, limit)
+
+    def sms_inbox(self, number, provider, inbox_id, country, limit):
+        return tempnumber_inbox(number, provider or "simcodes",
+                                inbox_id, country, limit)
+
+    def providers(self):
+        return tempnumber("providers")
+
+
+def _unwrap(out, action):
+    if not out.get("ok"):
+        kind = str(out.get("error_kind") or "upstream")
+        if kind == "rung_failed":
+            kind = "upstream"
+        return _qerr(str(out.get("error") or "temp-comms rung "
+                         "failed"), kind=kind)
+    result = {k: v for k, v in out.items()
+              if k not in ("ok", "action")}
+    return {"ok": True, "action": action, **result}
+
+
+def tempcomms_query(action="status", *, address="", password="",
+                    provider="", message_id="", account_id="",
+                    country="us", number="", inbox_id="",
+                    limit=10, offset=0, service=None):
+    """Compose temp mail + temp numbers. ``service`` injectable."""
+    action = str(action or "").strip().lower()
+    if action not in TEMPCOMMS_QUERY_ACTIONS:
+        return _qerr(f"unknown action {action!r} — one of "
+                     f"{', '.join(TEMPCOMMS_QUERY_ACTIONS)}")
+    try:
+        limit = _qint("limit", limit)
+        offset = _qint("offset", offset)
+    except ValueError as exc:
+        return _qerr(str(exc))
+    if not 1 <= limit <= 30 or offset < 0:
+        return _qerr("limit must be 1..30 and offset >= 0")
+    provider = str(provider or "").strip().lower()
+    address = str(address or "").strip().lower()
+    country = str(country or "us").strip().lower()
+    number = str(number or "").strip()
+
+    if action in ("status", "home"):
+        return {"ok": True, "action": action,
+                "actions": list(TEMPCOMMS_QUERY_ACTIONS),
+                "mail_providers": list(_MAIL_PROVIDERS),
+                "receive_only": True, "warning": _PUBLIC_WARNING,
+                "source": _SOURCE}
+    # Validation before any network.
+    if action.startswith("mail-") and provider \
+            and provider not in _MAIL_PROVIDERS:
+        return _qerr(f"unknown mail provider {provider!r}; "
+                     f"providers are {list(_MAIL_PROVIDERS)}")
+    if action in ("mail-inbox", "mail-message", "mail-delete"):
+        if not _ADDRESS.match(address):
+            return _qerr("address must be an email address")
+        if not password:
+            return _qerr("password is required — shown once at "
+                         "creation, never stored by Devon")
+    if action == "mail-message" and not str(message_id).strip():
+        return _qerr("message_id is required (from mail-inbox)")
+    if action == "number-list" and not re.fullmatch(r"[a-z]{2}",
+                                                    country):
+        return _qerr("country must be a 2-letter code")
+    if action == "number-inbox" and not re.fullmatch(
+            r"\+?\d[\d\s-]{5,18}", number):
+        return _qerr("number must be a phone number")
+
+    svc = service if service is not None else _TempCommsService()
+    fetch = offset + limit + 1  # one probe row: honest has_more
+    if action == "providers":
+        out = _unwrap(svc.providers(), action)
+        if not out["ok"]:
+            return out
+        rows = out.pop("provider_rows", [])
+        page, meta = _qpage(rows, limit, offset)
+        return {**out, "providers": page, **meta}
+    if action == "mail-domains":
+        out = _unwrap(svc.domains(), action)
+        if not out["ok"]:
+            return out
+        rows = [{"provider": r["provider"], "domain": d}
+                for r in out.get("rungs", [])
+                for d in r.get("domains", [])]
+        page, meta = _qpage(rows, limit, offset)
+        return {**out, "domains": page, **meta}
+    if action == "mail-create":
+        return _unwrap(svc.create(provider), action)
+    if action == "mail-inbox":
+        out = _unwrap(svc.mail_inbox(address, password, provider,
+                                     fetch), action)
+        if not out["ok"]:
+            return out
+        rows = out.pop("messages", [])
+        total = out.pop("total_items", len(rows))
+        out.pop("truncated", None)
+        page, meta = _qpage(rows, limit, offset, total=total)
+        return {**out, "messages": page, **meta}
+    if action == "mail-message":
+        return _unwrap(svc.mail_message(address, password,
+                                        str(message_id).strip(),
+                                        provider), action)
+    if action == "mail-delete":
+        return _unwrap(svc.mail_delete(address, password,
+                                       account_id, provider),
+                       action)
+    if action == "number-list":
+        out = _unwrap(svc.numbers(country, provider, fetch), action)
+        if not out["ok"]:
+            return out
+        rows = out.pop("numbers", [])
+        page, meta = _qpage(rows, limit, offset)
+        return {**out, "numbers": page, **meta,
+                "total_is_floor": meta["has_more"]}
+    out = _unwrap(svc.sms_inbox(number, provider, inbox_id,
+                                country, fetch), action)
+    if not out["ok"]:
+        return out
+    rows = out.pop("messages", [])
+    page, meta = _qpage(rows, limit, offset)
+    return {**out, "messages": page, **meta,
+            "total_is_floor": meta["has_more"]}
+
+
+def format_tempcomms_query(out):
+    """Plain-words rendering, same on TG and WA. Never prints the
+    create password."""
+    if not out.get("ok"):
+        return str(out.get("error") or "that didn't work")
+    action = out.get("action")
+    if action == "mail-create":
+        return (f"temp inbox ready: {out.get('address')} "
+                f"(via {out.get('provider')}, receive-only)\n"
+                "password shown once in the result — keep it "
+                "secret, Devon does not store it")
+    if action == "mail-domains":
+        return "\n".join(f"{d['domain']} ({d['provider']})"
+                         for d in out.get("domains", [])) \
+            or "no active temp-mail domains right now"
+    if action == "mail-inbox":
+        lines = [f"{out.get('count', 0)} of {out.get('total', 0)} "
+                 f"message(s) in {out.get('address')}"]
+        lines += [f"  {m.get('subject') or '(no subject)'} — "
+                  f"{m.get('from') or m.get('sender') or ''}"
+                  for m in out.get("messages", [])]
+        return "\n".join(lines)
+    if action == "number-list":
+        lines = [f"{n.get('number')} ({n.get('provider')}, "
+                 f"{'online' if n.get('online') else 'offline'})"
+                 for n in out.get("numbers", [])]
+        lines.append(_PUBLIC_WARNING)
+        return "\n".join(lines)
+    if action == "number-inbox":
+        lines = [f"{m.get('sender')}: {m.get('body', '')[:120]}"
+                 + (f" [code {m['code']}]" if m.get("code")
+                    else "")
+                 for m in out.get("messages", [])]
+        lines.append(_PUBLIC_WARNING)
+        return "\n".join(lines)
+    if action == "providers":
+        return "\n".join(f"{p['provider']} — public/shared"
+                         for p in out.get("providers", []))
+    return (f"Temp comms: {', '.join(out.get('actions', []))} — "
+            f"{out.get('source', '')}")
