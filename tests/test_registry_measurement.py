@@ -90,8 +90,12 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # 1183-name list (run 51809833515 on 0ddb7cc, artifact
 # 17858063355; base list re-hashes to a329e44b...) plus those
 # three names, 1186 names.
+# Wave-1 shoob parity adds exactly card_arena: hash recomputed
+# from the measured 1186-name list (run 51821261828 on
+# f214d89, artifact 17862791323; base list re-hashes to
+# fa26ce54...) plus that one name, 1187 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "fa26ce54fbdc08811682a5af8ad6063cc3809e0b08fc10821ce048a667464bef")
+    "d5a0fe2013d172904d83777d23ad1a78734e4025d7d71c1a055178ab5e412173")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 

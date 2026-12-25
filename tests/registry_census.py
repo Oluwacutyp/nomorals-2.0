@@ -121,7 +121,9 @@ from __future__ import annotations
 #: declared needs_brain=False).
 #: 1186 after Wave-1 temp-comms + sports parity (+ tempmail,
 #: tempnumber, sports tools, all declared needs_brain=False).
-TOOL_CENSUS = 1186
+#: 1187 after Wave-1 shoob parity (+ card_arena tool, declared
+#: needs_brain=False, graph dimensions author-declared).
+TOOL_CENSUS = 1187
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -167,8 +169,10 @@ NEEDS_BRAIN_CENSUS = 83
 #: ceiling unchanged (1183 - 8 - 8 = 1167).
 #: Temp-comms + sports parity: +3 declared-False (8 -> 11),
 #: undeclared ceiling unchanged (1186 - 8 - 11 = 1167).
+#: Card-arena parity: +1 declared-False (11 -> 12), undeclared
+#: ceiling unchanged (1187 - 8 - 12 = 1167).
 NEEDS_BRAIN_DECLARED_TRUE = 8
-NEEDS_BRAIN_DECLARED_FALSE = 11
+NEEDS_BRAIN_DECLARED_FALSE = 12
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -218,13 +222,20 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: delete mutate; tempnumber/sports True — read-only), so
 #: declared idempotency 10 -> 13, every unknown ceiling
 #: unchanged, surfaces derived 1186 (1105 brain + 81 internal).
+#: Card-arena parity (1187 tools): card_arena is the first tool
+#: to author-declare every graph dimension via
+#: metadata["graph"] (register() gained the metadata
+#: passthrough that makes declaration reachable), so each
+#: declared count +1 (idempotency 13 -> 14) and every unknown
+#: ceiling unchanged; surfaces declared 1 + derived 1186
+#: (1105 brain + 81 internal).
 GRAPH_DECLARED = {
-    "inputs": 0,
-    "outputs": 0,
-    "cost": 0,
-    "latency": 0,
-    "idempotency": 13,
-    "surfaces": 0,
+    "inputs": 1,
+    "outputs": 1,
+    "cost": 1,
+    "latency": 1,
+    "idempotency": 14,
+    "surfaces": 1,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,
