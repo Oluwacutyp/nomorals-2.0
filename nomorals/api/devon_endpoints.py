@@ -395,8 +395,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/lyrics": "Song lyrics (lrclib → lyrics.ovh → Genius when keyed)",
     "POST /v1/devon/download": "Download media from a URL (yt-dlp when installed), async job",
     "POST /v1/devon/units/convert": "Units convert/table/units/dimensions/status, paged (JSON {action, value, from, to, dimension, limit, offset}; no action = legacy convert; computed locally)",
-    "POST /v1/devon/shorten": "Shorten a URL (is.gd → v.gd → tinyurl)",
-    "POST /v1/devon/unshorten": "Follow a short URL to its destination",
+    "POST /v1/devon/shorten": "Links shorten/inspect/providers/status, paged params (JSON {action, url, limit, offset}; no action = legacy shorten; is.gd → v.gd → tinyurl)",
+    "POST /v1/devon/unshorten": "Links unshorten/inspect/providers/status (JSON {action, url, limit, offset}; no action = legacy follow to destination, hops named)",
     "GET /v1/devon/bible": "Bible passage lookup (bible-api.com → bolls.life)",
     "GET /v1/devon/prayer": "Prayer today/date/next/qibla/hijri/methods/calendar/status computed locally, paged days (?place=Lagos | ?lat=6.52&lon=3.38&tz=Africa/Lagos | ?action=calendar&place=Lagos&days=30&limit=7&offset=7 | ?action=status)",
     "GET /v1/devon/quran": "Quran lookup quoted exactly (?ref=2:255 | ?surah=36 | ?search=patience, ?edition=asad)",
@@ -1603,29 +1603,29 @@ class DevonEndpoints:
             "value": value, "from": from_unit, "to": to_unit,
             "converted": converted})
 
-    def h_devon_shorten(self, request: Request) -> tuple[int, str, bytes]:
+    def _links(self, request: Request, default: str):
+        # Wave 100: compose links_query; legacy no-action shape
+        # kept (ok/short/url/source, ok/final/hops/status).
+        from nomorals.tools.links import links_query
+
         body = request.json()
-        url = str(body.get("url") or "").strip()
-        if not url:
-            raise HttpError(400, "bad_url", "send url: the long link")
-        from nomorals.social.chat.makers import MakerService
-        out = MakerService().shorten(url)
+        out = links_query(
+            str(body.get("action") or default),
+            url=str(body.get("url") or ""),
+            limit=body.get("limit", 10),
+            offset=body.get("offset", 0))
         if not out.get("ok"):
-            raise HttpError(502, "shorten_failed",
-                            str(out.get("reason") or "shortener failed"))
+            kind = out.get("error_kind")
+            raise HttpError(400 if kind == "bad_input" else 502,
+                            kind or "links_failed",
+                            str(out.get("error") or "link failed"))
         return 200, "application/json", _json_bytes(out)
 
+    def h_devon_shorten(self, request: Request) -> tuple[int, str, bytes]:
+        return self._links(request, "shorten")
+
     def h_devon_unshorten(self, request: Request) -> tuple[int, str, bytes]:
-        body = request.json()
-        url = str(body.get("url") or "").strip()
-        if not url:
-            raise HttpError(400, "bad_url", "send url: the short link")
-        from nomorals.social.chat.makers import MakerService
-        out = MakerService().unshorten(url)
-        if not out.get("ok"):
-            raise HttpError(502, "unshorten_failed",
-                            str(out.get("reason") or "unshorten failed"))
-        return 200, "application/json", _json_bytes(out)
+        return self._links(request, "unshorten")
 
     def h_devon_bible(self, request: Request) -> tuple[int, str, bytes]:
         from nomorals.tools.bible import bible_query
