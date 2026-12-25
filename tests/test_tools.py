@@ -129,7 +129,9 @@ class RegistryTests(unittest.TestCase):
 
         @registry.register("add", description="replacement",
                            capability="db.write",
-                           annotations={"read_only": True})
+                           annotations={"read_only": True},
+                           override_reason="deliberate replacement "
+                                           "under allow mode")
         def again(a: int = 5) -> dict:
             return {"sum": a * 10}
 
