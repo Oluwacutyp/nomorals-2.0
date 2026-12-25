@@ -137,15 +137,15 @@ GUARD_CLAIMS: dict[str, GuardClaim] = {c.mechanism: c for c in [
        "(scheduling departments zero duration-shaped wall sites)",
        "core",
        "inventory complete and classified (core/clock.py "
-       "clock_inventory, wave 87: 8,572 sites — 3,699 monotonic, "
-       "4,153 wall-timestamp, 190 wall-datetime, 0 "
-       "duration-shaped tree-wide and 530 wall-unshaped); "
+       "clock_inventory, wave 88: 8,572 sites — 3,699 monotonic, "
+       "4,579 wall-timestamp, 190 wall-datetime, 0 "
+       "duration-shaped tree-wide and 104 wall-unshaped); "
        "duration/deadline/elapsed sites migrated to monotonic "
        "or proven epoch-shaped (persisted started_at/expiry/"
-       "mtime comparisons stay wall), but 530 wall-unshaped "
-       "reads (mostly SQL tuple parameters whose column the "
-       "line shape cannot prove) remain unproven — ratcheted, "
-       "not proven"),
+       "mtime comparisons stay wall), but 104 wall-unshaped "
+       "reads (function-argument now values and in-process "
+       "cache stamps the tree cannot prove) remain unproven — "
+       "ratcheted, not proven"),
     _c("resource_exhaustion", "bounded_queue",
        "nomorals.core.lanes",
        "PriorityLaneExecutor max_pending/LaneFull + owner reserve",

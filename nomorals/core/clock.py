@@ -279,6 +279,187 @@ def classify_clock_line(line: str) -> list[tuple[str, str]]:
 #: on repeat scans, so idle re-inventory does not re-read the tree.
 _SITE_CACHE: dict[str, tuple[int, int, tuple[ClockSite, ...]]] = {}
 
+# ---------------------------------------------------------------------------
+# AST context provenance (wave 88)
+#
+# A bare line cannot prove what a SQL tuple parameter binds to:
+# ``(service, username, time.time())`` is unshaped on its own, but
+# inside ``execute("INSERT INTO t (..., created_at) VALUES
+# (?,?,?)", (...))`` the epoch is persisted — wall is correct and
+# monotonic would corrupt it across restarts.  The same holds for
+# epoch-keyed dict/setdefault writes and elapsed-vs-stored-epoch
+# subtraction.  This pass proves only those shapes from the syntax
+# tree; anything it cannot prove stays wall_unshaped, honestly.
+# It never reclassifies a duration-shaped site.
+# ---------------------------------------------------------------------------
+
+import ast as _ast
+
+_EPOCH_KEY = _re.compile(
+    r"^(?:\w*_at(?:_s|_ms|_unix)?|\w*_ts|last_\w+|first_\w+|"
+    r"timestamp|at|ts|at_s|round_started|started|finished|"
+    r"added|since|created\w*|expires\w*|expiry|due\w*|"
+    r"scheduled\w*|fire_at|mtime|epoch\w*)$")
+_SQL_WRITE = _re.compile(r"\b(?:INSERT|UPDATE|REPLACE)\b", _re.I)
+_SQL_READ = _re.compile(r"\b(?:SELECT|DELETE)\b", _re.I)
+_SQL_EPOCH_COL = _re.compile(
+    r"\b(?:\w*_at|\w*_ts|last_\w+|created\w*|expires\w*|"
+    r"timestamp|ts|at)\b\s*(?:=|<|>|<=|>=|!=|BETWEEN|IN\b)",
+    _re.I)
+_SQL_EXEC = {"execute", "executemany"}
+
+
+def _is_wall_call(node: _ast.AST) -> bool:
+    return (isinstance(node, _ast.Call)
+            and isinstance(node.func, _ast.Attribute)
+            and node.func.attr == "time"
+            and isinstance(node.func.value, _ast.Name)
+            and node.func.value.id in ("time", "_time"))
+
+
+def _sql_literal(node: _ast.AST) -> str:
+    if isinstance(node, _ast.Constant) \
+            and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, _ast.JoinedStr):
+        return "".join(
+            v.value for v in node.values
+            if isinstance(v, _ast.Constant)
+            and isinstance(v.value, str))
+    if isinstance(node, _ast.BinOp) \
+            and isinstance(node.op, _ast.Add):
+        return _sql_literal(node.left) + _sql_literal(node.right)
+    return ""
+
+
+def _epoch_name(node: _ast.AST) -> bool:
+    """True when an expression names a stored epoch."""
+    if isinstance(node, _ast.Name):
+        return bool(_EPOCH_KEY.match(node.id))
+    if isinstance(node, _ast.Attribute):
+        return bool(_EPOCH_KEY.match(node.attr))
+    if isinstance(node, _ast.Subscript):
+        key = node.slice
+        return (isinstance(key, _ast.Constant)
+                and isinstance(key.value, str)
+                and bool(_EPOCH_KEY.match(key.value)))
+    if isinstance(node, _ast.Call):
+        # s.get("round_started"), float(row["ts"]) wrappers
+        func = node.func
+        if isinstance(func, _ast.Attribute) \
+                and func.attr in ("get", "setdefault") \
+                and node.args \
+                and isinstance(node.args[0], _ast.Constant) \
+                and isinstance(node.args[0].value, str):
+            return bool(_EPOCH_KEY.match(node.args[0].value))
+        if node.args:
+            return _epoch_name(node.args[0])
+    if isinstance(node, _ast.BoolOp):
+        return any(_epoch_name(v) for v in node.values)
+    if isinstance(node, _ast.IfExp):
+        return _epoch_name(node.body) or _epoch_name(node.orelse)
+    return False
+
+
+def _contains(parent: _ast.AST, node: _ast.AST) -> bool:
+    """Span containment — cheaper than walking the subtree."""
+    try:
+        return ((parent.lineno, parent.col_offset)
+                <= (node.lineno, node.col_offset)
+                and (node.end_lineno, node.end_col_offset)
+                <= (parent.end_lineno, parent.end_col_offset))
+    except AttributeError:
+        return parent is node
+
+
+def _ast_wall_proven_lines(source: str) -> dict[int, int]:
+    """Line -> count of ``time.time()`` reads the syntax tree
+    proves are wall timestamps (persisted or compared against a
+    stored epoch).  Unprovable reads are absent, never assumed."""
+    try:
+        tree = _ast.parse(source)
+    except SyntaxError:
+        return {}
+    parents: dict[int, _ast.AST] = {}
+    for node in _ast.walk(tree):
+        for child in _ast.iter_child_nodes(node):
+            parents[id(child)] = node
+
+    def ancestors(node: _ast.AST) -> list[_ast.AST]:
+        out, cur = [], parents.get(id(node))
+        while cur is not None:
+            out.append(cur)
+            cur = parents.get(id(cur))
+        return out
+
+    proven: dict[int, int] = {}
+    for node in _ast.walk(tree):
+        if not _is_wall_call(node):
+            continue
+        ok = False
+        for anc in ancestors(node):
+            if isinstance(anc, _ast.Call):
+                func = anc.func
+                # SQL bind: write params persist the epoch; read
+                # params must compare an epoch-shaped column.
+                if isinstance(func, _ast.Attribute) \
+                        and func.attr in _SQL_EXEC and anc.args:
+                    sql = _sql_literal(anc.args[0])
+                    if sql and (_SQL_WRITE.search(sql)
+                                or (_SQL_READ.search(sql)
+                                    and _SQL_EPOCH_COL.search(sql))):
+                        ok = True
+                        break
+                # row.setdefault("at", time.time()) and kin
+                if isinstance(func, _ast.Attribute) \
+                        and func.attr == "setdefault" \
+                        and len(anc.args) >= 2 \
+                        and _contains(anc.args[1], node) \
+                        and isinstance(anc.args[0], _ast.Constant) \
+                        and isinstance(anc.args[0].value, str) \
+                        and _EPOCH_KEY.match(anc.args[0].value):
+                    ok = True
+                    break
+                # epoch keyword: f(now=time.time(), created_at=...)
+                for kw in anc.keywords:
+                    if kw.arg and _EPOCH_KEY.match(kw.arg) \
+                            and _contains(kw.value, node):
+                        ok = True
+                        break
+                if ok:
+                    break
+            elif isinstance(anc, _ast.Dict):
+                for key, value in zip(anc.keys, anc.values):
+                    if isinstance(key, _ast.Constant) \
+                            and isinstance(key.value, str) \
+                            and _EPOCH_KEY.match(key.value) \
+                            and _contains(value, node):
+                        ok = True
+                        break
+                if ok:
+                    break
+            elif isinstance(anc, (_ast.Assign, _ast.AnnAssign)):
+                targets = (anc.targets if isinstance(anc, _ast.Assign)
+                           else [anc.target])
+                if any(_epoch_name(t) for t in targets):
+                    ok = True
+                    break
+            elif isinstance(anc, _ast.BinOp) \
+                    and isinstance(anc.op, _ast.Sub):
+                # elapsed vs a stored epoch, either side
+                other = anc.right if _contains(anc.left, node) \
+                    else anc.left
+                if _epoch_name(other):
+                    ok = True
+                    break
+            elif isinstance(anc, (_ast.FunctionDef,
+                                  _ast.AsyncFunctionDef,
+                                  _ast.Lambda)):
+                break
+        if ok:
+            proven[node.lineno] = proven.get(node.lineno, 0) + 1
+    return proven
+
 
 def _scan_file(path: _Path, rel: str) -> tuple[ClockSite, ...]:
     stat = path.stat()
@@ -289,14 +470,23 @@ def _scan_file(path: _Path, rel: str) -> tuple[ClockSite, ...]:
         return cached[2]
     sites: list[ClockSite] = []
     try:
-        lines = path.read_text(encoding="utf-8",
-                               errors="replace").splitlines()
+        source = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ()
-    for lineno, line in enumerate(lines, 1):
-        if "time." not in line and "datetime." not in line:
-            continue
-        for kind, category in classify_clock_line(line):
+    classified = [
+        (lineno, classify_clock_line(line))
+        for lineno, line in enumerate(source.splitlines(), 1)
+        if "time." in line or "datetime." in line]
+    proven = (_ast_wall_proven_lines(source)
+              if any(cat == "wall_unshaped"
+                     for _, cats in classified for _, cat in cats)
+              else {})
+    for lineno, cats in classified:
+        for kind, category in cats:
+            if category == "wall_unshaped" \
+                    and proven.get(lineno, 0) > 0:
+                proven[lineno] -= 1
+                category = "wall_timestamp"
             sites.append(ClockSite(rel, lineno, kind, category))
     result = tuple(sites)
     _SITE_CACHE[key] = (stat.st_size, stat.st_mtime_ns, result)
