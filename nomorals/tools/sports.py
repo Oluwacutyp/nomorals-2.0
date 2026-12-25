@@ -35,8 +35,10 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-__all__ = ["register", "sports", "scoreboard", "standings",
-           "team_search", "FOOTBALL_LEAGUES", "CRICKET_SERIES"]
+__all__ = ["register", "sports", "sports_query",
+           "format_sports_query", "scoreboard", "standings",
+           "team_search", "FOOTBALL_LEAGUES", "CRICKET_SERIES",
+           "SPORTS_QUERY_ACTIONS"]
 
 _ESPN = "https://site.api.espn.com/apis/site/v2/sports"
 _ESPN_V2 = "https://site.api.espn.com/apis/v2/sports"
@@ -454,6 +456,132 @@ def sports(action: str = "scoreboard", sport: str = "football",
                 "team, leagues")
 
 
+SPORTS_QUERY_ACTIONS = ("scoreboard", "live", "fixtures", "results",
+                        "standings", "team", "leagues", "status",
+                        "home")
+
+
+def _coerce_int(value: Any, name: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"{name} must be an integer, got {value!r}") from None
+
+
+def _page(rows: list, limit: int, offset: int) -> dict[str, Any]:
+    return {"count": len(rows[offset:offset + limit]),
+            "total": len(rows), "limit": limit, "offset": offset,
+            "has_more": offset + limit < len(rows)}
+
+
+def sports_query(action: str = "scoreboard", *, sport: str = "football",
+                 league: str = "", query: str = "", date: str = "",
+                 limit: int = 25, offset: int = 0,
+                 fetcher: Any = None) -> dict[str, Any]:
+    """Query composition over the sports organ (wave 90).
+
+    Same rungs/provenance/freshness as :func:`sports`, plus what a
+    phone surface needs: validated paging (``limit``/``offset``
+    with ``count``/``total``/``has_more`` — full-board fetch then
+    page, so pages never repeat or skip rows), a no-network
+    ``status`` naming rungs/actions/leagues, and ``home``: one
+    all-football board composed into live-now rows plus fixture/
+    result counts, states exactly as ESPN states them. Empty
+    boards stay honest ``ok``; bad shapes are ``bad_input``.
+    ``fetcher`` injectable: provable on fixtures, no network."""
+    act = (action or "scoreboard").strip().lower()
+    act = {"scores": "scoreboard", "table": "standings",
+           "search": "team", "series": "leagues"}.get(act, act)
+    if act not in SPORTS_QUERY_ACTIONS:
+        return _err("bad_input",
+                    f"unknown action {action!r}; actions are "
+                    + ", ".join(SPORTS_QUERY_ACTIONS))
+    try:
+        limit = _coerce_int(limit, "limit")
+        offset = _coerce_int(offset, "offset")
+    except ValueError as exc:
+        return _err("bad_input", str(exc))
+    if limit < 1 or offset < 0:
+        return _err("bad_input", "limit >= 1, offset >= 0")
+    limit = min(limit, 50)
+    if act == "status":
+        return {"ok": True, "action": "status",
+                "rungs": ["ESPN public site JSON (undocumented, "
+                          "keyless) — scoreboards/tables",
+                          "TheSportsDB free test-key API — team "
+                          "identity"],
+                "actions": list(SPORTS_QUERY_ACTIONS),
+                "football_leagues": sorted(FOOTBALL_LEAGUES),
+                "cricket_series": sorted(CRICKET_SERIES),
+                "text": ("⚽ Sports: live/fixtures/results/"
+                         "standings/team over ESPN + TheSportsDB. "
+                         "Try: 'premier league scores' · 'ipl live "
+                         "score' · 'la liga table' · 'search team "
+                         "Arsenal'")}
+    if act == "home":
+        board = scoreboard("football", "all", date, "scoreboard",
+                           50, fetcher)
+        if not board.get("ok"):
+            return board
+        rows = board.get("matches") or []
+        live = [r for r in rows if r.get("live")]
+        counts = {state: sum(1 for r in rows
+                              if r.get("state") == state)
+                  for state in ("pre", "in", "post")}
+        page = _page(live, limit, offset)
+        return {"ok": True, "action": "home", "sport": "football",
+                "league": "all", "date": board.get("date"),
+                "matches": live[offset:offset + limit], **page,
+                "board_total": board.get("board_total"),
+                "live_count": len(live), "state_counts": counts,
+                "text": (f"⚽ {len(live)} live now across all "
+                         f"football ({counts['pre']} upcoming, "
+                         f"{counts['post']} finished on this board)"
+                         if live else
+                         "⚽ No football live right now on this "
+                         f"board ({counts['pre']} upcoming, "
+                         f"{counts['post']} finished) — said "
+                         "plainly, not padded"),
+                "freshness": board.get("freshness"),
+                "source": board.get("source"),
+                "source_url": board.get("source_url"),
+                "retrieved_at": board.get("retrieved_at")}
+    # Full-board fetch (organ cap 50) then page: a smaller fetch
+    # would make total/has_more lie and reshuffle later pages.
+    out = sports(action=act, sport=sport, league=league,
+                 query=query, date=date, limit=50, fetcher=fetcher)
+    if not out.get("ok"):
+        return out
+    out = dict(out)
+    out["action"] = act
+    for key in ("matches", "table", "teams"):
+        rows = out.get(key)
+        if isinstance(rows, list):
+            page = _page(rows, limit, offset)
+            out[key] = rows[offset:offset + limit]
+            out.update(page)
+            if key == "matches":
+                out["live_count"] = sum(
+                    1 for r in out[key] if r.get("live"))
+            break
+    return out
+
+
+def format_sports_query(report: dict[str, Any]) -> str:
+    """Plain-words rendering for every chat surface."""
+    if not report.get("ok"):
+        return f"⚽ {report.get('error') or 'sports failed'}"
+    text = str(report.get("text") or "").strip()
+    if not text:
+        return "⚽ Nothing came back for that."
+    if report.get("has_more"):
+        text += "\n…more available — ask with a higher offset/page."
+    return text
+
+
 def register(registry: Any) -> None:
     from ..core.policy import Capability
 
@@ -479,7 +607,7 @@ def register(registry: Any) -> None:
         annotations={"idempotent": True},
         parameters={
             "action": "str — scoreboard|live|fixtures|results|"
-                      "standings|team|leagues",
+                      "standings|team|leagues|status|home",
             "sport": "str — football|cricket (default football)",
             "league": "str — premier-league|la-liga|serie-a|"
                       "bundesliga|champions-league|ipl|bbl|sa20|"
@@ -487,6 +615,7 @@ def register(registry: Any) -> None:
             "query": "str — team name for team search",
             "date": "str — YYYYMMDD scoreboard date (optional)",
             "limit": "int — max matches/rows (default 25, cap 50)",
+            "offset": "int — paging offset (default 0)",
         },
         examples=["premier league scores",
                   "ipl live score",
@@ -496,6 +625,8 @@ def register(registry: Any) -> None:
     def sports_tool(action: str = "scoreboard",
                     sport: str = "football", league: str = "",
                     query: str = "", date: str = "",
-                    limit: int = 25) -> dict[str, Any]:
-        return sports(action=action, sport=sport, league=league,
-                      query=query, date=date, limit=limit)
+                    limit: int = 25,
+                    offset: int = 0) -> dict[str, Any]:
+        return sports_query(action=action, sport=sport,
+                            league=league, query=query, date=date,
+                            limit=limit, offset=offset)

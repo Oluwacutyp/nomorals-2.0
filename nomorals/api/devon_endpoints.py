@@ -1734,14 +1734,17 @@ class DevonEndpoints:
         from nomorals.tools import sports as sports_tool
 
         raw_limit = request.query.get("limit")
+        raw_offset = request.query.get("offset")
         try:
             limit = int(raw_limit) if raw_limit else 25
+            offset = int(raw_offset) if raw_offset else 0
         except ValueError:
             raise HttpError(
                 400, "bad_input",
-                f"limit must be an integer, got {raw_limit!r}"
+                "limit/offset must be integers, got "
+                f"limit={raw_limit!r} offset={raw_offset!r}"
             ) from None
-        out = sports_tool.sports(
+        out = sports_tool.sports_query(
             action=(request.query.get("action")
                     or "scoreboard").strip(),
             sport=(request.query.get("sport") or "football").strip(),
@@ -1749,7 +1752,7 @@ class DevonEndpoints:
             query=(request.query.get("query")
                    or request.query.get("q") or "").strip(),
             date=(request.query.get("date") or "").strip(),
-            limit=limit)
+            limit=limit, offset=offset)
         if not out.get("ok"):
             status = 400 if out.get("error_kind") == "bad_input" else 502
             code = "bad_input" if status == 400 else "sports_failed"
