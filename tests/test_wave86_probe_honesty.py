@@ -231,7 +231,8 @@ def test_sparks_ack_coverage_aggregate_and_replay_label():
             "start_bot_button": False, "personal_cards_sent": 0,
             "ephemeral_cards_sent": 3, "ready_members": 3,
             "twin_groups_ticked": 1, "retick_performed": True,
-            "retick_new_sends": 0}
+            "retick_new_sends": 0, "unresolved_sends": 0,
+                "stand_down_already_delivered": 0}
     ack = _sparks_ack(base, 1.0)
     assert ack["ok"] is True  # all covered: aggregate 0 is right
     assert "twin_keys" in ack["claim_scope"]

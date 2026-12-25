@@ -67,14 +67,30 @@ SPARKS_OK = {"triggered": True, "aggregate_summaries": 1,
              "start_bot_button": True, "personal_cards_sent": 3,
              "ephemeral_cards_sent": 1, "ready_members": 6,
              "twin_groups_ticked": 1, "retick_performed": True,
-             "retick_new_sends": 0}
+             "retick_new_sends": 0, "unresolved_sends": 0,
+             "stand_down_already_delivered": 0}
 BUTTONS_OK = {"sent": True, "render": "native", "route": "baileys",
               "tap_received": True, "dispatched_once": True,
               "duplicate_dispatches": 0, "kind_tapped": "quick_reply",
               "kinds_tapped": ["quick_reply", "list"],
+              "kind_blocks": {
+                  "quick_reply": {"sent": True,
+                                  "classification": "delivered",
+                                  "render": "interactive",
+                                  "tap_received": True,
+                                  "dispatched_once": True},
+                  "list": {"sent": True,
+                           "classification": "delivered",
+                           "render": "list",
+                           "tap_received": True,
+                           "dispatched_once": True}},
+              "unresolved_sends": 0,
               "dispatch_scope": "probe_handler_registry",
               "runtime_dispatch_proven": False}
-START_OK = {"bypass_attempted": False, "start_received": True,
+START_OK = {"bypass_attempted_by_runner": False,
+            "bypass_observed_deployment_wide": "unknown",
+            "unresolved_sends": 0,
+            "start_received": True,
             "deep_link_valid": True, "pending_delivered": 1,
             "menu_dispatched": True}
 START_AGAIN_OK = {**START_OK, "pending_delivered": 0}
@@ -271,7 +287,11 @@ def test_buttons_executed_failure_shapes(override, error_code):
 
 
 @pytest.mark.parametrize("override", [
-    {"tap_received": True, "sent": False},        # tap without send
+    {"tap_received": True, "sent": False,
+     "kind_blocks": {k: {**v, "sent": False,
+                         "classification": "failed"}
+                     for k, v in BUTTONS_OK["kind_blocks"].items()}},
+    # tap without any kind sent
     {"dispatched_once": True, "tap_received": False},
     {"kind_tapped": "carousel"},
     {"render": "Native Buttons!"},
@@ -323,7 +343,10 @@ def test_start_bot_happy_cycle_and_repeat_phase2_replays():
     status, ack = dispatch(server, "/probe/start-bot", start_body(),
                            bearer=START_BEARER)
     assert status == 200 and ack["ok"] is True
-    assert ack["bypass_attempted"] is False
+    assert ack["bypass_attempted_by_runner"] is False
+    assert ack["bypass_observed_deployment_wide"] == "unknown"
+    assert ack["verdict"] == "ok"
+    assert ack["schema"] == "nomorals.probe/v2"
     assert ack["pending_delivered"] == 1
     status, ack = dispatch(server, "/probe/start-bot",
                            start_body("await_start_again"),
@@ -405,7 +428,7 @@ def test_start_bot_phase2_redelivery_is_executed_failure():
 
 def test_start_bot_bypass_attempted_fails_loudly_and_aborts():
     server, _calls = start_server(
-        first={**START_OK, "bypass_attempted": True})
+        first={**START_OK, "bypass_attempted_by_runner": True})
     status, ack = dispatch(server, "/probe/start-bot", start_body(),
                            bearer=START_BEARER)
     assert status == 200 and ack["ok"] is False
@@ -418,7 +441,7 @@ def test_start_bot_bypass_attempted_fails_loudly_and_aborts():
 
 def test_start_bot_bypass_on_phase2_is_non200():
     server, _calls = start_server(
-        second={**START_AGAIN_OK, "bypass_attempted": True})
+        second={**START_AGAIN_OK, "bypass_attempted_by_runner": True})
     dispatch(server, "/probe/start-bot", start_body(),
              bearer=START_BEARER)
     status, ack = dispatch(server, "/probe/start-bot",
@@ -757,7 +780,7 @@ def test_script_start_bot_probe_verifies_end_to_end():
         "sparks-start-bot", env, transport=fake_transport(server))
     assert record["probe"] == "sparks-start-bot"
     assert "exactly once" in verdict
-    assert "no bypass attempted" in verdict
+    assert "no bypass leg in runner" in verdict
 
 
 def test_script_wrong_bearer_mints_nothing():
@@ -768,6 +791,43 @@ def test_script_wrong_bearer_mints_nothing():
         probe_script.run_live(
             "sparks-exactly-once", env,
             transport=fake_transport(live_server()))
+
+
+def test_sparks_unresolved_and_inconclusive_verdicts_unflattened():
+    # Claim 3: unresolved beats failed; stand-down with nothing
+    # delivered is inconclusive; neither acks ok.
+    server = make_server(sparks=lambda *a: {
+        **SPARKS_OK, "unresolved_sends": 1})
+    status, ack = dispatch(server, "/probe/sparks", sparks_body(),
+                           bearer=SPARKS_BEARER)
+    assert status == 200 and ack["ok"] is False
+    assert ack["verdict"] == "unresolved"
+    assert ack["error_code"] == "delivery_unresolved"
+
+    server = make_server(sparks=lambda *a: {
+        **SPARKS_OK, "aggregate_summaries": 0,
+        "personal_cards_sent": 0, "ephemeral_cards_sent": 0,
+        "pending_queued": 0, "stand_down_already_delivered": 2})
+    status, ack = dispatch(server, "/probe/sparks", sparks_body(),
+                           bearer=SPARKS_BEARER)
+    assert status == 200 and ack["ok"] is False
+    assert ack["verdict"] == "inconclusive"
+    assert ack["error_code"] == "already_delivered_before_probe"
+
+
+def test_buttons_suppressed_kind_block_never_sent():
+    blocks = {k: dict(v) for k, v in BUTTONS_OK["kind_blocks"].items()}
+    blocks["list"] = {**blocks["list"], "sent": False,
+                      "classification":
+                      "suppressed:delivery_unknown_escalated"}
+    server = make_server(buttons=lambda *a: {
+        **BUTTONS_OK, "sent": False, "kind_blocks": blocks,
+        "unresolved_sends": 1})
+    status, ack = dispatch(server, "/probe/buttons", buttons_body(),
+                           bearer=BUTTONS_BEARER)
+    assert status == 200 and ack["ok"] is False
+    assert ack["verdict"] == "unresolved"
+    assert ack["kind_blocks"]["list"]["sent"] is False
 
 
 # ── docs pins ────────────────────────────────────────────────────
@@ -787,3 +847,73 @@ def test_docs_pin_contract_auth_and_honest_gates():
     for spec in PROBE_SPECS.values():
         assert spec["path"] in doc
         assert spec["bearer_env"] in doc
+
+
+def test_buttons_kind_block_render_hostile_is_malformed():
+    blocks = {k: dict(v) for k, v in BUTTONS_OK["kind_blocks"].items()}
+    blocks["list"] = {**blocks["list"],
+                      "render": "Native! <script>alert(1)</script>"}
+    server = make_server(buttons=lambda *a: {
+        **BUTTONS_OK, "kind_blocks": blocks})
+    status, ack = dispatch(server, "/probe/buttons", buttons_body(),
+                           bearer=BUTTONS_BEARER)
+    assert status == 502
+    assert ack["error_code"] == "malformed_runner_ack"
+
+
+def test_buttons_kind_block_render_empty_allowed_when_suppressed():
+    blocks = {k: dict(v) for k, v in BUTTONS_OK["kind_blocks"].items()}
+    blocks["list"] = {**blocks["list"], "sent": False, "render": "",
+                      "classification": "suppressed:queued",
+                      "tap_received": False,
+                      "dispatched_once": False}
+    server = make_server(buttons=lambda *a: {
+        **BUTTONS_OK, "sent": False, "kind_blocks": blocks,
+        "unresolved_sends": 1})
+    status, ack = dispatch(server, "/probe/buttons", buttons_body(),
+                           bearer=BUTTONS_BEARER)
+    assert status == 200 and ack["verdict"] == "unresolved"
+    assert ack["kind_blocks"]["list"]["render"] == ""
+
+
+def test_buttons_unresolved_count_mismatch_is_malformed():
+    # Runner claims zero unresolved while a block classifies
+    # delivery_unknown: derived count wins, ack is malformed.
+    blocks = {k: dict(v) for k, v in BUTTONS_OK["kind_blocks"].items()}
+    blocks["list"] = {**blocks["list"], "sent": False,
+                      "classification": "delivery_unknown",
+                      "tap_received": False,
+                      "dispatched_once": False}
+    server = make_server(buttons=lambda *a: {
+        **BUTTONS_OK, "sent": False, "kind_blocks": blocks,
+        "unresolved_sends": 0})
+    status, ack = dispatch(server, "/probe/buttons", buttons_body(),
+                           bearer=BUTTONS_BEARER)
+    assert status == 502
+    assert ack["error_code"] == "malformed_runner_ack"
+    # And the reverse: inflated count over delivered blocks.
+    server = make_server(buttons=lambda *a: {
+        **BUTTONS_OK, "unresolved_sends": 2})
+    status, ack = dispatch(server, "/probe/buttons", buttons_body(),
+                           bearer=BUTTONS_BEARER)
+    assert status == 502
+    assert ack["error_code"] == "malformed_runner_ack"
+
+
+def test_buttons_already_delivered_stand_down_inconclusive():
+    blocks = {k: {**v, "sent": False, "render": "",
+                  "classification":
+                  "suppressed:already_delivered",
+                  "tap_received": False,
+                  "dispatched_once": False}
+              for k, v in BUTTONS_OK["kind_blocks"].items()}
+    result = {**BUTTONS_OK, "sent": False, "tap_received": False,
+              "dispatched_once": False, "kinds_tapped": [],
+              "kind_blocks": blocks, "unresolved_sends": 0}
+    del result["kind_tapped"]
+    server = make_server(buttons=lambda *a: result)
+    status, ack = dispatch(server, "/probe/buttons", buttons_body(),
+                           bearer=BUTTONS_BEARER)
+    assert status == 200 and ack["ok"] is False
+    assert ack["verdict"] == "inconclusive"
+    assert ack["error_code"] == "already_delivered_before_probe"

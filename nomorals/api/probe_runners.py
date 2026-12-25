@@ -223,10 +223,62 @@ def _resolve_ledger(context: Any, injected: Any, gateway: Any,
         return None
 
 
-def _send_ok(result: Any) -> bool:
+def _result_field(result: Any, name: str) -> Any:
+    if isinstance(result, dict):
+        return result.get(name)
+    return getattr(result, name, None)
+
+
+# Suppression reasons other than already_delivered mean the
+# message may or may not have landed: unresolved, never
+# delivered, never minting evidence (see _is_unresolved).
+
+
+def _classify_probe_send(result: Any) -> str:
+    """Classify a send result BEFORE its ok flag (claim 3).
+
+    Defence in depth against gateway deduped-ok shapes under any
+    partial update: a suppressed/unknown/queued verdict is never
+    a send, whatever ``ok`` says.  Returns ``delivered``,
+    ``suppressed:<reason>``, ``delivery_unknown``, ``queued`` or
+    ``failed``.  ``suppressed:already_delivered`` is stand-down
+    evidence, never a send; every other suppression is
+    unresolved.
+    """
     if isinstance(result, bool):
-        return result
-    return bool(getattr(result, "ok", False))
+        return "delivered" if result else "failed"
+    reason = str(_result_field(result, "suppressed_reason") or "")
+    if not reason:
+        for name in ("message_id", "error"):
+            value = str(_result_field(result, name) or "")
+            if value.startswith("deduped:"):
+                reason = value[len("deduped:"):].split(" ", 1)[0] \
+                    .split("—", 1)[0].strip() or "unknown_reason"
+                break
+    if reason:
+        return f"suppressed:{reason or 'unknown_reason'}"
+    if _result_field(result, "delivery_unknown"):
+        return "delivery_unknown"
+    if _result_field(result, "queued"):
+        return "queued"
+    error = str(_result_field(result, "error") or "")
+    if "delivery_unknown" in error:
+        return "delivery_unknown"
+    if _result_field(result, "ok"):
+        return "delivered"
+    return "failed"
+
+
+def _is_unresolved(classification: str) -> bool:
+    if classification in ("delivery_unknown", "queued"):
+        return True
+    if classification.startswith("suppressed:"):
+        return classification.split(":", 1)[1] != "already_delivered"
+    return False
+
+
+def _send_ok(result: Any) -> bool:
+    return _classify_probe_send(result) == "delivered"
 
 
 # ── sparks ────────────────────────────────────────────────────────
@@ -239,9 +291,9 @@ class _EphemeralCountingAdapter:
     the wrapped ``send`` callable — without this proxy ephemeral
     cards (the wave-63 group-triple leg) are invisible to the
     probe.  Everything else delegates untouched.  A
-    delivery-unknown/queued verdict counts as sent for duplicate
-    purposes: a second copy after it would be a duplicate on the
-    phone even though the first verdict was not a clean ok.
+    delivery-unknown/queued verdict is classified before ok
+    (claim 3): it is unresolved evidence, never a delivered
+    card, however the ok flag reads.
     """
 
     def __init__(self, inner: Any, record: Callable[..., None]):
@@ -256,14 +308,12 @@ class _EphemeralCountingAdapter:
         inner = object.__getattribute__(self, "_inner")
         result = inner.send_ephemeral(chat, user_id, text,
                                       *args, **kw)
-        ok = result if isinstance(result, bool) else bool(
-            isinstance(result, dict) and result.get("ok"))
-        in_flight = bool(isinstance(result, dict) and (
-            result.get("delivery_unknown") or result.get("queued")))
+        classification = _classify_probe_send(result)
         object.__getattribute__(self, "_record")(
             chat=chat, user_id=str(user_id or ""),
             text=str(text or ""), buttons=kw.get("buttons"),
-            ok=bool(ok or in_flight))
+            ok=classification == "delivered",
+            classification=classification)
         return result
 
 
@@ -309,7 +359,9 @@ def _sparks_runner(context: Any, config: ProbeRunnerConfig, *,
                 "ready_members": 0,
                 "twin_groups_ticked": 0,
                 "retick_performed": False,
-                "retick_new_sends": 0}
+                "retick_new_sends": 0,
+                "unresolved_sends": 0,
+                "stand_down_already_delivered": 0}
         gw = _resolve_gateway(context, gateway)
         surf = _resolve_surface(context, surface, cache)
         if gw is None or surf is None:
@@ -331,6 +383,7 @@ def _sparks_runner(context: Any, config: ProbeRunnerConfig, *,
                   **kw: Any) -> Any:
             result = gw.send(plat, chat, text, buttons=buttons,
                              parse_mode=parse_mode, **kw)
+            classification = _classify_probe_send(result)
             sent.append({
                 "leg": leg[0], "via": "send",
                 "platform": str(plat or ""),
@@ -339,13 +392,15 @@ def _sparks_runner(context: Any, config: ProbeRunnerConfig, *,
                                or ""),
                 "text": str(text or ""),
                 "buttons": buttons,
-                "ok": _send_ok(result),
+                "ok": classification == "delivered",
+                "classification": classification,
             })
             return result
 
         def _record_ephemeral(*, chat: Any, user_id: str,
                               text: str, buttons: Any,
-                              ok: bool) -> None:
+                              ok: bool,
+                              classification: str = "") -> None:
             sent.append({
                 "leg": leg[0], "via": "ephemeral",
                 "platform": str(getattr(chat, "platform", "")
@@ -355,6 +410,8 @@ def _sparks_runner(context: Any, config: ProbeRunnerConfig, *,
                 "room_id": str(getattr(chat, "chat_id", "")
                                or ""),
                 "text": text, "buttons": buttons, "ok": ok,
+                "classification": classification
+                or ("delivered" if ok else "failed"),
             })
 
         adapters = getattr(gw, "adapters", None)
@@ -449,6 +506,18 @@ def _sparks_runner(context: Any, config: ProbeRunnerConfig, *,
             "retick_performed": True,
             "retick_new_sends": sum(
                 1 for s in ok_sent if s["leg"] == 1),
+            # Claim 3: unresolved/stand-down counts across both
+            # legs, classified before ok.  Unresolved never
+            # counts as sent above and blocks an ok verdict in
+            # the route ack; already_delivered is stand-down
+            # evidence, never a send.
+            "unresolved_sends": sum(
+                1 for s in sent
+                if _is_unresolved(s.get("classification", ""))),
+            "stand_down_already_delivered": sum(
+                1 for s in sent
+                if s.get("classification")
+                == "suppressed:already_delivered"),
         }
 
     return run
@@ -468,9 +537,25 @@ def _buttons_runner(context: Any, config: ProbeRunnerConfig, *,
         from ..social.chat import interactive as ix
         from ..social.chat.base import ChatKind, ChatRef
 
+        # Zero result still carries per-kind blocks for every
+        # requested kind (failed, sent=false): the route ack
+        # validates kind_blocks against kinds, and an empty
+        # dict would read malformed instead of an honest
+        # nothing-sent failure.
         zero = {"sent": False, "render": "none", "route": "",
                 "tap_received": False, "dispatched_once": False,
                 "duplicate_dispatches": 0, "kinds_tapped": [],
+                "kind_blocks": {
+                    kind_name: {
+                        "sent": False,
+                        "classification": "failed",
+                        "render": "",
+                        "tap_received": False,
+                        "dispatched_once": False,
+                    }
+                    for kind_name in kinds
+                    if kind_name in _BUTTON_FORM},
+                "unresolved_sends": 0,
                 "dispatch_scope": "probe_handler_registry",
                 "runtime_dispatch_proven": False}
         gw = _resolve_gateway(context, gateway)
@@ -580,6 +665,7 @@ def _buttons_runner(context: Any, config: ProbeRunnerConfig, *,
         unsubscribe = gw.add_inbound_observer(_observer)
         forms: dict[str, str] = {}
         sent_ok: dict[str, bool] = {}
+        classifications: dict[str, str] = {}
         try:
             for card in cards.values():
                 bound = card["bound"]
@@ -591,7 +677,10 @@ def _buttons_runner(context: Any, config: ProbeRunnerConfig, *,
                              for row in rows],
                     buttons_form=_BUTTON_FORM[card["kind"]],
                     durable=False)
-                sent_ok[card["kind"]] = _send_ok(result)
+                classifications[card["kind"]] = \
+                    _classify_probe_send(result)
+                sent_ok[card["kind"]] = (
+                    classifications[card["kind"]] == "delivered")
                 forms[card["kind"]] = str(
                     getattr(result, "buttons_form", "") or "")
                 message_id = str(
@@ -641,6 +730,22 @@ def _buttons_runner(context: Any, config: ProbeRunnerConfig, *,
             # handler only — never arena-menu function.
             "dispatch_scope": "probe_handler_registry",
             "runtime_dispatch_proven": False,
+            "unresolved_sends": sum(
+                1 for c in classifications.values()
+                if _is_unresolved(c)),
+            # Per-kind blocks (claim 3): one kind's evidence
+            # never covers its sibling; a deduped-ok card is
+            # sent=false with its classification named.
+            "kind_blocks": {
+                kind_name: {
+                    "sent": bool(sent_ok.get(kind_name)),
+                    "classification": classifications.get(
+                        kind_name, "failed"),
+                    "render": forms.get(kind_name, ""),
+                    "tap_received": kind_name in tap_states,
+                    "dispatched_once": False,
+                }
+                for kind_name in sorted(sent_ok)},
         }
         if tap_states:
             ack["kind_tapped"] = next(iter(tap_states))
@@ -676,6 +781,11 @@ def _buttons_runner(context: Any, config: ProbeRunnerConfig, *,
             ack["dispatched_once"] = bool(
                 all_once
                 and len(handler_calls) == len(tap_states))
+            for kind_name, block in ack["kind_blocks"].items():
+                state = tap_states.get(kind_name)
+                block["dispatched_once"] = bool(
+                    ack["dispatched_once"] and state
+                    and state["status"] == "dispatched")
             ack["duplicate_dispatches"] = duplicate_dispatches
         return ack
 
@@ -692,11 +802,13 @@ def _start_bot_runner(context: Any, config: ProbeRunnerConfig, *,
     def run(phase: str, timeout_s: float) -> dict[str, Any]:
         del phase  # both phases await one real /start; the
         # endpoint state machine owns phase ordering/expectations
-        zero = {"bypass_attempted": False,
+        zero = {"bypass_attempted_by_runner": False,
+                "bypass_observed_deployment_wide": "unknown",
                 "start_received": False,
                 "deep_link_valid": False,
                 "pending_delivered": 0,
-                "menu_dispatched": False}
+                "menu_dispatched": False,
+                "unresolved_sends": 0}
         gw = _resolve_gateway(context, gateway)
         if gw is None:
             return zero
@@ -751,8 +863,10 @@ def _start_bot_runner(context: Any, config: ProbeRunnerConfig, *,
                       notification_class: str = "") -> None:
             if str(getattr(chat, "chat_id", "") or "") != dm_id:
                 return
+            classification = _classify_probe_send(result)
             outbound.append({
-                "ok": _send_ok(result),
+                "ok": classification == "delivered",
+                "classification": classification,
                 "system": bool(system_notification),
                 "class": str(notification_class or ""),
             })
@@ -794,12 +908,20 @@ def _start_bot_runner(context: Any, config: ProbeRunnerConfig, *,
         delivered = max(0, int(state.get("pending_before") or 0)
                         - pending_after)
         return {
-            "bypass_attempted": False,
+            # Scoped honestly (claim 3): this runner has no
+            # bypass leg; deployment-wide bypass by another
+            # surface was not observed and is named unknown,
+            # never implied false.
+            "bypass_attempted_by_runner": False,
+            "bypass_observed_deployment_wide": "unknown",
             "start_received": True,
             "deep_link_valid": deep_link_valid,
             "pending_delivered": delivered,
             "menu_dispatched": any(
                 o["ok"] and not o["system"] for o in outbound),
+            "unresolved_sends": sum(
+                1 for o in outbound
+                if _is_unresolved(o.get("classification", ""))),
         }
 
     return run
