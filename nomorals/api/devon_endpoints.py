@@ -477,6 +477,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/gridcraft", "devon_gridcraft"),
     ("GET", "/v1/devon/figcraft", "devon_figcraft"),
     ("POST", "/v1/devon/figcraft", "devon_figcraft"),
+    ("GET", "/v1/devon/materialcraft", "devon_materialcraft"),
+    ("POST", "/v1/devon/materialcraft", "devon_materialcraft"),
     ("GET", "/v1/devon/filmcraft", "devon_filmcraft"),
     ("POST", "/v1/devon/filmcraft", "devon_filmcraft"),
 ]
@@ -628,6 +630,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/gridcraft": "GridCraft create/set/formula/style/add/rename/remove/insert_rows/insert_cols/metadata + reads (JSON {action, source, output, sheet, ref, text, name, bold, italic, color, number_format, title, author, at, count, limit, offset}; writes POST-only, paths confined to the workspace)",
     "GET /v1/devon/figcraft": "FigCraft status/home/actions/inspect/pages/nodes/flows/parity/attribution paged (?action=nodes&source=design.figcraft&limit=5&offset=5; workspace-confined .figcraft reads)",
     "POST /v1/devon/figcraft": "FigCraft create/add/set/style/text/component/instance/prototype/render/collab + reads (JSON {action, source, output, node, parent, source_id, page, destination, kind, name, text, fill, title, trigger, interaction, x, y, width, height, opacity, corner_radius, limit, offset}; writes/render/collab POST-only, paths confined to the workspace)",
+    "GET /v1/devon/materialcraft": "MaterialCraft status/home/actions/catalog/channels/library/inspect/nodes/connections/outputs/parity/attribution paged (?action=nodes&source=brick.mcraft&limit=5&offset=5; workspace-confined .mcraft reads)",
+    "POST /v1/devon/materialcraft": "MaterialCraft create/preset/add/connect/disconnect/remove/move/set/cook/render/export/import + reads (JSON {action, source, output, kind, node, nodes, from_port, to_port, x, y, value, params, title, query, limit, offset}; writes/cook/render POST-only, paths confined to the workspace)",
     "GET /v1/devon/filmcraft": "FilmCraft status/home/actions/projects/show/tracks/clips/transitions/markers/validate/effects/compositions/comp_show/layers/probe_aep paged (?action=clips&name=demo&limit=5&offset=5; workspace-confined media reads)",
     "POST /v1/devon/filmcraft": "FilmCraft create/add_clip/insert/split/trim/lift/extract/ripple_delete/transition/title/caption/marker/grade/duck/export_srt/render/delete/comp_create/comp_add_layer/comp_keyframe/comp_expression/comp_effect/comp_camera/comp_preview/comp_render/comp_delete + reads (JSON {action, name, track, source, at, duration, kind, clip, edge, delta, from_id, to_id, text, words, time, label, lift, gamma, gain, saturation, duck_gain, out, width, height, fps, layer, color, image_path, size, blend, opacity, property, value, easing, expr, effect, params, position, rotation, fov_y, limit, offset}; writes POST-only, media confined to the workspace)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
@@ -5859,6 +5863,83 @@ class DevonEndpoints:
                                 or "gridcraft_failed"),
                             str(out.get("error")
                                 or "gridcraft failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_materialcraft(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 171: composed materialcraft query; GET reads only,
+        # writes/cook/render POST-only, workspace-confined.
+        from nomorals.tools.materialcraft import materialcraft_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "catalog",
+                 "channels", "library", "inspect", "nodes",
+                 "connections", "outputs", "parity",
+                 "attribution")
+        writes = ("create", "preset", "add", "connect",
+                  "disconnect", "remove", "move", "set", "cook",
+                  "render", "export", "import")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown materialcraft action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        floats = {}
+        for name_ in ("x", "y"):
+            raw = src.get(name_)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                floats[name_] = float(raw) \
+                    if raw not in (None, "") else 0.0
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number") from None
+        text = {}
+        for name_ in ("source", "output", "kind", "node",
+                      "nodes", "from_port", "to_port", "title",
+                      "query"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["from_port"]:
+            text["from_port"] = "output"
+        if not text["to_port"]:
+            text["to_port"] = "input"
+        params = src.get("params")
+        if params is not None and not isinstance(params, dict):
+            raise HttpError(400, "bad_input",
+                            "params must be an object")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = materialcraft_query(
+            action=action, home=home, value=src.get("value"),
+            params=params, **text, **nums, **floats)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "materialcraft_failed"),
+                            str(out.get("error")
+                                or "materialcraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:
