@@ -197,7 +197,7 @@ def register(registry: Any) -> None:
             "good_ref is a ref known to pass test_cmd; bad_ref is a ref known "
             "to fail it. Returns the culprit commit (hash, author, date, subject)."
         ),
-        capability="code.bisect",
+        capability="exec.shell",
         parameters={
             "repo": "str — path to the git repository",
             "good_ref": "str — git ref known to pass (e.g. commit hash or tag)",
