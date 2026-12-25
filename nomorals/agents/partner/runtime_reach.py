@@ -1211,8 +1211,21 @@ class RuntimeReachMixin:
         without touching control. The live grant is the source of
         truth; only the watcher whose grant is still current (or
         when no grant is live at all) acts.
+
+        Wave 74: "already holds" was the race — under load the
+        old watcher fired BETWEEN mark_done(old) and the new
+        grant being issued, saw no current grant, and parked the
+        relaunched session idle. The guards below are
+        timing-independent: a grant the system itself retired
+        (superseded flag, or the relaunch done-note) or whose
+        recorded successor prefix differs is stale whenever its
+        watcher happens to run.
         """
         def _on_handback(grant: Any) -> None:
+            if getattr(grant, "superseded", False):
+                return  # replaced by a newer grant — stale watcher
+            if (getattr(grant, "done_note", "") or "") == "relaunched":
+                return  # system retired it for a relaunch, not Done
             try:
                 current = mgr.grant_for_session(
                     f"user-session-{session_id}")
@@ -1224,6 +1237,11 @@ class RuntimeReachMixin:
             rec = store.get(session_id)
             if rec is None or getattr(rec, "status", "") != "live":
                 return
+            recorded = (getattr(rec, "grant_token_hash_prefix", "")
+                        or "")
+            if recorded and recorded != (
+                    getattr(grant, "token_hash", "") or "")[:8]:
+                return  # a successor grant is on record — stale
             goal = (getattr(grant, "handover_goal", "") or "").strip()
             if not goal:
                 # Owner tapped Done: hand the tab back to Devon if
@@ -2094,6 +2112,11 @@ class RuntimeReachMixin:
         except Exception as exc:  # noqa: BLE001 - grant errors are data
             return None, f"browser start failed: {exc}"[:500]
         store.set_grant(rec.session_id, grant.token_hash[:8])
+        # The fresh grant means the owner is driving — assert
+        # it here so a stale watcher that fired mid-switch
+        # cannot leave the session parked idle (wave 74).
+        store.set_control(rec.session_id, "owner",
+                          by="owner", note="owner driving")
         self._watch_takeover_grant(
             mgr, grant, resume=None,
             on_handback=self._user_session_handback(rec.session_id, mgr))
@@ -2571,6 +2594,11 @@ class RuntimeReachMixin:
                                    f"{proxy_label}, but no takeover "
                                    f"link could be issued: {exc}")
         store.set_grant(rec.session_id, grant.token_hash[:8])
+        # The fresh grant means the owner is driving — assert
+        # it here so a stale watcher that fired mid-switch
+        # cannot leave the session parked idle (wave 74).
+        store.set_control(rec.session_id, "owner",
+                          by="owner", note="owner driving")
         self._watch_takeover_grant(
             mgr, grant, resume=None,
             on_handback=self._user_session_handback(rec.session_id, mgr))

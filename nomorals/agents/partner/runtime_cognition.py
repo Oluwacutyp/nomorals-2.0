@@ -27,8 +27,14 @@ def _render(title: str, body: str, commands: list[str]) -> str:
         if cmd and cmd not in seen and cmd != "/menu":
             seen.append(cmd)
     seen.append("/menu")
-    # Wave 64: commands ride as mined buttons, not copyable text.
-    text = body
+    # Each command on its own copyable line, Home last — the same
+    # shape render_cognition_reply uses for /cognition. Buttons
+    # derive (mine) from these lines; dropping them (wave 64)
+    # removed BOTH the copyable text and anything to mine, so
+    # /agency, /autonomy and /braineval replies carried no
+    # actionable next step at all.
+    text = "\n".join([body, "", "├─ actions ─────────────"]
+                     + [f"`{cmd}`" for cmd in seen])
     try:
         from ...social.chat.output_style import frame_panel
         return frame_panel(title, text, kind="system")

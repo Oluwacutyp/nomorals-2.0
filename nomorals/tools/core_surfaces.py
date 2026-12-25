@@ -201,6 +201,12 @@ CAP_OWNER_MODULES: tuple[str, ...] = (
     "nomorals.community.growth",
     "nomorals.community.parties",
     "nomorals.core.decoder",
+    # Wave 74: core.intake (wave 62) registers its 2 owner-override
+    # caps at import but was never listed here, so caps_data()
+    # counted them only when some earlier import had pulled intake
+    # in — 1028 isolated, 1030 in a chunk that touched it first.
+    # Listing the owner makes the registry import-order independent.
+    "nomorals.core.intake",
     "nomorals.core.failure_registry",
     "nomorals.core.process_isolation",
     "nomorals.core.http",

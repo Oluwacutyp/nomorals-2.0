@@ -3013,6 +3013,8 @@ _ENV_MAP: dict[str, str] = {
     "NM_CORE_GRANTS_MAX_LIVE": "direct:nomorals/core/grant_registry.py",
     "NM_CORE_INFERENCE_BILLS_KEPT": "direct:nomorals/core/inference_jobs.py",
     "NM_CORE_INFLIGHT_EVENTS_KEPT": "direct:nomorals/core/inflight.py",
+    "NM_CORE_INTAKE_MAX_BYTES": "direct:nomorals/core/intake.py",
+    "NM_CORE_INTAKE_MAX_DEPTH": "direct:nomorals/core/intake.py",
     "NM_CORE_JOBS_MAX_MISSED_HEARTBEATS": "direct:nomorals/core/jobs.py",
     "NM_CORE_JOBS_TERMINAL_TTL_S": "direct:nomorals/core/jobs.py",
     "NM_CORE_OBSERVABILITY_HISTOGRAM_WINDOW": "direct:nomorals/core/observability.py",

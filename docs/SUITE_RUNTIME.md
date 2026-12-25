@@ -17,7 +17,7 @@ shard records its executed-vs-collected counts.
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,797,979 non-blank, non-comment lines across 7,032 files (1,878,861 lines in `nomorals/` across 4,042 files)
+- **Python in repo :** 2,798,017 non-blank, non-comment lines across 7,032 files (1,878,889 lines in `nomorals/` across 4,042 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -150,7 +150,7 @@ added the 7 missing strategy blurbs, and recorded this measured
 runtime instead of inventing a "minutes" claim.
 
 
-## Campaign — current state (2026-12-24, wave 73)
+## Campaign — current state (2026-12-25, wave 74)
 
 Status: **NOT GREEN — extended campaign complete 204/204 chunks.**
 Per-wave reports are not kept in the repo; this is the living record.
@@ -177,6 +177,17 @@ coremind fastpath 1 — all root-fixed in tree, verified
 targeted under `NM_CPU_BUDGET=1`, not yet re-run
 in-campaign). Remaining 19 selected chunks queued for
 resume re-run. Full-suite green still owed, not claimed.
+Wave 74: targeted audit of the 57 recorded nodes in the 19
+queued chunks — 56 pass isolated, 1 skipped (optional
+cryptography extra). In-campaign re-run of those 19 chunks
+(base `9d6bf8ab` snapshot, parallel 3): 15 passed, 4 failed
+1 node each (caps registry import-order, cognition copyable
+verbs, bridge Go-toolchain probe, browser relaunch race —
+all root-fixed in tree, verified targeted, not yet re-run
+in-campaign). Campaign totals now: executed 61,832, passed
+60,095, failed 628, errors 44, skipped 1,065. Remaining
+failed chunks/nodes beyond the selected set still queued
+for resume. Full-suite green still owed, not claimed.
 
 Drill guards: 27 mechanisms, **26 proven / 1 proven-with-gap /
 0 failed** fake legs (deploy handshake closed wave 64; clock:
