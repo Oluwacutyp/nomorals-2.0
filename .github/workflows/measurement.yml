@@ -6,7 +6,7 @@ on:
     branches: [main]
     paths:
       - tests/test_registry_measurement.py
-      - nomorals/tools/registry.py
+      - nomorals/tools/**
       - tests/registry_census.py
       - .github/workflows/measurement.yml
       - .github/workflows/shared-measurement.yml
