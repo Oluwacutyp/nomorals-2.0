@@ -153,7 +153,7 @@ def username_check(context: Any, handle: str, *, sites: str = "auto",
                 chosen.append(by_name[token])
         if not chosen:
             raise ToolError(
-                f"unknown site(s); available: "
+                "unknown site(s); available: "
                 + ", ".join(sorted(by_name)))
     timeout = timeout or 6.0
     results: list[dict[str, Any]] = []

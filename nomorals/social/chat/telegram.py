@@ -2527,12 +2527,12 @@ class TelegramAdapter(ChatAdapter):
         rather than ``event.get_entity()``, which does not exist on every
         Telethon version; a missing method there used to drop every inbound
         message silently.
-        
+
         Fallback chain (DM chats from unknown users break get_entity):
         1. event.chat / event.sender (already resolved by Telethon)
         2. input_chat / input_sender (Telethon internal refs)
         3. client.get_entity(chat_id) (the original method)
-        4. Synthesize a minimal entity from event IDs (last resort — 
+        4. Synthesize a minimal entity from event IDs (last resort —
            keeps the message alive even when Telethon can't resolve the user)"""
         message = getattr(event, "message", None) or event
         chat_id = str(getattr(event, "chat_id", "") or "")
@@ -2606,11 +2606,11 @@ class TelegramAdapter(ChatAdapter):
             self._deliver_peer_post(event, message, handler)
             return
         entity = None
-        
+
         # Try to get entity from the event first (already resolved by Telethon)
         event_chat = getattr(event, "chat", None)
         event_sender = getattr(event, "sender", None)
-        
+
         # For DMs, try sender first (the person who messaged us).
         # For groups/channels, prefer the chat entity (the group itself).
         # Check chat kind to decide: if it looks like a group/channel, use chat;
@@ -2690,7 +2690,7 @@ class TelegramAdapter(ChatAdapter):
                         "chat_id=%s (would redirect to DM)",
                         chat_id,
                     )
-        
+
         # Fallback: resolve through client using chat_id (timed + cached,
         # so a later message from the same chat is instant)
         if entity is None:
@@ -2701,7 +2701,7 @@ class TelegramAdapter(ChatAdapter):
             except (TypeError, ValueError):
                 peer = chat_id
             entity = await self._timed_get_entity(peer)
-        
+
         # FINAL FALLBACK: synthesize a minimal entity from event data.
         # This keeps DM messages alive even when Telethon can't resolve
         # the user (fresh session, user not cached, privacy settings).
@@ -2753,7 +2753,7 @@ class TelegramAdapter(ChatAdapter):
                     chat_id,
                 )
                 return
-        
+
         # ── Finalize chat identity: kind + canonical chat_id ──
         # NOTE on ordering: kind must be resolved BEFORE the input-entity
         # cache below, because the cache decision depends on whether this
@@ -2977,7 +2977,7 @@ class TelegramAdapter(ChatAdapter):
             _log.info("telegram: DROPPED inbound chat_id=%s — message has no text or media", chat_id)
             return
         title = getattr(entity, "title", None) or getattr(entity, "first_name", None) or ""
-        
+
         # For DMs, the sender is the same as the chat entity. For groups, we need
         # to get the actual sender from the message.
         sender_entity = getattr(event, "sender", None)

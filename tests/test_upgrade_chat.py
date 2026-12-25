@@ -306,7 +306,7 @@ class TestControlUpgrade(unittest.TestCase):
         self.assertIn("no upgrade proposal", out)
 
     def test_diff(self):
-        out = self.rt._control_upgrade(f"diff {self.p1["id"][:-2]}")
+        out = self.rt._control_upgrade(f"diff {self.p1['id'][:-2]}")
         self.assertIn("🔍 diff preview", out)
         self.assertIn("wrap fetch in retry loop", out)
 

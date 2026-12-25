@@ -115,7 +115,7 @@ def amplify(url: str, query_type: str = "query", field_name: str = "__typename",
         data = json.loads(resp.text or "{}")
     except ValueError:
         return {"ok": False, "reason": f"http {resp.status}"}
-    answered = len((data.get("data") or {}))
+    answered = len(data.get("data") or {})
     return {"ok": answered >= count // 2, "answered": answered,
             "requested": count, "seconds": round(elapsed, 2),
             "note": "one request, N fields — defeats a per-request limit"

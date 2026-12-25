@@ -330,7 +330,7 @@ def trim_to_sentences(text: str) -> str:
     to the first sentence end; a trailing ``…`` cuts back to the last
     sentence end.
     """
-    text = dehyphenate((text or "")).strip()
+    text = dehyphenate(text or "").strip()
     if not text:
         return text
     if text.startswith("…"):

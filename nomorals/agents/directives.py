@@ -205,7 +205,7 @@ class DirectivesAgent:
         except Exception as exc:  # noqa: BLE001 - routing must not crash run()
             _log.warning("directive routing model call failed: %s", exc)
             return {"subsystem": "answer", "argument": ""}
-        data = _extract_json((getattr(response, "text", "") or ""))
+        data = _extract_json(getattr(response, "text", "") or "")
         if isinstance(data, dict):
             name = str(data.get("subsystem") or "").strip().lower()
             if name in {n for n, _ in _DIRECTIVE_SUBSYSTEMS}:

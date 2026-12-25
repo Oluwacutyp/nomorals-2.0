@@ -37,7 +37,7 @@ def _ws(context: Any) -> Any:
 
         ws = Workspace(context)
         try:
-            setattr(context, "workspace", ws)
+            context.workspace = ws
         except Exception:  # noqa: BLE001 - cache is best-effort
             pass
     return ws

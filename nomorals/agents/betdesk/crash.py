@@ -112,7 +112,7 @@ class CrashStore:
     def _iter_file(self) -> Iterable[CrashRound]:
         if not os.path.exists(self.path):
             return
-        with open(self.path, "r", encoding="utf-8") as fh:
+        with open(self.path, encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
                 if not line:

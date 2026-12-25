@@ -256,7 +256,7 @@ class RunClaimTests(unittest.TestCase):
         self.assertEqual(sorted(executed), ["a", "b", "c"])
         # the claim is released: the mission can be driven again
         row = self.store.get(mission.id)
-        self.assertFalse((row.state.get("run_claim") or {}))
+        self.assertFalse(row.state.get("run_claim") or {})
 
     def test_dead_drivers_claim_is_stealable(self):
         mission = _mission_with_plan(self.store, [_step("a")])

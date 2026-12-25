@@ -900,7 +900,7 @@ def _cmd_voice_fetch(args: argparse.Namespace, context: Any) -> int:
         else:
             print(f"voice ready at {path}")
             print("speak with it: "
-                  f"nm voice say \"hello there\" --backend piper")
+                  "nm voice say \"hello there\" --backend piper")
         return 0
     print(f"fetching {name} ({info.get('license', '?')} license) "
           f"from HuggingFace…")

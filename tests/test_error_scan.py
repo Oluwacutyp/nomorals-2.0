@@ -7,7 +7,8 @@ from nomorals.tools.error_scan import Finding, scan
 
 
 def run_scan(source: str) -> list[Finding]:
-    import tempfile, os
+    import tempfile
+    import os
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh:
         fh.write(textwrap.dedent(source))
         path = fh.name
@@ -182,7 +183,8 @@ class TestErrorScan(unittest.TestCase):
         self.assertEqual(rules(f), [])
 
     def test_report_ok_reflects_errors_only(self):
-        import tempfile, os
+        import tempfile
+        import os
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh:
             fh.write("try:\n    x()\nexcept KeyboardInterrupt:\n    shutdown()\n")
             path = fh.name
@@ -222,7 +224,8 @@ class TestErrorScan(unittest.TestCase):
         self.assertEqual(rules(f), [])
 
     def test_unparseable_file_does_not_crash_scan(self):
-        import tempfile, os
+        import tempfile
+        import os
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh:
             fh.write("def broken(:\n")
             path = fh.name

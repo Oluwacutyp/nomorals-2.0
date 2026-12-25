@@ -595,7 +595,7 @@ class HardeningTest(unittest.TestCase):
         hub = self._srv(certfile=cert, keyfile=key)
         self.assertTrue(hub.url.startswith("https://"))
         ctx = ssl._create_unverified_context()
-        status, _, raw = _http(hub.url, "GET", "/health", 
+        status, _, raw = _http(hub.url, "GET", "/health",
                                ctx=ctx)
         self.assertEqual(status, 200)
         self.assertTrue(_json(raw)["tls"])

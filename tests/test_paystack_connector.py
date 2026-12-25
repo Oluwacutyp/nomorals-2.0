@@ -99,7 +99,8 @@ def _connected(
 def _mandates() -> "MandateStore":
     """Generous test mandate — #69 requires one for any transfer."""
     from nomorals.finance.mandate import MandateStore
-    import tempfile, os
+    import tempfile
+    import os
     tmp = tempfile.mkdtemp()
     store = MandateStore(os.path.join(tmp, "mandates.json"))
     store.issue(principal="owner", scope="transfer",

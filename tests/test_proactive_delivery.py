@@ -98,7 +98,7 @@ class GatewayResolutionTests(unittest.TestCase):
 class OwnerOnlyDeliveryTests(unittest.TestCase):
     def test_sends_only_to_owner_chats(self):
         gw = FakeGateway()
-        ctx, _ = make_ctx(self, 
+        ctx, _ = make_ctx(self,
             partner=make_partner(owner_chats="telegram:111,whatsapp:222"),
             gateway=gw)
         n = Notifier(ctx)
@@ -126,7 +126,7 @@ class OwnerOnlyDeliveryTests(unittest.TestCase):
         # regression: even if a stranger's chat key somehow appears in a
         # message, delivery only iterates owner_chats
         gw = FakeGateway()
-        ctx, _ = make_ctx(self, 
+        ctx, _ = make_ctx(self,
             partner=make_partner(owner_chats="telegram:111"),
             gateway=gw)
         n = Notifier(ctx)
@@ -138,7 +138,7 @@ class OwnerOnlyDeliveryTests(unittest.TestCase):
 
     def test_dead_platform_not_counted(self):
         gw = FakeGateway(live_platforms=("telegram",))
-        ctx, _ = make_ctx(self, 
+        ctx, _ = make_ctx(self,
             partner=make_partner(owner_chats="telegram:111,whatsapp:222"),
             gateway=gw)
         n = Notifier(ctx)
@@ -261,7 +261,7 @@ class ProactiveGateTests(unittest.TestCase):
 
 class QuietHoursPolicyTests(unittest.TestCase):
     def test_in_quiet_hours_now(self):
-        ctx, _ = make_ctx(self, 
+        ctx, _ = make_ctx(self,
             partner=make_partner(quiet_start=22, quiet_end=8,
                                  timezone="UTC"))
         real_dt = __import__("datetime").datetime
@@ -293,7 +293,7 @@ class BriefingStatusTests(unittest.TestCase):
     def test_status_reports_switches_and_states(self):
         from nomorals.agents import morning_briefing as mb
         gw = FakeGateway()
-        ctx, _ = make_ctx(self, 
+        ctx, _ = make_ctx(self,
             partner=make_partner(proactive_briefing=False),
             gateway=gw)
         n = Notifier(ctx)

@@ -163,7 +163,7 @@ def _parse_function_ast(filename: str, lineno: int):
     """Parse the file; return (tree, innermost FunctionDef containing lineno,
     source text) or (None, None, None)."""
     def _get():
-        src = open(filename, "r", encoding="utf-8", errors="replace").read()
+        src = open(filename, encoding="utf-8", errors="replace").read()
         tree = ast.parse(src)
         best = None
         for node in ast.walk(tree):
@@ -422,8 +422,8 @@ def _analyze_key_error(exc: BaseException, frames, target):
         first = next(iter(shown))
         root = (f"Key {_trunc(key, 60)} is not in dict '{first}'. "
                 f"Available keys: {', '.join(shown[first])}.")
-        fix = (f"Use `dict.get(key)` with a default, or check the key "
-               f"spelling against the available keys.")
+        fix = ("Use `dict.get(key)` with a default, or check the key "
+               "spelling against the available keys.")
     else:
         root = f"Key {_trunc(key, 60)} was not found in a dict."
         fix = "Use `dict.get(key)` with a default instead of `dict[key]`."
@@ -539,8 +539,8 @@ def _analyze_index_error(exc: BaseException, frames, target):
         biggest = max(seqs.items(), key=lambda kv: kv[1])
         root = (f"Index {index_repr} is out of range "
                 f"(sequences in scope: {', '.join(f'{k}[len {v}]' for k, v in list(seqs.items())[:5])}).")
-        fix = (f"Bounds-check before indexing (0 <= i < len(seq)), or use "
-               f"a slice / .get-style access that tolerates the edge.")
+        fix = ("Bounds-check before indexing (0 <= i < len(seq)), or use "
+               "a slice / .get-style access that tolerates the edge.")
     elif seqs:
         root = f"Index out of range. Sequences in scope: {evidence['sequences_in_scope']}."
         fix = "Bounds-check the index against len(seq) before indexing."

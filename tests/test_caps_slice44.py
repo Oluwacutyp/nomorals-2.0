@@ -190,12 +190,12 @@ def test_plugin_caps_were_already_aligned():
     from nomorals.plugins.registry import MAX_PLUGIN_BYTES
 
     p = PluginsSettings()
-    assert DEFAULT_LIMITS == {
+    assert {
         "entry_timeout_s": p.entry_timeout_s,
         "fetch_bytes": p.fetch_bytes,
         "fetch_calls": p.fetch_calls,
         "chat_calls": p.chat_calls,
-    }
+    } == DEFAULT_LIMITS
     assert effective_limits() == DEFAULT_LIMITS
     assert MAX_PLUGIN_BYTES == p.max_bytes == 100 * 1024 * 1024
     assert TEST_TIMEOUT_S == p.test_timeout_s == 120.0

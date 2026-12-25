@@ -144,7 +144,7 @@ async def deals(action: str, **kwargs: Any) -> dict[str, Any]:
     if action == "scan":
         query = kwargs.get("query", "")
         max_price = kwargs.get("max_price", float("inf"))
-        sites = kwargs.get("sites", None)
+        sites = kwargs.get("sites")
         
         snapshots = await engine.scan_category(
             query,
@@ -161,7 +161,7 @@ async def deals(action: str, **kwargs: Any) -> dict[str, Any]:
     
     elif action == "compare":
         query = kwargs.get("query", "")
-        sites = kwargs.get("sites", None)
+        sites = kwargs.get("sites")
         max_price = kwargs.get("max_price", float("inf"))
         
         report = await engine.compare_prices(

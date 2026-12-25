@@ -1177,7 +1177,7 @@ _RTF_SKIP_DESTINATIONS = frozenset({
     "fonttbl", "colortbl", "stylesheet", "info", "themedata", "listtable",
     "listoverridetable", "rsidtbl", "generator", "colorschememapping",
     "datastore", "header", "footer", "footnote", "annotation", "pict",
-    "shppict", "pnseclvl", "themedata", "latentstyles",
+    "shppict", "pnseclvl", "latentstyles",
 })
 
 #: One-shot control words that map to literal characters.

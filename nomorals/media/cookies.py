@@ -286,7 +286,7 @@ def _file_has_cookie_for(path: str, host: str) -> bool:
     if not host:
         return False
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if not line or line.startswith("#"):
@@ -446,7 +446,7 @@ def _count_valid_youtube_cookies(path: str) -> int:
     try:
         now = time.time()
         count = 0
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if not line or line.startswith("#"):
@@ -479,7 +479,7 @@ def _netscape_stats(path: str) -> dict[str, Any]:
     try:
         now = time.time()
         domains: set[str] = set()
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if not line or line.startswith("#"):

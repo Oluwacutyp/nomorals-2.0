@@ -266,7 +266,7 @@ class ModelBroker:
                 _log.debug("broker: %d owner card(s) preferred for %s/%s",
                            len(owned), cap.value, task_kind)
                 candidates = owned
-        special = _TASK_KIND_CAPABILITY.get((task_kind or "").lower(), None)
+        special = _TASK_KIND_CAPABILITY.get((task_kind or "").lower())
         # One prefetch for every candidate: score + latency rank both derive
         # from the same rows.  This used to cost three identical DB queries
         # per candidate (summary → samples, summary → score → samples, and
@@ -308,7 +308,7 @@ class ModelBroker:
         cap = capability_from(capability) if isinstance(capability, str) else capability
         cons = constraints if isinstance(constraints, BrokerConstraints) \
             else BrokerConstraints.from_mapping(constraints)
-        special = _TASK_KIND_CAPABILITY.get((task_kind or "").lower(), None)
+        special = _TASK_KIND_CAPABILITY.get((task_kind or "").lower())
         with self._lock:
             cands = [c for c in self._cards.values()
                      if c.serves(cap) and self._fits(c, cons, cap)]
@@ -468,7 +468,7 @@ class ModelBroker:
             else capability
         cons = constraints if isinstance(constraints, BrokerConstraints) \
             else BrokerConstraints.from_mapping(constraints)
-        special = _TASK_KIND_CAPABILITY.get((task_kind or "").lower(), None)
+        special = _TASK_KIND_CAPABILITY.get((task_kind or "").lower())
         with self._lock:
             cands = [c for c in self._cards.values()
                      if c.serves(cap) and self._fits(c, cons, cap)]

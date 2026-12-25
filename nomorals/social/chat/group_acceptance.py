@@ -187,7 +187,7 @@ def evaluate(cfg: dict[str, Any], facts: dict[str, Any]) -> Evaluation:
     if criteria.get("username") and not username:
         failures.append(("username", FIX_LINES["username"]))
     if criteria.get("photo"):
-        has_photo = facts.get("has_photo", None)
+        has_photo = facts.get("has_photo")
         if has_photo is False:
             failures.append(("photo", FIX_LINES["photo"]))
         elif has_photo is None:

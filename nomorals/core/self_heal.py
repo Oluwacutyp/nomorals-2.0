@@ -407,7 +407,7 @@ def heal_probe(handle_control, kind: str, chat_key: str = "") -> tuple[bool, Bas
 
 def _read_source(filename: str) -> list[str] | None:
     def _get():
-        with open(filename, "r", encoding="utf-8", errors="replace") as f:
+        with open(filename, encoding="utf-8", errors="replace") as f:
             return f.read().splitlines(keepends=True)
     return _safe(_get)
 
@@ -442,7 +442,7 @@ def _write_source(filename: str, lines: list[str]) -> bool:
 
 def _compiles(filename: str) -> bool:
     def _check():
-        with open(filename, "r", encoding="utf-8", errors="replace") as f:
+        with open(filename, encoding="utf-8", errors="replace") as f:
             src = f.read()
         compile(src, filename, "exec")
         return True

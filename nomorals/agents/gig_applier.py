@@ -531,7 +531,7 @@ class GigApplier:
             "paste the draft below into the application form",
             "answer any board-specific questions (availability, rate, portfolio links)",
             "confirm the submission on the site, then run: "
-            f"/money applications  (and tell me the outcome so I can track it)",
+            "/money applications  (and tell me the outcome so I can track it)",
         ]
 
     def withdraw(self, gig_id: str, notes: str = "") -> Optional[Application]:

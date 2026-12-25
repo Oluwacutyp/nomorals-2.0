@@ -200,7 +200,7 @@ def rank_nodes(shard: int, nodes: list[tuple[str, float]]) -> list[str]:
     for node_id, weight in nodes:
         w = float(weight) if weight and float(weight) > 0 else 1.0
         digest = hashlib.sha256(
-            f"shard:{shard}:{node_id}".encode("utf-8")).digest()
+            f"shard:{shard}:{node_id}".encode()).digest()
         u = (int.from_bytes(digest[:8], "big") + 1) / (2 ** 64 + 1)
         scored.append((-math.log(u) / w, node_id))
     scored.sort()

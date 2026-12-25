@@ -808,7 +808,7 @@ class EventBus:
             for path in paths:
                 if not os.path.exists(path):
                     continue
-                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                with open(path, encoding="utf-8", errors="replace") as f:
                     for line in f:
                         line = line.strip()
                         if not line:

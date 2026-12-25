@@ -248,7 +248,8 @@ def test_paystack_transfer_blocked_without_mandate():
     from nomorals.connectors.paystack import PaystackConnector
     from nomorals.accounts.vault import CredentialVault
     from nomorals.storage.db import Database
-    import tempfile, os
+    import tempfile
+    import os
     v = CredentialVault(Database(":memory:"), master_passphrase="test")
     conn = PaystackConnector(v)
     ms = MandateStore(os.path.join(tempfile.mkdtemp(), "m.json"))

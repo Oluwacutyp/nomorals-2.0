@@ -490,7 +490,8 @@ class TestIndexUpgrades(unittest.TestCase):
             self.index.facet("nope")
 
     def test_save_load_round_trip(self) -> None:
-        import tempfile, os
+        import tempfile
+        import os
         path = os.path.join(tempfile.mkdtemp(), "idx.db")
         self.index.save(path)
         loaded = DocumentIndex.load(path)

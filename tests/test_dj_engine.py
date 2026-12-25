@@ -57,7 +57,8 @@ def _chord_tones(freqs: list[float], seconds: float = 20.0) -> array:
 
 
 def _write_wav(path, samples: array) -> str:
-    import wave, struct
+    import wave
+    import struct
     with wave.open(str(path), "wb") as f:
         f.setnchannels(1)
         f.setsampwidth(2)

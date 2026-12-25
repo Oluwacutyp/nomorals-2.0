@@ -6,9 +6,12 @@ def register(registry: Any) -> Any:
     @registry.register("finance_department", description="finance department: health, metrics, learning, QA, proof, ledger audit. Complete corporation, standalone-proven, learns success and failure.", capability="fs.read", parameters={"action":"str — health|metrics|learning|qa|proof|audit"})
     def _tool(action: str="health") -> dict[str, Any]:
         from ..finance import department as _d
-        if action=="health": return {"ok":True,"health":_d.health()}
-        if action=="metrics": return {"ok":True,"metrics":_d.metrics()}
-        if action=="learning": return {"ok":True,"learning":_d.learning_stats()}
+        if action=="health":
+            return {"ok":True,"health":_d.health()}
+        if action=="metrics":
+            return {"ok":True,"metrics":_d.metrics()}
+        if action=="learning":
+            return {"ok":True,"learning":_d.learning_stats()}
         if action=="qa":
             qa=_d.qa_self_check(); return {"ok":bool(qa.get("ok",True)),"qa":qa}
         if action=="proof":

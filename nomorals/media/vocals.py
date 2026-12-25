@@ -251,7 +251,7 @@ def pick_backend(purpose: str = "sing", profile: str = "",
                     "trail": trail}
         return {"backend": prefer, "score": entry["score"],
                 "available": entry["available"],
-                "reason": entry["reason"] or f"preferred by caller",
+                "reason": entry["reason"] or "preferred by caller",
                 "trail": trail}
     ranked = sorted(trail, key=lambda t: -t["score"])
     best = ranked[0]

@@ -718,7 +718,7 @@ class RouteRouter:
             return f"missing capabilities {sorted(missing)}"
         if self._effective_health(route.id) is RouteHealth.DOWN:
             state = self._state[route.id]
-            return (f"down/cooldown"
+            return ("down/cooldown"
                     + (f": {state.last_error}" if state.last_error
                        else ""))
         return None

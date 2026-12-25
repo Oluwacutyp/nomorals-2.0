@@ -317,7 +317,7 @@ def validate_against_schema(value: Any, schema: dict[str, Any],
             raise _schema_error(where, f"unknown type {want!r}")
         # bool is a subclass of int — "integer" must not accept True.
         if want == "integer" and isinstance(value, bool):
-            raise _schema_error(where, f"want integer, got boolean")
+            raise _schema_error(where, "want integer, got boolean")
         if not isinstance(value, py) or (
                 want == "number" and isinstance(value, bool)):
             raise _schema_error(
@@ -896,7 +896,7 @@ def _parse_contributes(
         if not isinstance(args_block, dict):
             raise ManifestError(f"{where}.args must be an object")
         min_args = cmd.get("min_args", args_block.get("min", 0))
-        max_args = cmd.get("max_args", args_block.get("max", None))
+        max_args = cmd.get("max_args", args_block.get("max"))
         if isinstance(min_args, bool) or not isinstance(min_args, int) \
                 or min_args < 0:
             raise ManifestError(

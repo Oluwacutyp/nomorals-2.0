@@ -2553,7 +2553,7 @@ def _encode_multipart(
         buf += _part_headers(str(name), filename=filename, mime=mime)
         buf += data
         buf += b"\r\n"
-    buf += f"--{boundary}--\r\n".encode("utf-8")
+    buf += f"--{boundary}--\r\n".encode()
     return bytes(buf), f"multipart/form-data; boundary={boundary}"
 
 

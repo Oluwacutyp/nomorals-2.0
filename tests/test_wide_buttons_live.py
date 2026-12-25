@@ -235,8 +235,8 @@ class SpinLiveEditTests(unittest.TestCase):
         parsed = parse_control("/slots 200")
         assert parsed is not None
         verb = (parsed.tail or parsed.arg) if parsed.kind == "game" \
-            else parsed.kind + (((" " + parsed.tail)
-                                if parsed.tail else ""))
+            else parsed.kind + ((" " + parsed.tail)
+                                if parsed.tail else "")
         reply = rt._control_game(verb, chat_key="telegram:qs1",
                                  player=player, kind="dm")
         first = getattr(reply, "text", reply)

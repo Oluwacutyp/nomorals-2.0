@@ -145,7 +145,8 @@ class SpecFirstTests(unittest.TestCase):
     """#4 extension: the plan IS a durable, versioned design document."""
 
     def _agent(self):
-        import os, tempfile
+        import os
+        import tempfile
         from unittest.mock import MagicMock
         from nomorals.agents.coding import CodingAgent
         ctx = MagicMock()

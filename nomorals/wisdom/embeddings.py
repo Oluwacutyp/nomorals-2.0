@@ -102,7 +102,7 @@ class EmbeddingBackend(ABC):
         vector spaces for prefix-trained models and must never share a
         cache entry."""
         role = "query" if role == "query" else "passage"
-        blob = f"{self.key}|{self.model}|{role}|{text}".encode("utf-8")
+        blob = f"{self.key}|{self.model}|{role}|{text}".encode()
         return hashlib.sha256(blob).hexdigest()
 
     # ── async variants (real: sync work in a thread pool) ─────────────

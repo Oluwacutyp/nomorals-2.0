@@ -321,7 +321,7 @@ def _register_tool(registry: Any, context: Any, name: str,
         return run_macro(context, registry, name, overrides)
 
     # keep a stable reference so unregister works later
-    setattr(macro_tool, "_nm_macro", name)
+    macro_tool._nm_macro = name
 
 
 def _run_checkpoint(registry: Any, args: dict[str, Any]) -> tuple[bool, str]:

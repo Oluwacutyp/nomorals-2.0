@@ -1236,7 +1236,7 @@ class CasinoEngine:
                      f"{cur}{row['biggest_win']:,}"])
         lines = [f"Balance {cur}{self.balance(tenant, member):,}",
                  f"Jackpot {cur}{state['jackpot']:,}",
-                 f"Edges disclosed — tap Rules"]
+                 "Edges disclosed — tap Rules"]
         return ([{"id": "view:slots", "label": "🎰 Slots"},
                  {"id": "view:odds", "label": "🎲 Odds betting"},
                  {"id": "view:stats", "label": "My stats"},

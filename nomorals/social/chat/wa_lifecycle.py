@@ -56,7 +56,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Union
+from typing import Any, Callable, Mapping, Optional
 
 __all__ = [
     "AuditLog", "AuditEntry",
@@ -670,7 +670,7 @@ class VersionRadar:
 
 #: transport(url, timeout) -> raw body (bytes/str) or parsed Mapping.
 RadarTransport = Callable[[str, float],
-                          Union[bytes, str, Mapping[str, Any]]]
+                          bytes | str | Mapping[str, Any]]
 
 _RADAR_MAX_BYTES = 2 * 1024 * 1024
 _NPM_REGISTRY = "https://registry.npmjs.org"
@@ -824,7 +824,7 @@ def bridge_radar_fetcher(transport: Optional[RadarTransport] = None,
     return fetch
 
 
-def poll_bridge_currency(repo: Optional[Union[str, Path]] = None, *,
+def poll_bridge_currency(repo: Optional[str | Path] = None, *,
                          transport: Optional[RadarTransport] = None,
                          timeout: float = 10.0,
                          audit: Optional[AuditLog] = None,
@@ -1069,7 +1069,7 @@ class WALifecycle:
         self.app_version = app_version or AppVersionConfig(current="")
 
     def poll_bridge_currency(
-            self, repo: Optional[Union[str, Path]] = None, *,
+            self, repo: Optional[str | Path] = None, *,
             transport: Optional[RadarTransport] = None,
             timeout: float = 10.0,
             tenant: str = "system") -> list[RadarReading]:

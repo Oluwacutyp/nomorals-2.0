@@ -265,7 +265,7 @@ class FocusTimer:
                              "stop or pause it first")
         now = float(ts if ts is not None else time.time())
         sid = "fc-" + hashlib.sha1(
-            f"{label}|{now}".encode("utf-8")).hexdigest()[:12]
+            f"{label}|{now}".encode()).hexdigest()[:12]
         session = FocusSession(id=sid, label=label, started_at=now,
                                mix_id=mix_id, mix_title=mix_title)
         self.sessions[sid] = session

@@ -188,7 +188,7 @@ class SudokuGame(MultiGame):
             from datetime import date
             seed = int.from_bytes(
                 hashlib.sha256(
-                    f"sudoku:{date.today().isoformat()}".encode("utf-8")
+                    f"sudoku:{date.today().isoformat()}".encode()
                 ).digest()[:8], "big")
             rng = random.Random(seed)
         solution, puzzle = _sudoku_generate(

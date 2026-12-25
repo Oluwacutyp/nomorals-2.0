@@ -169,7 +169,7 @@ class BuildSectionsTest(unittest.TestCase):
 
     def test_tiny_budget_compresses_history_before_dropping(self) -> None:
         engine = ContextEngine(budget=ContextBudget(total=400))
-        history = [(f"user", f"filler message number {i} " * 10)
+        history = [("user", f"filler message number {i} " * 10)
                    for i in range(60)]
         built = engine.build(
             mission={"goal": "g", "acceptance_criteria": ["a1"]},

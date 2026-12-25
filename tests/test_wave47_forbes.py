@@ -168,7 +168,7 @@ def test_privacy_phones_never_rendered_anywhere():
 
 def test_safe_display_name_redaction():
     assert safe_display_name(
-        {"display_name": f"Ada +234 801 234 5678"}) == "Ada"
+        {"display_name": "Ada +234 801 234 5678"}) == "Ada"
     assert safe_display_name({"display_name": PHONE}) == \
         "Anonymous Tycoon"
     assert safe_display_name({"member": f"{PHONE}@lid"}) == \

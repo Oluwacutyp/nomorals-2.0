@@ -562,7 +562,7 @@ class S3BlobStore:
         payload = (
             '<?xml version="1.0" encoding="UTF-8"?>'
             f"<CompleteMultipartUpload>{parts}</CompleteMultipartUpload>"
-        ).encode("utf-8")
+        ).encode()
         status, _, body = self._request(
             "POST", key,
             query_params={"uploadId": upload_id},

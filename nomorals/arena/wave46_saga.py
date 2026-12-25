@@ -1176,7 +1176,7 @@ def choose_stance(state: dict[str, Any], tenant: str,
              f"{stance['label']}. "
              f"{npc_greeting(state, chapter['npc_id'], chapter['npc_name'], key)} "
              f"Standing: {after['title']} "
-             f"({', '.join(f'{a} {rep['axes'][a]:+d}' for a in AXES)}). "
+             f"({', '.join('{} {:+d}'.format(a, rep['axes'][a]) for a in AXES)}). "
              + (f"+{chapter['reward']} sparks."
                 if payout == "paid" else
                 f"{chapter['reward']} sparks pending (earn cap) — "
@@ -1399,7 +1399,7 @@ def dispatch_saga(arena: Any, tenant: str, member: str,
             rep = reputation_view(state, cfg, member)
             nxt = rep.get("next") or {}
             plain = (f"🏅 {rep['title']} — renown {rep['renown']} "
-                     f"({', '.join(f'{a} {rep['axes'][a]:+d}' for a in AXES)}). "
+                     f"({', '.join('{} {:+d}'.format(a, rep['axes'][a]) for a in AXES)}). "
                      f"Stances taken: {rep['stances']}, sagas: "
                      f"{rep['sagas']}"
                      + (f", rank #{rep['rank']} of "

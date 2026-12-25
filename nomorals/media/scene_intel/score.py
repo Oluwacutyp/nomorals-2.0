@@ -55,7 +55,8 @@ def _audio_energy_curve(src: str, sr: int = 22050) -> list[float]:
             [ff, "-hide_banner", "-loglevel", "error", "-y", "-i", src,
              "-ac", "1", "-ar", str(sr), "-f", "wav", wav],
             check=True, capture_output=True, timeout=600)
-        import wave, struct
+        import wave
+        import struct
         with wave.open(wav, "rb") as w:
             n = w.getnframes()
             raw = w.readframes(n)

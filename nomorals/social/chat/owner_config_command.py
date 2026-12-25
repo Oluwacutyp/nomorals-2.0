@@ -375,7 +375,7 @@ def _render_account(opts: Any, source: str,
     cap = opts.max_accounts_per_service
     lines = [
         head,
-        f"  max accounts per service: "
+        "  max accounts per service: "
         + ("unlimited (no cap)" if cap is None else
            f"{cap} (your owner-configured cap — reaching it "
            "refuses as your config, never a standing policy)"),

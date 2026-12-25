@@ -261,8 +261,8 @@ class AudioCaptchaSolver:
                     "text": text}
         if find_audio_challenge(tab) is None:
             return {"ok": True, "backend": "whisper.cpp",
-                    "detail": f"audio captcha cleared in-session: "
-                              f"local ASR transcript typed",
+                    "detail": "audio captcha cleared in-session: "
+                              "local ASR transcript typed",
                     "text": text}
         return {"ok": False, "backend": "whisper.cpp",
                 "detail": "transcript typed but the audio challenge "

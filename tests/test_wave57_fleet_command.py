@@ -79,7 +79,7 @@ def add_two(tmp_path, runtime, **kw):
 def test_registered_owner_only_everywhere():
     assert FLEET_KINDS == ("fleet",)
     assert control.FLEET_COMMANDS == FLEET_KINDS
-    assert parity.FLEET_KINDS == frozenset(FLEET_KINDS)
+    assert frozenset(FLEET_KINDS) == parity.FLEET_KINDS
     assert "fleet" in control.CONTROL_COMMANDS
     assert "fleet" not in control.PUBLIC_COMMANDS
     assert control.command_scope("fleet") == "personal"

@@ -6229,7 +6229,7 @@ class RuntimeMetaMixin:
         verdict = res["verdict"]
         if verdict == "ok":
             reply = res.get("reply", "")
-            lines.append(f"  ⚙️ probe: OK")
+            lines.append("  ⚙️ probe: OK")
             if reply:
                 lines.append(f"  💬 reply: {reply[:200]}")
         elif verdict == "broken":
@@ -6238,7 +6238,7 @@ class RuntimeMetaMixin:
         else:
             lines.append(f"  ⚙️ probe: SKIPPED — {res.get('reason', '?')}")
         if kind in self._TOUR_DENYLIST:
-            lines.append(f"  🛡️ denylisted: never auto-probed (destructive/slow)")
+            lines.append("  🛡️ denylisted: never auto-probed (destructive/slow)")
         return "\n".join(lines)
 
     # ── /heal: the self-healing loop ──────────────────────────────────────

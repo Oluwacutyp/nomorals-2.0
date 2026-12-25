@@ -98,7 +98,7 @@ class OllamaProvider(LLMProvider):
         self.base_url = base or OLLAMA_DEFAULT_HOST
         self.model = model or os.environ.get("OLLAMA_MODEL", "")
         self.embed_model = os.environ.get("NM_OLLAMA_EMBED_MODEL", "")
-        self._resolved_model = "" 
+        self._resolved_model = ""
         self.keep_alive = keep_alive
         self.options = dict(options or {})
         hdrs = dict(headers or {})

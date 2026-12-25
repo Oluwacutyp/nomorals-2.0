@@ -68,7 +68,7 @@ DEPARTMENTS = {
 @pytest.mark.parametrize("name", sorted(DEPARTMENTS))
 def test_tiny_department_corporation(name):
     dept = DEPARTMENTS[name]
-    assert dept.DEPARTMENT == name
+    assert name == dept.DEPARTMENT
     # Specialists registry: real modules, all importable.
     assert len(dept.SPECIALISTS) >= 4
     for spec in dept.SPECIALISTS.values():

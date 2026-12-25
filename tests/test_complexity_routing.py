@@ -285,7 +285,8 @@ class CostLogTests(_CostLogHome):
         self.assertEqual(rows[-1]["tier"], "medium")
 
     def test_cost_log_to_explicit_path(self):
-        import tempfile, os
+        import tempfile
+        import os
         path = os.path.join(tempfile.mkdtemp(), "c.jsonl")
         log = CostLog(path)
         log.record(provider="groq", model="m", tier="hard",

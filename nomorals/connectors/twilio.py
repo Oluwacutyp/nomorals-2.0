@@ -76,7 +76,7 @@ class TwilioError(ConnectorError):
 
 def _basic_auth_header(sid: str, secret: str) -> dict[str, str]:
     """HTTP Basic: base64(Account SID : auth token)."""
-    pair = f"{sid}:{secret}".encode("utf-8")
+    pair = f"{sid}:{secret}".encode()
     return {"Authorization": f"Basic {base64.b64encode(pair).decode()}"}
 
 

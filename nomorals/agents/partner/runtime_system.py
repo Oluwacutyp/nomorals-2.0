@@ -361,7 +361,7 @@ class RuntimeSystemMixin:
             # spawning one per call would leak a thread fleet per message.
             ws = Workspace(self.context)
             try:
-                setattr(self.context, "workspace", ws)
+                self.context.workspace = ws
             except Exception as exc:  # noqa: BLE001
                 record_failure("runtime_system._control_workspace", exc)
         parts = [t for t in (tail or "").split() if t]

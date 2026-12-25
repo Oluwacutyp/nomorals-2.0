@@ -164,7 +164,7 @@ class SshSocksTunnel:
             if shutil.which(self.sshpass_bin) is None:
                 raise ToolError(
                     "password auth needs sshpass on this machine "
-                    f"(`pkg install sshpass` on Termux) — or use key auth")
+                    "(`pkg install sshpass` on Termux) — or use key auth")
             return [self.sshpass_bin, "-e", *cmd]
         return cmd
 

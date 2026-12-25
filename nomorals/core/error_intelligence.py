@@ -199,7 +199,7 @@ class ErrorFingerprint:
         normalized = _normalize_message(str(exception) or exc_type)
         stack_sig = _stack_signature(exception)
         digest = hashlib.sha256(
-            f"{exc_type}\n{normalized}\n{stack_sig}".encode("utf-8")
+            f"{exc_type}\n{normalized}\n{stack_sig}".encode()
         ).hexdigest()
         return digest[:16]
 
@@ -586,7 +586,7 @@ class LearningKnowledgeBase:
             try:
                 if not os.path.exists(self.store_path):
                     return
-                with open(self.store_path, "r", encoding="utf-8") as f:
+                with open(self.store_path, encoding="utf-8") as f:
                     data = json.load(f)
             except Exception as exc:  # noqa: BLE001 - corrupt KB never breaks analysis
                 _log.warning("error KB at %s unreadable (%s); starting fresh",

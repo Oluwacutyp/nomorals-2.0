@@ -582,7 +582,7 @@ class NotifierDeliverTests(unittest.TestCase):
     def test_upgrade_proposal_push_end_to_end(self) -> None:
         pid = "upg_01JFXABCDEF1234567890ABCD"
         sent = self._deliver(
-            "upgrade_proposal", f"new upgrade proposal: faster arena",
+            "upgrade_proposal", "new upgrade proposal: faster arena",
             "rationale here",
             output_kind="proposal",
             output_meta={"proposal_id": pid, "decided": False})

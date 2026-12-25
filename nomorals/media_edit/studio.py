@@ -701,7 +701,7 @@ def render_text_layer(text: str, *,
     measure = Image.new("RGBA", (8, 8))
     dm = ImageDraw.Draw(measure)
     lines = _wrap_text(dm, text, font_obj, letter_spacing,
-                       int((box_width or ref_w * max_width_frac)))
+                       int(box_width or ref_w * max_width_frac))
     widths = [_text_line_width(dm, ln, font_obj, letter_spacing) for ln in lines]
     # line height from a representative bbox
     bbox = dm.textbbox((0, 0), "Ag", font=font_obj, stroke_width=stroke_width)

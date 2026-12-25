@@ -92,7 +92,7 @@ _PII_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
 def _hash_placeholder(entity: str, value: str) -> str:
     """Deterministic pseudonym: the same raw value always maps to the same
     placeholder, so rows stay joinable without ever storing the value."""
-    digest = hashlib.sha256(f"{entity}:{value}".encode("utf-8")).hexdigest()[:10]
+    digest = hashlib.sha256(f"{entity}:{value}".encode()).hexdigest()[:10]
     return f"[HASH_{entity.upper()}_{digest}]"
 
 

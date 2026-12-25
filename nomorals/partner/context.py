@@ -306,8 +306,8 @@ class PartnerContextBuilder:
     @staticmethod
     def _output_contract(short_reply: bool, max_chars: int) -> str:
         mode = (
-            f"You are answering in a short burst: at most a few words. 'k', 'mhm', 'wym?' "
-            f"are complete answers. Do not explain yourself."
+            "You are answering in a short burst: at most a few words. 'k', 'mhm', 'wym?' "
+            "are complete answers. Do not explain yourself."
             if short_reply
             else "Match the length to the moment. Short is usually right."
         )

@@ -617,9 +617,9 @@ class ComputerSessionManager:
         # frames[:-0] is [] by accident (keeps everything); say so.
         stale = (frames[:max(0, len(frames) - MAX_FRAMES_PER_SESSION)]
                  if MAX_FRAMES_PER_SESSION else [])
-        for stale in stale:
+        for stale_frame in stale:
             with suppress(OSError):
-                stale.unlink()
+                stale_frame.unlink()
         return path
 
     def latest_frame(self, session_id: str) -> Path | None:

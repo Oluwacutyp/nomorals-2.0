@@ -721,7 +721,7 @@ class BetStore:
         if not os.path.exists(self.path):
             return
         try:
-            with open(self.path, "r", encoding="utf-8") as fh:
+            with open(self.path, encoding="utf-8") as fh:
                 d = json.load(fh)
         except (OSError, ValueError):
             return

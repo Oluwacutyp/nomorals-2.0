@@ -36,7 +36,7 @@ def _make_epub(path, chapters):
         z.writestr("OEBPS/content.opf",
                    '<?xml version="1.0"?><package version="3.0" '
                    'xmlns="http://www.idpf.org/2007/opf" unique-identifier="b">'
-                   f'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                   '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
                    '<dc:title>Test Book</dc:title><dc:creator>Test Author</dc:creator>'
                    '</metadata><manifest>' + items +
                    '</manifest><spine>' + spine + '</spine></package>')

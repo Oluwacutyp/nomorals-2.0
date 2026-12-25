@@ -351,7 +351,7 @@ class DuffelConnector(Connector):
                 total_kobo = 0
             if total_kobo > 0:
                 if total_kobo <= budget_kobo:
-                    lines.append(f"  within your budget ✅")
+                    lines.append("  within your budget ✅")
                 else:
                     lines.append(
                         f"  over budget by "

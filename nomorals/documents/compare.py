@@ -434,7 +434,7 @@ def render_html(comparison: DocumentComparison, *,
              f"{esc(label_b)}</title>",
              f"<style>{_DIFF_CSS}</style>",
              "</head>", "<body>"]
-    parts.append(f"<h1>Document comparison</h1>")
+    parts.append("<h1>Document comparison</h1>")
     parts.append(f"<p class=\"meta\">{esc(label_a)} → {esc(label_b)}</p>")
     parts.append(f"<div class=\"summary\">{esc(comparison.summary)}</div>")
 

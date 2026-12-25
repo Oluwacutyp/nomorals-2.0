@@ -1785,7 +1785,7 @@ class FictionWriter:
             f"CAST:\n{cast}\n\n"
             f"CHAPTER {brief.chapter_no} — arc: {brief.arc_name}\n"
             f"Must happen:\n- " + "\n- ".join(brief.must_happen) + "\n"
-            f"Must NOT happen:\n- " +
+            "Must NOT happen:\n- " +
             ("\n- ".join(brief.must_not) if brief.must_not else "(none)") + "\n"
             + ("Seed these elements naturally:\n- " +
                "\n- ".join(brief.plant) + "\n" if brief.plant else "")

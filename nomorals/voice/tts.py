@@ -219,7 +219,7 @@ class VoiceLibrary:
         path = self._index_path()
         if os.path.exists(path):
             try:
-                with open(path, "r", encoding="utf-8") as fh:
+                with open(path, encoding="utf-8") as fh:
                     raw = json.load(fh)
                 self.profiles = {
                     k: VoiceProfile(**{

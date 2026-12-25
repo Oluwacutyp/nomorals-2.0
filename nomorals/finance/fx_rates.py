@@ -637,8 +637,10 @@ class FxRates:
                                 key=f"fx:{str(r[1]).upper()}") for r in seq]
             out=[]
             for _f in _futs:
-                try: out.append(_f.result())
-                except Exception as _e: out.append({"ok": False, "error": str(_e)})
+                try:
+                    out.append(_f.result())
+                except Exception as _e:
+                    out.append({"ok": False, "error": str(_e)})
             return out
         finally:
             _ex.shutdown(wait=False)

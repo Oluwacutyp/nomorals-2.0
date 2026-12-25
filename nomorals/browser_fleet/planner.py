@@ -86,7 +86,7 @@ class PlanResult:
 
 _QUOTED = r'"([^"]+)"|\'([^\']+)\''
 _NL_RULES = [
-    (re.compile(rf"^(?:go to|open|visit|navigate to)\s+(\S+)$", re.I),
+    (re.compile(r"^(?:go to|open|visit|navigate to)\s+(\S+)$", re.I),
      lambda m: Step("goto", target=m.group(1))),
     (re.compile(rf"^(?:click|tap|press)\s+(?:the\s+)?(?:{_QUOTED})(?:\s+(button|link))?$", re.I),
      lambda m: Step("click", target=m.group(1) or m.group(2),

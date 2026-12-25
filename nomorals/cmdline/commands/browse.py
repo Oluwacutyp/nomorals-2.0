@@ -699,7 +699,7 @@ def _browse_daemon(args: Any, rest: list[str]) -> int:
             return 0
         if not info.get("running"):
             stale = info.get("stale_pid")
-            print(f"browser daemon not running"
+            print("browser daemon not running"
                   + (f" (stale pid file: {stale})" if stale else ""))
         elif not info.get("responsive", True):
             print(f"browser daemon pid {info.get('pid')}: NOT RESPONDING "

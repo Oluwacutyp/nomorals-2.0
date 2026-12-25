@@ -34,7 +34,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-from typing import Any, Mapping, Optional, Sequence, Union
+from typing import Any, Mapping, Optional, Sequence
 
 SCHEMA = "nomorals.live_proof/v1"
 
@@ -134,7 +134,7 @@ def validate_probe_record(kind: str, record: Any,
     return verdict
 
 
-def _normalise(records: Union[Mapping[str, Any], Sequence[Any], None]
+def _normalise(records: Mapping[str, Any] | Sequence[Any] | None
                ) -> dict[str, list[Any]]:
     out: dict[str, list[Any]] = {kind: [] for kind in REQUIRED_FIELDS}
     if not records:
@@ -155,8 +155,7 @@ def _normalise(records: Union[Mapping[str, Any], Sequence[Any], None]
     return out
 
 
-def validate_live_proof(records: Union[Mapping[str, Any],
-                                       Sequence[Any], None] = None,
+def validate_live_proof(records: Mapping[str, Any] | Sequence[Any] | None = None,
                         now: Optional[float] = None) -> dict[str, Any]:
     """Validate a set of probe records and compute the claim ceiling.
 
@@ -211,7 +210,7 @@ def claim_rank(claim_level: str) -> int:
         else -1
 
 
-def make_probe_record(kind: str, *, evidence: Union[str, bytes],
+def make_probe_record(kind: str, *, evidence: str | bytes,
                       checked_at: Optional[float] = None,
                       latency_ms: Optional[float] = None,
                       **identity: Any) -> dict[str, Any]:

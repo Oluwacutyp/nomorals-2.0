@@ -58,7 +58,7 @@ def _read_jsonl(path: str) -> list[dict[str, Any]]:
     if not os.path.exists(path):
         return []
     out = []
-    with open(path, "r", encoding="utf-8") as fh:
+    with open(path, encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
             if line:
@@ -216,7 +216,7 @@ class PumpStore:
     def _load_json(self, path: str) -> dict[str, Any]:
         if os.path.exists(path):
             try:
-                with open(path, "r", encoding="utf-8") as fh:
+                with open(path, encoding="utf-8") as fh:
                     data = json.load(fh)
                 if isinstance(data, dict):
                     return data

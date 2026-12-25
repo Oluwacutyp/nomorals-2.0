@@ -326,7 +326,8 @@ def _render_audio(script: OverviewScript, *,
 
 def _audio_duration(p: Path) -> float:
     try:
-        import shutil, subprocess
+        import shutil
+        import subprocess
         if shutil.which("ffprobe") is None:
             return 0.0
         out = subprocess.run(

@@ -65,7 +65,7 @@ KNOWN_CLOUDS: tuple[str, ...] = ("none", "aws", "gcp", "azure", "other")
 def _read_sys_file(path: str) -> str:
     """Best-effort read of a /sys file; "" when unreadable."""
     try:
-        with open(path, "r", encoding="ascii", errors="replace") as fh:
+        with open(path, encoding="ascii", errors="replace") as fh:
             return fh.read().strip()
     except (OSError, ValueError):
         return ""
@@ -182,7 +182,7 @@ def _cgroup_cpu_quota() -> float | None:
 def memory_mb() -> int:
     """Total physical memory in MB, or 0 when unreadable."""
     try:
-        with open("/proc/meminfo", "r", encoding="ascii") as fh:
+        with open("/proc/meminfo", encoding="ascii") as fh:
             for line in fh:
                 if line.startswith("MemTotal:"):
                     return int(int(line.split()[1]) / 1024.0)
@@ -536,7 +536,7 @@ def _meminfo_mb() -> tuple[int, int]:
     """(total, available) MB from /proc/meminfo; (0, 0) unknown."""
     total = avail = free = 0
     try:
-        with open("/proc/meminfo", "r", encoding="ascii") as fh:
+        with open("/proc/meminfo", encoding="ascii") as fh:
             for line in fh:
                 if line.startswith("MemTotal:"):
                     total = int(line.split()[1]) // 1024

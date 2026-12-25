@@ -137,7 +137,7 @@ _NAME_RE = re.compile(
     r"\b([A-Z][a-zA-Z'\-]+(?:\s+[A-Z][a-zA-Z'\-]+){1,3})\b")
 _LOCATION_STOP = {
     "The", "This", "That", "With", "From", "After", "Before", "Please",
-    "Hello", "Dear", "Subject", "Received", "Sent", "Date", "From", "To",
+    "Hello", "Dear", "Subject", "Received", "Sent", "Date", "To",
     "Cc", "Bcc", "Mailing", "List", "University", "City", "House",
 }
 #: common Nigerian state/city tokens for location tagging

@@ -1155,7 +1155,7 @@ def career_menu(record: dict[str, Any] | None,
     if reg.get("status") != "active":
         grace = reg.get("grace_until")
         body = ("You're departed; your data is archived"
-                + (f" until grace ends." if grace else
+                + (" until grace ends." if grace else
                    " with no expiry.")
                 + " Returning restores everything.")
         return Menu(

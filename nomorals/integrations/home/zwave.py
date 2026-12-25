@@ -180,7 +180,7 @@ class RazberryBackend(HomeBackend):
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json"}
         if self._username:
-            raw = f"{self._username}:{self._password}".encode("utf-8")
+            raw = f"{self._username}:{self._password}".encode()
             headers["Authorization"] = (
                 "Basic " + base64.b64encode(raw).decode("ascii"))
         return headers

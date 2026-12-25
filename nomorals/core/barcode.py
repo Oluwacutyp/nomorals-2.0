@@ -325,7 +325,7 @@ def scanline_from_any(data: Any) -> Optional[str]:
     if (len(text) > 2 and text[0] not in "01[{\""
             and os.path.exists(text)):
         try:
-            with open(text, "r", encoding="utf-8", errors="replace") as fh:
+            with open(text, encoding="utf-8", errors="replace") as fh:
                 text = fh.read().strip()
         except OSError:
             return None
@@ -467,7 +467,7 @@ def encode_code128(text: str) -> Dict[str, Any]:
                 # Direct C<->B/A is fine; A<->C needs B as the bridge.
                 bridge = "B" if {active, charset} == {"A", "C"} else None
                 if bridge:
-                    values.append(C128_SET_A.get(f"TO_B", C128_SET_B.get("TO_B")))
+                    values.append(C128_SET_A.get("TO_B", C128_SET_B.get("TO_B")))
                     active = "B"
                     mapping = C128_SET_B
                     switcher = f"TO_{charset}"

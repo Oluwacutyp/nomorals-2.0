@@ -52,7 +52,7 @@ class PlayGlobalCoverageTests(unittest.TestCase):
 
     def test_play_covers_all_six_regions(self):
         self.assertEqual(set(GLOBAL_REGIONS), SIX_REGIONS)
-        self.assertTrue(SIX_REGIONS <= music_covered_regions(),
+        self.assertTrue(music_covered_regions() >= SIX_REGIONS,
                         music_covered_regions())
 
     def test_chain_is_not_nigeria_only(self):
@@ -124,7 +124,7 @@ class NewsGlobalCoverageTests(unittest.TestCase):
 
     def test_default_digest_covers_all_six_regions(self):
         self.assertEqual(set(NEWS_GLOBAL_REGIONS), SIX_REGIONS)
-        self.assertTrue(SIX_REGIONS <= news_covered_regions(),
+        self.assertTrue(news_covered_regions() >= SIX_REGIONS,
                         news_covered_regions())
 
     def test_default_categories_include_every_region(self):

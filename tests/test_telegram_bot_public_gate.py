@@ -55,7 +55,7 @@ def _make_runtime(platform: str) -> tuple[PartnerRuntime, FakeAdapter,
     settings = load_settings(
         overrides={
             "home": tmp.name,
-            f"partner.platforms": platform,
+            "partner.platforms": platform,
         }
     )
     context = build_context(settings, with_executor=False, with_tools=False)

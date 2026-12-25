@@ -1730,7 +1730,7 @@ def department_farm_mode(department: str = "") -> tuple[bool, str]:
         return False, "NM_DEPT_FARM=off (owner kill switch)"
     only = _env_list("NM_DEPT_FARM_ONLY")
     if only and dept not in only:
-        return False, f"not in NM_DEPT_FARM_ONLY opt-in list"
+        return False, "not in NM_DEPT_FARM_ONLY opt-in list"
     if dept and dept in _env_list("NM_DEPT_FARM_EXCLUDE"):
         return False, "in NM_DEPT_FARM_EXCLUDE opt-out list"
     return True, "shared farm (default)"

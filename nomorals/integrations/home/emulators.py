@@ -244,7 +244,7 @@ class WemoEmulator:
             "<s:Body><s:Fault>"
             "<faultcode>s:Client</faultcode>"
             f"<faultstring>{why}</faultstring>"
-            "</s:Fault></s:Body></s:Envelope>").encode("utf-8")
+            "</s:Fault></s:Body></s:Envelope>").encode()
 
     def _soap(self, dev: dict[str, Any], path: str,
               headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
@@ -315,7 +315,7 @@ class WemoEmulator:
             '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
             f'<s:Body><u:{action}Response xmlns:u="{service}">'
             f"{payload}</u:{action}Response>"
-            "</s:Body></s:Envelope>").encode("utf-8")
+            "</s:Body></s:Envelope>").encode()
 
 
 class WemoEmulatorTransport:

@@ -3884,7 +3884,7 @@ class GameEngine:
                     )
                 else:
                     msgs.append(
-                        f"📈 points and coins credited — /game leaderboard"
+                        "📈 points and coins credited — /game leaderboard"
                     )
             except Exception as exc:  # noqa: BLE001
                 if settle_cm is not None:

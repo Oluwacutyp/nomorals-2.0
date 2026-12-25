@@ -1186,7 +1186,7 @@ def control_route(tail: str, context: Any = None, chat: Any = None,
             ok = p.set_window(label, start_hm, end_hm)
             return (f"🕐 window set: {label} {start_hm}–{end_hm}."
                     if ok else
-                    f"couldn't set that window — `/route stops` to see names.")
+                    "couldn't set that window — `/route stops` to see names.")
 
         if cmd == "plan":
             roundtrip = rest.strip().lower().endswith("roundtrip")

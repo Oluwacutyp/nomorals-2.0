@@ -145,7 +145,7 @@ def verify(commitment: str, server_seed_hex: str) -> bool:
 
 def _hmac_block(server_seed: bytes, client: str, counter: int,
                 tag: str, index: int) -> bytes:
-    msg = f"{client}:{counter}:{tag}:{index}".encode("utf-8")
+    msg = f"{client}:{counter}:{tag}:{index}".encode()
     return hmac.new(server_seed, msg, hashlib.sha256).digest()
 
 

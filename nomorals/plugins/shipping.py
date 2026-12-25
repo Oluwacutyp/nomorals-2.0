@@ -116,7 +116,7 @@ def declared_permissions(manifest: dict[str, Any]) -> list[str]:
     Unknown names raise :exc:`ManifestError`. Duplicates are removed,
     order preserved.
     """
-    raw = manifest.get("permissions", None)
+    raw = manifest.get("permissions")
     if raw is None:
         raise ManifestError(
             "plugin must declare permissions: manifest has no "

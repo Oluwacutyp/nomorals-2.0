@@ -41,7 +41,6 @@ import io
 import os
 import struct
 from pathlib import Path
-from typing import Union
 
 from ..core.logging_setup import get_logger
 
@@ -497,7 +496,7 @@ def _pil_exif_tags(data: bytes) -> dict:
         return {}
 
 
-def exif_summary(path: Union[str, Path]) -> dict:
+def exif_summary(path: str | Path) -> dict:
     """Report what EXIF tags an image carries (for awareness, not removal)."""
     p = Path(path)
     try:
@@ -582,7 +581,7 @@ def _unique_backup(p: Path) -> Path:
     return cand
 
 
-def strip_exif(path: Union[str, Path], *, backup: bool = True) -> dict:
+def strip_exif(path: str | Path, *, backup: bool = True) -> dict:
     """Strip metadata from a file in place. Returns summary of what was removed."""
     p = Path(path)
     before = scan_metadata(p.read_bytes())
@@ -614,7 +613,7 @@ def strip_exif(path: Union[str, Path], *, backup: bool = True) -> dict:
     }
 
 
-def clean_copy(path: Union[str, Path], dest: Union[str, Path, None] = None) -> dict:
+def clean_copy(path: str | Path, dest: str | Path | None = None) -> dict:
     """mat2-style clean: write ``<name>.cleaned.<ext>``, original untouched."""
     p = Path(path)
     if dest is None:
@@ -654,7 +653,7 @@ def verify_clean(data: bytes) -> tuple[bool, dict]:
     return (not residual, residual)
 
 
-def secure_delete(path: Union[str, Path], *, passes: int = 3) -> bool:
+def secure_delete(path: str | Path, *, passes: int = 3) -> bool:
     """Overwrite a file with random bytes then unlink it (shred-style).
 
     For wiping ``.bak`` originals after a strip. Returns True on success.

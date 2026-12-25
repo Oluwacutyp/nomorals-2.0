@@ -983,7 +983,7 @@ def make_registry_register(context: Any) -> Callable[[dict[str, Any]], None]:
             path = out["path"]
             kind = "chat"
             try:
-                with open(path, "r", encoding="utf-8") as fh:
+                with open(path, encoding="utf-8") as fh:
                     first = json.loads(fh.readline())
                 if "conversations" in first:
                     kind = "sharegpt"

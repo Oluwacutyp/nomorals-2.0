@@ -33,7 +33,7 @@ def test_every_module_declares_resolvable_all():
 
 
 def test_constants_values_and_material_registry():
-    assert 299_792_458 == C  # speed of light, exact SI
+    assert C == 299_792_458  # speed of light, exact SI
     assert MATERIALS
     steel = get_material("steel")
     assert steel is None or isinstance(steel, Material)

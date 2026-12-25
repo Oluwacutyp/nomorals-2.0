@@ -541,7 +541,7 @@ def render_parity_md() -> str:
             lines.append(f"| {row['format']} | {row['basis']} | — | — "
                          f"| gated — {row['gated']} |")
         elif row["format"] == "pdf (embedded font)" and "hits" not in row:
-            lines.append(f"| pdf (embedded font) | token-level | — | — "
+            lines.append("| pdf (embedded font) | token-level | — | — "
                          "| gated — no subsettable TrueType font found "
                          "on this machine |")
         else:

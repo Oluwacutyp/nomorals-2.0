@@ -217,18 +217,30 @@ class StickerMedia:
 
     def encode(self) -> bytes:
         out = bytearray()
-        if self.url: out += encode_string_field(1, self.url)
-        if self.mimetype: out += encode_string_field(2, self.mimetype)
-        if self.file_sha256: out += encode_length_field(3, self.file_sha256)
-        if self.file_length: out += encode_varint_field(4, self.file_length)
-        if self.height: out += encode_varint_field(5, self.height)
-        if self.width: out += encode_varint_field(6, self.width)
-        if self.media_key: out += encode_length_field(7, self.media_key)
-        if self.file_enc_sha256: out += encode_length_field(8, self.file_enc_sha256)
-        if self.direct_path: out += encode_string_field(9, self.direct_path)
-        if self.media_key_timestamp: out += encode_varint_field(10, self.media_key_timestamp)
-        if self.is_animated: out += encode_varint_field(13, 1)
-        for f in self.unknown: out += f.encode()
+        if self.url:
+            out += encode_string_field(1, self.url)
+        if self.mimetype:
+            out += encode_string_field(2, self.mimetype)
+        if self.file_sha256:
+            out += encode_length_field(3, self.file_sha256)
+        if self.file_length:
+            out += encode_varint_field(4, self.file_length)
+        if self.height:
+            out += encode_varint_field(5, self.height)
+        if self.width:
+            out += encode_varint_field(6, self.width)
+        if self.media_key:
+            out += encode_length_field(7, self.media_key)
+        if self.file_enc_sha256:
+            out += encode_length_field(8, self.file_enc_sha256)
+        if self.direct_path:
+            out += encode_string_field(9, self.direct_path)
+        if self.media_key_timestamp:
+            out += encode_varint_field(10, self.media_key_timestamp)
+        if self.is_animated:
+            out += encode_varint_field(13, 1)
+        for f in self.unknown:
+            out += f.encode()
         return bytes(out)
 
     @classmethod
@@ -268,18 +280,30 @@ class AudioMedia:
 
     def encode(self) -> bytes:
         out = bytearray()
-        if self.url: out += encode_string_field(1, self.url)
-        if self.mimetype: out += encode_string_field(2, self.mimetype)
-        if self.file_sha256: out += encode_length_field(3, self.file_sha256)
-        if self.file_length: out += encode_varint_field(4, self.file_length)
-        if self.seconds: out += encode_varint_field(5, self.seconds)
-        if self.ptt: out += encode_varint_field(6, 1)
-        if self.media_key: out += encode_length_field(7, self.media_key)
-        if self.file_enc_sha256: out += encode_length_field(8, self.file_enc_sha256)
-        if self.direct_path: out += encode_string_field(9, self.direct_path)
-        if self.media_key_timestamp: out += encode_varint_field(10, self.media_key_timestamp)
-        if self.waveform: out += encode_length_field(19, self.waveform)
-        for f in self.unknown: out += f.encode()
+        if self.url:
+            out += encode_string_field(1, self.url)
+        if self.mimetype:
+            out += encode_string_field(2, self.mimetype)
+        if self.file_sha256:
+            out += encode_length_field(3, self.file_sha256)
+        if self.file_length:
+            out += encode_varint_field(4, self.file_length)
+        if self.seconds:
+            out += encode_varint_field(5, self.seconds)
+        if self.ptt:
+            out += encode_varint_field(6, 1)
+        if self.media_key:
+            out += encode_length_field(7, self.media_key)
+        if self.file_enc_sha256:
+            out += encode_length_field(8, self.file_enc_sha256)
+        if self.direct_path:
+            out += encode_string_field(9, self.direct_path)
+        if self.media_key_timestamp:
+            out += encode_varint_field(10, self.media_key_timestamp)
+        if self.waveform:
+            out += encode_length_field(19, self.waveform)
+        for f in self.unknown:
+            out += f.encode()
         return bytes(out)
 
     @classmethod
@@ -313,7 +337,8 @@ class AudioStickerMessage:
                                   self.sticker.encode())
         out += encode_length_field(AUDIO_STICKER_AUDIO_FIELD.number,
                                    self.audio.encode())
-        for f in self.unknown: out += f.encode()
+        for f in self.unknown:
+            out += f.encode()
         return out
 
     @classmethod
