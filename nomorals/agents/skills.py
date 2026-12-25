@@ -601,7 +601,7 @@ def register(registry: Any) -> None:
             "max_success_rate, min_age_days) | restore (skill_id — lift a "
             "prune) | stats (includes active/pruned counts)."
         ),
-        capability="memory.write",
+        capability="mem.write",
         parameters={
             "action": "str — recall|context|capture|save|list|use|improve|prune|restore|get|stats",
             "query": "str — the task to recall skills for",
