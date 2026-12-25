@@ -11,15 +11,15 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-76 working tree
-- **Test files:** 3,064 (`tests/test_*.py`)
-- **Test functions:** 60,931 test functions (`def test_` in
+- **Test files:** 3,065 (`tests/test_*.py`)
+- **Test functions:** 60,956 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,853,281 non-blank, non-comment lines across 7,169 files (1,915,053 lines in `nomorals/` across 4,062 files)
-- **Tool census:** 1187 tools (measured live 2026-12-23 wave-29
-  integrator, isolated venv): 1187 names, 0 failed
+- **Python in repo :** 2,854,345 non-blank, non-comment lines across 7,171 files (1,915,896 lines in `nomorals/` across 4,063 files)
+- **Tool census:** 1188 tools (measured live 2026-12-23 wave-29
+  integrator, isolated venv): 1188 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
   commands / 131 aliases; 1016 chat commands (566 public) — pinned in
   `tests/registry_census.py`, proven live by
@@ -311,5 +311,5 @@ executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 60,931 test functions / 3,064 test files; commands 1016
+Census 60,956 test functions / 3,065 test files; commands 1016
 (566 public), parity missing 0.
