@@ -29,7 +29,7 @@ def register(registry: Any) -> None:
             "texts, or wisdom traditions. Returns passages with provenance. "
             "Args: query (the question, plain language)."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "query": "str — the wisdom/esoteric question",
         },
@@ -62,7 +62,7 @@ def register(registry: Any) -> None:
             "Check the WisdomKeeper corpus: how many texts are ingested, "
             "by tradition. Use to answer 'is wisdom ready?' questions."
         ),
-        capability="network",
+        capability="net.out",
         parameters={},
     )
     def wisdom_status() -> dict[str, Any]:
@@ -80,7 +80,7 @@ def register(registry: Any) -> None:
             "research turns up something worth keeping. Args: url, title, "
             "tradition (optional)."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "url": "str — the text's URL",
             "title": "str — human title",
@@ -103,7 +103,7 @@ def register(registry: Any) -> None:
             "(extractive, no model needed). Use to brief the owner on what "
             "a text actually contains. Args: slug (from wisdom_status)."
         ),
-        capability="network",
+        capability="net.out",
         parameters={"slug": "str — the manifest slug, e.g. bible-kjv"},
     )
     def wisdom_digest(slug: str) -> dict[str, Any]:
@@ -121,7 +121,7 @@ def register(registry: Any) -> None:
             "the link graph. USE THIS for 'what do traditions say about X' "
             "questions. Args: query."
         ),
-        capability="network",
+        capability="net.out",
         parameters={"query": "str — the question, plain language"},
     )
     def wisdom_synthesize(query: str) -> dict[str, Any]:
@@ -137,7 +137,7 @@ def register(registry: Any) -> None:
             "ingestions, digests, and cross-tradition links. Use to answer "
             "'what has wisdom been learning?'"
         ),
-        capability="network",
+        capability="net.out",
         parameters={},
     )
     def wisdom_brief() -> dict[str, Any]:
@@ -162,7 +162,7 @@ def register(registry: Any) -> None:
             "text, not just ask about it. Args: work (slug or title), "
             "chapter (number or title search, optional), page (1-based)."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "work": "str — slug or title, e.g. gospel-of-thomas",
             "chapter": "int|str|null — chapter number or title search",
@@ -186,7 +186,7 @@ def register(registry: Any) -> None:
             "digest new works, cross-link traditions. This is what the "
             "scheduler runs — the owner never calls it directly."
         ),
-        capability="network",
+        capability="net.out",
         parameters={},
     )
     def wisdom_organ_tick() -> dict[str, Any]:
@@ -209,7 +209,7 @@ def register(registry: Any) -> None:
             "new seeds through their real search endpoints — and "
             "discovered archive candidates are promoted or shed)."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "action": "str — status|health (default status)",
         },

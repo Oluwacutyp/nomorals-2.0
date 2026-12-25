@@ -16,11 +16,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..core.policy import CapabilitySet, Policy
+from ..core.policy import Capability, CapabilitySet, Policy
 
 #: The only capabilities a community agent may ever hold.
 COMMUNITY_CAPABILITIES: frozenset[str] = frozenset(
-    {"community.miniapp", "community.fun"}
+    {Capability.COMMUNITY_MINIAPP, Capability.COMMUNITY_FUN}
 )
 
 

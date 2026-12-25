@@ -289,7 +289,7 @@ def register(registry: Any) -> None:
                      "action=dry_run (preview risk, execute nothing), run "
                      "(execute in isolated sandbox with rollback), compare "
                      "(A/B two commands). High-risk commands need confirm."),
-        capability="shell",
+        capability="exec.shell",
         parameters={
             "action": "str — dry_run|run|compare",
             "command": "str — the command to test (dry_run/run)",

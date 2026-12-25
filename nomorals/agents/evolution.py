@@ -1841,7 +1841,7 @@ def register(registry: Any) -> None:
             "plus the bounded history of past snapshots and the recorded "
             "outcomes of recent evolution cycles."
         ),
-        capability="memory.read",
+        capability="mem.read",
         parameters={
             "action": "str — snapshot|history|outcomes",
             "limit": "int — rows to return",

@@ -642,7 +642,7 @@ def register(registry: Any) -> None:
             "action=start (goal=…) | status | list | pause | resume | "
             "cancel (mission_id=… or goal=<name>)."
         ),
-        capability="memory.read",
+        capability="mission.start",
         parameters={
             "action": "str — plan|next|start|status|list|pause|resume|cancel",
             "limit": "int — max goals/missions (default 50)",

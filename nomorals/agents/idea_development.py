@@ -1115,7 +1115,7 @@ def register(registry: Any) -> None:
             "goal in its class, queues a content draft for review, "
             "spawns a mission, or parks it with a revival trigger."
         ),
-        capability="memory.write",
+        capability="mem.write",
         parameters={
             "action": "str — capture|list|show|develop",
             "text": "str — the idea in the owner's words (capture)",

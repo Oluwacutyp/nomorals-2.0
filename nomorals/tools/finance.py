@@ -133,7 +133,7 @@ def register(registry: Any) -> None:
             "Built-in fallback chain: Binance → CoinGecko (crypto), "
             "Yahoo → Stooq (stocks), Frankfurter (forex)."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "symbol": "str — trading symbol (e.g. BTC, XAUUSD)",
             "market": "str — crypto|forex|stock (default crypto)",
@@ -160,7 +160,7 @@ def register(registry: Any) -> None:
             "health loop: one bounded real quote probe per keyless "
             "provider; keyed providers are never probed — quota)."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "action": "str — status|health (default status)",
         },
@@ -183,7 +183,7 @@ def register(registry: Any) -> None:
             "Args: symbol (e.g. BTC/USDT), market (crypto|stock|forex), "
             "timeframe (e.g. 1h, 1d)."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "symbol": "str — trading symbol",
             "market": "str — crypto|stock|forex (default crypto)",
@@ -202,7 +202,7 @@ def register(registry: Any) -> None:
             "Get a trading signal for a symbol (long/short/neutral with "
             "confidence). Args: symbol, market, timeframe."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "symbol": "str — crypto|stock|forex (default crypto)",
             "timeframe": "str — bar timeframe (default 1h)",
@@ -220,7 +220,7 @@ def register(registry: Any) -> None:
             "Backtest a strategy on historical data. Args: symbol, market, "
             "timeframe, strategy name."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "symbol": "str — trading symbol",
             "market": "str — crypto|stock|forex (default crypto)",
@@ -250,7 +250,7 @@ def register(registry: Any) -> None:
             "Returns the converted amount, the rate, its source and "
             "rate date, and a plain-text answer."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "amount": "float — amount to convert (e.g. 100)",
             "from_currency": "str — source currency code (e.g. USD)",
@@ -283,7 +283,7 @@ def register(registry: Any) -> None:
             "macro question — never quote DXY/US10Y from memory. "
             "A missing leg is reported as missing, never invented."
         ),
-        capability="network",
+        capability="net.out",
         parameters={},
     )
     def finance_macro(context: Any) -> dict[str, Any]:

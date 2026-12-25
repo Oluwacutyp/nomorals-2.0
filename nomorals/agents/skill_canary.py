@@ -460,7 +460,7 @@ def register(registry: Any) -> None:
             "inspect version history, restore any version. action=start | "
             "observe | evaluate | history | versions | restore."
         ),
-        capability="memory.write",
+        capability="mem.write",
         parameters={
             "action": "str — start|observe|evaluate|history|versions|restore",
             "skill": "str — skill name",

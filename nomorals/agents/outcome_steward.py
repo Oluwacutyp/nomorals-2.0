@@ -1783,7 +1783,7 @@ def register(registry: Any) -> None:
             "never resolves anything. Call directly when the owner "
             "asks what became of work that was left running."
         ),
-        capability="memory.write",
+        capability="mem.write",
         parameters={
             "action": "str — sweep | status | inspect | show | "
                       "verify | ack",

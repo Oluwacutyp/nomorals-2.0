@@ -72,6 +72,22 @@ _MAX_EVENTS = 0
 _MAX_LIVE = 0
 
 
+def _canonical_patterns(patterns: Any) -> list[str]:
+    """Canonical capability names for persisted grant patterns.
+
+    A grant recorded before the 2026-12-25 alias migration may
+    carry a legacy name or pattern (``network``, ``memory.*``,
+    …); reads expand it to the canonical capabilities it always
+    meant (``memory.*`` → ``mem.read`` + ``mem.write``) and
+    writes store only canonical names. Imported lazily:
+    policy.py imports this module lazily in return.
+    """
+    from .policy import canonical_capability_patterns
+
+    return sorted({c for p in (patterns or [])
+                   for c in canonical_capability_patterns(str(p))})
+
+
 class GrantNotFound(KeyError):
     """No grant with that id exists in the registry.
 
@@ -111,10 +127,12 @@ class GrantRegistry:
             return
         with open(self.path, encoding="utf-8") as fh:
             payload = json.load(fh)
-        self._grants = {
-            str(gid): dict(row)
-            for gid, row in (payload.get("grants") or {}).items()
-        }
+        self._grants = {}
+        for gid, row in (payload.get("grants") or {}).items():
+            row = dict(row)
+            if "patterns" in row:
+                row["patterns"] = _canonical_patterns(row.get("patterns"))
+            self._grants[str(gid)] = row
         self._events = [dict(e) for e in payload.get("events") or []]
 
     def save(self) -> None:
@@ -158,7 +176,7 @@ class GrantRegistry:
                 return dict(existing)
             row = {
                 "grant_id": grant_id,
-                "patterns": sorted(grant.patterns),
+                "patterns": _canonical_patterns(grant.patterns),
                 "actor": str(grant.actor or ""),
                 "subject": str(subject or ""),
                 "note": str(grant.note or ""),
@@ -238,7 +256,8 @@ class GrantRegistry:
         from .policy import CapabilitySet
 
         return CapabilitySet(
-            frozenset(row.get("patterns") or [])).grants(capability)
+            frozenset(_canonical_patterns(
+                row.get("patterns")))).grants(capability)
 
     def live_grant(self, grant_id: str) -> Any:
         """The live grant object issued in this process, or None."""

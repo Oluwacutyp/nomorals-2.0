@@ -52,6 +52,9 @@ __all__ = [
     "GRADIENT_PROPOSE",
     "Capability",
     "CapabilitySet",
+    "LEGACY_CAPABILITY_ALIASES",
+    "canonical_capability",
+    "canonical_capability_patterns",
     "Clock",
     "ExplicitOverride",
     "FakeClock",
@@ -106,6 +109,8 @@ class Capability:
     DB_ADMIN = "db.admin"
     # Agents
     AGENT_SPAWN = "agent.spawn"
+    AGENT_PLAN = "agent.plan"
+    AGENT_SUBAGENTS = "agent.subagents"
     MISSION_START = "mission.start"
     # Media
     MEDIA = "media.gen"
@@ -124,6 +129,35 @@ class Capability:
     # Scheduling (Devon's own jobs/reminders)
     SCHED_READ = "sched.read"
     SCHED_WRITE = "sched.write"
+    # Domain capabilities (adjudicated 2026-12-25 from the registry
+    # census's 25 unregistered extensions: these are real, narrower
+    # than any core capability above, and were only missing from
+    # ALL — so the owner/orchestrator enumerated grant silently
+    # denied them while wildcard grants allowed them. Registering
+    # them here is the re-audit ROLE_PRESETS requires; no non-owner
+    # preset is widened by this. Aliases found in the same audit
+    # (network, shell, media, memory, memory.read, memory.write,
+    # code.bisect) were migrated to the core names instead.)
+    ANIME_LOOKUP = "anime.lookup"
+    BUILDERS_PROXY = "builders.proxy"
+    CHARACTERS_MANAGE = "characters.manage"
+    COMMUNITY_MINIAPP = "community.miniapp"
+    # community.fun never reached the census: its tools are adopted
+    # wholesale from the community registry, bypassing register().
+    # It is the same closed allowlist as community.miniapp
+    # (nomorals/community/policy.py), so it registers with it.
+    COMMUNITY_FUN = "community.fun"
+    FINANCE = "finance"
+    LOCATION_MANAGE = "location.manage"
+    PUBLICFACE_MANAGE = "publicface.manage"
+    PULSES_MANAGE = "pulses.manage"
+    SHOPPING_DEALS = "shopping.deals"
+    SHOWS_MANAGE = "shows.manage"
+    STREAM_READ = "stream.read"
+    TRAINING_EXPORT = "training.export"
+    TRAVEL_MANAGE = "travel.manage"
+    TRAVEL_WHITELABEL = "travel.whitelabel"
+    VERIFY_RUN = "verify.run"
 
     ALL: tuple[str, ...] = (
         FS_READ, FS_WRITE, FS_DELETE,
@@ -131,11 +165,16 @@ class Capability:
         NET_OUT, NET_DOWNLOAD, NET_BROWSER,
         MODEL_CALL, MODEL_DOWNLOAD, TRAIN_RUN, TRAIN_GPU,
         MEM_READ, MEM_WRITE, DB_READ, DB_WRITE, DB_ADMIN,
-        AGENT_SPAWN, MISSION_START,
-        SOCIAL_POST, SOCIAL_READ, SOCIAL_DM, SOCIAL_BULK,
+        AGENT_SPAWN, AGENT_PLAN, AGENT_SUBAGENTS, MISSION_START,
+        SOCIAL_POST, SOCIAL_READ, SOCIAL_DM, SOCIAL_BULK, SOCIAL_PLAY,
         SYS_CONFIG, SYS_BACKUP, SYS_SHUTDOWN,
         SCHED_READ, SCHED_WRITE,
         MEDIA, RESEARCH_ADVANCED,
+        ANIME_LOOKUP, BUILDERS_PROXY, CHARACTERS_MANAGE,
+        COMMUNITY_MINIAPP, COMMUNITY_FUN, FINANCE, LOCATION_MANAGE,
+        PUBLICFACE_MANAGE, PULSES_MANAGE, SHOPPING_DEALS,
+        SHOWS_MANAGE, STREAM_READ, TRAINING_EXPORT, TRAVEL_MANAGE,
+        TRAVEL_WHITELABEL, VERIFY_RUN,
     )
 
     #: Capabilities that require an explicit operator confirmation token.
@@ -148,6 +187,104 @@ class Capability:
     #: for these must be minted through the fingerprint prompt
     #: (:func:`approve_with_biometric`), never through the text flow.
     BIOMETRIC: frozenset[str] = frozenset({FS_DELETE, DB_ADMIN, SYS_SHUTDOWN})
+
+
+#: Legacy capability names migrated at their call sites in the
+#: 2026-12-25 adjudication, mapped to the canonical name each one
+#: always meant. Persisted grants/denies written before the
+#: migration still carry the legacy strings; every policy seam
+#: that reads or writes a capability name canonicalizes through
+#: :func:`canonical_capability`, so a stored ``network`` grant
+#: still grants ``net.out``, a stored ``network`` deny still
+#: denies it, and nothing new is ever persisted under a legacy
+#: name. Wildcard patterns over a legacy name expand the same
+#: way (``memory.*`` means ``mem.read`` + ``mem.write``; a stored
+#: ``memory.*`` deny still denies both) via
+#: :func:`canonical_capability_patterns`. The aliases are NOT
+#: vocabulary: they stay out of ``Capability.ALL`` and no tool
+#: may declare one.
+LEGACY_CAPABILITY_ALIASES: dict[str, str] = {
+    "network": Capability.NET_OUT,
+    "shell": Capability.EXEC_SHELL,
+    "code.bisect": Capability.EXEC_SHELL,
+    "media": Capability.MEDIA,
+    "memory": Capability.MEM_WRITE,
+    "memory.write": Capability.MEM_WRITE,
+    "memory.read": Capability.MEM_READ,
+}
+
+
+def canonical_capability(capability: str) -> str:
+    """Return the canonical name for ``capability``.
+
+    Exact legacy aliases (see :data:`LEGACY_CAPABILITY_ALIASES`)
+    map to the core capability they always meant; every other
+    string — canonical names, wildcard patterns, extension
+    capabilities — passes through unchanged. Patterns are NOT
+    resolved here (one legacy pattern can mean several canonical
+    capabilities); pattern seams use
+    :func:`canonical_capability_patterns`.
+    """
+    if not isinstance(capability, str):
+        return capability
+    return LEGACY_CAPABILITY_ALIASES.get(capability, capability)
+
+
+def canonical_capability_patterns(pattern: str) -> tuple[str, ...]:
+    """Expand a capability pattern to canonical pattern(s).
+
+    A legacy wildcard pattern meant every legacy name it matched,
+    so it expands to those names' canonical capabilities:
+    ``memory.*`` and ``memory*`` mean ``mem.read`` + ``mem.write``,
+    ``memory.read*`` means ``mem.read``, ``network*`` / ``shell*``
+    / ``media*`` / ``code.bisect*`` mean ``net.out`` /
+    ``exec.shell`` / ``media.gen`` / ``exec.shell``. Exactly
+    ``<alias>.*`` (``network.*``, ``shell.*``, ``media.*``,
+    ``code.bisect.*``) also means that alias's canonical
+    capability even though it matched no exact legacy name;
+    no other dotted suffix does — ``network.foo*``,
+    ``shell.foo*`` and ``memory.?`` pass through unchanged.
+    Exact aliases expand to their one canonical
+    name. Anything else — canonical patterns (``fs.*``, ``net*``,
+    ``mem.*``), extension patterns, ``*`` — passes through as
+    itself, so canonical grants are never narrowed by the legacy
+    table. A pattern is only legacy-rooted when its literal
+    prefix is a legacy name or sits under one (``memory.``);
+    ``net*`` and ``mem*`` stay canonical.
+    """
+    if not isinstance(pattern, str):
+        return (pattern,)
+    exact = LEGACY_CAPABILITY_ALIASES.get(pattern)
+    if exact is not None:
+        return (exact,)
+    if not any(ch in pattern for ch in "*?["):
+        return (pattern,)
+    literal = pattern
+    for ch in "*?[":
+        literal = literal.split(ch, 1)[0]
+    if not any(literal == alias or literal.startswith(alias + ".")
+               for alias in LEGACY_CAPABILITY_ALIASES):
+        return (pattern,)
+    matched = {canonical for alias, canonical
+               in LEGACY_CAPABILITY_ALIASES.items()
+               if fnmatch.fnmatchcase(alias, pattern)}
+    if matched:
+        return tuple(sorted(matched))
+    if pattern.endswith(".*"):
+        family = LEGACY_CAPABILITY_ALIASES.get(pattern[:-2])
+        if family is not None:
+            return (family,)
+    return (pattern,)
+
+
+def _rule_matches(rule_capability: str, capability: str) -> bool:
+    """True when a rule's capability pattern covers ``capability``
+    (already canonical). Rules are expanded to canonical names
+    when added/loaded, but a rule object built bypassing those
+    seams still bites: a legacy ``memory.*`` deny denies
+    ``mem.read`` and ``mem.write`` here too."""
+    return any(fnmatch.fnmatchcase(capability, p)
+               for p in canonical_capability_patterns(rule_capability))
 
 
 #: Preset grants. Roles pick one; operators can widen or narrow it.
@@ -246,6 +383,16 @@ class CapabilitySet:
 
     patterns: frozenset[str] = frozenset()
 
+    def __post_init__(self) -> None:
+        # A grant is canonical by construction: a persisted legacy
+        # alias loaded into a set (policy_grants, grant registry)
+        # means its canonical capability, and a set built from a
+        # legacy name persists only the canonical name.
+        object.__setattr__(
+            self, "patterns",
+            frozenset(c for p in self.patterns
+                      for c in canonical_capability_patterns(p)))
+
     @classmethod
     def all(cls) -> CapabilitySet:
         return cls(frozenset({"*"}))
@@ -265,6 +412,7 @@ class CapabilitySet:
         return cls(frozenset(ROLE_PRESETS[role]))
 
     def grants(self, capability: str) -> bool:
+        capability = canonical_capability(capability)
         if "*" in self.patterns or capability in self.patterns:
             return True
         return any(fnmatch.fnmatchcase(capability, p) for p in self.patterns)
@@ -288,7 +436,10 @@ class CapabilitySet:
 
     def minus(self, *caps: str) -> CapabilitySet:
         expanded = _expand(self.patterns)
-        for cap in caps:
+        # minus("memory.*") removes mem.read and mem.write: the
+        # subtrahend expands through the same legacy table.
+        for cap in (c for raw in caps
+                    for c in canonical_capability_patterns(raw)):
             expanded = {c for c in expanded if not fnmatch.fnmatchcase(c, cap)}
         return CapabilitySet(frozenset(expanded))
 
@@ -307,13 +458,14 @@ class CapabilitySet:
 def _expand(patterns: Iterable[str]) -> set[str]:
     """Resolve wildcard patterns against the known capability namespace."""
     out: set[str] = set()
-    for pattern in patterns:
+    for pattern in (c for p in patterns
+                    for c in canonical_capability_patterns(p)):
         if pattern == "*":
             out.update(Capability.ALL)
         elif "*" in pattern or "?" in pattern:
             out.update(c for c in Capability.ALL if fnmatch.fnmatchcase(c, pattern))
         else:
-            out.add(pattern)
+            out.add(canonical_capability(pattern))
     return out
 
 
@@ -984,13 +1136,14 @@ class Policy:
         with self._lock:
             return [
                 {
-                    "capability": r.capability,
+                    "capability": capability,
                     "effect": r.effect,
                     "note": r.note,
                     "priority": r.priority,
                     "conditional": r.when is not None,
                 }
                 for r in self._rules
+                for capability in canonical_capability_patterns(r.capability)
             ]
 
     # -- durable rules (scheduled shifts use the SAME policy) --------
@@ -1003,13 +1156,18 @@ class Policy:
         with self._lock:
             return [
                 {
-                    "capability": r.capability,
+                    # Writes store canonical names only, even if a
+                    # rule object was built bypassing _add(): a
+                    # legacy memory.* deny persists as one row per
+                    # canonical capability it denies.
+                    "capability": capability,
                     "effect": r.effect,
                     "note": r.note,
                     "priority": r.priority,
                     "conditional": r.when is not None,
                 }
                 for r in self._rules
+                for capability in canonical_capability_patterns(r.capability)
             ]
 
     @property
@@ -1042,11 +1200,18 @@ class Policy:
                 if row.get("conditional"):
                     skipped += 1
                     continue
-                self._rules.append(_Rule(
-                    str(row.get("capability", "")),
-                    str(row.get("effect", "allow")),
-                    str(row.get("note", "")),
-                    int(row.get("priority", 10)), None))
+                # Persisted read: a legacy alias deny/allow
+                # written before the migration bites on the
+                # canonical capability it always meant — a stored
+                # memory.* deny becomes a deny on mem.read AND
+                # mem.write, never a pattern that matches nothing.
+                for capability in canonical_capability_patterns(
+                        str(row.get("capability", ""))):
+                    self._rules.append(_Rule(
+                        capability,
+                        str(row.get("effect", "allow")),
+                        str(row.get("note", "")),
+                        int(row.get("priority", 10)), None))
             self._rules.sort(key=lambda r: -r.priority)
             self._conditional_dropped = skipped
         if skipped:
@@ -1082,7 +1247,8 @@ class Policy:
     def list_grants(self) -> list[str]:
         """Capability patterns in this policy's default grant."""
         with self._lock:
-            return sorted(self.default_grant.patterns)
+            return sorted({c for p in self.default_grant.patterns
+                           for c in canonical_capability_patterns(p)})
 
     def save_rules(self, db: Any) -> None:
         """Persist this policy's rules + grants to ``db``.
@@ -1133,14 +1299,25 @@ class Policy:
             _log.warning("policy load_rules: policy_grants unreadable: %s", exc)
             grant_rows = []
         with self._lock:
+            # CapabilitySet expands legacy patterns on
+            # construction (a stored memory.* grant grants
+            # mem.read + mem.write).
             self.default_grant = CapabilitySet.of(
-                *(str(r.get("capability", "")) for r in (grant_rows or [])
-                  if r.get("capability")))
+                *(str(r.get("capability", ""))
+                  for r in (grant_rows or []) if r.get("capability")))
         return skipped
 
     def _add(self, rule: _Rule) -> Policy:
+        # One rule per canonical capability: deny("memory.*")
+        # denies mem.read and mem.write, at the same priority,
+        # note and condition — deny semantics unchanged.
+        expanded = [
+            _Rule(capability, rule.effect, rule.note,
+                  rule.priority, rule.when)
+            for capability in canonical_capability_patterns(rule.capability)
+        ]
         with self._lock:
-            self._rules.append(rule)
+            self._rules.extend(expanded)
             self._rules.sort(key=lambda r: -r.priority)
         return self
 
@@ -1385,10 +1562,11 @@ class Policy:
         invisible here (no context to evaluate them against) — the real
         :meth:`check` with context is authoritative. Never raises.
         """
+        capability = canonical_capability(capability)
         try:
             with self._lock:
                 for rule in self._rules:
-                    if not fnmatch.fnmatchcase(capability, rule.capability):
+                    if not _rule_matches(rule.capability, capability):
                         continue
                     if rule.effect == "deny":
                         return False
@@ -1413,6 +1591,7 @@ class Policy:
         # Whitelist first (M-9): a progression unlock can never grant
         # fs.*, exec.*, db.admin or social.bulk — or anything outside
         # PROGRESSION_GRANTABLE — whatever the callable returns.
+        capability = canonical_capability(capability)
         if capability not in PROGRESSION_GRANTABLE:
             _log.debug(
                 "progression grant refused for %r: not in "
@@ -1424,7 +1603,9 @@ class Policy:
             _log.debug("progression callable failed", exc_info=True)
             return False
         try:
-            return capability in granted
+            return capability in {
+                c for g in granted
+                for c in canonical_capability_patterns(str(g))}
         except Exception:  # noqa: BLE001
             return False
 
@@ -1598,6 +1779,7 @@ class Policy:
         recorded and no confirmation token / override / routine use is
         consumed (capability simulator / explain-why-denied).
         """
+        capability = canonical_capability(capability)
         effective = grant if grant is not None else self.default_grant
         reason = ""
         needs_confirm = False
@@ -1616,7 +1798,7 @@ class Policy:
 
         with self._lock:
             for rule in self._rules:
-                if not fnmatch.fnmatchcase(capability, rule.capability):
+                if not _rule_matches(rule.capability, capability):
                     continue
                 if rule.when is not None:
                     try:
@@ -2119,7 +2301,7 @@ class Policy:
         decision = PolicyDecision(
             allowed=True,
             reason=note or f"timed grant issued ({ttl_s:g}s)",
-            capability=",".join(patterns),
+            capability=",".join(sorted(grant.patterns)),
             actor=actor,
         )
         self._record(AUDIT_GRANT, decision,
@@ -2219,7 +2401,9 @@ class TimedGrant:
             raise ValueError("ttl_s must be > 0")
         from .ids import new_short_id
 
-        self.patterns: frozenset[str] = frozenset(patterns)
+        self.patterns: frozenset[str] = frozenset(
+            c for p in patterns
+            for c in canonical_capability_patterns(p))
         self.ttl_s = float(ttl_s)
         self.grant_id = grant_id or new_short_id("grt_")
         self.actor = actor
@@ -2539,10 +2723,11 @@ class PermissionGradient:
         Never raises (fail closed).
         """
         try:
+            capability = canonical_capability(capability)
             with self.policy._lock:
                 rules = list(self.policy._rules)
             for rule in rules:
-                if not fnmatch.fnmatchcase(capability, rule.capability):
+                if not _rule_matches(rule.capability, capability):
                     continue
                 if rule.effect == "deny":
                     return None
