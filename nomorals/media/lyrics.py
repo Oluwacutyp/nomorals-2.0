@@ -606,6 +606,124 @@ def fetch_lyrics(title: str, artist: str) -> LyricsResult:
         attempted=attempted, skipped=skipped))
 
 
+LYRICS_QUERY_ACTIONS = ("get", "synced", "chunks", "status", "home")
+
+
+def _lyrics_err(kind, message, **extra):
+    return {"ok": False, "error": message, "error_kind": kind, **extra}
+
+
+def lyrics_query(action="get", *, title="", artist="", limit=50,
+                 offset=0, fetch_fn=None):
+    """Query composition over the lyrics organ (wave 91).
+
+    Same rungs/provenance as :func:`fetch_lyrics` (lrclib ->
+    lyrics.ovh -> Genius/Musixmatch/Vagalume keyed -> notjustok;
+    attempted/skipped named, lyrics never invented), plus what a
+    phone surface needs: validated line paging (``limit``/
+    ``offset`` with ``count``/``total``/``has_more`` over the full
+    lyric, so pages never repeat/skip), ``synced`` timed lines,
+    ``chunks`` chat-sized pieces, a no-network ``status`` naming
+    rungs/actions, and ``home`` plain-words entry. Instrumental
+    and not-found stay honest named outcomes. ``fetch_fn``
+    injectable: provable on fixtures, no network.
+    """
+    act = (action or "get").strip().lower()
+    act = {"lyrics": "get", "plain": "get", "timed": "synced",
+           "chunk": "chunks"}.get(act, act)
+    if act not in LYRICS_QUERY_ACTIONS:
+        return _lyrics_err("bad_input",
+                           f"unknown action {action!r}; actions are "
+                           + ", ".join(LYRICS_QUERY_ACTIONS))
+    for name, value in (("limit", limit), ("offset", offset)):
+        if isinstance(value, bool):
+            return _lyrics_err("bad_input",
+                               f"{name} must be an integer, got {value!r}")
+    try:
+        limit, offset = int(limit), int(offset)
+    except (TypeError, ValueError):
+        return _lyrics_err("bad_input", "limit/offset must be integers")
+    if limit < 1 or offset < 0:
+        return _lyrics_err("bad_input", "limit >= 1, offset >= 0")
+    limit = min(limit, 200)
+    rungs = [name for name, _k, _f, _n in _CHAIN]
+    if act in ("status", "home"):
+        return {"ok": True, "action": act, "rungs": rungs,
+                "actions": list(LYRICS_QUERY_ACTIONS),
+                "text": ("🎤 Lyrics: fetched live, never invented — "
+                         + " → ".join(rungs) + ". Try: 'lyrics for "
+                         "<title> by <artist>' · synced lines when "
+                         "lrclib has them, plain otherwise, "
+                         "not-found said plainly")}
+    title, artist = (title or "").strip(), (artist or "").strip()
+    if not title:
+        return _lyrics_err("bad_input", "title is required")
+    result = (fetch_fn or fetch_lyrics)(title, artist)
+    base = {"action": act, "title": result.title or title,
+            "artist": result.artist or artist,
+            "source": result.source, "attempted": list(result.attempted),
+            "skipped": list(result.skipped),
+            "instrumental": bool(result.instrumental),
+            "duration": result.duration, "synced": result.synced}
+    if not result.ok:
+        return _lyrics_err("not_found",
+                           result.reason or f"no lyrics for {title!r}",
+                           **base)
+    if result.instrumental:
+        return {"ok": True, **base, "lines": [], "count": 0,
+                "total": 0, "limit": limit, "offset": offset,
+                "has_more": False,
+                "text": f"🎤 {base['title']} is instrumental "
+                        f"({result.source}) — no lyrics to show"}
+    if act == "chunks":
+        chunks = chunk_lyrics(result.plain_text)
+        page = chunks[offset:offset + limit]
+        return {"ok": True, **base, "chunks": page,
+                "count": len(page), "total": len(chunks),
+                "limit": limit, "offset": offset,
+                "has_more": offset + limit < len(chunks),
+                "text": page[0] if page else ""}
+    if act == "synced":
+        rows = [{"start": float(t), "text": text}
+                for t, text in result.synced_lines]
+        if not rows:
+            return {"ok": True, **base, "lines": [], "count": 0,
+                    "total": 0, "limit": limit, "offset": offset,
+                    "has_more": False,
+                    "text": (f"🎤 No synced lines from "
+                             f"{result.source} for {base['title']} — "
+                             "plain lyrics exist, timings do not; "
+                             "not estimated here")}
+    else:
+        rows = list(result.plain_lines)
+    page = rows[offset:offset + limit]
+    label = "synced line" if act == "synced" else "line"
+    return {"ok": True, **base, "lines": page,
+            "count": len(page), "total": len(rows),
+            "limit": limit, "offset": offset,
+            "has_more": offset + limit < len(rows),
+            "text": (f"🎤 {base['title']}"
+                     + (f" — {base['artist']}" if base["artist"] else "")
+                     + f" ({result.source}, {len(rows)} {label}s)")}
+
+
+def format_lyrics_query(report):
+    """Plain-words rendering for every chat surface."""
+    if not report.get("ok"):
+        return f"🎤 {report.get('error') or 'lyrics failed'}"
+    lines = report.get("lines") or []
+    if lines and isinstance(lines[0], str):
+        text = "\n".join(lines)
+    elif lines:
+        text = "\n".join(f"[{r['start']:.1f}s] {r['text']}"
+                          for r in lines)
+    else:
+        text = str(report.get("text") or "").strip()
+    if report.get("has_more"):
+        text += "\n…more available — ask with a higher offset/page."
+    return text or "🎤 Nothing came back for that."
+
+
 def synced_words(synced_lines: list[tuple[float, str]],
                  *, duration: float = 0.0) -> list[dict]:
     """Synced lines → timed word dicts for the lyric renderer.

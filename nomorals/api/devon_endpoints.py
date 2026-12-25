@@ -1442,29 +1442,30 @@ class DevonEndpoints:
     def h_devon_lyrics(self, request: Request) -> tuple[int, str, bytes]:
         title = (request.query.get("title") or "").strip()
         artist = (request.query.get("artist") or "").strip()
-        if not title:
+        action = (request.query.get("action") or "get").strip()
+        if not title and action not in ("status", "home"):
             raise HttpError(400, "bad_input",
                             "send ?title=…&artist=… (artist optional)")
+        raw_limit, raw_offset = (request.query.get("limit"),
+                                 request.query.get("offset"))
         try:
-            from nomorals.media.lyrics import fetch_lyrics
-            result = fetch_lyrics(title, artist)
+            limit = int(raw_limit) if raw_limit else 50
+            offset = int(raw_offset) if raw_offset else 0
+        except ValueError:
+            raise HttpError(400, "bad_input",
+                            "limit/offset must be integers") from None
+        try:
+            from nomorals.media.lyrics import lyrics_query
+            out = lyrics_query(action, title=title, artist=artist,
+                               limit=limit, offset=offset)
         except Exception as exc:  # noqa: BLE001 - lyric sources down
             raise HttpError(502, "lyrics_failed", str(exc)[:300]) from None
-        ok = result.get("ok") if isinstance(result, dict) else getattr(
-            result, "ok", None)
-        if ok is False:
-            reason = (result.get("reason") if isinstance(result, dict)
-                      else getattr(result, "reason", ""))
-            raise HttpError(404, "lyrics_not_found",
-                            str(reason or f"no lyrics found for {title!r}"))
-        if isinstance(result, dict):
-            data = dict(result)
-        elif hasattr(result, "__dict__"):
-            data = dict(vars(result))
-        else:
-            data = {"text": str(result)}
-        return 200, "application/json", _json_bytes(
-            {"title": title, "artist": artist, **data})
+        if not out.get("ok"):
+            kind = out.get("error_kind")
+            status = 400 if kind == "bad_input" else 404
+            code = "bad_input" if status == 400 else "lyrics_not_found"
+            raise HttpError(status, code, str(out.get("error") or ""))
+        return 200, "application/json", _json_bytes(out)
 
     def h_devon_download(self, request: Request) -> tuple[int, str, bytes]:
         body = request.json()
