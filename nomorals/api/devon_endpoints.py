@@ -389,7 +389,7 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/removebg": "Remove an image background (rembg when installed)",
     "POST /v1/devon/sticker": "Photo → 512×512 WebP sticker",
     "POST /v1/devon/meme": "Make a meme from your photo (top | bottom text)",
-    "POST /v1/devon/currency/convert": "Convert an amount between currencies (open.er-api chain)",
+    "POST /v1/devon/currency/convert": "Currency convert/rate/table/currencies/status, paged (JSON {action, amount, from, to, base, limit, offset}; no action = legacy convert; open.er-api chain)",
     "GET /v1/devon/weather": "Weather now/forecast/hourly/alerts/places/compare/usa/status (?place=Lagos | ?action=hourly&place=Lagos&hours=12 | ?action=compare&places=Lagos,Accra | ?action=places&q=Cambridge | ?action=alerts&place=Miami; open-meteo → wttr.in → met.no, NWS alerts)",
     "GET /v1/devon/wikipedia": "Wikipedia search/summary/status/home, paged (?q=Lagos | ?action=summary&q=Lagos | ?action=search&q=Lagos&limit=5&offset=5&lang=simple)",
     "GET /v1/devon/lyrics": "Song lyrics (lrclib → lyrics.ovh → Genius when keyed)",
@@ -1253,6 +1253,32 @@ class DevonEndpoints:
 
     def h_devon_currency(self, request: Request) -> tuple[int, str, bytes]:
         body = request.json()
+        action = str(body.get("action") or "").strip()
+        if action:
+            # Wave-96 query composition on the existing route
+            # (zero census); no action keeps the legacy shape.
+            from nomorals.tools.currency import currency_query
+
+            out = currency_query(
+                action, amount=body.get("amount", 1),
+                from_code=str(body.get("from")
+                              or body.get("base") or "USD"),
+                to_code=str(body.get("to")
+                            or body.get("quote") or "NGN"),
+                base=str(body.get("base") or ""),
+                limit=body.get("limit", 20),
+                offset=body.get("offset", 0))
+            if not out.get("ok"):
+                kind = out.get("error_kind")
+                status = (400 if kind == "bad_input"
+                          else 404 if kind == "not_found" else 502)
+                code = ("bad_input" if status == 400
+                        else "not_found" if status == 404
+                        else "fx_failed")
+                raise HttpError(
+                    status, code,
+                    str(out.get("error") or "fx failed")[:400])
+            return 200, "application/json", _json_bytes(out)
         raw_amount = body.get("amount", 1)
         if isinstance(raw_amount, bool):
             raise HttpError(400, "bad_amount", "amount must be a number")
