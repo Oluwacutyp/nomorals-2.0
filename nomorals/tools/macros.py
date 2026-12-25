@@ -34,7 +34,8 @@ _log = get_logger(__name__)
 __all__ = ["record_start", "record_step", "record_stop", "record_status",
            "record_checkpoint", "record_continue",
            "list_macros", "show_macro", "run_macro", "delete_macro",
-           "export_macro", "import_macro", "register"]
+           "export_macro", "import_macro", "register",
+           "macros_query", "format_macros_query"]
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 
@@ -220,10 +221,11 @@ def _db(context: Any):
     return db
 
 
-def list_macros(context: Any) -> list[dict[str, Any]]:
+def list_macros(context: Any, limit: int = 50) -> list[dict[str, Any]]:
     db = _db(context)
     rows = db.query("SELECT name, description, steps, runs, last_run, last_result "
-                    "FROM macros ORDER BY created_at DESC LIMIT 50")
+                    "FROM macros ORDER BY created_at DESC LIMIT ?",
+                    (max(0, int(limit)),))
     out = []
     for row in rows:
         steps = json.loads(row["steps"] or "[]")
@@ -297,7 +299,8 @@ def save_macro(context: Any, registry: Any, name: str, description: str,
     if registry is not None:
         _register_tool(registry, context, name, clean)
     return {"saved": name, "steps": len(clean),
-            "tool": f"macro_{name}", "callable": True}
+            "tool": f"macro_{name}",
+            "callable": registry is not None}
 
 
 def _register_tool(registry: Any, context: Any, name: str,
@@ -550,3 +553,291 @@ def register(registry: Any) -> None:
                 _log.warning("could not register macro %s", row.get("name"), exc_info=True)
     except Exception:  # noqa: BLE001
         _log.debug("macro boot registration skipped", exc_info=True)
+
+
+# ── composed parity query (wave 157) ─────────────────────────────────────────
+# One query over the recorder/store organ exactly — no second store, no
+# second replay. Reads never create a database; writes that persist do.
+
+_MACRO_ACTIONS = (
+    ("status", "recording state + saved-macro count when a store exists"),
+    ("home", "actions, post-only writes, provenance; touches nothing"),
+    ("actions", "paged action catalogue"),
+    ("list", "paged saved macros (probe-row has_more)"),
+    ("show", "one macro with paged steps"),
+    ("export", "portable JSON/YAML text for one macro"),
+    ("recording", "active recording state (this process)"),
+    ("start", "begin recording a named macro (POST)"),
+    ("step", "append an explicit step (POST)"),
+    ("checkpoint", "append a verification checkpoint (POST)"),
+    ("stop", "save the recording as a macro (POST)"),
+    ("continue", "resume recording from a saved macro (POST)"),
+    ("run", "replay through the live registry (POST)"),
+    ("delete", "delete a saved macro; needs confirm=true (POST)"),
+    ("import", "import an exported macro (POST)"),
+)
+_MACRO_POST_ONLY = ("start", "step", "checkpoint", "stop", "continue",
+                    "run", "delete", "import")
+_MACRO_NEEDS_NAME = ("show", "export", "continue", "run", "delete", "start")
+_MACRO_NEEDS_DB = ("list", "show", "export", "stop", "continue", "run",
+                   "delete", "import")
+
+
+def _mq_err(kind: str, msg: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": False, "error_kind": kind, "error": msg, **extra}
+
+
+def _mq_page(rows: list, limit: int, offset: int) -> dict[str, Any]:
+    page = rows[offset:offset + limit]
+    return {"count": len(page), "total": len(rows),
+            "has_more": offset + len(page) < len(rows)}
+
+
+def _mq_context(context: Any, home: str, *, write: bool):
+    """(context, closer, error) — injected db wins; else NM_HOME store.
+
+    Reads never create/migrate a database. Persisting writes create and
+    migrate the organ store at ``<home>/data/nomorals.db`` — the same
+    database the brain tools use.
+    """
+    if context is not None and getattr(context, "db", None) is not None:
+        return context, None, None
+    if not home:
+        return None, None, _mq_err(
+            "unavailable",
+            "macro store unavailable: no database context or home")
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    path = Path(home) / "data" / "nomorals.db"
+    if not write and not path.exists():
+        return None, None, _mq_err(
+            "unavailable",
+            "macro store unavailable: no database yet (record and "
+            "stop a macro first)")
+    from ..storage.db import Database
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = Database(str(path))
+    if write:
+        db.migrate()
+    return SimpleNamespace(db=db), db.close, None
+
+
+def macros_query(action: str = "status", *, context: Any = None,
+                 registry: Any = None, home: str = "", name: str = "",
+                 description: str = "", tool: str = "",
+                 args: Any = None, text: str = "", format: str = "json",
+                 overrides: Any = "", expect_contains: str = "",
+                 confirm: Any = False, limit: Any = 20,
+                 offset: Any = 0) -> dict[str, Any]:
+    """Composed macros query: recorder + store, paged, honest errors."""
+    action = str(action or "status").strip().lower()
+    names = [a for a, _ in _MACRO_ACTIONS]
+    if action not in names:
+        return _mq_err("bad_input", f"unknown macros action {action!r}",
+                       actions=names)
+    for nm, val in (("limit", limit), ("offset", offset)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return _mq_err("bad_input", f"{nm} must be an integer")
+    if limit < 1 or offset < 0:
+        return _mq_err("bad_input", "limit >= 1 and offset >= 0")
+    for nm, val in (("name", name), ("description", description),
+                    ("tool", tool), ("text", text), ("format", format),
+                    ("expect_contains", expect_contains), ("home", home)):
+        if not isinstance(val, str):
+            return _mq_err("bad_input", f"{nm} must be a string")
+    if not isinstance(confirm, bool):
+        return _mq_err("bad_input", "confirm must be a boolean")
+    name = name.strip()
+    if action in _MACRO_NEEDS_NAME:
+        if not name:
+            return _mq_err("bad_input", f"{action} needs a macro name")
+        if not _NAME_RE.match(name):
+            return _mq_err("bad_input",
+                           f"bad macro name {name!r} — letters/digits/._-, "
+                           "<= 48 chars")
+    if action == "import" and not text.strip():
+        return _mq_err("bad_input", "import needs the exported text")
+    if action == "import" and name and not _NAME_RE.match(name):
+        return _mq_err("bad_input", f"bad macro name {name!r}")
+    if action == "step" and not tool.strip():
+        return _mq_err("bad_input", "step needs a tool name")
+    if action == "checkpoint" and not description.strip():
+        return _mq_err("bad_input", "checkpoint needs a description")
+    if format.strip().lower() not in ("json", "yaml"):
+        return _mq_err("bad_input", "format must be json or yaml")
+    if args is not None and not isinstance(args, dict):
+        return _mq_err("bad_input", "args must be an object")
+    if not isinstance(overrides, (str, dict)):
+        return _mq_err("bad_input", "overrides must be an object or JSON")
+    if action == "delete" and not confirm:
+        return _mq_err("refused",
+                       "delete needs confirm=true; nothing deleted")
+    if action == "run" and registry is None:
+        return _mq_err("unavailable",
+                       "macro replay needs the live tool registry; "
+                       "this surface has none, nothing ran")
+
+    prov = ("macro recorder/store organ (durable macros table; "
+            "recording state is this process)")
+    base = {"ok": True, "action": action, "provenance": prov,
+            "post_only": list(_MACRO_POST_ONLY)}
+    try:
+        if action in ("home", "actions"):
+            rows = [{"name": a, "does": d,
+                     "post_only": a in _MACRO_POST_ONLY}
+                    for a, d in _MACRO_ACTIONS]
+            return {**base, **_mq_page(rows, limit, offset),
+                    "catalogue": rows[offset:offset + limit],
+                    "reads": [a for a in names
+                              if a not in _MACRO_POST_ONLY]}
+        if action == "recording":
+            return {**base, "recording_state": record_status()}
+        if action == "status":
+            out = {**base, "recording_state": record_status(),
+                   "store": "unknown"}
+            ctx, closer, err = _mq_context(context, home, write=False)
+            if err is not None:
+                out["store"] = "unavailable"
+                out["store_note"] = err["error"]
+                out.update(count=0, total=0, has_more=False, macros=[])
+                return out
+            try:
+                rows = list_macros(ctx, limit=offset + limit + 1)
+            finally:
+                if closer:
+                    closer()
+            page = rows[offset:offset + limit]
+            out.update(store="ready", count=len(page),
+                       total=len(rows),
+                       total_is_floor=len(rows) > offset + limit,
+                       has_more=len(rows) > offset + limit,
+                       macros=page)
+            return out
+        if action == "start":
+            return {**base, **record_start(name, description)}
+        if action == "step":
+            out = record_step(tool.strip(), dict(args or {}))
+            if not out.get("recording"):
+                return _mq_err("refused",
+                               "no recording active — start one first")
+            return {**base, **out}
+        if action == "checkpoint":
+            return {**base, **record_checkpoint(
+                description, tool=tool.strip(), args=dict(args or {}),
+                expect_contains=expect_contains)}
+        # everything below needs the durable store
+        ctx, closer, err = _mq_context(
+            context, home, write=action in ("stop", "import", "delete",
+                                            "run"))
+        if err is not None:
+            return err
+        try:
+            if action == "list":
+                rows = list_macros(ctx, limit=offset + limit + 1)
+                page = rows[offset:offset + limit]
+                return {**base, "count": len(page), "total": len(rows),
+                        "total_is_floor": len(rows) > offset + limit,
+                        "has_more": len(rows) > offset + limit,
+                        "macros": page}
+            if action == "show":
+                macro = show_macro(ctx, name)
+                steps = macro.pop("steps")
+                return {**base, **macro, **_mq_page(steps, limit, offset),
+                        "steps": steps[offset:offset + limit]}
+            if action == "export":
+                return {**base, **export_macro(
+                    ctx, name, format.strip().lower())}
+            if action == "stop":
+                return {**base, **record_stop(registry=registry,
+                                              context=ctx)}
+            if action == "continue":
+                return {**base, **record_continue(ctx, name, description)}
+            if action == "run":
+                ov = overrides if isinstance(overrides, str) \
+                    else json.dumps(overrides)
+                result = run_macro(ctx, registry, name, ov)
+                return {**base, **result, "ok": True,
+                        "replay_ok": bool(result.get("ok"))}
+            if action == "delete":
+                out = delete_macro(ctx, name)
+                if registry is not None:
+                    try:
+                        registry.unregister(f"macro_{name}")
+                    except Exception:  # noqa: BLE001
+                        pass
+                return {**base, **out}
+            if action == "import":
+                return {**base, **import_macro(ctx, registry, text, name)}
+        finally:
+            if closer:
+                closer()
+    except ToolError as exc:
+        msg = str(exc)
+        if msg.startswith("no macro named"):
+            return _mq_err("not_found", msg)
+        if "needs a database" in msg:
+            return _mq_err("unavailable", msg)
+        return _mq_err("bad_input", msg)
+    except Exception as exc:  # noqa: BLE001 - honest upstream
+        return _mq_err("upstream", str(exc) or type(exc).__name__)
+    return _mq_err("bad_input", f"unknown macros action {action!r}")
+
+
+def format_macros_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"Macros: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    if action in ("home", "actions"):
+        lines = [f"Macros — {out.get('total', 0)} actions:"]
+        lines += [f"• {r['name']}: {r['does']}"
+                  for r in out.get("catalogue") or []]
+        if out.get("has_more"):
+            lines.append("…more actions on the next page.")
+        return "\n".join(lines)
+    if action in ("status", "list"):
+        rec = out.get("recording_state") or {}
+        head = (f"Recording {rec.get('name')} "
+                f"({rec.get('steps', 0)} steps)."
+                if rec.get("recording") else "Not recording.")
+        macros = out.get("macros") or []
+        if not macros:
+            note = out.get("store_note") or "no saved macros yet"
+            return f"Macros: {head} {note}."
+        lines = [f"Macros: {head}"]
+        lines += [f"• {m['name']} — {m['steps']} steps, "
+                  f"{m.get('runs', 0)} runs"
+                  + (f" — {m['description']}" if m.get("description")
+                     else "")
+                  for m in macros]
+        if out.get("has_more"):
+            lines.append("…more macros on the next page.")
+        return "\n".join(lines)
+    if action == "show":
+        lines = [f"Macro {out.get('name')} — {out.get('total', 0)} "
+                 f"steps, {out.get('runs', 0)} runs:"]
+        lines += [f"• {s.get('tool')}" for s in out.get("steps") or []]
+        if out.get("has_more"):
+            lines.append("…more steps on the next page.")
+        return "\n".join(lines)
+    if action == "run":
+        return (f"Macro {out.get('macro')}: {out.get('summary')} "
+                f"({out.get('seconds')}s)")
+    if action == "export":
+        return str(out.get("text") or "")
+    if action == "delete":
+        return f"Deleted macro {out.get('deleted')}."
+    if action in ("stop", "import"):
+        return (f"Saved macro {out.get('saved')} "
+                f"({out.get('steps')} steps)"
+                + (f", callable as {out.get('tool')}."
+                   if out.get("callable")
+                   else "; not registered on this surface."))
+    if action == "recording":
+        rec = out.get("recording_state") or {}
+        return (f"Recording {rec.get('name')} "
+                f"({rec.get('steps', 0)} steps)."
+                if rec.get("recording") else "Not recording.")
+    return f"Macros {action}: ok."

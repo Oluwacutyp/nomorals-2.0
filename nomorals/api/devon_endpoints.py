@@ -451,6 +451,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/accounts", "devon_accounts"),
     ("GET", "/v1/devon/pulses", "devon_pulses"),
     ("POST", "/v1/devon/pulses", "devon_pulses"),
+    ("GET", "/v1/devon/macros", "devon_macros"),
+    ("POST", "/v1/devon/macros", "devon_macros"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -575,6 +577,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/accounts": "Accounts list/health/default/profiles/profile/identity/pending/create/resume/cancel/rotate/deactivate/delete + reads (JSON {action, service, username, tag, email, name, phone, checkpoint_id, note, sub_action, length, confirm, clear, probe, active_only, limit, offset}; usernames/identity/writes POST-only, writes need confirm=true, passwords never accepted or returned)",
     "GET /v1/devon/pulses": "Pulses status/home/actions/slots/schedule/confirm/drift/fire/adopted paged (?action=schedule&limit=2&offset=2 | ?action=fire&slot=morning; owner-timezone anchor, DST-safe instants)",
     "POST /v1/devon/pulses": "Pulses adopt + reads (JSON {action, timezone, slot, on_date, before, after, confirm, limit, offset}; adopt POST-only and needs confirm=true)",
+    "GET /v1/devon/macros": "Macros status/home/actions/list/show/export/recording paged (?action=list&limit=5&offset=5 | ?action=show&name=flow; reads never create a database)",
+    "POST /v1/devon/macros": "Macros start/step/checkpoint/stop/continue/run/delete/import + reads (JSON {action, name, description, tool, args, text, format, overrides, expect_contains, confirm, limit, offset}; writes POST-only, delete needs confirm=true, run needs live registry)",
 }
 
 
@@ -4890,6 +4894,81 @@ class DevonEndpoints:
                             str(out.get("error")
                                 or "pulses failed")[:400])
         return 200, "application/json", _json_bytes(out)
+
+    def h_devon_macros(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 157: composed macros query; GET reads, recording /
+        # replay / delete / import POST-only, delete confirm=true.
+        from nomorals.tools.macros import macros_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "list", "show",
+                 "export", "recording")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in (
+                    "start", "step", "checkpoint", "stop", "continue",
+                    "run", "delete", "import")
+                else f"unknown macros action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        raw_confirm = src.get("confirm")
+        if raw_confirm in (None, ""):
+            confirm = False
+        elif isinstance(raw_confirm, bool):
+            confirm = raw_confirm
+        elif str(raw_confirm).strip().lower() in ("true", "1", "yes"):
+            confirm = True
+        elif str(raw_confirm).strip().lower() in ("false", "0", "no"):
+            confirm = False
+        else:
+            raise HttpError(400, "bad_input",
+                            "confirm must be a boolean")
+        text = {}
+        for name_ in ("name", "description", "tool", "text", "format",
+                      "expect_contains"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["format"]:
+            text["format"] = "json"
+        args = src.get("args")
+        if args is not None and not isinstance(args, dict):
+            raise HttpError(400, "bad_input", "args must be an object")
+        overrides = src.get("overrides") or ""
+        if not isinstance(overrides, (str, dict)):
+            raise HttpError(400, "bad_input",
+                            "overrides must be an object or JSON")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = macros_query(action=action, home=home, args=args,
+                           overrides=overrides, confirm=confirm,
+                           **text, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "macros_failed"),
+                            str(out.get("error")
+                                or "macros failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 144: composed offline query; GET reads, queue drain
