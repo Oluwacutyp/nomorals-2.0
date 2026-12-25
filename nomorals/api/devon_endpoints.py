@@ -455,6 +455,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/macros", "devon_macros"),
     ("GET", "/v1/devon/regex-lab", "devon_regex_lab"),
     ("POST", "/v1/devon/regex-lab", "devon_regex_lab"),
+    ("GET", "/v1/devon/wordcraft", "devon_wordcraft"),
+    ("POST", "/v1/devon/wordcraft", "devon_wordcraft"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -583,6 +585,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/macros": "Macros start/step/checkpoint/stop/continue/run/delete/import + reads (JSON {action, name, description, tool, args, text, format, overrides, expect_contains, confirm, limit, offset}; writes POST-only, delete needs confirm=true, run needs live registry)",
     "GET /v1/devon/regex-lab": "Regex lab status/home/actions/flavours/languages/sessions/show paged (?action=flavours&limit=3&offset=3 | ?action=show&session_id=rx-…; reads never create the store)",
     "POST /v1/devon/regex-lab": "Regex lab explain/match/substitute/test/trace/code/verify/generate/session/link + reads (JSON {action, pattern, flavour, flags, text, texts, replacement, tests, description, positives, negatives, lang, code_lang, code, expected, session_id, link, trace_text, budget, limit, offset}; pattern/text POST-only so they never ride the query string; python runs in-process, other flavours named not verifiable without a code runner)",
+    "GET /v1/devon/wordcraft": "Wordcraft status/home/actions/kinds/inspect/paragraphs/outline/tables/styles/parts/text/parity/attribution paged (?action=paragraphs&source=doc.docx&limit=5&offset=5; workspace-confined .docx reads)",
+    "POST /v1/devon/wordcraft": "Wordcraft create/replace/style/add/table/metadata + reads (JSON {action, source, output, text, new_text, first_only, para, run, bold, italic, color, size, style_name, kind, level, ordered, headers, rows, title, author, limit, offset}; writes POST-only, source/output confined to the workspace)",
 }
 
 
@@ -5047,6 +5051,96 @@ class DevonEndpoints:
                                 or "regex_lab_failed"),
                             str(out.get("error")
                                 or "regex lab failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_wordcraft(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 159: composed wordcraft query; GET reads, document
+        # writes POST-only, paths confined to <NM_HOME>/workspace.
+        from nomorals.tools.wordcraft import wordcraft_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "kinds", "inspect",
+                 "paragraphs", "outline", "tables", "styles",
+                 "parts", "text", "parity", "attribution")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in (
+                    "create", "replace", "style", "add", "table",
+                    "metadata")
+                else f"unknown wordcraft action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("para", 0), ("run", 0),
+                               ("size", 0), ("level", 1)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        text = {}
+        for name_ in ("source", "output", "text", "new_text",
+                      "color", "style_name", "kind", "title",
+                      "author"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["kind"]:
+            text["kind"] = "paragraph"
+        bools = {}
+        for name_ in ("first_only", "ordered"):
+            raw = src.get(name_)
+            if raw is None:
+                bools[name_] = False
+            elif isinstance(raw, bool):
+                bools[name_] = raw
+            elif isinstance(raw, str) and raw.lower() in (
+                    "true", "false"):
+                bools[name_] = raw.lower() == "true"
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a boolean")
+        for name_ in ("bold", "italic"):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                bools[name_] = None
+            elif isinstance(raw, bool):
+                bools[name_] = raw
+            elif isinstance(raw, str) and raw.lower() in (
+                    "true", "false"):
+                bools[name_] = raw.lower() == "true"
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a boolean")
+        lists = {}
+        for name_ in ("headers", "rows"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, (str, list)):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string or list")
+            lists[name_] = raw
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = wordcraft_query(action=action, home=home,
+                              **text, **bools, **lists, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "wordcraft_failed"),
+                            str(out.get("error")
+                                or "wordcraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
