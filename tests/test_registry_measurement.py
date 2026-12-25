@@ -1,0 +1,107 @@
+"""CI-as-measurer for the registry census on main.
+
+Neither Muse environment could clone and run ``register_builtins()``
+locally, so this test runs in the repo's own CI environment instead.
+It asserts the knowns from the census audit and prints the unknowns
+so the next commit can pin them from measured truth, not memory.
+
+Knowns asserted:
+* tool census and needs-brain census match ``tests.registry_census``
+* no module failed to register
+* the duplicate-registration set is exactly the price-watch tick
+
+Unknowns printed (run with ``-s`` to see them):
+* discovered / unregistered capability extensions, with tool counts
+* deprecated tools
+* alias-like metadata declared on tool specs
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import unittest
+from collections import Counter
+
+from nomorals.tools.registry import ToolRegistry
+from tests.registry_census import NEEDS_BRAIN_CENSUS, TOOL_CENSUS
+
+EXPECTED_DUPLICATES = {"__price_watch_tick__"}
+
+
+class _DuplicateCapture(logging.Handler):
+    """Collect duplicate-registration warnings during register_builtins."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.duplicates: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        message = record.getMessage()
+        match = re.search(r"duplicate tool name '([^']+)'", message)
+        if match:
+            self.duplicates.append(match.group(1))
+
+
+class RegistryMeasurementTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.capture = _DuplicateCapture()
+        logger = logging.getLogger("nomorals.tools.registry")
+        cls._logger = logger
+        cls._old_level = logger.level
+        logger.addHandler(cls.capture)
+        logger.setLevel(logging.WARNING)
+        try:
+            cls.registry = ToolRegistry()
+            cls.registry.register_builtins()
+        finally:
+            logger.removeHandler(cls.capture)
+            logger.setLevel(cls._old_level)
+
+    def test_knowns_hold(self) -> None:
+        reg = self.registry
+        self.assertEqual(len(reg._tools), TOOL_CENSUS)
+        counted = sum(1 for name in reg._tools
+                      if reg.derived_needs_brain(name))
+        self.assertEqual(counted, NEEDS_BRAIN_CENSUS)
+        self.assertEqual(reg.failed_modules(), [])
+        self.assertEqual(set(self.capture.duplicates),
+                         EXPECTED_DUPLICATES)
+
+    def test_print_unknowns(self) -> None:
+        reg = self.registry
+        validation = reg.validate_capabilities()
+        capability_counts = Counter(
+            (spec.capability or "").strip()
+            for spec in reg._tools.values())
+        discovered = {
+            capability: capability_counts.get(capability, 0)
+            for capability in validation["unregistered_extensions"]
+        }
+        deprecated = sorted(
+            name for name, spec in reg._tools.items() if spec.deprecated)
+        alias_like = {
+            name: {
+                key: value
+                for key, value in (spec.metadata or {}).items()
+                if "alias" in key.lower()
+            }
+            for name, spec in sorted(reg._tools.items())
+            if any("alias" in key.lower()
+                   for key in (spec.metadata or {}))
+        }
+        print("\nREGISTRY MEASUREMENT UNKNOWNS")
+        print(f"tools={len(reg._tools)}")
+        print(f"duplicate_registrations={sorted(self.capture.duplicates)}")
+        print(f"failed_modules={reg.failed_modules()}")
+        print(f"capability_validation={validation}")
+        print(f"discovered_capabilities_with_counts={discovered}")
+        print(f"deprecated={deprecated}")
+        print(f"alias_like_metadata={alias_like}")
+        # Printing is the point; the knowns test above is the gate.
+        self.assertTrue(True)
+
+
+if __name__ == "__main__":
+    unittest.main()
