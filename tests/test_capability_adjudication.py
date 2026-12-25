@@ -238,5 +238,158 @@ class LegacyAliasPersistenceTests(unittest.TestCase):
             self.assertNotIn('"memory.read"', stored)
 
 
+
+class LegacyWildcardPatternTests(unittest.TestCase):
+    """Legacy wildcard patterns expand to canonical capabilities:
+    a stored ``memory.*`` deny must still deny mem.read/mem.write
+    (the exact-alias migration alone left it matching nothing),
+    and legacy wildcard grants must still grant."""
+
+    def test_pattern_expansion_table(self) -> None:
+        from nomorals.core.policy import canonical_capability_patterns
+
+        cases = {
+            "memory.*": ("mem.read", "mem.write"),
+            "memory*": ("mem.read", "mem.write"),
+            "memory.read*": ("mem.read",),
+            "memory.write*": ("mem.write",),
+            "network.*": ("net.out",),
+            "network*": ("net.out",),
+            "shell*": ("exec.shell",),
+            "shell.*": ("exec.shell",),
+            "code.bisect*": ("exec.shell",),
+            "media*": ("media.gen",),
+            # Exact aliases keep their one canonical name.
+            "memory": ("mem.write",),
+            "network": ("net.out",),
+            # Canonical / extension patterns pass through un-narrowed.
+            "fs.*": ("fs.*",),
+            "net*": ("net*",),
+            "mem*": ("mem*",),
+            "mem.*": ("mem.*",),
+            "media.g*": ("media.g*",),
+            "*": ("*",),
+            "adopted.cap": ("adopted.cap",),
+        }
+        for pattern, expected in cases.items():
+            self.assertEqual(
+                canonical_capability_patterns(pattern), expected, pattern)
+
+    def test_legacy_wildcard_grants_bite(self) -> None:
+        grants = {
+            "memory.*": ("mem.read", "mem.write"),
+            "memory*": ("mem.read", "mem.write"),
+            "network*": ("net.out",),
+            "network.*": ("net.out",),
+            "shell*": ("exec.shell",),
+            "code.bisect*": ("exec.shell",),
+            "media*": ("media.gen",),
+            "memory.read*": ("mem.read",),
+        }
+        for pattern, caps in grants.items():
+            grant = CapabilitySet.of(pattern)
+            for cap in caps:
+                self.assertTrue(grant.grants(cap), (pattern, cap))
+            # Expansion is exact: no canonical sibling leaks in.
+            self.assertEqual(set(grant.patterns), set(caps), pattern)
+        self.assertFalse(CapabilitySet.of("memory.read*").grants("mem.write"))
+        self.assertFalse(CapabilitySet.of("network*").grants("net.browser"))
+        # Canonical patterns are not narrowed by the legacy table.
+        self.assertTrue(CapabilitySet.of("net*").grants("net.browser"))
+        self.assertEqual(
+            TimedGrant("memory.*", ttl_s=60).patterns,
+            frozenset({"mem.read", "mem.write"}))
+
+    def test_legacy_wildcard_deny_bites(self) -> None:
+        policy = Policy(audit_mode="memory")
+        policy.grant("mem.read", "mem.write", "net.out", "exec.shell")
+        policy.deny("memory.*", note="no memory")
+        policy.deny("network*", note="no network")
+        policy.deny("shell*", note="no shell")
+        for cap, note in (("mem.read", "no memory"),
+                          ("mem.write", "no memory"),
+                          ("net.out", "no network"),
+                          ("exec.shell", "no shell")):
+            decision = policy.check(cap, actor="owner")
+            self.assertFalse(decision.allowed, cap)
+            self.assertEqual(decision.reason, note, cap)
+        # Persisted form is canonical rows, one per capability.
+        self.assertEqual(
+            sorted(r["capability"] for r in policy.list_rules()),
+            ["exec.shell", "mem.read", "mem.write", "net.out"])
+
+    def test_persisted_legacy_wildcard_deny_and_grant_bite(self) -> None:
+        db = _Db()
+        Policy(audit_mode="memory").save_rules(db)  # create schema
+        db.execute(
+            "INSERT INTO policy_grants (capability) VALUES ('memory.*')")
+        db.execute(
+            "INSERT INTO policy_grants (capability) VALUES ('network*')")
+        db.execute(
+            "INSERT INTO policy_rules"
+            " (capability, effect, note, priority, conditional)"
+            " VALUES ('memory.*', 'deny', 'no memory', 100, 0)")
+        policy = Policy(audit_mode="memory")
+        policy.load_rules(db)
+        self.assertEqual(policy.list_grants(),
+                         ["mem.read", "mem.write", "net.out"])
+        for cap in ("mem.read", "mem.write"):
+            decision = policy.check(cap, actor="owner")
+            self.assertFalse(decision.allowed, cap)
+            self.assertEqual(decision.reason, "no memory", cap)
+        self.assertTrue(
+            policy.check("net.out", actor="owner").allowed)
+        # Re-saving stores only canonical names.
+        policy.save_rules(db)
+        stored = {r["capability"] for r in db.query(
+            "SELECT capability FROM policy_grants")}
+        stored |= {r["capability"] for r in db.query(
+            "SELECT capability FROM policy_rules")}
+        self.assertEqual(stored, {"mem.read", "mem.write", "net.out"})
+
+    def test_expand_and_minus_keep_legacy_semantics(self) -> None:
+        grant = CapabilitySet.of("memory.*", "net.out")
+        self.assertEqual(grant.as_list(),
+                         ["mem.read", "mem.write", "net.out"])
+        self.assertEqual(
+            grant.minus("memory.*").as_list(), ["net.out"])
+        self.assertEqual(
+            CapabilitySet.all().minus("memory.*").grants("mem.read"),
+            False)
+        self.assertTrue(
+            CapabilitySet.all().minus("memory.*").grants("fs.read"))
+        both = CapabilitySet.of("memory*").intersect(
+            CapabilitySet.of("mem.read", "fs.read"))
+        self.assertEqual(both.as_list(), ["mem.read"])
+
+    def test_legacy_wildcard_grant_registry_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "grant-registry.json"
+            path.write_text(json.dumps({
+                "format": "core.grant_registry.v1",
+                "grants": {"grt_legacy_wild": {
+                    "grant_id": "grt_legacy_wild",
+                    "patterns": ["memory.*", "shell*"],
+                    "actor": "owner", "subject": "", "note": "",
+                    "source": "test", "issued_at": time.time(),
+                    "expires_at": time.time() + 3600, "ttl_s": 3600,
+                    "state": "active", "revoked_at": None,
+                    "revoked_by": "", "revoke_note": "",
+                }},
+                "events": [],
+            }))
+            registry = GrantRegistry(path)
+            self.assertTrue(registry.grants("grt_legacy_wild", "mem.read"))
+            self.assertTrue(registry.grants("grt_legacy_wild", "mem.write"))
+            self.assertTrue(registry.grants("grt_legacy_wild", "exec.shell"))
+            self.assertEqual(
+                registry.get("grt_legacy_wild")["patterns"],
+                ["exec.shell", "mem.read", "mem.write"])
+            registry.save()
+            stored = path.read_text()
+            self.assertNotIn('"memory.*"', stored)
+            self.assertNotIn('"shell*"', stored)
+
+
 if __name__ == "__main__":
     unittest.main()
