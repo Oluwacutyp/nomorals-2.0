@@ -156,7 +156,7 @@ def register(registry: Any) -> None:
             "its backends and honest availability. Use this to discover "
             "what an integration can do before asking for it."
         ),
-        capability="network",
+        capability="net.out",
         parameters={},
     )
     # ``context`` defaults: the registry strips reserved kwargs
@@ -179,7 +179,7 @@ def register(registry: Any) -> None:
             "Args: integration (optional — omit for all). A backend with "
             "no code path is reported available=false, never as working."
         ),
-        capability="network",
+        capability="net.out",
         parameters={
             "integration": "str — optional integration id, e.g. 'email'",
         },
