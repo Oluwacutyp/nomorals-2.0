@@ -366,7 +366,7 @@ def register(registry: Any) -> None:
             "finished goal into the knowledge graph + skill library. "
             "action=reflect <goal_id> (fresh pass) | list | last."
         ),
-        capability="memory.write",
+        capability="mem.write",
         parameters={
             "action": "str — reflect|list|last",
             "goal_id": "str — the finished goal to reflect on (reflect)",
