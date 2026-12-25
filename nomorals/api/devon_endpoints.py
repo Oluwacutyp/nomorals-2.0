@@ -381,6 +381,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/artist", "devon_artist"),
     ("GET", "/v1/devon/archive", "devon_archive"),
     ("POST", "/v1/devon/archive", "devon_archive"),
+    ("GET", "/v1/devon/cipher", "devon_cipher"),
+    ("POST", "/v1/devon/cipher", "devon_cipher"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -435,6 +437,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/map": "Devon Atlas packs/find/near/route/view/overlays/overlay/marks/status paged tickets with receipts (?action=find&q=Ilawe | ?action=near&point=7.62,5.22 | ?action=route&start=Ilawe&end=Ado+Ekiti&limit=5&offset=5 | ?action=status; local packs, federation owner-gated)",
     "GET /v1/devon/archive": "Archive status/formats/inspect/list paged entries without extracting (?path=archives/x.zip | ?action=list&path=archives/x.zip&limit=5&offset=5 | ?action=status; magic-byte format, Archivist engine)",
     "POST /v1/devon/archive": "Archive create/extract/compress/append/remove + reads (JSON {action, path, sources, name, destination, format, members, password, limit, offset}; password POST-only, never echoed)",
+    "GET /v1/devon/cipher": "Cipher status/algorithms paged catalogue only (?action=status | ?action=algorithms&limit=5&offset=5; data and secrets are POST-only, never in a query string)",
+    "POST /v1/devon/cipher": "Cipher classic/hash/hmac/encrypt/decrypt + reads (JSON {action, data, algorithm, shift, keyword, decrypt, key, passphrase, blob, mode, iterations, limit, offset}; key/passphrase/keyword POST-only, never echoed)",
 }
 
 
@@ -2564,6 +2568,68 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "archive failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_cipher(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 122: composed cipher query over the classic/HMAC
+        # organ + audited core AES. GET serves status/algorithms
+        # only — data, key, passphrase and keyword are POST-body
+        # only, never a query string, never echoed back.
+        from nomorals.tools.cipher import cipher_query
+
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in
+                 ("action", "data", "algorithm", "shift", "keyword",
+                  "decrypt", "key", "passphrase", "blob", "mode",
+                  "iterations", "limit", "offset")}
+        else:
+            q = {k: request.query.get(k)
+                 for k in ("action", "limit", "offset")}
+        action = str(q.get("action") or "status")
+        if not is_post and action not in ("status", "home",
+                                          "algorithms"):
+            raise HttpError(400, "bad_input",
+                            "cipher data/secrets are POST-only; "
+                            "GET serves status/algorithms")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("shift", 0), ("iterations", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        decrypt = q.get("decrypt") or False
+        if not isinstance(decrypt, bool):
+            raise HttpError(400, "bad_input",
+                            "decrypt must be a boolean")
+        out = cipher_query(
+            action=action, data=str(q.get("data") or ""),
+            algorithm=str(q.get("algorithm") or ""),
+            shift=numbers["shift"],
+            keyword=str(q.get("keyword") or "") if is_post else "",
+            decrypt=decrypt,
+            key=str(q.get("key") or "") if is_post else "",
+            passphrase=(str(q.get("passphrase") or "")
+                        if is_post else ""),
+            blob=str(q.get("blob") or ""),
+            mode=str(q.get("mode") or ""),
+            iterations=numbers["iterations"],
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind") or "cipher_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "cipher failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
