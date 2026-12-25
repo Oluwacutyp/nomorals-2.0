@@ -238,10 +238,13 @@ def canonical_capability_patterns(pattern: str) -> tuple[str, ...]:
     ``memory.*`` and ``memory*`` mean ``mem.read`` + ``mem.write``,
     ``memory.read*`` means ``mem.read``, ``network*`` / ``shell*``
     / ``media*`` / ``code.bisect*`` mean ``net.out`` /
-    ``exec.shell`` / ``media.gen`` / ``exec.shell``. A dotted
-    family pattern over a legacy root (``network.*``) means that
-    root's canonical capability even though it matched no exact
-    legacy name. Exact aliases expand to their one canonical
+    ``exec.shell`` / ``media.gen`` / ``exec.shell``. Exactly
+    ``<alias>.*`` (``network.*``, ``shell.*``, ``media.*``,
+    ``code.bisect.*``) also means that alias's canonical
+    capability even though it matched no exact legacy name;
+    no other dotted suffix does — ``network.foo*``,
+    ``shell.foo*`` and ``memory.?`` pass through unchanged.
+    Exact aliases expand to their one canonical
     name. Anything else — canonical patterns (``fs.*``, ``net*``,
     ``mem.*``), extension patterns, ``*`` — passes through as
     itself, so canonical grants are never narrowed by the legacy
@@ -267,10 +270,10 @@ def canonical_capability_patterns(pattern: str) -> tuple[str, ...]:
                if fnmatch.fnmatchcase(alias, pattern)}
     if matched:
         return tuple(sorted(matched))
-    stem = literal.rstrip(".")
-    family = LEGACY_CAPABILITY_ALIASES.get(stem)
-    if family is not None:
-        return (family,)
+    if pattern.endswith(".*"):
+        family = LEGACY_CAPABILITY_ALIASES.get(pattern[:-2])
+        if family is not None:
+            return (family,)
     return (pattern,)
 
 

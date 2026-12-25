@@ -258,7 +258,21 @@ class LegacyWildcardPatternTests(unittest.TestCase):
             "shell*": ("exec.shell",),
             "shell.*": ("exec.shell",),
             "code.bisect*": ("exec.shell",),
+            "code.bisect.*": ("exec.shell",),
             "media*": ("media.gen",),
+            "media.*": ("media.gen",),
+            "memory.read.*": ("mem.read",),
+            "memory.write.*": ("mem.write",),
+            # Only exactly <alias>.* gets the dotted-family
+            # fallback; other dotted suffixes pass through.
+            "network.foo*": ("network.foo*",),
+            "shell.foo*": ("shell.foo*",),
+            "media.foo*": ("media.foo*",),
+            "code.bisect.foo*": ("code.bisect.foo*",),
+            "memory.foo*": ("memory.foo*",),
+            "memory.?": ("memory.?",),
+            "network.?": ("network.?",),
+            "shell.?": ("shell.?",),
             # Exact aliases keep their one canonical name.
             "memory": ("mem.write",),
             "network": ("net.out",),
@@ -294,6 +308,13 @@ class LegacyWildcardPatternTests(unittest.TestCase):
             self.assertEqual(set(grant.patterns), set(caps), pattern)
         self.assertFalse(CapabilitySet.of("memory.read*").grants("mem.write"))
         self.assertFalse(CapabilitySet.of("network*").grants("net.browser"))
+        # Non-<alias>.* dotted patterns are not widened to the
+        # alias's canonical capability.
+        self.assertFalse(
+            CapabilitySet.of("network.foo*").grants("net.out"))
+        self.assertFalse(CapabilitySet.of("shell.foo*").grants("exec.shell"))
+        self.assertFalse(CapabilitySet.of("memory.?").grants("mem.write"))
+        self.assertFalse(CapabilitySet.of("memory.?").grants("mem.read"))
         # Canonical patterns are not narrowed by the legacy table.
         self.assertTrue(CapabilitySet.of("net*").grants("net.browser"))
         self.assertEqual(
