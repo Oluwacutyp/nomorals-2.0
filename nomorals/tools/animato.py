@@ -116,7 +116,11 @@ def register(registry: Any) -> None:
             "YouTube when asked or handed back as the exported file. "
             "Returns ok/project/episode_id/job_id/run_id/video_path/"
             "published/rungs/notes with every rung named honestly."),
-        capability="media.gen",
+        # Max rung is the YouTube publish (social.post); export-only
+        # rendering is media.gen via the "*" fallback narrowing.
+        capability="social.post",
+        action_capabilities={"@publish": "social.post",
+                             "*": "media.gen"},
         examples=[
             'animato_spark("why the moon looks bigger on the horizon")',
             'animato_spark("a 60 second story about a lighthouse keeper", '
@@ -136,7 +140,14 @@ def register(registry: Any) -> None:
             "recent runs. The durable 'animato autopost' job fires "
             "action=run every 30 minutes; call it directly only when "
             "the owner asks for due episodes to go out now."),
-        capability="media.gen",
+        # action=run posts episodes to YouTube (social.post max);
+        # start/stop flip the mission switch (sched.write);
+        # status is a read.
+        capability="social.post",
+        action_capabilities={"run": "social.post",
+                             "start": "sched.write",
+                             "stop": "sched.write",
+                             "status": "fs.read"},
         examples=[
             'animato_autopost("status")',
             'animato_autopost("start")',

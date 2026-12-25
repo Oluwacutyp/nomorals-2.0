@@ -690,7 +690,32 @@ def register(registry: Any) -> None:
             "proposal_approve|weakness_approve|congestion|logistics|"
             "distill. Read-mostly; proposal_approve hands the fix to "
             "the upgrade queue."),
-        capability="mem.read",
+        # Max rung: proposal_approve / weakness_approve apply a
+        # sandbox-gated fix and hand it to the upgrade queue, and
+        # the tick actions run L5 organs — sys.config, not the
+        # mem.read every action used to ride. Inspection actions
+        # keep mem.read; unknown actions need the maximum.
+        capability="sys.config",
+        action_capabilities={
+            "overview": "mem.read",
+            "failures": "mem.read",
+            "calibration": "mem.read",
+            "thresholds": "mem.read",
+            "trajectories": "mem.read",
+            "thinking": "mem.read",
+            "abstention": "mem.read",
+            "lessons": "mem.read",
+            "proposals": "mem.read",
+            "congestion": "mem.read",
+            "logistics": "mem.read",
+            "distill": "mem.read",
+            "proposal_approve": "sys.config",
+            "approve_proposal": "sys.config",
+            "weakness_approve": "sys.config",
+            "golden_run": "sys.config",
+            "mission_health": "sys.config",
+            "braineval_feed": "sys.config",
+        },
         parameters={
             "action": "str — see description",
             "limit": "str — max rows",

@@ -292,6 +292,26 @@ class ToolSpec:
     # must not demand the write grant, and a write action must never
     # ride a read grant. Keys are action names (lower-cased), values
     # are Capability.* strings. Unlisted actions use ``capability``.
+    #
+    # Max-capability rungs (2026-12-25 audit): the maximum action is
+    # often gated by more than ``action=`` — a sub-verb
+    # (``pay`` + ``sub=charge``), a truthy parameter
+    # (``publish="youtube"``), or free text that arms a stronger
+    # organ (a shopping goal). Declaring only the common rung
+    # (``net.out`` / ``media.gen`` / ``agent.plan`` / ``mem.read``)
+    # let the maximum action ride the lesser grant. Key grammar,
+    # most specific first:
+    #   ``action:sub``   action= and sub= both match
+    #   ``action``       action= matches
+    #   ``@param~regex`` str(kwargs[param]) matches regex (search,
+    #                    case-insensitive), in declaration order
+    #   ``@param``       kwargs[param] is truthy / non-blank
+    #   ``*``            fallback narrowing for calls matching no
+    #                    key above (param-gated tools whose common
+    #                    rung is below the declared maximum)
+    # A call matching nothing uses ``capability`` — the maximum —
+    # so an unlisted or unknown shape fails toward the strong
+    # grant, never the weak one.
     action_capabilities: dict[str, str] = field(default_factory=dict)
     parameters: dict[str, Any] = field(default_factory=dict)
     # Confirmation level: False = none, True = text confirmation token,
@@ -375,6 +395,24 @@ class ToolSpec:
                     f"tool {self.name!r}: action_capabilities entries "
                     f"must map a non-empty action to a real capability; "
                     f"got {_action!r}: {_cap!r}")
+            if _a.startswith("@") and "~" in _a:
+                _param, _, _pattern = _a[1:].partition("~")
+                if not _param or not _pattern:
+                    raise ValidationError(
+                        f"tool {self.name!r}: action_capabilities "
+                        f"param-pattern keys must be '@param~regex'; "
+                        f"got {_action!r}")
+                try:
+                    re.compile(_pattern)
+                except re.error as exc:
+                    raise ValidationError(
+                        f"tool {self.name!r}: action_capabilities "
+                        f"key {_action!r} has an invalid regex: {exc}"
+                    ) from exc
+            elif _a.startswith("@") and len(_a) == 1:
+                raise ValidationError(
+                    f"tool {self.name!r}: action_capabilities "
+                    f"param keys must be '@param'; got {_action!r}")
             _ac[_a] = _c
         self.action_capabilities = _ac
         # The cancellation + lease declarations are typed: malformed
@@ -419,15 +457,42 @@ class ToolSpec:
                 f"False; got {self.needs_brain!r}")
 
     def capability_for(self, kwargs: dict[str, Any] | None = None) -> str:
-        """The capability one call needs: the per-action narrowing
-        for its ``action=`` value when declared, else the tool's
-        declared (maximum) capability."""
-        if self.action_capabilities:
-            action = str((kwargs or {}).get("action") or "").strip().lower()
+        """The capability one call needs.
+
+        Most specific declared rung wins: ``action:sub``, then
+        ``action``, then ``@param~regex`` / ``@param`` keys in
+        declaration order, then the ``*`` fallback narrowing.
+        A call matching no key needs the tool's declared
+        (maximum) capability — unknown shapes fail strong.
+        """
+        if not self.action_capabilities:
+            return self.capability
+        kw = kwargs or {}
+        action = str(kw.get("action") or "").strip().lower()
+        sub = str(kw.get("sub") or "").strip().lower()
+        if action and sub:
+            narrowed = self.action_capabilities.get(f"{action}:{sub}")
+            if narrowed:
+                return narrowed
+        if action:
             narrowed = self.action_capabilities.get(action)
             if narrowed:
                 return narrowed
-        return self.capability
+        for key, cap in self.action_capabilities.items():
+            if not key.startswith("@"):
+                continue
+            param, tilde, pattern = key[1:].partition("~")
+            value = kw.get(param)
+            if tilde:
+                if value is not None and re.search(
+                        pattern, str(value), re.IGNORECASE):
+                    return cap
+            elif value is True or (
+                    value is not None
+                    and str(value).strip().lower()
+                    not in ("", "false", "0", "none")):
+                return cap
+        return self.action_capabilities.get("*") or self.capability
 
     def resolved_annotations(self) -> dict[str, bool]:
         """Explicit annotations merged over kind-derived defaults."""

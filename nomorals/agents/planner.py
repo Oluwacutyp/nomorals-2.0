@@ -1044,7 +1044,17 @@ def register(registry: Any) -> None:
             "and run it. Uses available integrations (email, calendar, shopping). "
             "Returns the plan and execution results."
         ),
-        capability="agent.plan",
+        # Max rung: a shopping goal arms the vault-backed browser
+        # integration (cart + checkout to the payment step) —
+        # finance, not agent.plan. The pattern mirrors the
+        # handler's own shopping trigger words exactly, so the
+        # gate and the organ arm on the same goals; other goals
+        # keep agent.plan via the "*" fallback narrowing.
+        capability="finance",
+        action_capabilities={
+            "@goal~shop|buy|purchase|cart|checkout": "finance",
+            "*": "agent.plan",
+        },
         parameters={
             "goal": "str — natural language goal (e.g. 'Plan a dinner party for 6')",
             "account": "str — account identifier for integrations (optional)",
