@@ -24,7 +24,7 @@ permissions:
 
 concurrency:
   group: registry-measurement-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   measure:
