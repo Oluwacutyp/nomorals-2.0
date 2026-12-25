@@ -423,6 +423,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/hardware", "devon_hardware"),
     ("GET", "/v1/devon/bench", "devon_bench"),
     ("POST", "/v1/devon/bench", "devon_bench"),
+    ("GET", "/v1/devon/installed-apps", "devon_installed_apps"),
+    ("POST", "/v1/devon/installed-apps", "devon_installed_apps"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -519,6 +521,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/hardware": "Hardware probe + reads (JSON {action, frames, limit, offset}; probe frames>0 POST-only, real capture probe)",
     "GET /v1/devon/bench": "Bench status/home/sections/metrics/learning/doctor/history paged (?action=history&limit=2&offset=2 | ?action=status; recorded runs only, never faked)",
     "POST /v1/devon/bench": "Bench speed_proofs + reads (JSON {action, limit, offset}; speed proofs measure live and record, POST-only)",
+    "GET /v1/devon/installed-apps": "Installed-apps status/home/actions/list/search/running paged (?action=list&limit=5&offset=5 | ?action=search&query=code; host inventory, cache staleness named)",
+    "POST /v1/devon/installed-apps": "Installed-apps refresh/launch/focus/kill + reads (JSON {action, query, name, target, source, session, args, include_hidden, force, limit, offset}; host actions POST-only)",
 }
 
 
@@ -3962,6 +3966,58 @@ class DevonEndpoints:
                                 or "bench_failed"),
                             str(out.get("error")
                                 or "bench failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_installed_apps(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 143: composed installed-apps query; GET reads, host
+        # actions (refresh/launch/focus/kill) POST-only.
+        from nomorals.tools.installed_apps import installed_apps_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        bools = {}
+        for name in ("include_hidden", "force"):
+            raw = src.get(name, False)
+            if isinstance(raw, bool):
+                bools[name] = raw
+            elif isinstance(raw, str) and raw.strip().lower() in (
+                    "true", "1", "yes", "false", "0", "no", ""):
+                bools[name] = raw.strip().lower() in ("true", "1", "yes")
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a boolean")
+        if not is_post and action in ("refresh", "launch", "focus",
+                                      "kill"):
+            raise HttpError(400, "bad_input",
+                            f"{action} is POST-only")
+        out = installed_apps_query(
+            action=action, query=str(src.get("query") or ""),
+            name=str(src.get("name") or ""),
+            target=str(src.get("target") or ""),
+            source=str(src.get("source") or ""),
+            session=str(src.get("session") or ""),
+            args=src.get("args"), **bools, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "installed_apps_failed"),
+                            str(out.get("error")
+                                or "installed-apps failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
