@@ -234,7 +234,13 @@ def scoreboard(sport: str = "football", league: str = "",
                 f"expected slug/id {expected!r}, payload says "
                 f"{identity or 'nothing'!r} — board not "
                 "mislabelled")
-    rows = [_event_row(e) for e in events if isinstance(e, dict)]
+    # Live proof 2026-12-25: ESPN cricket off-season returns
+    # events=[{}] placeholder. An event with no id, name or
+    # competitors is not a match; counting it dressed an empty
+    # board as "1 match(es)".
+    rows = [row for row in (_event_row(e) for e in events
+                            if isinstance(e, dict))
+            if row["id"] or row["name"] or row["competitors"]]
     wanted = {"live": "in", "fixtures": "pre",
               "results": "post"}.get(view)
     total = len(rows)
