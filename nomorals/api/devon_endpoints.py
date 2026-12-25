@@ -453,6 +453,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/pulses", "devon_pulses"),
     ("GET", "/v1/devon/macros", "devon_macros"),
     ("POST", "/v1/devon/macros", "devon_macros"),
+    ("GET", "/v1/devon/regex-lab", "devon_regex_lab"),
+    ("POST", "/v1/devon/regex-lab", "devon_regex_lab"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -579,6 +581,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/pulses": "Pulses adopt + reads (JSON {action, timezone, slot, on_date, before, after, confirm, limit, offset}; adopt POST-only and needs confirm=true)",
     "GET /v1/devon/macros": "Macros status/home/actions/list/show/export/recording paged (?action=list&limit=5&offset=5 | ?action=show&name=flow; reads never create a database)",
     "POST /v1/devon/macros": "Macros start/step/checkpoint/stop/continue/run/delete/import + reads (JSON {action, name, description, tool, args, text, format, overrides, expect_contains, confirm, limit, offset}; writes POST-only, delete needs confirm=true, run needs live registry)",
+    "GET /v1/devon/regex-lab": "Regex lab status/home/actions/flavours/languages/sessions/show paged (?action=flavours&limit=3&offset=3 | ?action=show&session_id=rx-…; reads never create the store)",
+    "POST /v1/devon/regex-lab": "Regex lab explain/match/substitute/test/trace/code/verify/generate/session/link + reads (JSON {action, pattern, flavour, flags, text, texts, replacement, tests, description, positives, negatives, lang, code_lang, code, expected, session_id, link, trace_text, budget, limit, offset}; pattern/text POST-only so they never ride the query string; python runs in-process, other flavours named not verifiable without a code runner)",
 }
 
 
@@ -4969,6 +4973,81 @@ class DevonEndpoints:
                                 or "macros failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
+
+    def h_devon_regex_lab(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 158: composed regex-lab query; GET catalogue/session
+        # reads only, pattern/text-bearing actions POST-only.
+        from nomorals.tools.regex_lab import regex_lab_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "flavours",
+                 "languages", "sessions", "show")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in (
+                    "explain", "match", "substitute", "test",
+                    "trace", "code", "verify", "generate",
+                    "session", "link")
+                else f"unknown regex-lab action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("budget", 10000)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        text = {}
+        for name_ in ("flavour", "flags", "description", "lang",
+                      "code_lang", "code", "session_id", "link"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["flavour"]:
+            text["flavour"] = "python"
+        if not text["lang"]:
+            text["lang"] = "python"
+        # None means "not given" so an empty pattern/text stays valid.
+        optional = {}
+        for name_ in ("pattern", "text", "replacement",
+                      "trace_text"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            optional[name_] = raw
+        lists = {}
+        for name_ in ("texts", "positives", "negatives", "tests",
+                      "expected"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, list):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a list")
+            lists[name_] = raw
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = regex_lab_query(action=action, home=home,
+                              **optional, **lists, **text, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "regex_lab_failed"),
+                            str(out.get("error")
+                                or "regex lab failed")[:400])
+        return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 144: composed offline query; GET reads, queue drain

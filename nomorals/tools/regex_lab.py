@@ -53,6 +53,8 @@ __all__ = [
     "encode_link",
     "decode_link",
     "register",
+    "regex_lab_query",
+    "format_regex_lab_query",
 ]
 
 FLAVOURS = ("python", "javascript", "go", "rust", "java", "dotnet",
@@ -1004,7 +1006,8 @@ def _run_foreign(pattern: str, texts: list[str], flavour: str,
     if result.get("timed_out"):
         return {"ok": True, "verifiable": False,
                 "reason": f"not verified — the {lang} run timed out"}
-    stdout = (result.get("stdout") or "").strip()
+    raw_out = result.get("stdout")
+    stdout = raw_out.strip() if isinstance(raw_out, str) else ""
     try:
         doc = json.loads(stdout)
     except ValueError:
@@ -1174,7 +1177,9 @@ def substitute_pattern(pattern: str, replacement: str, text: str,
                 "reason": "not verified — the runner returned "
                           "nothing usable"}
     try:
-        doc = json.loads((result.get("stdout") or "").strip())
+        raw_out = result.get("stdout")
+        doc = json.loads(raw_out.strip()
+                         if isinstance(raw_out, str) else "")
     except ValueError:
         return {**base, "ok": True, "verifiable": False,
                 "result": "", "count": 0, "error": "",
@@ -1895,9 +1900,14 @@ def verify_code(code: str, lang: str,
                 "diff": "", "error": "",
                 "reason": "not verified — the runner returned "
                           "nothing usable"}
-    stdout = (result.get("stdout") or "").strip()
-    stderr = (result.get("stderr") or "").strip()
-    exit_code = int(result.get("exit_code", -1))
+    raw_out = result.get("stdout")
+    stdout = raw_out.strip() if isinstance(raw_out, str) else ""
+    raw_err = result.get("stderr")
+    stderr = raw_err.strip() if isinstance(raw_err, str) else ""
+    try:
+        exit_code = int(result.get("exit_code", -1))
+    except (TypeError, ValueError):
+        exit_code = -1
     if result.get("timed_out") or exit_code != 0:
         return {**base, "ok": True, "verified": False,
                 "stdout": stdout, "stderr": stderr,
@@ -2400,7 +2410,8 @@ def format_regex_reply(record: dict[str, Any]) -> str:
                 str(record.get("error") or "unknown error"))
     lines = [f"regex `{record.get('pattern', '')}` "
              f"({record.get('flavour', 'python')})"]
-    generated = record.get("generated") or {}
+    generated = record.get("generated")
+    generated = generated if isinstance(generated, dict) else {}
     if generated:
         if generated.get("proved"):
             suffix = (f" (template: {generated['template']})"
@@ -2410,7 +2421,8 @@ def format_regex_reply(record: dict[str, Any]) -> str:
         else:
             lines.append("generated but NOT proved — failures: " +
                          "; ".join(generated.get("failures", [])))
-    explanation = record.get("explanation") or {}
+    explanation = record.get("explanation")
+    explanation = explanation if isinstance(explanation, dict) else {}
     tokens = explanation.get("tokens", [])
     if tokens:
         lines.append("what it means:")
@@ -2418,7 +2430,8 @@ def format_regex_reply(record: dict[str, Any]) -> str:
             lines.append(f"  `{token['text']}` — {token['plain']}")
         if len(tokens) > 12:
             lines.append(f"  … and {len(tokens) - 12} more tokens")
-    matched = record.get("matches") or {}
+    matched = record.get("matches")
+    matched = matched if isinstance(matched, dict) else {}
     if matched.get("results") is not None:
         if not matched.get("verifiable", True):
             lines.append("matches: " +
@@ -2438,7 +2451,8 @@ def format_regex_reply(record: dict[str, Any]) -> str:
                         f"  `{row['text']}` → `{found['match']}` "
                         f"at {found['start']}-{found['end']} "
                         f"({groups})")
-    tested = record.get("tests") or {}
+    tested = record.get("tests")
+    tested = tested if isinstance(tested, dict) else {}
     if tested.get("total"):
         lines.append(
             f"unit tests: {tested['passed']}/{tested['total']} "
@@ -2450,7 +2464,8 @@ def format_regex_reply(record: dict[str, Any]) -> str:
                     f"{'' if row['should_match'] else 'NOT '}"
                     f"match but "
                     f"{'did not' if row['should_match'] else 'did'}")
-    sub = record.get("substitution") or {}
+    sub = record.get("substitution")
+    sub = sub if isinstance(sub, dict) else {}
     if sub:
         if sub.get("verifiable"):
             lines.append(
@@ -2460,7 +2475,8 @@ def format_regex_reply(record: dict[str, Any]) -> str:
             lines.append("substitution: " +
                          str(sub.get("reason") or
                              "not verifiable here"))
-    trace = record.get("trace") or {}
+    trace = record.get("trace")
+    trace = trace if isinstance(trace, dict) else {}
     if trace:
         if trace.get("blow_up"):
             lines.append(
@@ -2478,9 +2494,12 @@ def format_regex_reply(record: dict[str, Any]) -> str:
                 " steps")
         for note in trace.get("notes", []):
             lines.append(f"  note: {note}")
-    code = record.get("code") or {}
+    code = record.get("code")
+    code = code if isinstance(code, dict) else {}
     if code.get("ok"):
-        verification = record.get("code_verification") or {}
+        verification = record.get("code_verification")
+        verification = verification if isinstance(
+            verification, dict) else {}
         if verification.get("verified"):
             lines.append(
                 f"{code['lang']} snippet: verified — it ran and "
@@ -2700,3 +2719,564 @@ def register(registry: Any) -> None:
                 "error": f"unknown regex_lab action '{act}' "
                          "(explain|match|test|sub|debug|code|gen|"
                          "list|show)"}
+
+
+# ── composed parity query (wave 158) ─────────────────────────────────────────
+# One query over the regex organ exactly — no second parser, engine, or
+# store. Data-bearing actions are POST-only at the endpoint so patterns and
+# sample text never ride a query string; reads never create the store file.
+
+_REGEX_ACTIONS = (
+    ("status", "engines, flavours, languages, saved-session count"),
+    ("home", "actions, post-only writes, provenance; touches nothing"),
+    ("actions", "paged action catalogue"),
+    ("flavours", "paged flavours with the engine that can run each"),
+    ("languages", "paged snippet languages and which can execute here"),
+    ("explain", "plain-English token explanation (POST)"),
+    ("match", "matches with groups and positions (POST)"),
+    ("substitute", "replacement result and count (POST)"),
+    ("test", "unit-test suite verdicts (POST)"),
+    ("trace", "step-budget debug trace (POST)"),
+    ("code", "ready-to-paste snippet in a language (POST)"),
+    ("verify", "execute a snippet and compare match sets (POST)"),
+    ("generate", "pattern from a description, proved (POST)"),
+    ("session", "full workbench session, stored durably (POST)"),
+    ("sessions", "paged saved sessions"),
+    ("show", "one saved session by id, prefix, or regex: link"),
+    ("link", "encode a saved session or decode a regex: link (POST)"),
+)
+_REGEX_POST_ONLY = ("explain", "match", "substitute", "test", "trace",
+                    "code", "verify", "generate", "session", "link")
+_REGEX_NEEDS_PATTERN = ("explain", "match", "substitute", "test",
+                        "trace", "code")
+
+
+def _rq_err(kind: str, msg: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": False, "error_kind": kind, "error": msg, **extra}
+
+
+def _rq_page(rows: list, limit: int, offset: int) -> tuple[list, dict]:
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def _rq_engine(flavour: str, run_fn: Any) -> str:
+    """Provenance: which engine would actually run this flavour."""
+    if flavour == "python":
+        return "python re engine, in-process (offline)"
+    lang = RUN_LANG.get(flavour, "")
+    if lang and run_fn is not None:
+        return f"{flavour} engine via the {lang} code runner"
+    if lang:
+        return (f"no engine run — {flavour} needs the {lang} code "
+                "runner, none on this surface")
+    return (f"no engine run — {flavour} has no engine here, "
+            "labelled not verifiable, never simulated")
+
+
+def _rq_store_path(home: str) -> Path:
+    return _default_home(home or None) / "data" / REGEX_SESSIONS_FILENAME
+
+
+def regex_lab_query(action: str = "status", *, home: str = "",
+                    pattern: Any = None, flavour: str = "python",
+                    flags: str = "", text: Any = None,
+                    texts: Any = None, replacement: Any = None,
+                    tests: Any = None, description: str = "",
+                    positives: Any = None, negatives: Any = None,
+                    lang: str = "python", code_lang: str = "",
+                    code: str = "", expected: Any = None,
+                    session_id: str = "", link: str = "",
+                    trace_text: Any = None,
+                    budget: Any = DEFAULT_BUDGET,
+                    run_fn: Any = None, llm_fn: Any = None,
+                    store: Any = None, limit: Any = 20,
+                    offset: Any = 0) -> dict[str, Any]:
+    """Composed regex-lab query: organ exactly, paged, honest errors.
+
+    ``pattern``/``text``/``replacement`` use None for "not given" so an
+    explicitly empty pattern or sample stays a legitimate input.
+    Validation runs before any parser, engine, runner, or store touch.
+    """
+    action = str(action or "status").strip().lower()
+    names = [a for a, _ in _REGEX_ACTIONS]
+    if action not in names:
+        return _rq_err("bad_input",
+                       f"unknown regex-lab action {action!r}",
+                       actions=names)
+    for nm, val in (("limit", limit), ("offset", offset),
+                    ("budget", budget)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return _rq_err("bad_input", f"{nm} must be an integer")
+    if limit < 1 or offset < 0:
+        return _rq_err("bad_input", "limit >= 1 and offset >= 0")
+    if budget < 1:
+        return _rq_err("bad_input", "budget >= 1")
+    for nm, val in (("home", home), ("flavour", flavour),
+                    ("flags", flags), ("description", description),
+                    ("lang", lang), ("code_lang", code_lang),
+                    ("code", code), ("session_id", session_id),
+                    ("link", link)):
+        if not isinstance(val, str):
+            return _rq_err("bad_input", f"{nm} must be a string")
+    for nm, val in (("pattern", pattern), ("text", text),
+                    ("replacement", replacement),
+                    ("trace_text", trace_text)):
+        if val is not None and not isinstance(val, str):
+            return _rq_err("bad_input", f"{nm} must be a string")
+    for nm, val in (("texts", texts), ("positives", positives),
+                    ("negatives", negatives)):
+        if val is not None and (not isinstance(val, (list, tuple))
+                                or any(not isinstance(v, str)
+                                       for v in val)):
+            return _rq_err("bad_input",
+                           f"{nm} must be a list of strings")
+    if tests is not None:
+        if not isinstance(tests, (list, tuple)):
+            return _rq_err("bad_input", "tests must be a list")
+        for row in tests:
+            if (not isinstance(row, dict)
+                    or not isinstance(row.get("text"), str)
+                    or not isinstance(row.get("should_match"), bool)):
+                return _rq_err(
+                    "bad_input",
+                    "each test needs text (string) and "
+                    "should_match (boolean)")
+    if expected is not None and (
+            not isinstance(expected, (list, tuple))
+            or any(not isinstance(r, dict) for r in expected)):
+        return _rq_err("bad_input",
+                       "expected must be a list of match rows")
+    for nm, val in (("run_fn", run_fn), ("llm_fn", llm_fn)):
+        if val is not None and not callable(val):
+            return _rq_err("bad_input", f"{nm} must be callable")
+    if store is not None and not all(
+            callable(getattr(store, m, None))
+            for m in ("list", "get", "save")):
+        return _rq_err("bad_input",
+                       "store must be a regex session store")
+    flavour = (flavour or "python").strip().lower()
+    if flavour not in FLAVOURS:
+        return _rq_err("bad_input",
+                       f"unknown flavour {flavour!r} "
+                       f"(flavours: {', '.join(FLAVOURS)})")
+    lang = (lang or "python").strip().lower()
+    if lang not in _SNIPPETS:
+        return _rq_err("bad_input",
+                       f"unknown language {lang!r} (languages: "
+                       f"{', '.join(sorted(_SNIPPETS))})")
+    code_lang = code_lang.strip().lower()
+    if code_lang and code_lang not in _SNIPPETS:
+        return _rq_err("bad_input",
+                       f"unknown code language {code_lang!r}")
+    flag_error = _check_flags(flags or "", flavour)
+    if flag_error:
+        return _rq_err("bad_input", flag_error)
+    text_list = list(texts) if texts else (
+        [text] if text is not None else [])
+    if action in _REGEX_NEEDS_PATTERN and pattern is None:
+        return _rq_err("bad_input", f"{action} needs a pattern")
+    if action == "match" and not text_list:
+        return _rq_err("bad_input",
+                       "match needs text or texts to search")
+    if action == "substitute":
+        if replacement is None:
+            return _rq_err("bad_input",
+                           "substitute needs a replacement")
+        if not text_list:
+            return _rq_err("bad_input",
+                           "substitute needs text to replace in")
+    if action == "test" and not tests:
+        return _rq_err("bad_input",
+                       "test needs tests [{text, should_match}]")
+    if action == "trace" and text is None and trace_text is None \
+            and not text_list:
+        return _rq_err("bad_input", "trace needs text to trace")
+    if action == "verify":
+        if not code.strip():
+            return _rq_err("bad_input", "verify needs snippet code")
+        if expected is None and (pattern is None or not text_list):
+            return _rq_err(
+                "bad_input",
+                "verify needs expected match rows, or pattern + "
+                "text(s) to derive them from the real engine")
+    if action == "generate" and not description.strip():
+        return _rq_err("bad_input",
+                       "generate needs a description")
+    if action == "session":
+        if pattern is None and not description.strip():
+            return _rq_err("bad_input",
+                           "session needs a pattern or a description")
+        if replacement is not None and not text_list:
+            return _rq_err(
+                "bad_input",
+                "session substitution needs text to replace in")
+    if action == "show" and not session_id.strip():
+        return _rq_err("bad_input", "show needs a session_id")
+    if action == "link" and not link.strip() \
+            and not session_id.strip():
+        return _rq_err("bad_input",
+                       "link needs a regex: link to decode or a "
+                       "session_id to encode")
+
+    base = {"ok": True, "action": action,
+            "post_only": list(_REGEX_POST_ONLY),
+            "provenance": "regex_lab organ (parser, real engines, "
+                          "session store); no second engine"}
+    try:
+        if action in ("home", "actions"):
+            rows = [{"name": a, "does": d,
+                     "post_only": a in _REGEX_POST_ONLY}
+                    for a, d in _REGEX_ACTIONS]
+            page, meta = _rq_page(rows, limit, offset)
+            return {**base, **meta, "catalogue": page,
+                    "reads": [a for a in names
+                              if a not in _REGEX_POST_ONLY]}
+        if action == "flavours":
+            rows = [{"flavour": f,
+                     "engine": _rq_engine(f, run_fn),
+                     "verifiable_here": f == "python" or (
+                         f in RUN_LANG and run_fn is not None),
+                     "flags": "".join(sorted(_FLAGS.get(f, set())))}
+                    for f in FLAVOURS]
+            page, meta = _rq_page(rows, limit, offset)
+            return {**base, **meta, "flavours": page}
+        if action == "languages":
+            rows = [{"lang": name, "snippet": True,
+                     "executable_here": name in _SNIPPET_RUN_LANG
+                     and run_fn is not None,
+                     "runner_lang": _SNIPPET_RUN_LANG.get(name, "")}
+                    for name in sorted(_SNIPPETS)]
+            page, meta = _rq_page(rows, limit, offset)
+            return {**base, **meta, "languages": page}
+        if action == "status":
+            out = {**base, "flavours": list(FLAVOURS),
+                   "languages": sorted(_SNIPPETS),
+                   "engines": {f: _rq_engine(f, run_fn)
+                               for f in FLAVOURS},
+                   "store": "unknown", "sessions": []}
+            if store is None and not _rq_store_path(home).exists():
+                out["store"] = "unavailable"
+                out["store_note"] = (
+                    "no saved sessions yet (run a session first); "
+                    "reads never create the store")
+                out.update(count=0, total=0, has_more=False)
+                return out
+            rows = (store or open_regex_store(home or None)).list()
+            page, meta = _rq_page(rows, limit, offset)
+            out.update(store="ready", sessions=page, **meta)
+            return out
+        if action == "explain":
+            out = explain_pattern(pattern, flavour)
+            if not out["ok"]:
+                return _rq_err("bad_input", out["error"],
+                               unsupported=out.get("unsupported", []),
+                               error_pos=out.get("error_pos", 0))
+            tokens = out.pop("tokens")
+            out.pop("_ast", None)
+            page, meta = _rq_page(tokens, limit, offset)
+            return {**base, **out, **meta, "tokens": page,
+                    "provenance": "regex_lab parser, offline "
+                                  "(no engine run)"}
+        if action == "match":
+            out = match_pattern(pattern, text_list, flavour=flavour,
+                                flags=flags, run_fn=run_fn)
+            if not out["ok"]:
+                return _rq_err("bad_input", out["error"])
+            rows = out.pop("results")
+            page, meta = _rq_page(rows, limit, offset)
+            return {**base, **out, **meta, "results": page,
+                    "total_matches": sum(
+                        len(r.get("matches") or []) for r in rows),
+                    "provenance": _rq_engine(flavour, run_fn)}
+        if action == "substitute":
+            out = substitute_pattern(pattern, replacement,
+                                     text_list[0], flavour=flavour,
+                                     flags=flags, run_fn=run_fn)
+            if not out["ok"]:
+                return _rq_err("bad_input", out["error"])
+            return {**base, **out,
+                    "provenance": _rq_engine(flavour, run_fn)}
+        if action == "test":
+            out = run_regex_tests(pattern, list(tests),
+                                  flavour=flavour, flags=flags,
+                                  run_fn=run_fn)
+            if not out["ok"]:
+                return _rq_err("bad_input", out["error"])
+            rows = out.pop("results")
+            page, meta = _rq_page(rows, limit, offset)
+            return {**base, **meta, **out, "results": page,
+                    "provenance": _rq_engine(flavour, run_fn)}
+        if action == "trace":
+            traced = trace_text if trace_text is not None else (
+                text if text is not None else text_list[0])
+            out = debug_trace(pattern, traced, flavour=flavour,
+                              budget=budget, flags=flags)
+            if not out["ok"]:
+                return _rq_err("bad_input", out["error"])
+            steps = out.pop("steps")
+            page, meta = _rq_page(steps, limit, offset)
+            return {**base, **out, **meta, "steps": page,
+                    "provenance": "step-budget tracer over the "
+                                  "parsed tree (shared grammar)"}
+        if action == "code":
+            out = generate_code(pattern, flavour, lang,
+                                texts=text_list)
+            if not out["ok"]:
+                return _rq_err("bad_input", out["error"])
+            return {**base, **out,
+                    "provenance": f"{lang} snippet template, "
+                                  "generated not executed — use "
+                                  "verify to prove it"}
+        if action == "verify":
+            want = list(expected) if expected is not None else None
+            if want is None:
+                matched = match_pattern(pattern, text_list,
+                                        flavour=flavour, flags=flags,
+                                        run_fn=run_fn)
+                if not matched["ok"]:
+                    return _rq_err("bad_input", matched["error"])
+                if not matched.get("verifiable"):
+                    return {**base, "ok": True, "lang": lang,
+                            "verified": False,
+                            "reason": "cannot derive expected rows: "
+                            + str(matched.get("reason") or
+                                  "pattern not verifiable here"),
+                            "provenance": _rq_engine(flavour,
+                                                     run_fn)}
+                want = matched["results"]
+            out = verify_code(code, lang, want, run_fn=run_fn)
+            ran = run_fn is not None and lang in _SNIPPET_RUN_LANG
+            return {**base, **out,
+                    "provenance": f"{lang} snippet executed via "
+                    "the code runner and compared to expected rows"
+                    if ran else
+                    "no snippet executed — " +
+                    str(out.get("reason") or "not verified")}
+        if action == "generate":
+            out = generate_regex(description, list(positives or []),
+                                 list(negatives or []),
+                                 llm_fn=llm_fn, run_fn=run_fn)
+            if not out["ok"]:
+                msg = str(out.get("error") or "generate failed")
+                kind = ("unavailable" if msg.startswith(
+                            "no model rung")
+                        else "upstream" if "model" in msg
+                        else "bad_input")
+                return _rq_err(kind, msg)
+            return {**base, **out,
+                    "provenance": (
+                        f"built-in {out['template']} template, "
+                        "proved against its cases with python re"
+                        if out.get("template") else
+                        "model candidate, proved against the "
+                        "given cases with python re")}
+        if action == "session":
+            record = run_regex_session(
+                home or None, pattern=pattern or "",
+                flavour=flavour, flags=flags, texts=text_list,
+                tests=list(tests) if tests else None,
+                substitution=replacement,
+                trace_text=trace_text,
+                code_lang=code_lang or None, run_fn=run_fn,
+                llm_fn=llm_fn,
+                store=store or open_regex_store(home or None),
+                description=description,
+                positives=list(positives or []),
+                negatives=list(negatives or []))
+            return {**base, **record, "ok": True,
+                    "session_ok": bool(record.get("ok")),
+                    "reply": format_regex_reply(record),
+                    "provenance": "full regex_lab session over "
+                                  "the organ, stored durably; "
+                                  + _rq_engine(flavour, run_fn)}
+        if action == "sessions":
+            if store is None and not _rq_store_path(home).exists():
+                return _rq_err(
+                    "unavailable",
+                    "no saved sessions yet (run a session first); "
+                    "reads never create the store")
+            rows = (store or open_regex_store(home or None)).list()
+            page, meta = _rq_page(rows, limit, offset)
+            return {**base, **meta, "sessions": page}
+        if action == "show":
+            key = session_id.strip()
+            if key.startswith("regex:"):
+                decoded = decode_link(key)
+                if decoded is None:
+                    return _rq_err("bad_input",
+                                   "that regex: link does not "
+                                   "decode")
+                record = {"session_id": key, **decoded}
+            else:
+                if store is None and not _rq_store_path(
+                        home).exists():
+                    return _rq_err(
+                        "unavailable",
+                        "no saved sessions yet (run a session "
+                        "first); reads never create the store")
+                record = (store or open_regex_store(
+                    home or None)).get(key)
+                if record is None:
+                    return _rq_err(
+                        "not_found",
+                        f"no stored regex session {key!r}")
+            return {**base, **record, "ok": True,
+                    "session_ok": bool(record.get("ok", True)),
+                    "reply": format_regex_reply(
+                        {**record, "ok": True})}
+        if action == "link":
+            if link.strip():
+                decoded = decode_link(link.strip())
+                if decoded is None:
+                    return _rq_err("bad_input",
+                                   "that regex: link does not "
+                                   "decode")
+                return {**base, "decoded": decoded,
+                        "provenance": "regex: link decoded "
+                                      "offline, nothing stored"}
+            if store is None and not _rq_store_path(home).exists():
+                return _rq_err(
+                    "unavailable",
+                    "no saved sessions yet (run a session first)")
+            record = (store or open_regex_store(
+                home or None)).get(session_id.strip())
+            if record is None:
+                return _rq_err(
+                    "not_found",
+                    f"no stored regex session {session_id!r}")
+            return {**base, "session_id": record.get(
+                        "session_id", session_id),
+                    "link": encode_link(record),
+                    "provenance": "permalink encoded from the "
+                                  "stored session"}
+    except Exception as exc:  # noqa: BLE001 - honest upstream
+        return _rq_err("upstream", str(exc) or type(exc).__name__)
+    return _rq_err("bad_input",
+                   f"unknown regex-lab action {action!r}")
+
+
+def format_regex_lab_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"Regex lab: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    if action in ("home", "actions"):
+        lines = [f"Regex lab — {out.get('total', 0)} actions:"]
+        lines += [f"• {r['name']}: {r['does']}"
+                  for r in out.get("catalogue") or []]
+        if out.get("has_more"):
+            lines.append("…more actions on the next page.")
+        return "\n".join(lines)
+    if action == "flavours":
+        lines = ["Regex flavours:"]
+        lines += [f"• {r['flavour']} — {r['engine']}"
+                  for r in out.get("flavours") or []]
+        if out.get("has_more"):
+            lines.append("…more flavours on the next page.")
+        return "\n".join(lines)
+    if action == "languages":
+        lines = ["Snippet languages:"]
+        lines += [f"• {r['lang']}" + (
+            " (can execute here)" if r.get("executable_here")
+            else " (generate only here)")
+            for r in out.get("languages") or []]
+        if out.get("has_more"):
+            lines.append("…more languages on the next page.")
+        return "\n".join(lines)
+    if action in ("status", "sessions"):
+        rows = out.get("sessions") or []
+        if not rows:
+            note = out.get("store_note") or "no saved sessions yet"
+            return f"Regex lab: {note}."
+        lines = [f"Regex lab — {out.get('total', 0)} saved "
+                 "session(s):"]
+        lines += [f"• {r['session_id']} `{r['pattern']}` "
+                  f"({r['flavour']})" for r in rows]
+        if out.get("has_more"):
+            lines.append("…more sessions on the next page.")
+        return "\n".join(lines)
+    if action == "explain":
+        lines = [f"Regex `{out.get('pattern', '')}` "
+                 f"({out.get('flavour', 'python')}) means:"]
+        lines += [f"• `{t['text']}` — {t['plain']}"
+                  for t in out.get("tokens") or []]
+        if out.get("has_more"):
+            lines.append("…more tokens on the next page.")
+        return "\n".join(lines)
+    if action == "match":
+        if not out.get("verifiable", True):
+            return ("Regex match: " + str(
+                out.get("reason") or "not verifiable here"))
+        lines = [f"Regex match — {out.get('total_matches', 0)} "
+                 "match(es):"]
+        for row in out.get("results") or []:
+            if not row.get("matches"):
+                lines.append(f"• `{row.get('text', '')}` — no match")
+            for found in row.get("matches") or []:
+                lines.append(
+                    f"• `{row.get('text', '')}` → "
+                    f"`{found['match']}` at {found['start']}-"
+                    f"{found['end']}")
+        if out.get("has_more"):
+            lines.append("…more texts on the next page.")
+        return "\n".join(lines)
+    if action == "substitute":
+        if not out.get("verifiable", True):
+            return ("Regex substitute: " + str(
+                out.get("reason") or "not verifiable here"))
+        return (f"Substitution: `{out.get('result', '')}` "
+                f"({out.get('count', 0)} replacement(s))")
+    if action == "test":
+        if out.get("reason"):
+            return f"Regex tests: {out['reason']}"
+        lines = [f"Regex tests: {out.get('passed', 0)}/"
+                 f"{out.get('total', 0)} passed"]
+        lines += [f"• FAIL `{r['text']}` should "
+                  f"{'' if r['should_match'] else 'NOT '}match"
+                  for r in out.get("results") or [] if not r["ok"]]
+        if out.get("has_more"):
+            lines.append("…more tests on the next page.")
+        return "\n".join(lines)
+    if action == "trace":
+        if out.get("blow_up"):
+            head = (f"Regex debug: BLOW-UP after "
+                    f"{out.get('steps_taken', 0)} steps "
+                    "(catastrophic backtracking)")
+        elif out.get("matched"):
+            head = (f"Regex debug: matched ending at "
+                    f"{out.get('end')} after "
+                    f"{out.get('steps_taken', 0)} steps")
+        else:
+            head = (f"Regex debug: no match after "
+                    f"{out.get('steps_taken', 0)} steps")
+        lines = [head]
+        lines += [f"• note: {n}" for n in out.get("notes") or []]
+        if out.get("has_more"):
+            lines.append("…more steps on the next page.")
+        return "\n".join(lines)
+    if action == "code":
+        return (f"{out.get('lang')} snippet (generated, not "
+                f"verified here):\n{out.get('code', '')}")
+    if action == "verify":
+        if out.get("verified"):
+            return (f"{out.get('lang')} snippet: verified — it "
+                    "ran and reproduced the expected matches")
+        return (f"{out.get('lang')} snippet: NOT verified — " +
+                str(out.get("reason") or out.get("diff") or ""))
+    if action == "generate":
+        verdict = ("proved against its cases"
+                   if out.get("proved") else
+                   "NOT proved — " +
+                   "; ".join(out.get("failures") or []))
+        return f"Generated regex `{out.get('pattern', '')}` — {verdict}"
+    if action in ("session", "show"):
+        return str(out.get("reply") or "Regex session saved.")
+    if action == "link":
+        if out.get("link"):
+            return f"Regex link: {out['link']}"
+        decoded = out.get("decoded") or {}
+        return (f"Regex link decodes to `{decoded.get('pattern', '')}` "
+                f"({decoded.get('flavour', 'python')})")
+    return f"Regex lab {action}: ok."
