@@ -360,6 +360,9 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/prayer", "devon_prayer"),
     ("GET", "/v1/devon/quran", "devon_quran"),
     ("GET", "/v1/devon/streaming", "devon_streaming"),
+    ("POST", "/v1/devon/tempmail", "devon_tempmail"),
+    ("GET", "/v1/devon/tempnumber", "devon_tempnumber"),
+    ("GET", "/v1/devon/sports", "devon_sports"),
     ("POST", "/v1/devon/translate", "devon_translate"),
 ]
 
@@ -394,6 +397,9 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/prayer": "Prayer times computed locally (?place=Lagos or ?lat=&lon=&tz=, ?method=&asr=)",
     "GET /v1/devon/quran": "Quran lookup quoted exactly (?ref=2:255 | ?surah=36 | ?search=patience, ?edition=asad)",
     "GET /v1/devon/streaming": "Film/show/drama search, details, episodes, lawful sources (?q=dark | ?action=episodes&ref=tvmaze:169)",
+    "POST /v1/devon/tempmail": "Disposable receive-only inbox (JSON body action=create|inbox|message|delete|domains; password in body, never query)",
+    "GET /v1/devon/tempnumber": "Public temp phone numbers + SMS inbox (?action=list&country=us | ?action=inbox&number=+1...)",
+    "GET /v1/devon/sports": "Football/cricket scores, fixtures, tables (?sport=cricket&league=ipl&action=live | ?action=team&query=Arsenal, q= also accepted)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
 }
 
@@ -1528,7 +1534,8 @@ class DevonEndpoints:
                     f"{name} must be an integer, got {raw!r}") from None
         out = streaming_tool.streaming(
             action=action,
-            query=(request.query.get("q") or "").strip(),
+            query=(request.query.get("query")
+                   or request.query.get("q") or "").strip(),
             ref=(request.query.get("ref") or "").strip(),
             kind=(request.query.get("kind") or "all").strip(),
             season=numbers["season"], limit=numbers["limit"])
@@ -1540,6 +1547,90 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "streaming_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "streaming failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+
+    def h_devon_tempmail(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import temp_comms
+
+        body = request.json()
+        try:
+            limit = int(body.get("limit") or 20)
+        except (TypeError, ValueError):
+            raise HttpError(
+                400, "bad_input",
+                f"limit must be an integer, got {body.get('limit')!r}"
+            ) from None
+        out = temp_comms.tempmail(
+            action=str(body.get("action") or "create"),
+            address=str(body.get("address") or ""),
+            password=str(body.get("password") or ""),
+            provider=str(body.get("provider") or ""),
+            message_id=str(body.get("message_id") or ""),
+            account_id=str(body.get("account_id") or ""),
+            limit=limit)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403}.get(str(out.get("error_kind")),
+                                          502)
+            code = "bad_input" if status == 400 else "tempmail_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "tempmail failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_tempnumber(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import temp_comms
+
+        raw_limit = request.query.get("limit")
+        try:
+            limit = int(raw_limit) if raw_limit else 10
+        except ValueError:
+            raise HttpError(
+                400, "bad_input",
+                f"limit must be an integer, got {raw_limit!r}"
+            ) from None
+        out = temp_comms.tempnumber(
+            action=(request.query.get("action") or "list").strip(),
+            country=(request.query.get("country") or "us").strip(),
+            provider=(request.query.get("provider") or "").strip(),
+            number=(request.query.get("number") or "").strip(),
+            inbox_id=(request.query.get("inbox_id") or "").strip(),
+            limit=limit)
+        if not out.get("ok"):
+            status = 400 if out.get("error_kind") == "bad_input" else 502
+            code = "bad_input" if status == 400 else "tempnumber_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "tempnumber failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_sports(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import sports as sports_tool
+
+        raw_limit = request.query.get("limit")
+        try:
+            limit = int(raw_limit) if raw_limit else 25
+        except ValueError:
+            raise HttpError(
+                400, "bad_input",
+                f"limit must be an integer, got {raw_limit!r}"
+            ) from None
+        out = sports_tool.sports(
+            action=(request.query.get("action")
+                    or "scoreboard").strip(),
+            sport=(request.query.get("sport") or "football").strip(),
+            league=(request.query.get("league") or "").strip(),
+            query=(request.query.get("query")
+                   or request.query.get("q") or "").strip(),
+            date=(request.query.get("date") or "").strip(),
+            limit=limit)
+        if not out.get("ok"):
+            status = 400 if out.get("error_kind") == "bad_input" else 502
+            code = "bad_input" if status == 400 else "sports_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "sports failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:

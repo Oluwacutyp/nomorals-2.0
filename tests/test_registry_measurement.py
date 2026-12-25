@@ -85,8 +85,13 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # Wave-1 streaming parity adds exactly streaming: hash recomputed
 # from the measured 1182-name list (run 51801748850 on b4377ea)
 # plus that one name, 1183 names.
+# Wave-1 temp-comms + sports parity adds exactly sports +
+# tempmail + tempnumber: hash recomputed from the measured
+# 1183-name list (run 51809833515 on 0ddb7cc, artifact
+# 17858063355; base list re-hashes to a329e44b...) plus those
+# three names, 1186 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "a329e44b3e4fca98a69d8b8c7194a12c8f24804f7625d4ddccdb44a378ea28db")
+    "fa26ce54fbdc08811682a5af8ad6063cc3809e0b08fc10821ce048a667464bef")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 
