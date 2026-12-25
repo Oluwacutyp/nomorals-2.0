@@ -1650,6 +1650,23 @@ class DevonEndpoints:
 
     def h_devon_download(self, request: Request) -> tuple[int, str, bytes]:
         body = request.json()
+        action = str(body.get("action") or "").strip()
+        if action and action != "download":
+            # Wave-105 query composition on the existing
+            # route (zero census); no action (or download)
+            # keeps the legacy async-job shape.
+            from nomorals.tools.download import download_query
+
+            out = download_query(
+                action, url=str(body.get("url") or ""),
+                want=str(body.get("want") or "video"),
+                quality=str(body.get("quality") or "best"),
+                limit=body.get("limit", 20),
+                offset=body.get("offset", 0))
+            if not out.get("ok"):
+                raise HttpError(400, "bad_input",
+                                str(out.get("error") or ""))
+            return 200, "application/json", _json_bytes(out)
         url = str(body.get("url") or "").strip()
         if not url or not url.startswith(("http://", "https://")):
             raise HttpError(400, "bad_url", "send url: an http(s) link")
