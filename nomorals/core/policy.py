@@ -106,6 +106,8 @@ class Capability:
     DB_ADMIN = "db.admin"
     # Agents
     AGENT_SPAWN = "agent.spawn"
+    AGENT_PLAN = "agent.plan"
+    AGENT_SUBAGENTS = "agent.subagents"
     MISSION_START = "mission.start"
     # Media
     MEDIA = "media.gen"
@@ -124,6 +126,35 @@ class Capability:
     # Scheduling (Devon's own jobs/reminders)
     SCHED_READ = "sched.read"
     SCHED_WRITE = "sched.write"
+    # Domain capabilities (adjudicated 2026-12-25 from the registry
+    # census's 25 unregistered extensions: these are real, narrower
+    # than any core capability above, and were only missing from
+    # ALL — so the owner/orchestrator enumerated grant silently
+    # denied them while wildcard grants allowed them. Registering
+    # them here is the re-audit ROLE_PRESETS requires; no non-owner
+    # preset is widened by this. Aliases found in the same audit
+    # (network, shell, media, memory, memory.read, memory.write,
+    # code.bisect) were migrated to the core names instead.)
+    ANIME_LOOKUP = "anime.lookup"
+    BUILDERS_PROXY = "builders.proxy"
+    CHARACTERS_MANAGE = "characters.manage"
+    COMMUNITY_MINIAPP = "community.miniapp"
+    # community.fun never reached the census: its tools are adopted
+    # wholesale from the community registry, bypassing register().
+    # It is the same closed allowlist as community.miniapp
+    # (nomorals/community/policy.py), so it registers with it.
+    COMMUNITY_FUN = "community.fun"
+    FINANCE = "finance"
+    LOCATION_MANAGE = "location.manage"
+    PUBLICFACE_MANAGE = "publicface.manage"
+    PULSES_MANAGE = "pulses.manage"
+    SHOPPING_DEALS = "shopping.deals"
+    SHOWS_MANAGE = "shows.manage"
+    STREAM_READ = "stream.read"
+    TRAINING_EXPORT = "training.export"
+    TRAVEL_MANAGE = "travel.manage"
+    TRAVEL_WHITELABEL = "travel.whitelabel"
+    VERIFY_RUN = "verify.run"
 
     ALL: tuple[str, ...] = (
         FS_READ, FS_WRITE, FS_DELETE,
@@ -131,11 +162,16 @@ class Capability:
         NET_OUT, NET_DOWNLOAD, NET_BROWSER,
         MODEL_CALL, MODEL_DOWNLOAD, TRAIN_RUN, TRAIN_GPU,
         MEM_READ, MEM_WRITE, DB_READ, DB_WRITE, DB_ADMIN,
-        AGENT_SPAWN, MISSION_START,
-        SOCIAL_POST, SOCIAL_READ, SOCIAL_DM, SOCIAL_BULK,
+        AGENT_SPAWN, AGENT_PLAN, AGENT_SUBAGENTS, MISSION_START,
+        SOCIAL_POST, SOCIAL_READ, SOCIAL_DM, SOCIAL_BULK, SOCIAL_PLAY,
         SYS_CONFIG, SYS_BACKUP, SYS_SHUTDOWN,
         SCHED_READ, SCHED_WRITE,
         MEDIA, RESEARCH_ADVANCED,
+        ANIME_LOOKUP, BUILDERS_PROXY, CHARACTERS_MANAGE,
+        COMMUNITY_MINIAPP, COMMUNITY_FUN, FINANCE, LOCATION_MANAGE,
+        PUBLICFACE_MANAGE, PULSES_MANAGE, SHOPPING_DEALS,
+        SHOWS_MANAGE, STREAM_READ, TRAINING_EXPORT, TRAVEL_MANAGE,
+        TRAVEL_WHITELABEL, VERIFY_RUN,
     )
 
     #: Capabilities that require an explicit operator confirmation token.
