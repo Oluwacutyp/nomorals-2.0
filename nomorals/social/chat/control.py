@@ -1966,7 +1966,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     # wave 72 systems: media, execution, archives, builders
     "music": (0, None),      # /music <topic> [style] | styles | song [slug] | bed | full | voices
     "distribute": (0, 1),   # /distribute [song.wav] | legal
-    "play": (0, None),       # /play <paths…> | status | queue | pause | … | L <artist>
+    "play": (0, None),       # /play <paths…> | status | queue | pause | … | L <artist> | stations [place|search <words>|genre <g>|top|genres|places|near <lat> <lon>] | station <name>
     "mylist": (0, None),     # /mylist [add|remove|shuffle|play|preview|similar] — your personal list (per user, unlimited)
     "save": (0, None),       # /save — reply to any song message to add it to your list (preview first, unless "now")
     "download": (1, None),   # /download <url> [audio] — any-URL media downloader
@@ -7735,8 +7735,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                      "the artist's own). The 🎬 Lyric video button "
                      "renders a lyric video (standard 720p, or hd) "
                      "through the production-team pipeline.",
-              "usage": "/play <song title> | /play <title> by <artist> | /play <url> | /play <song> reverb | nightcore | slowed | sped up | slowed + reverb | daycore | vaporwave | echo | bass boost | 8D | /play R <song> | /play pick <token> <n> | /play lyrics <song> [in <language>] | /play video <token> | status | queue | pause | resume | stop | next | prev | seek <s> | volume <n> | remove <n> | clear",
-              "example": "/play lifestyle (YA MAN) by ayo maff",
+              "usage": "/play <song title> | /play <title> by <artist> | /play <url> | /play <song> reverb | nightcore | slowed | sped up | slowed + reverb | daycore | vaporwave | echo | bass boost | 8D | /play R <song> | /play pick <token> <n> | /play lyrics <song> [in <language>] | /play video <token> | status | queue | pause | resume | stop | next | prev | seek <s> | volume <n> | remove <n> | clear | /play stations [place] | /play stations search <words> | genre <genre> | top | genres | places | near <lat> <lon> [km] | /play station <name> — live broadcast radio by place/genre/name, health labelled, stream link on every row",
+              "example": "/play stations lagos",
               "related": "/music (make the thing to play) · nm play on the console"},
     "anime": {"what": "anime lookup: the record for a title — format, status, score (AniList, cross-checked against MyAnimeList), episodes, studio, genres, cover art — from the AniList record with Jikan/MyAnimeList as the second seed. Nothing is invented: a title that isn't found says so, naming the sources tried.",
               "usage": "/anime <title> | /anime open <n>",
@@ -9398,7 +9398,7 @@ LIST_ONELINERS: dict[str, str] = {
     "mylist": "your personal song list — shuffle, similar, remove (per user, unlimited)",
     "save": "reply to a song to save it to your personal list",
     "music": "compose a real song: lyrics + chords + playable MIDI",
-    "play": "media player: queue + transport (mpv when installed)",
+    "play": "media player: queue + transport; /play stations <place> live radio",
     "anime": "anime lookup — record, score, episodes, cover (AniList + MAL)",
     "manga": "manga lookup — record, score, chapters, cover",
     "anichar": "anime character lookup — who they are, their picture",

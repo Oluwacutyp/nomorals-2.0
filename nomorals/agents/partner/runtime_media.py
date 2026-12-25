@@ -945,6 +945,10 @@ class RuntimeMediaMixin:
         /play queue|status|pause|…   (transport actions)
         /play radio <seed>|skip|like|different|stop
                               → endless radio on the shared station
+        /play stations [place]|search <words>|genre <g>|top|genres|
+              places|status|near <lat> <lon> [km]
+                              → live broadcast stations in the index
+        /play station <name>  → one live station + similar
         """
         # Pick-list owner binding (Living Chat P1): an explicit
         # owner wins; otherwise the dispatch's in-flight owner
@@ -1020,6 +1024,55 @@ class RuntimeMediaMixin:
                     parts[1].strip() if len(parts) > 1 else "",
                     chat_key, owner_key=owner_key,
                     claim_key=claim_key)
+            except Exception as exc:  # noqa: BLE001
+                return f"play error: {exc}"
+        if first in ("stations", "station"):
+            # Wave-84 live-radio parity on the existing /play command
+            # (zero census): /play stations [place] | search <words> |
+            # genre <genre> | top | genres | places | status |
+            # near <lat> <lon> [km]; /play station <name or id>.
+            # Read-only index query — playing a station stays the
+            # natural "play <station name>" sample path.
+            try:
+                from ...tools.radio import (
+                    format_radio_query, radio_query)
+                rest_words = parts[1].strip() if len(parts) > 1 else ""
+                settings = getattr(self.context, "settings", None)
+                home = getattr(settings, "home", None)
+                home = str(home) if home else None
+                if first == "station":
+                    if not rest_words:
+                        return "usage: /play station <name or id>"
+                    return format_radio_query(radio_query(
+                        "station", query=rest_words, home=home))
+                verb, _, arg = rest_words.partition(" ")
+                verb, arg = verb.lower(), arg.strip()
+                if not rest_words:
+                    report = radio_query("stations", home=home)
+                elif verb in ("top", "genres", "places", "status"):
+                    report = radio_query(verb, home=home)
+                elif verb == "search":
+                    if not arg:
+                        return "usage: /play stations search <words>"
+                    report = radio_query("search", query=arg, home=home)
+                elif verb == "genre":
+                    if not arg:
+                        return "usage: /play stations genre <genre>"
+                    report = radio_query("genre", genre=arg, home=home)
+                elif verb == "near":
+                    nums = arg.split()
+                    try:
+                        lat, lon = float(nums[0]), float(nums[1])
+                        radius = float(nums[2]) if len(nums) > 2 else 100.0
+                    except (IndexError, ValueError):
+                        return ("usage: /play stations near "
+                                "<lat> <lon> [radius_km]")
+                    report = radio_query("near", lat=lat, lon=lon,
+                                         radius_km=radius, home=home)
+                else:
+                    report = radio_query("place", place=rest_words,
+                                         home=home)
+                return format_radio_query(report)
             except Exception as exc:  # noqa: BLE001
                 return f"play error: {exc}"
         if first == "radio":

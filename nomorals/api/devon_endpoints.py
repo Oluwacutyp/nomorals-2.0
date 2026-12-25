@@ -364,6 +364,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/tempnumber", "devon_tempnumber"),
     ("GET", "/v1/devon/sports", "devon_sports"),
     ("GET", "/v1/devon/news", "devon_news"),
+    ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/translate", "devon_translate"),
@@ -404,6 +405,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/tempnumber": "Public temp phone numbers + SMS inbox (?action=list&country=us | ?action=inbox&number=+1...)",
     "GET /v1/devon/sports": "Football/cricket scores, fixtures, tables (?sport=cricket&league=ipl&action=live | ?action=team&query=Arsenal, q= also accepted)",
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
+    "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/profile (?action=search&q=Luffy | ?action=profile&player=Anu)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
@@ -1742,6 +1744,41 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "news failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_radio(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools.radio import radio_query
+
+        numbers: dict[str, float | None] = {}
+        for name, default in (("limit", 20.0), ("offset", 0.0),
+                              ("radius_km", 100.0),
+                              ("lat", None), ("lon", None)):
+            raw = request.query.get(name)
+            try:
+                numbers[name] = float(raw) if raw else default
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a number, got {raw!r}") from None
+        out = radio_query(
+            (request.query.get("action") or "stations").strip(),
+            query=(request.query.get("query")
+                   or request.query.get("q") or "").strip(),
+            place=(request.query.get("place") or "").strip(),
+            genre=(request.query.get("genre") or "").strip(),
+            lat=numbers["lat"], lon=numbers["lon"],
+            radius_km=numbers["radius_km"] or 100.0,
+            limit=int(numbers["limit"] or 20),
+            offset=int(numbers["offset"] or 0))
+        if not out.get("ok"):
+            status = {"bad_input": 400,
+                      "not_found": 404}.get(
+                          str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400 else
+                    "not_found" if status == 404 else "radio_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "radio failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_card_arena(self, request: Request) -> tuple[int, str, bytes]:
