@@ -58,10 +58,12 @@ class ScriptedBrain:
 
     def generate_with_tools(self, message, *, context_lines=(),
                             history=(), gate_mode="open",
-                            is_owner=True):
+                            is_owner=False, restricted_grant="outsider"):
         self.calls.append({"text": message.text,
                            "context_lines": list(context_lines),
-                           "is_owner": is_owner})
+                           "is_owner": is_owner,
+                           "restricted_grant": restricted_grant,
+                           "chat_kind": getattr(message.chat, "kind", "")})
         answer = self._answers.pop(0) if self._answers \
             else "digested: no scripted answer left"
         return SimpleNamespace(answer=answer)

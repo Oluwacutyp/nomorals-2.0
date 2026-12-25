@@ -40,6 +40,58 @@ def _manager(registry: Any):
     return memory
 
 
+# ── audience enforcement (claim #16, layer 3) ────────────────────
+# Belt to the capability braces: even if a caller widens the grant,
+# memory tools enforce the turn's ``context_scope`` at execution.
+# Absent scope = restricted (fail closed — internal/CLI callers
+# must stamp a private scope explicitly). Restricted reads return
+# own-room-origin records only (empty/other origin is unprovable
+# and excluded, never default-allow); writes are refused named.
+
+def _audience(registry: Any) -> dict[str, Any]:
+    context = getattr(registry, "context", None)
+    loop_ctx = getattr(context, "loop_ctx", None) or {}
+    if not isinstance(loop_ctx, dict):
+        loop_ctx = {}
+    scope = loop_ctx.get("context_scope")
+    if not isinstance(scope, dict):
+        scope = {}
+    own_keys = {str(k) for k in (
+        scope.get("chat_key"), loop_ctx.get("chat_key")) if k}
+    return {
+        "restricted": not bool(scope.get("allow_cross_chat")),
+        "own_keys": own_keys,
+        "own_key": str(loop_ctx.get("chat_key")
+                       or scope.get("chat_key") or ""),
+    }
+
+
+def _refused() -> dict[str, Any]:
+    return {"ok": False, "code": "audience_restricted",
+            "error": "audience_restricted: private memory is not "
+                     "reachable from this audience"}
+
+
+def _own_origin(record: Any, aud: dict[str, Any]) -> bool:
+    origin = str(getattr(record, "origin", "") or "").strip()
+    return origin in {f"chat:{k}" for k in aud["own_keys"]}
+
+
+def _filter_records(records: list, aud: dict[str, Any],
+                    limit: int) -> list:
+    if not aud["restricted"]:
+        return records[:limit] if limit else records
+    own = [r for r in records if _own_origin(r, aud)]
+    return own[:limit] if limit else own
+
+
+def _fetch_limit(limit: int, aud: dict[str, Any]) -> int:
+    # Restricted post-filtering needs headroom so foreign records
+    # crowding the top of recall cannot starve own-room hits.
+    n = int(limit or 5)
+    return n * 10 if aud["restricted"] and n > 0 else n
+
+
 def register(registry: Any) -> None:
     """Register granular memory tools on the spine."""
     from ..core.policy import Capability
@@ -64,6 +116,8 @@ def register(registry: Any) -> None:
     )
     def _remember(text: str, kind: str = "fact",
                   importance: float = 0.7, scope: str = "") -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         memory = _manager(registry)
         record_id = memory.remember(
             text, kind=kind or "fact",
@@ -91,10 +145,14 @@ def register(registry: Any) -> None:
     )
     def _recall(query: str, limit: int = 5, kind: str = "",
                 scope: str = "") -> dict[str, Any]:
+        aud = _audience(registry)
         memory = _manager(registry)
-        result = memory.recall(query, limit=int(limit or 5),
-                               kind=kind or "", scope=scope or "")
-        records = getattr(result, "records", []) or []
+        result = memory.recall(
+            query, limit=_fetch_limit(int(limit or 5), aud),
+            kind=kind or "", scope=scope or "")
+        records = _filter_records(
+            getattr(result, "records", []) or [], aud,
+            int(limit or 5))
         return {
             "ok": True,
             "matches": [
@@ -127,6 +185,8 @@ def register(registry: Any) -> None:
         },
     )
     def _forget(record_id: str, confirmed: bool = False) -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         if not confirmed:
             return {
                 "ok": False,
@@ -158,6 +218,8 @@ def register(registry: Any) -> None:
         },
     )
     def _update(record_id: str, text: str) -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         memory = _manager(registry)
         record = memory.get(record_id) or memory.find_one(record_id)
         if record is None:
@@ -182,6 +244,8 @@ def register(registry: Any) -> None:
         parameters={},
     )
     def _consolidate() -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         memory = _manager(registry)
         consolidate_fn = getattr(memory, "consolidate_additive", None)
         if consolidate_fn is not None:
@@ -206,9 +270,14 @@ def register(registry: Any) -> None:
         },
     )
     def _timeline(query: str, limit: int = 10) -> dict[str, Any]:
+        aud = _audience(registry)
         memory = _manager(registry)
-        result = memory.recall(query, limit=int(limit or 10), kind="episode")
-        records = getattr(result, "records", []) or []
+        result = memory.recall(
+            query, limit=_fetch_limit(int(limit or 10), aud),
+            kind="episode")
+        records = _filter_records(
+            getattr(result, "records", []) or [], aud,
+            int(limit or 10))
         episodes = sorted(
             records, key=lambda r: getattr(r, "created_at", "") or "")
         return {
@@ -238,9 +307,13 @@ def register(registry: Any) -> None:
         },
     )
     def _anticipate(query: str, limit: int = 5) -> dict[str, Any]:
+        aud = _audience(registry)
         memory = _manager(registry)
-        result = memory.recall(query, limit=int(limit or 5))
-        records = getattr(result, "records", []) or []
+        result = memory.recall(
+            query, limit=_fetch_limit(int(limit or 5), aud))
+        records = _filter_records(
+            getattr(result, "records", []) or [], aud,
+            int(limit or 5))
         # Prefer commitments, decisions, and preferences for anticipation.
         ranked = sorted(
             records,
@@ -278,8 +351,12 @@ def register(registry: Any) -> None:
         },
     )
     def _inspect(record_id: str, query: str = "") -> dict[str, Any]:
+        aud = _audience(registry)
         memory = _manager(registry)
         record = memory.get(record_id) or memory.find_one(record_id)
+        if aud["restricted"] and (
+                record is None or not _own_origin(record, aud)):
+            return _refused()
         rid = record.id if record is not None else record_id
         return {"ok": True, **memory.explain(rid, query or "")}
 
@@ -295,6 +372,8 @@ def register(registry: Any) -> None:
         parameters={},
     )
     def _dashboard() -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         return {"ok": True, **_manager(registry).dashboard()}
 
     @registry.register(
@@ -311,6 +390,8 @@ def register(registry: Any) -> None:
         },
     )
     def _correct(record_id: str, text: str) -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         memory = _manager(registry)
         record = memory.get(record_id) or memory.find_one(record_id)
         if record is None:
@@ -329,6 +410,8 @@ def register(registry: Any) -> None:
         },
     )
     def _tombstones(limit: int = 0) -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         memory = _manager(registry)
         return {"ok": True,
                 "tombstones": memory.tombstones(limit=int(limit or 0))}
@@ -343,6 +426,8 @@ def register(registry: Any) -> None:
         parameters={"record_id": "str — the forgotten record to restore"},
     )
     def _restore(record_id: str) -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         return _manager(registry).restore(record_id, actor="devon-tool")
 
     @registry.register(
@@ -358,6 +443,8 @@ def register(registry: Any) -> None:
         },
     )
     def _weights(limit: int = 0) -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         memory = _manager(registry)
         return {"ok": True, "weights": dict(memory.weights),
                 "history": memory.weight_history(limit=int(limit or 0))}
@@ -381,6 +468,8 @@ def register(registry: Any) -> None:
     def _tune_weights(recency: float = -1, importance: float = -1,
                       semantic: float = -1, lexical: float = -1,
                       reason: str = "") -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         updates = {k: v for k, v in (
             ("recency", recency), ("importance", importance),
             ("semantic", semantic), ("lexical", lexical))
@@ -398,6 +487,8 @@ def register(registry: Any) -> None:
         parameters={},
     )
     def _rehearse() -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         return _manager(registry).rehearse()
 
     @registry.register(
@@ -410,6 +501,8 @@ def register(registry: Any) -> None:
         parameters={},
     )
     def _maintain() -> dict[str, Any]:
+        if _audience(registry)["restricted"]:
+            return _refused()
         from ..memory.cadence import maintenance_now
         return maintenance_now(_manager(registry))
 
@@ -434,6 +527,20 @@ def register(registry: Any) -> None:
                               chat_key: str = "", person: str = "",
                               platform: str = "",
                               kind: str = "") -> dict[str, Any]:
+        aud = _audience(registry)
+        if aud["restricted"]:
+            # Model-supplied widening is ignored: own room only.
+            if not aud["own_key"]:
+                return {"ok": True, "code": "audience_restricted",
+                        "query": query, "messages": [], "count": 0}
+            result = _manager(registry).search_conversations(
+                query, limit=int(limit), chat_key=aud["own_key"],
+                person="", platform="", kind="")
+            messages = [m for m in result.get("messages", [])
+                        if str(m.get("conversation_id") or "")
+                        in aud["own_keys"]]
+            return {"ok": True, **result, "messages": messages,
+                    "count": len(messages)}
         return {"ok": True, **_manager(registry).search_conversations(
             query, limit=int(limit), chat_key=chat_key, person=person,
             platform=platform, kind=kind)}
@@ -456,6 +563,33 @@ def register(registry: Any) -> None:
     def _unified_recall(query: str, limit: int = 10,
                         current_chat: str = "",
                         person: str = "") -> dict[str, Any]:
+        aud = _audience(registry)
+        if aud["restricted"]:
+            if not aud["own_key"]:
+                return {"ok": True, "code": "audience_restricted",
+                        "query": query, "memories": [], "messages": [],
+                        "context_lines": [], "cross_chat": False}
+            result = _manager(registry).unified_recall(
+                query, limit=int(limit),
+                current_chat=aud["own_key"], person="")
+            own_origins = {f"chat:{k}" for k in aud["own_keys"]}
+            memories = [m for m in result.get("memories", [])
+                        if str(m.get("origin") or "").strip()
+                        in own_origins]
+            messages = [m for m in result.get("messages", [])
+                        if str(m.get("conversation_id") or "")
+                        in aud["own_keys"]]
+            # Rebuild lines from the filtered set only — the
+            # manager's merged lines are cross-chat by design.
+            lines = [f"You remember: {m.get('content', '')}"
+                     for m in memories]
+            lines += [f"{m.get('sender') or 'someone'} said: "
+                      f"{m.get('content', '')}" for m in messages]
+            cap = int(limit) if limit else len(lines)
+            return {"ok": True, **result, "memories": memories,
+                    "messages": messages,
+                    "context_lines": lines[:cap],
+                    "cross_chat": False}
         return {"ok": True, **_manager(registry).unified_recall(
             query, limit=int(limit), current_chat=current_chat,
             person=person)}
@@ -470,6 +604,10 @@ def register(registry: Any) -> None:
         parameters={"chat_key": "str (optional)"},
     )
     def _chat_context(chat_key: str = "") -> dict[str, Any]:
+        aud = _audience(registry)
+        if aud["restricted"] and chat_key not in aud["own_keys"]:
+            # No-arg overview and other rooms are refused restricted.
+            return _refused()
         memory = _manager(registry)
         if chat_key:
             return {"ok": True, **memory.chat_context(chat_key)}

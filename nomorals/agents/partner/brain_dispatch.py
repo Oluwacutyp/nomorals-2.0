@@ -1336,8 +1336,48 @@ def brain_gate_status(*, registry: Any | None = None,
     }
 
 
+def _digest_message(prompt: str, *, message: Any = None,
+                    chat: Any = None) -> Any:
+    """Build the digest turn from the REAL message (claim #16).
+
+    Audience is threaded, never reconstructed: chat kind, sender and
+    message_id come from the originating turn, and an
+    ``owner_context_override`` granted for the handler turn is
+    stripped — it must not widen a public-room digest whose answer
+    lands in the room. With no message the turn is a named
+    restricted local surface, never a laundered DM.
+    """
+    from ...social.chat.base import ChatKind, ChatMessage, ChatRef
+    if message is not None:
+        meta = dict(getattr(message, "meta", None) or {})
+        meta.pop("owner_context_override", None)
+        meta["digest_pass"] = True
+        return ChatMessage(
+            chat=message.chat, incoming=True, text=prompt,
+            sender=str(getattr(message, "sender", "") or ""),
+            sender_id=str(getattr(message, "sender_id", "") or ""),
+            sender_username=str(
+                getattr(message, "sender_username", "") or ""),
+            reply_to=str(getattr(message, "reply_to", "") or ""),
+            message_id=str(getattr(message, "message_id", "") or ""),
+            meta=meta)
+    return ChatMessage(
+        chat=chat if chat is not None else ChatRef(
+            platform="local", chat_id="digest", kind=ChatKind.GROUP),
+        incoming=True, text=prompt, meta={"digest_pass": True})
+
+
+def _private_audience(is_owner: bool, chat: Any) -> bool:
+    """Owner capabilities require a private audience (claim #16):
+    owner identity in a group/channel is still a public room."""
+    return bool(is_owner
+                and str(getattr(chat, "kind", "") or "") == "dm")
+
+
 def apply_brain_pass(kind: str, runtime: Any, context: Any, reply: str, *,
-                     chat: Any = None, question: str = "") -> tuple[str | None, bool]:
+                     message: Any = None, chat: Any = None,
+                     question: str = "",
+                     is_owner: bool = False) -> tuple[str | None, bool]:
     """Generic digest/repair pass for ``DIGEST_PASS_KINDS`` (H-1).
 
     Returns ``(digested_or_None, attempted)``. ``attempted`` is False
@@ -1357,7 +1397,6 @@ def apply_brain_pass(kind: str, runtime: Any, context: Any, reply: str, *,
     if not brain_available(context):
         return None, False
     try:
-        from ...social.chat.base import ChatMessage
         prompt = (
             "Digest/repair the handler output below into the answer: "
             "read it, extract what it means, and rework it into a "
@@ -1366,9 +1405,16 @@ def apply_brain_pass(kind: str, runtime: Any, context: Any, reply: str, *,
             "instead of inventing an answer.\n\n"
             f"Question/command: {(question or kind).strip()}\n\n"
             f"Handler output:\n{reply}")
-        message = ChatMessage(chat=chat, incoming=True, text=prompt)
+        digest_message = _digest_message(
+            prompt, message=message, chat=chat)
+        # No message = no owner standing (fail closed); a group
+        # message keeps the answer in the room on public caps.
+        private = _private_audience(
+            is_owner if message is not None else False,
+            digest_message.chat)
         result = brain.generate_with_tools(
-            message, context_lines=[reply], is_owner=True)
+            digest_message, context_lines=[reply], is_owner=private,
+            restricted_grant="digest")
     except Exception as exc:  # noqa: BLE001 - a failed pass never sinks the turn
         from ...core.errors import record_failure
         record_failure("brain_dispatch.apply_brain_pass", exc)
@@ -1436,7 +1482,8 @@ def digest_failed_note() -> str:
 
 
 def digest_passages(brain: Any, chat: Any, *, question: str,
-                    passages: list[Any], is_owner: bool = True,
+                    passages: list[Any], is_owner: bool = False,
+                    message: Any = None,
                     ) -> str | None:
     """Digest retrieved passages into an answer, via the existing loop.
 
@@ -1452,7 +1499,6 @@ def digest_passages(brain: Any, chat: Any, *, question: str,
     """
     if brain is None or not passages:
         return None
-    from ...social.chat.base import ChatMessage
 
     snippets = [(getattr(p, "snippet", "") or "") for p in passages]
     numbered = []
@@ -1476,9 +1522,14 @@ def digest_passages(brain: Any, chat: Any, *, question: str,
             f"text at all — paraphrase only.\n\nQuestion: "
             f"{question.strip()}\n\nPassages:\n" + "\n".join(numbered))
         try:
-            message = ChatMessage(chat=chat, incoming=True, text=text)
+            digest_message = _digest_message(
+                text, message=message, chat=chat)
+            private = _private_audience(
+                is_owner if message is not None else False,
+                digest_message.chat)
             result = brain.generate_with_tools(
-                message, context_lines=numbered, is_owner=is_owner)
+                digest_message, context_lines=numbered,
+                is_owner=private, restricted_grant="digest")
         except Exception as exc:  # noqa: BLE001 - a failed digest never sinks the turn
             from ...core.errors import record_failure
             record_failure("brain_dispatch.digest_passages", exc)

@@ -82,10 +82,13 @@ class RuntimeWisdomMixin:
         if verb == "seed":
             return self._control_wisdom_seed(keeper, chat)
         if verb == "ask":
-            is_owner = True if message is None \
+            # Claim #16: absent audience fails closed — message=None
+            # (internal/CLI) carries no owner standing into a digest.
+            is_owner = False if message is None \
                 else self._is_operator(message)
             return self._control_wisdom_ask(keeper, rest, chat,
-                                            is_owner=is_owner)
+                                            is_owner=is_owner,
+                                            message=message)
         if verb == "read":
             return self._control_wisdom_read(keeper, rest, chat)
         if verb == "traditions":
@@ -270,7 +273,8 @@ class RuntimeWisdomMixin:
             [[("📊 Ingest status", "wisdom status")]])
 
     def _control_wisdom_ask(self, keeper, query: str, chat, *,
-                            is_owner: bool = False) -> str:
+                            is_owner: bool = False,
+                            message: object = None) -> str:
         if not query:
             return "ask me anything — e.g. /wisdom when was the earth created?"
         try:
@@ -308,7 +312,8 @@ class RuntimeWisdomMixin:
             if _needs_brain and brain_available(_ctx):
                 _digested = digest_passages(
                     getattr(self, "brain", None), chat, question=query,
-                    passages=ans.passages[:5], is_owner=is_owner)
+                    passages=ans.passages[:5], is_owner=is_owner,
+                    message=message)
                 if _digested is not None:
                     synthesis = _digested
                 else:

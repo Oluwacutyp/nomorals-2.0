@@ -15064,6 +15064,7 @@ class PartnerRuntime(
                     return _res.get("text", "")
             except Exception:  # noqa: BLE001 - never eat plain chat
                 pass
+        _digest_frame = None
         try:
             if _command is not None and message is not None:
                 from ...social.chat.handler_containment import (
@@ -15077,6 +15078,7 @@ class PartnerRuntime(
                     platform=(chat_key or "").partition(":")[0],
                     is_owner=self._is_operator(message),
                     is_group_admin=bool(_grp and self._group_admin_ok(message)))
+                _digest_frame = _frame
                 with handler_audience(_frame):
                     reply = self._handle_control_inner(
                         text, chat_key, message=message, _no_stack=_no_stack)
@@ -15118,13 +15120,25 @@ class PartnerRuntime(
                     elif digest_applies(_dec.kind, reply,
                                         self.context,
                                         mode=_dec.mode):
-                        try:
-                            _chat = self._ref_from_key(chat_key)
-                        except Exception:  # noqa: BLE001 - chat ref is a bonus
-                            _chat = None
-                        _digested, _attempted = apply_brain_pass(
-                            _dec.kind, self, self.context, reply,
-                            chat=_chat, question=text)
+                        # Claim #16: thread the REAL message/audience
+                        # into the digest — never reconstruct a chat
+                        # from the key (a group key laundered to DM
+                        # kind granted owner-private scope), and
+                        # re-enter the containment frame so gateway
+                        # side-sends during digest stay contained.
+                        from ...social.chat.handler_containment import (
+                            handler_audience as _handler_audience)
+                        _frame_ctx = (
+                            _handler_audience(_digest_frame)
+                            if _digest_frame is not None
+                            else contextlib.nullcontext())
+                        with _frame_ctx:
+                            _digested, _attempted = apply_brain_pass(
+                                _dec.kind, self, self.context, reply,
+                                message=message, question=text,
+                                is_owner=bool(
+                                    message is not None
+                                    and self._is_operator(message)))
                         if _digested is not None:
                             reply = _digested
                         elif _attempted:
