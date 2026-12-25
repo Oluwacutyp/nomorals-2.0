@@ -2289,6 +2289,66 @@ class RuntimeLiveMixin:
                     f"Originals: {'on' if st['show_original'] else 'off'} "
                     "(/news original on|off). /news target off turns "
                     "it off.")
+        # Wave-83 query verbs (plain words, read-only, no notifier):
+        # /news tech | /news headlines [category] | /news search <topic>
+        # /news trending [category] | /news sources [category]
+        from ..news import FEED_CATEGORIES, _NEWS_ALIASES
+
+        def _render_query(report):
+            if not report.get("ok"):
+                return f"news: {report.get('error') or 'no answer'}"
+            if report.get("clusters") is not None:
+                lines = [f"trending — {report['total']} story "
+                         "cluster(s), most corroborated first:"]
+                for c in report["clusters"][:10]:
+                    lines.append(
+                        f"  [{c['corroboration']} outlet(s): "
+                        f"{', '.join(c['publishers'][:4])}] "
+                        f"{c['title'][:90]}\n  {c['url']}")
+                return "\n".join(lines)
+            if report.get("categories") is not None:
+                lines = [f"news sources — {report['feed_count']} "
+                         f"feeds in {report['category_count']} "
+                         "categories:"]
+                for row in report["categories"]:
+                    lines.append(
+                        f"  {row['category']} ({row['region']}): "
+                        + ", ".join(f["name"] for f in row["feeds"]))
+                lines.append("try: /news tech · /news nigeria · "
+                             "/news search <topic> · /news trending")
+                return "\n".join(lines)
+            lines = [report.get("text") or "news:"]
+            for it in report.get("items") or []:
+                corr = (f" · {it['corroboration']} outlets"
+                        if it.get("corroboration", 1) > 1 else "")
+                lines.append(
+                    f"  [{it['publisher'] or it['feed']}] "
+                    f"{it['title'][:90]}{corr}\n  {it['url']}")
+            if report.get("has_more"):
+                lines.append(f"  …{report['total'] - report['count']} "
+                             "more held — ask for a bigger page")
+            return "\n".join(lines)
+
+        if verb in FEED_CATEGORIES or verb in _NEWS_ALIASES:
+            return _render_query(agent.query("headlines",
+                                             category=verb))
+        if verb in ("headlines", "top", "latest"):
+            cat = parts[1] if len(parts) > 1 else ""
+            return _render_query(agent.query("headlines",
+                                             category=cat))
+        if verb == "search":
+            topic = tail.split(None, 1)[1].strip() \
+                if len(parts) > 1 else ""
+            if not topic:
+                return "usage: /news search <topic>"
+            return _render_query(agent.query("search", query=topic))
+        if verb == "trending":
+            cat = parts[1] if len(parts) > 1 else ""
+            return _render_query(agent.query("trending",
+                                             category=cat))
+        if verb in ("sources", "categories"):
+            cat = parts[1] if len(parts) > 1 else ""
+            return _render_query(agent.query(verb, category=cat))
         if verb == "run" or verb == "briefing":
             cap = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
             report = agent.run(cap)
@@ -2312,6 +2372,9 @@ class RuntimeLiveMixin:
             # FULL digest — no [:3000] cut; the gateway chunks it losslessly.
             return (f"news digest — {report['items']} new items (of {report['fresh']} fresh)\n{src_line}{stood_line}\n\n{report['digest']}")
         return ("usage: /news [run [n]|briefing|poll|brief|status|"
+                "<category> (tech, nigeria, world…)|"
+                "search <topic>|trending [category]|"
+                "sources [category]|"
                 "interest|pin <topic>|unpin <topic>|"
                 "target [<code>|on|off] [for <scope>]|"
                 "original [on|off]]")

@@ -34,6 +34,7 @@ python -m nomorals.api.devon_endpoints [--host 127.0.0.1] [--port 8765]
 | Lyrics | lrclib / lyrics.ovh / Genius (keyed) | `GET /v1/devon/lyrics?title=&artist=` | `nomorals.media.lyrics` (lrclib → lyrics.ovh → Genius) |
 | Downloads | yt-dlp + direct scrapers | `POST /v1/devon/download` (async job) | `nomorals.media.downloader.MediaDownloader` (yt-dlp → CLI → direct) |
 | Translate | LibreTranslate / keyed APIs | `POST /v1/devon/translate` | Devon's chat router with a translation prompt |
+| News | keyed news APIs (headlines by category/country, topic search, sources) | `GET /v1/devon/news?category=tech` · `?action=search&q=<topic>` · `?action=trending` · `?action=sources` | Devon's news composition (`nomorals.agents.news.news_query`): live category RSS in parallel + keyless topic rung + stored ledger, every item labelled with rung, publisher, corroboration across outlets, and freshness; dead feeds named, paging reports total/has_more |
 | Weather | wttr.in / open-meteo | `GET /v1/devon/weather?place=` | `nomorals.agents.weather` (open-meteo → wttr.in → met.no) |
 | Wikipedia | Wikipedia REST API | `GET /v1/devon/wikipedia?q=` | Wikipedia REST API directly |
 | Units | local tables | `POST /v1/devon/units/convert` | pure-python table (length/mass/temp/volume/area/speed/time/data) |

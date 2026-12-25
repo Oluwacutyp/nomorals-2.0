@@ -1185,7 +1185,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "namethetune": (0, 1),  # alias of /guesssong — see GAME_ALIASES
     # wave 87: the Core Mind — manual override over natural-language routing
     "mind": (0, None),       # /mind [status|clear|<goal>] — the core mind
-    "news": (0, None),       # /news [run [n]|briefing|poll|brief|status|interest|pin <topic>|unpin <topic>|target [<code>|on|off] [for <scope>]|original [on|off]]
+    "news": (0, None),       # /news [run [n]|briefing|poll|brief|status|<category>|search <topic>|trending|sources|interest|pin <topic>|unpin <topic>|target [<code>|on|off] [for <scope>]|original [on|off]]
     "briefing": (0, None),   # /briefing [today | open <date|id> | read <date|id> | list] — re-open a stored morning briefing, mark one read
     "translate": (0, None),   # /translate [to <lang>] <text> | <url> | (as a reply) | lang <code> | status
     "tl": (0, None),          # alias of /translate
@@ -2211,7 +2211,7 @@ _HELP_TEXT = "\n".join(
         "   the living cast — NPCs with memory, mood, and boundaries",
         "  /dm mood [grim|whimsical|epic|deadpan|neutral]",
         "   the narrator's persona for this game",
-        "  /news [run|brief|poll|status|interest|pin <topic>|target]  fetch + summarize the feeds",
+        "  /news [tech|nigeria|search <topic>|trending|sources|run|status]  headlines, search, digests",
         "  /research [run [domain]|status]         lifestyle | tech | cyber",
         "  /code <what to build>                   the coding bot (draft→run→fix)",
         "  /checkpoint [label]                   snapshot the coding workdir",
@@ -4858,8 +4858,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                    "plain messages are moves and the engine owns the turns.",
              "usage": "/political", "example": "/political",
              "related": "/game list · /game leaderboard political · /game quit"},
-    "news": {"what": "fetch and summarize the news feeds: run/briefing digests the latest, brief shows what is held undelivered, poll fetches without pushing, status is delivery/interest health, interest/pin/unpin steer what counts, target/original control translation.",
-             "usage": "/news [run [n]|briefing|poll|brief|status|interest|pin <topic>|unpin <topic>|target [<code>|on|off] [for <scope>]|original [on|off]]", "example": "/news run",
+    "news": {"what": "the news department: /news tech (any category) live headlines composed across outlets, search <topic> any topic, trending story clusters ranked by corroboration, sources the feed catalog; run/briefing digests the latest, brief shows what is held undelivered, poll fetches without pushing, status is delivery/interest health, interest/pin/unpin steer what counts, target/original control translation.",
+             "usage": "/news [run [n]|briefing|poll|brief|status|<category>|search <topic>|trending [category]|sources [category]|interest|pin <topic>|unpin <topic>|target [<code>|on|off] [for <scope>]|original [on|off]]", "example": "/news tech",
              "related": "/research · /pulse"},
     "briefing": {"what": "The stored morning briefing, re-opened on demand: today's briefing again, any past date's, or the list of recent ones — each marked read or unread. A briefing push carries its own Open / Mark-read buttons for that briefing's date. Opening a briefing marks it read; marking read without opening dismisses it from the unread list. (Not the news digest — that is /news run.)",
              "usage": "/briefing | /briefing today | /briefing open <date YYYY-MM-DD|id> | /briefing read <date YYYY-MM-DD|id> | /briefing list",

@@ -71,7 +71,9 @@ import logging
 import os
 import re
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
@@ -87,7 +89,9 @@ _log = logging.getLogger(__name__)
 __all__ = ["DEFAULT_FEEDS", "DEFAULT_CATEGORIES", "FEED_CATEGORIES",
            "FEED_REGIONS", "NEWS_GLOBAL_REGIONS", "NEWS_FEED_TIMEOUT_S",
            "feeds_for", "news_covered_regions", "feed_health_key",
-           "NewsAgent", "parse_feed", "publisher_of"]
+           "NewsAgent", "parse_feed", "publisher_of",
+           "news_query", "news_sources", "cluster_stories",
+           "NEWS_QUERY_ACTIONS"]
 
 #: Sane keyless defaults when settings.news.feeds is empty.
 #: Categorized so callers can subscribe by interest (``feeds_for``);
@@ -763,6 +767,376 @@ def publisher_of(item: dict[str, Any]) -> str:
         if val:
             return val
     return str(item.get("source") or "").strip()
+
+
+# ── query composition (wave 83: news parity) ─────────────────────────
+#
+# The poll/brief organ above is a delivery pipeline; what it never had
+# is a QUERY surface — headlines by category/region, topic search,
+# the source catalog, and trending clusters — the capable half a news
+# endpoint owes its callers. This layer composes three rungs and
+# labels every item with the rung that carried it:
+#
+# * ``live-feed`` — the category's own RSS feeds, fetched in parallel
+#   (one dead feed is named in ``sources_failed``, never fatal);
+# * ``topic-rung`` — a keyless Google News RSS topic query for search
+#   (any topic the caller names; the query is URL-encoded, never
+#   screened);
+# * ``stored-ledger`` — stories the poll already stored, merged in so
+#   a query still answers when every live rung is down (labelled, so
+#   stored is never dressed as live).
+#
+# Same-story corroboration is composed, not deduped away: items whose
+# headlines cluster (token overlap) carry ``corroboration`` (distinct
+# publishers) and the publisher list — six outlets carrying one story
+# is evidence, and trending ranks by it. Freshness is the item's own
+# published time: age is computed, future-dated items are labelled,
+# and nothing is silently truncated (``total``/``has_more``/offset).
+
+NEWS_QUERY_ACTIONS = ("headlines", "search", "trending", "sources",
+                      "categories")
+
+#: Plain-word region/category aliases a caller may use.
+_NEWS_ALIASES = {
+    "top": "world", "headlines": "world", "general": "world",
+    "technology": "tech", "money": "business", "finance": "business",
+    "sport": "sports", "football": "sports",
+    "movies": "entertainment", "naija": "nigeria", "ng": "nigeria",
+    "us": "usa", "america": "usa", "uk": "europe", "eu": "europe",
+    "middle-east": "middle_east", "middleeast": "middle_east",
+    "latin-america": "latam", "south-america": "latam",
+    "australia": "oceania", "nz": "oceania",
+}
+
+_STOP = frozenset(
+    "the a an and or of to in on for with as at by from is are was were "
+    "be been it its this that after over under new says say said will "
+    "has have had not but".split())
+
+
+def _title_tokens(title: str) -> frozenset[str]:
+    words = re.sub(r"\W+", " ", (title or "").lower()).split()
+    return frozenset(w for w in words if w not in _STOP and len(w) > 2)
+
+
+def cluster_stories(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group same-story items across publishers (composition, not
+    dedupe): each cluster keeps every member, the distinct publisher
+    list, and the newest member as its face. Two headlines cluster on
+    exact normalized title or >=0.6 token Jaccard with >=3 shared
+    significant tokens — a shared generic word never merges stories."""
+    clusters: list[dict[str, Any]] = []
+    for item in items:
+        tokens = _title_tokens(str(item.get("title") or ""))
+        placed = None
+        for cluster in clusters:
+            other = cluster["_tokens"]
+            if not tokens or not other:
+                continue
+            shared = len(tokens & other)
+            union = len(tokens | other)
+            if shared >= 3 and union and shared / union >= 0.6:
+                placed = cluster
+                break
+            if tokens == other and shared >= 2:
+                placed = cluster
+                break
+        if placed is None:
+            placed = {"_tokens": tokens, "members": []}
+            clusters.append(placed)
+        placed["members"].append(item)
+        placed["_tokens"] = placed["_tokens"] | tokens
+    out = []
+    for cluster in clusters:
+        members = sorted(
+            cluster["members"],
+            key=lambda m: float(m.get("published_ts") or 0),
+            reverse=True)
+        publishers = sorted({publisher_of(m) for m in members
+                             if publisher_of(m)})
+        face = members[0]
+        out.append({
+            "title": face.get("title", ""),
+            "url": face.get("url", ""),
+            "publisher": publisher_of(face),
+            "publishers": publishers,
+            "corroboration": len(publishers),
+            "members": len(members),
+            "published_ts": face.get("published_ts"),
+            "items": members,
+        })
+    return out
+
+
+def _story_row(item: dict[str, Any], rung: str, now: float) -> dict[str, Any]:
+    ts = float(item.get("source_ts") or item.get("published")
+               or item.get("published_ts") or 0)
+    age_h = round((now - ts) / 3600, 2) if ts else None
+    return {
+        "title": str(item.get("title") or ""),
+        "url": str(item.get("url") or ""),
+        "summary": _short_summary(str(item.get("summary") or ""), 280),
+        "publisher": publisher_of(item),
+        "feed": str(item.get("source") or ""),
+        "rung": rung,
+        "published_ts": ts or None,
+        "published_at": (time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                       time.gmtime(ts)) if ts else None),
+        "age_hours": age_h,
+        # Honest freshness: a future-dated or days-old item says so.
+        "freshness": ("undated" if not ts else
+                      "future-dated by publisher" if age_h is not None
+                      and age_h < -1 else
+                      "stale (>48h old)" if age_h is not None
+                      and age_h > 48 else "current"),
+    }
+
+
+def news_sources(category: str = "") -> dict[str, Any]:
+    """The source catalog: every category, its region, and its feeds."""
+    cat = _NEWS_ALIASES.get((category or "").strip().lower(),
+                            (category or "").strip().lower())
+    if cat and cat not in FEED_CATEGORIES:
+        return {"ok": False, "error_kind": "bad_input",
+                "error": f"unknown category {category!r}; categories "
+                         f"are {', '.join(sorted(FEED_CATEGORIES))}"}
+    cats = [cat] if cat else sorted(FEED_CATEGORIES)
+    rows = [{"category": c, "region": FEED_REGIONS.get(c, ""),
+             "feeds": [{"name": n, "url": u}
+                       for n, u in FEED_CATEGORIES[c]],
+             "feed_count": len(FEED_CATEGORIES[c])} for c in cats]
+    return {"ok": True, "action": "sources", "categories": rows,
+            "category_count": len(rows),
+            "feed_count": sum(r["feed_count"] for r in rows),
+            "regions_covered": sorted(news_covered_regions()),
+            "source": "Devon news feed registry (keyless RSS)",
+            "retrieved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                          time.gmtime())}
+
+
+def _fetch_feed(client: Any, fetcher: Any, name: str,
+                url: str) -> tuple[str, list[dict[str, Any]], str]:
+    try:
+        if fetcher is not None:
+            text = fetcher(url)
+        else:
+            text = client.get(url, headers={
+                "Accept": "application/rss+xml, application/atom+xml, "
+                          "application/xml;q=0.9, text/xml;q=0.8"}).text
+        items = parse_feed(text or "")
+    except Exception as exc:  # noqa: BLE001 - named, never fatal
+        return name, [], f"{name}: {type(exc).__name__}: {exc}"[:240]
+    if not items:
+        # Answered but empty is an honest empty match for a query,
+        # not a dead rung (the poll's health loop judges otherwise;
+        # the query surface must not dress "no match" as failure).
+        return name, [], ""
+    for it in items:
+        it["source"] = name
+    return name, items, ""
+
+
+def news_query(action: str = "headlines", *, category: str = "",
+               query: str = "", limit: int = 20, offset: int = 0,
+               since_hours: float = 0, fetcher: Any = None,
+               client: Any = None,
+               stored: list[dict[str, Any]] | None = None,
+               now: float | None = None) -> dict[str, Any]:
+    """Headlines / search / trending over composed rungs (see above).
+
+    ``fetcher(url) -> text`` and ``stored`` rows are injectable so the
+    composition is provable on fixtures with no network and no db.
+    """
+    act = (action or "headlines").strip().lower()
+    if act in ("top", "latest"):
+        act = "headlines"
+    if act == "sources":
+        return news_sources(category)
+    if act == "categories":
+        out = news_sources()
+        out["action"] = "categories"
+        return out
+    if act not in ("headlines", "search", "trending"):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": f"unknown action {action!r}; actions are "
+                         + ", ".join(NEWS_QUERY_ACTIONS)}
+    try:
+        limit = int(limit)
+        offset = int(offset)
+        since_hours = float(since_hours or 0)
+    except (TypeError, ValueError):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "limit/offset/since_hours must be numbers"}
+    if limit < 1 or offset < 0 or since_hours < 0:
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "limit >= 1, offset >= 0, since_hours >= 0"}
+    query = (query or "").strip()
+    if act == "search" and not query:
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "search needs a topic: query=<words>"}
+    cat = _NEWS_ALIASES.get((category or "").strip().lower(),
+                            (category or "").strip().lower())
+    if cat and cat not in FEED_CATEGORIES:
+        return {"ok": False, "error_kind": "bad_input",
+                "error": f"unknown category {category!r}; categories "
+                         f"are {', '.join(sorted(FEED_CATEGORIES))}"}
+    now = time.time() if now is None else now
+    if client is None and fetcher is None:
+        client = HttpClient(timeout=NEWS_FEED_TIMEOUT_S)
+
+    # Resolve the live rung's feeds.
+    if act == "search":
+        topic_url = ("https://news.google.com/rss/search?q="
+                     + urllib.parse.quote(query, safe="")
+                     + "&hl=en-US&gl=US&ceid=US:en")
+        feeds = [(f"topic:{query}", topic_url)]
+        if cat:
+            feeds += list(FEED_CATEGORIES[cat])
+        rung_of = lambda name: ("topic-rung" if name.startswith("topic:")
+                                else "live-feed")  # noqa: E731
+    elif act == "trending":
+        feeds = feeds_for(cat) if cat else feeds_for(
+            "world", "wires", "tech", "business")
+        rung_of = lambda name: "live-feed"  # noqa: E731
+    else:
+        feeds = feeds_for(cat) if cat else list(DEFAULT_FEEDS)
+        rung_of = lambda name: "live-feed"  # noqa: E731
+
+    # Parallel fetch: breadth without serial waiting (fast lane).
+    results: list[tuple[str, list[dict[str, Any]], str]] = []
+    if len(feeds) == 1:
+        results = [_fetch_feed(client, fetcher, *feeds[0])]
+    else:
+        with ThreadPoolExecutor(
+                max_workers=min(16, len(feeds))) as pool:
+            results = list(pool.map(
+                lambda f: _fetch_feed(client, fetcher, f[0], f[1]),
+                feeds))
+    sources_ok: list[str] = []
+    sources_failed: list[str] = []
+    rows: list[dict[str, Any]] = []
+    for name, items, error in results:
+        if error:
+            sources_failed.append(error)
+        else:
+            sources_ok.append(name)
+        rows.extend(_story_row(it, rung_of(name), now) for it in items)
+
+    # Stored-ledger rung: merge what the poll already holds. For a
+    # search, stored rows must match the topic; for a category, the
+    # carrying feed must belong to it. Labelled, never dressed live.
+    stored_rows = 0
+    if stored:
+        cat_feeds = {n for n, _u in FEED_CATEGORIES.get(cat, ())}
+        q_tokens = _title_tokens(query)
+        for raw in stored:
+            row = _story_row(raw, "stored-ledger", now)
+            if act == "search" and q_tokens and not (
+                    q_tokens & _title_tokens(row["title"] + " "
+                                             + row["summary"])):
+                continue
+            if cat and act != "search" and row["feed"] not in cat_feeds:
+                continue
+            rows.append(row)
+            stored_rows += 1
+
+    # Dedupe exact URL / exact normalized title (live rungs first, so
+    # a stored copy never shadows the live one), then filter + rank.
+    rung_rank = {"live-feed": 0, "topic-rung": 0, "stored-ledger": 1}
+    rows.sort(key=lambda r: rung_rank.get(r["rung"], 2))
+    seen_urls: set[str] = set()
+    seen_titles: set[str] = set()
+    deduped: list[dict[str, Any]] = []
+    for row in rows:
+        url_key = row["url"].strip().lower().rstrip("/")
+        title_key = re.sub(r"\W+", " ", row["title"].lower()).strip()
+        if (url_key and url_key in seen_urls) or (
+                title_key and title_key in seen_titles):
+            continue
+        if url_key:
+            seen_urls.add(url_key)
+        if title_key:
+            seen_titles.add(title_key)
+        deduped.append(row)
+    if since_hours:
+        cutoff = now - since_hours * 3600
+        deduped = [r for r in deduped
+                   if r["published_ts"] and r["published_ts"] >= cutoff]
+
+    clusters = cluster_stories(deduped)
+    corr = {}
+    for cluster in clusters:
+        for member in cluster["items"]:
+            corr[id(member)] = (cluster["corroboration"],
+                                cluster["publishers"])
+    for row in deduped:
+        row["corroboration"], row["publishers"] = corr.get(
+            id(row), (1, [row["publisher"]] if row["publisher"] else []))
+
+    retrieved = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+    base = {
+        "action": act, "category": cat or "all-default",
+        "query": query, "retrieved_at": retrieved,
+        "sources_tried": len(feeds), "sources_ok": sources_ok,
+        "sources_failed": sources_failed,
+        "stored_rows_merged": stored_rows,
+        "source": ("Devon news composition: live category RSS + "
+                   "topic rung + stored ledger, each item labelled "
+                   "with its rung"),
+    }
+    if not deduped:
+        if not sources_ok:
+            return {"ok": False, "error_kind": "rung_failed",
+                    "error": "every live news rung failed and the "
+                             "stored ledger held nothing matching — "
+                             + "; ".join(sources_failed[:4]),
+                    **base, "items": [], "total": 0}
+        return {"ok": True, **base, "items": [], "total": 0,
+                "count": 0, "has_more": False,
+                "text": "no stories matched — the rungs answered, "
+                        "the match is honestly empty"}
+
+    if act == "trending":
+        def trend_key(cluster: dict[str, Any]) -> float:
+            ts = float(cluster["published_ts"] or 0)
+            age_h = max(0.0, (now - ts) / 3600) if ts else 72.0
+            # Corroboration first, recency decay second: a story six
+            # outlets carry outranks a lone fresh one, and yesterday's
+            # cluster sinks below today's.
+            return cluster["corroboration"] * 24.0 / (24.0 + age_h)
+
+        ranked = sorted(clusters, key=trend_key, reverse=True)
+        page = ranked[offset:offset + limit]
+        return {"ok": True, **base, "total": len(ranked),
+                "count": len(page), "offset": offset,
+                "has_more": offset + len(page) < len(ranked),
+                "clusters": [{
+                    "title": c["title"], "url": c["url"],
+                    "publisher": c["publisher"],
+                    "publishers": c["publishers"],
+                    "corroboration": c["corroboration"],
+                    "members": c["members"],
+                    "published_ts": c["published_ts"],
+                    "items": c["items"],
+                } for c in page],
+                "text": f"{len(ranked)} story cluster(s), ranked by "
+                        "cross-publisher corroboration and recency"}
+
+    deduped.sort(key=lambda r: (float(r["published_ts"] or 0),
+                                r["corroboration"]), reverse=True)
+    page = deduped[offset:offset + limit]
+    return {"ok": True, **base, "total": len(deduped),
+            "count": len(page), "offset": offset,
+            "has_more": offset + len(page) < len(deduped),
+            "items": page,
+            "text": (f"{len(deduped)} stor"
+                     f"{'y' if len(deduped) == 1 else 'ies'}"
+                     + (f" on {query!r}" if query else "")
+                     + (f" in {cat}" if cat else "")
+                     + f" from {len(sources_ok)}/{len(feeds)} live "
+                       "feeds"
+                     + (f" + {stored_rows} stored"
+                        if stored_rows else ""))}
 
 
 class NewsAgent:
@@ -2553,6 +2927,24 @@ class NewsAgent:
             self._normalize_row(row)
         return rows or []
 
+    def query(self, action: str = "headlines", *, category: str = "",
+              query: str = "", limit: int = 20, offset: int = 0,
+              since_hours: float = 0, fetcher: Any = None
+              ) -> dict[str, Any]:
+        """Query composition over live feeds + topic rung + this
+        agent's stored ledger (wave 83). Read-only: a query never
+        stores, scores, pushes, or marks anything delivered — the
+        poll owns delivery, the query owns answering."""
+        stored = []
+        try:
+            stored = self.recent(limit=300)
+        except Exception as exc:  # noqa: BLE001 - ledger is one rung
+            record_failure("news.query_stored", exc)
+        return news_query(action, category=category, query=query,
+                          limit=limit, offset=offset,
+                          since_hours=since_hours, fetcher=fetcher,
+                          client=self._client, stored=stored)
+
 
 # ── agent tool (pass #85) ─────────────────────────────────────────────
 #
@@ -2563,7 +2955,9 @@ class NewsAgent:
 # passes a context argument) and is what the "news poll" job binds.
 
 def register(registry: Any) -> None:
-    """Register the ``news`` tool (poll / brief / run / status / recent)."""
+    """Register the ``news`` tool: delivery (poll/brief/run) plus the
+    wave-83 query composition (headlines/search/trending/sources/
+    categories) on the SAME tool — zero census movement."""
     from ..core.policy import Capability
 
     context = registry.context
@@ -2575,14 +2969,36 @@ def register(registry: Any) -> None:
             "story, brain-score interest, push the high tier anytime) | "
             "brief (digest of ALL undelivered stories) | run (poll + "
             "brief) | status (delivery-state census + interest health + "
-            "profile) | recent (latest stored stories)."
+            "profile) | recent (latest stored stories) | headlines "
+            "(category=tech|nigeria|world|... live feeds composed with "
+            "the stored ledger, corroboration across publishers) | "
+            "search (query=<any topic>) | trending (story clusters "
+            "ranked by cross-publisher corroboration + recency) | "
+            "sources / categories (the feed catalog). Query actions "
+            "are read-only and label every item's rung and freshness."
         ),
         capability=Capability.DB_READ,
         parameters={
-            "action": "str — poll|brief|run|status|recent",
+            "action": "str — poll|brief|run|status|recent|headlines|"
+                      "search|trending|sources|categories",
+            "category": "str — world|tech|business|science|sports|"
+                        "nigeria|africa|usa|europe|asia|latam|"
+                        "middle_east|oceania|americas|entertainment|"
+                        "wires (plain aliases ok: naija, money, sport)",
+            "query": "str — topic words for action=search",
+            "limit": "int — page size (default 20; total/has_more "
+                     "always reported, never silently truncated)",
+            "offset": "int — page offset (default 0)",
+            "since_hours": "float — only stories published within "
+                           "this many hours (0 = no window)",
         },
+        examples=["tech headlines", "news search Dangote refinery",
+                  "what is trending in the news", "nigeria news",
+                  "news sources"],
     )
-    def news(*, action: str = "run") -> dict[str, Any]:
+    def news(*, action: str = "run", category: str = "",
+             query: str = "", limit: int = 20, offset: int = 0,
+             since_hours: float = 0) -> dict[str, Any]:
         act = (action or "run").strip().lower()
         if act == "status":
             return NewsAgent(context).status()
@@ -2594,6 +3010,12 @@ def register(registry: Any) -> None:
                  "url": r.get("url", ""),
                  "delivery_state": r.get("delivery_state")}
                 for r in agent.recent(limit=15)]}
+        if act in NEWS_QUERY_ACTIONS or act in ("top", "latest"):
+            # Read-only query: NO notifier, so a query can never push
+            # to owner channels (the /news run lesson, pass #8).
+            return NewsAgent(context).query(
+                act, category=category, query=query, limit=limit,
+                offset=offset, since_hours=since_hours)
         from .notifier import Notifier
 
         agent = NewsAgent(context, notifier=Notifier(context))
@@ -2603,5 +3025,7 @@ def register(registry: Any) -> None:
             return agent.brief()
         if act == "run":
             return agent.run()
-        return {"error": f"unknown action {act!r} — "
-                         "poll|brief|run|status|recent"}
+        return {"ok": False, "error_kind": "bad_input",
+                "error": f"unknown action {act!r} — poll|brief|run|"
+                         "status|recent|headlines|search|trending|"
+                         "sources|categories"}

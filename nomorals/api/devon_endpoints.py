@@ -363,6 +363,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/tempmail", "devon_tempmail"),
     ("GET", "/v1/devon/tempnumber", "devon_tempnumber"),
     ("GET", "/v1/devon/sports", "devon_sports"),
+    ("GET", "/v1/devon/news", "devon_news"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/translate", "devon_translate"),
@@ -402,6 +403,7 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/tempmail": "Disposable receive-only inbox (JSON body action=create|inbox|message|delete|domains; password in body, never query)",
     "GET /v1/devon/tempnumber": "Public temp phone numbers + SMS inbox (?action=list&country=us | ?action=inbox&number=+1...)",
     "GET /v1/devon/sports": "Football/cricket scores, fixtures, tables (?sport=cricket&league=ipl&action=live | ?action=team&query=Arsenal, q= also accepted)",
+    "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/profile (?action=search&q=Luffy | ?action=profile&player=Anu)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
@@ -1712,6 +1714,34 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "sports failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_news(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.agents.news import news_query
+
+        numbers: dict[str, float] = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("since_hours", 0)):
+            raw = request.query.get(name)
+            try:
+                numbers[name] = float(raw) if raw else default
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a number, got {raw!r}") from None
+        out = news_query(
+            (request.query.get("action") or "headlines").strip(),
+            category=(request.query.get("category") or "").strip(),
+            query=(request.query.get("query")
+                   or request.query.get("q") or "").strip(),
+            limit=int(numbers["limit"]), offset=int(numbers["offset"]),
+            since_hours=numbers["since_hours"])
+        if not out.get("ok"):
+            status = 400 if out.get("error_kind") == "bad_input" else 502
+            code = "bad_input" if status == 400 else "news_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "news failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_card_arena(self, request: Request) -> tuple[int, str, bytes]:
