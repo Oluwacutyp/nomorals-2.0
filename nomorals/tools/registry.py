@@ -3256,9 +3256,12 @@ class ToolRegistry:
     def register_capability_extension(self, capability: str) -> None:
         """Register an extension capability (outside Capability.ALL).
 
-        Extension capabilities are real: e.g. ``finance.*``,
-        ``network``, ``memory.write`` used by builtin tools. Registering
-        one makes it a first-class capability for the self-test instead
+        For capabilities a plugin or custom tool brings with it.
+        Builtin domain capabilities belong in Capability.ALL itself
+        (adjudicated 2026-12-25: finance, community.miniapp and kin
+        were registered there, and the alias strings network / shell
+        / media / memory* were migrated to core names). Registering
+        an extension makes it first-class for the self-test instead
         of a silent unknown string.
         """
         cap = (capability or "").strip()
@@ -3277,17 +3280,32 @@ class ToolRegistry:
         registry with extension tools is not falsely red — register the
         extension to clear it.
         """
+        from ..core.policy import Capability as _Cap
+
         bad: list[dict[str, str]] = []
+        # Derive unregistered extensions from the specs themselves,
+        # not only from _discovered_extensions: specs adopted
+        # wholesale (the community registry) bypass register(), so
+        # discovery alone missed community.fun entirely while the
+        # census counted its sibling community.miniapp. Per-action
+        # narrowings are capabilities too and obey the same rule.
+        unregistered: set[str] = set(self._discovered_extensions)
         for name, spec in sorted(self._tools.items()):
             cap = (spec.capability or "").strip()
             if not cap:
                 bad.append({"tool": name, "capability": cap, "reason": "empty capability"})
             elif cap == "owner":
                 bad.append({"tool": name, "capability": cap, "reason": '"owner" is not a real capability'})
+            elif cap != "none" and cap not in _Cap.ALL:
+                unregistered.add(cap)
+            for _acap in dict(spec.action_capabilities or {}).values():
+                _ac = str(_acap or "").strip()
+                if _ac and _ac != "none" and _ac not in _Cap.ALL:
+                    unregistered.add(_ac)
         return {
             "ok": not bad,
             "bad": bad,
-            "unregistered_extensions": sorted(self._discovered_extensions - self._capability_extensions),
+            "unregistered_extensions": sorted(unregistered - self._capability_extensions),
             "extensions": sorted(self._capability_extensions),
             "tools": len(self._tools),
         }
