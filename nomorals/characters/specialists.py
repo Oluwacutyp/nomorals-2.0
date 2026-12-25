@@ -217,14 +217,14 @@ def lora_speak(char: Any, prompt: str, *, base_model: str = "",
                           "to stack the adapter on"}
     memo_key = (base, adapter)
     memo = _LORA_DOWN.get(memo_key)
-    if memo is not None and (time.time() - memo[0]) < _LORA_DOWN_TTL_S:
+    if memo is not None and (time.monotonic() - memo[0]) < _LORA_DOWN_TTL_S:
         return {"ok": False, "reason": memo[1]}
     try:
         from ..llm.local_server import ensure_lora_server
 
         mgr, problem = ensure_lora_server(adapter, base_model=base)
         if mgr is None:
-            _LORA_DOWN[memo_key] = (time.time(), problem)
+            _LORA_DOWN[memo_key] = (time.monotonic(), problem)
             return {"ok": False, "reason": problem}
         text = mgr.complete(prompt, timeout_s=timeout_s,
                             max_tokens=max_tokens)

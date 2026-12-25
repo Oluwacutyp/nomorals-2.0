@@ -160,7 +160,7 @@ _WALL_NAMES = (
     r"expires|expiry|seen|stamp|epoch|last_\w+|first_\w+|due|"
     r"scheduled|fire_at)")
 
-_RE_MONO = _re.compile(r"\btime\.(?:monotonic|perf_counter)\s*\(")
+_RE_MONO = _re.compile(r"\b_?time\.(?:monotonic|perf_counter)\s*\(")  # _time alias too (wave 110)
 _RE_WALL = _re.compile(r"\b_?time\.time\s*\(")
 _RE_DATETIME = _re.compile(r"\bdatetime\.(?:now|today|utcnow)\s*\(")
 _RE_DURATION_ANCHOR = _re.compile(
@@ -390,6 +390,7 @@ def _contains(parent: _ast.AST, node: _ast.AST) -> bool:
 
 
 _CLASS_FIELDS_CACHE: dict[str, tuple[int, dict[str, list[str]]]] = {}
+_IMPORTED_DEFS_CACHE: dict[str, tuple[int, dict[str, list[list[str]]]]] = {}
 
 
 def _class_fields(tree: _ast.AST) -> dict[str, list[str]]:
@@ -461,6 +462,66 @@ def _imported_class_fields(
                     fields_by_class[alias.name]
     return out
 
+def _imported_defs(
+        tree: _ast.AST, path: _Path | None,
+        ) -> dict[str, list[list[str]]]:
+    """Parameter lists of functions imported from sibling/package
+    modules: ``parse_schedule_args(tail, time.time())`` binds the
+    ``now`` parameter declared in chatops.py — the import is the
+    provenance, exactly as for imported dataclass fields.
+    Unresolvable imports prove nothing."""
+    if path is None:
+        return {}
+    out: dict[str, list[list[str]]] = {}
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.ImportFrom) or not node.module:
+            continue
+        parts = node.module.split(".")
+        if node.level:
+            base = path.parent
+            for _ in range(node.level - 1):
+                base = base.parent
+            cand = base.joinpath(*parts)
+        elif parts[0] == "nomorals":
+            root = next((q for q in path.parents
+                         if q.name == "nomorals"), None)
+            if root is None:
+                continue
+            cand = root.parent.joinpath(*parts)
+        else:
+            continue
+        target = cand.with_suffix(".py")
+        if not target.is_file():
+            target = cand / "__init__.py"
+        if not target.is_file():
+            continue
+        try:
+            mtime = target.stat().st_mtime_ns
+        except OSError:
+            continue
+        cached = _IMPORTED_DEFS_CACHE.get(str(target))
+        if cached and cached[0] == mtime:
+            defs_by_name = cached[1]
+        else:
+            try:
+                parsed = _ast.parse(target.read_text(
+                    encoding="utf-8", errors="replace"))
+            except (OSError, SyntaxError):
+                continue
+            defs_by_name = {}
+            for fn in _ast.walk(parsed):
+                if isinstance(fn, (_ast.FunctionDef,
+                                   _ast.AsyncFunctionDef)):
+                    defs_by_name.setdefault(fn.name, []).append(
+                        [q.arg for q in
+                         fn.args.posonlyargs + fn.args.args])
+            _IMPORTED_DEFS_CACHE[str(target)] = (mtime, defs_by_name)
+        for alias in node.names:
+            if alias.name in defs_by_name:
+                out.setdefault(alias.asname or alias.name, []).extend(
+                    defs_by_name[alias.name])
+    return out
+
 
 def _ast_wall_proven_lines(
         source: str, path: _Path | None = None) -> dict[int, int]:
@@ -488,6 +549,11 @@ def _ast_wall_proven_lines(
                  node.args.posonlyargs + node.args.args])
     class_fields = _class_fields(tree)
     class_fields.update(_imported_class_fields(tree, path))
+    # Wave 110: imported callee definitions join same-file ones;
+    # a name defined both places must epoch-name the parameter
+    # in every definition, so ambiguity stays unshaped.
+    for _name, _sigs in _imported_defs(tree, path).items():
+        defs.setdefault(_name, []).extend(_sigs)
 
     def ancestors(node: _ast.AST) -> list[_ast.AST]:
         out, cur = [], parents.get(id(node))
@@ -648,6 +714,59 @@ def _ast_wall_proven_lines(
                        and _epoch_name(t.value) for t in targets):
                     ok = True
                     break
+                # cursor = time.time(); _next_valid(..., cursor)
+                # — the variable flows into an epoch parameter of
+                # a same-file/imported callee in this function.
+                flow_names = [t.id for t in targets
+                              if isinstance(t, _ast.Name)]
+                if flow_names and _contains(anc.value, node):
+                    fn = next(
+                        (a for a in ancestors(anc)
+                         if isinstance(a, (_ast.FunctionDef,
+                                           _ast.AsyncFunctionDef))),
+                        None)
+                    if fn is not None:
+                        for call in _ast.walk(fn):
+                            if not isinstance(call, _ast.Call):
+                                continue
+                            cfunc = call.func
+                            cname = (cfunc.attr if isinstance(
+                                cfunc, _ast.Attribute)
+                                else cfunc.id if isinstance(
+                                    cfunc, _ast.Name) else "")
+                            for index, arg in enumerate(call.args):
+                                if not (isinstance(arg, _ast.Name)
+                                        and arg.id in flow_names):
+                                    continue
+                                signatures = defs.get(cname)
+                                if not signatures:
+                                    continue
+                                offset = 1 if isinstance(
+                                    cfunc, _ast.Attribute) else 0
+                                names = []
+                                for params in signatures:
+                                    j = index + offset \
+                                        if params and params[0] in (
+                                            "self", "cls") else index
+                                    names.append(
+                                        params[j]
+                                        if j < len(params) else "")
+                                if names and all(
+                                        _EPOCH_KEY.match(n)
+                                        for n in names):
+                                    ok = True
+                                    break
+                            if ok:
+                                break
+                            if any(kw.arg
+                                   and _EPOCH_KEY.match(kw.arg)
+                                   and isinstance(kw.value, _ast.Name)
+                                   and kw.value.id in flow_names
+                                   for kw in call.keywords):
+                                ok = True
+                                break
+                        if ok:
+                            break
                 # row/params tuple handed to execute/submit in a
                 # function whose SQL writes an epoch column:
                 # row=(id, time.time(), ...); db.execute(

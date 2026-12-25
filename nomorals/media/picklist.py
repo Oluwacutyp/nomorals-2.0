@@ -252,7 +252,7 @@ class PickCache:
         try:
             if not chat_key:
                 return
-            cls._expired[_slot(chat_key, owner_key)] = time.time()
+            cls._expired[_slot(chat_key, owner_key)] = time.monotonic()
         except Exception:  # noqa: BLE001
             pass
 
@@ -351,7 +351,7 @@ class PickCache:
         Owner scoping mirrors :meth:`get_for_chat`: another user's
         expired list never answers this user's number. Never raises."""
         try:
-            now = time.time()
+            now = time.monotonic()
             slot = _slot(chat_key, owner_key)
             noted = cls._expired.get(slot)
             if noted is not None:
@@ -425,8 +425,9 @@ class PickCache:
                     if cls._by_chat.get(slot) == t:
                         cls._by_chat.pop(slot, None)
                     cls._note_expired(entry.chat_key, entry.owner_key)
+            mono = time.monotonic()
             stale = [s for s, n in cls._expired.items()
-                     if n <= now - PICK_TOMBSTONE_TTL]
+                     if n <= mono - PICK_TOMBSTONE_TTL]
             for s in stale:
                 cls._expired.pop(s, None)
         except Exception:  # noqa: BLE001

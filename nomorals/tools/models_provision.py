@@ -821,13 +821,13 @@ def _cached_detect(name: str) -> bool:
     # take effect — and the strong ref is what stops CPython reusing
     # a dead lambda's id for a new one inside the TTL, which used to
     # return stale results flakily in the test suite.
-    if hit and hit[0] is detector and ttl > 0 and (_time.time() - hit[1]) < ttl:
+    if hit and hit[0] is detector and ttl > 0 and (_time.monotonic() - hit[1]) < ttl:
         return hit[2]
     try:
         result = bool(detector())
     except Exception:  # noqa: BLE001
         result = False
-    _DETECT_FN_CACHE[name] = (detector, _time.time(), result)
+    _DETECT_FN_CACHE[name] = (detector, _time.monotonic(), result)
     return result
 
 
@@ -2047,10 +2047,10 @@ def _detect_any(name: str) -> tuple[bool, str]:
     import time as _time
     ttl = float(os.environ.get("NM_PROVISION_DETECT_TTL_S") or _DETECT_TTL_S)
     hit = _DETECT_CACHE.get(name)
-    if hit and ttl > 0 and (_time.time() - hit[0]) < ttl:
+    if hit and ttl > 0 and (_time.monotonic() - hit[0]) < ttl:
         return hit[1], ""
     ok, detail = _detect_entry(entry)
-    _DETECT_CACHE[name] = (_time.time(), ok)
+    _DETECT_CACHE[name] = (_time.monotonic(), ok)
     return ok, detail
 
 

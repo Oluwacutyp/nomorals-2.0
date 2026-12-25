@@ -260,14 +260,14 @@ class GameRelay:
 
     def _accept_blocked(self, chat_key: str) -> bool:
         """True when this chat has burned its failed-accept budget."""
-        now = time.time()
+        now = time.monotonic()
         fails = [t for t in self._accept_fails.get(chat_key, [])
                  if now - t < _ACCEPT_FAIL_WINDOW]
         self._accept_fails[chat_key] = fails
         return bool(_ACCEPT_FAIL_LIMIT) and len(fails) >= _ACCEPT_FAIL_LIMIT
 
     def _note_accept_fail(self, chat_key: str) -> None:
-        self._accept_fails.setdefault(chat_key, []).append(time.time())
+        self._accept_fails.setdefault(chat_key, []).append(time.monotonic())
 
     def accept_invite(self, code: str, to_chat: str,
                       to_player: Player) -> RelayRoom:
