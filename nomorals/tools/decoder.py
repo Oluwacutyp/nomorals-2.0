@@ -449,3 +449,166 @@ def register(registry: Any) -> None:
         return {"digest": digest, "candidates": candidates,
                 "known": known_hash_lookup_chained(
                     getattr(context, "db", None), digest)}
+
+# --- Wave 137: composed parity query ---
+DECODER_QUERY_ACTIONS = ("status", "home", "decoders", "limits",
+                         "identify", "analyze", "decode", "crack")
+_DQ_SOURCE = "local universal decoder organ (offline; decoded content handled as inert data, never executed)"
+
+def _dq_err(msg, kind="bad_input", action=""):
+    return {"ok": False, "action": action, "error": msg,
+            "error_kind": kind, "source": _DQ_SOURCE}
+
+def decoder_query(action="status", *, data="", path="", context=None,
+                  limit=20, offset=0, max_depth=3, auto_crack=None,
+                  algo="", charset="", min_len=1, max_len=6,
+                  max_candidates=800_000):
+    """Composed surface over the decoder organ exactly (analyze /
+    analyze_path / identify_hash / auto_attack); validation before
+    any file or engine touch, no second decoder, no archive or
+    OSINT side effects — those stay with the brain tool."""
+    action = str(action or "status").strip().lower()
+    if action not in DECODER_QUERY_ACTIONS:
+        return _dq_err(f"unknown decoder action {action!r} — one of "
+                       f"{', '.join(DECODER_QUERY_ACTIONS)}", action=action)
+    for n, v in (("limit", limit), ("offset", offset),
+                 ("max_depth", max_depth), ("min_len", min_len),
+                 ("max_len", max_len), ("max_candidates", max_candidates)):
+        if isinstance(v, bool) or not isinstance(v, int):
+            return _dq_err(f"{n} must be an integer", action=action)
+    if limit < 1 or offset < 0:
+        return _dq_err("limit must be >= 1 and offset >= 0", action=action)
+    if not 1 <= max_depth <= 6:
+        return _dq_err("max_depth must be 1..6 (the organ's chain cap)",
+                       action=action)
+    if min_len < 1 or max_len < min_len or max_candidates < 1:
+        return _dq_err("need 1 <= min_len <= max_len and max_candidates >= 1",
+                       action=action)
+    if auto_crack is not None and not isinstance(auto_crack, bool):
+        return _dq_err("auto_crack must be true or false", action=action)
+    for n, v in (("data", data), ("path", path), ("algo", algo),
+                 ("charset", charset)):
+        if v is not None and not isinstance(v, str):
+            return _dq_err(f"{n} must be a string", action=action)
+    data, path = data or "", (path or "").strip()
+    base = {"ok": True, "action": action,
+            "actions": list(DECODER_QUERY_ACTIONS), "source": _DQ_SOURCE,
+            "limits": decoder_limits()}
+    if action in ("status", "home"):
+        return {**base, "decoder_count": len(DECODERS),
+                "decoders": [d.name for d in DECODERS],
+                "note": "paste anything encoded, or give a workspace file; "
+                        "analyze explains, decode returns the winning chain, "
+                        "identify names a hash, crack attacks it explicitly"}
+    if action == "limits":
+        return base
+    if action == "decoders":
+        rows = [{"name": d.name, "description": d.description}
+                for d in DECODERS]
+        page = rows[offset:offset + limit]
+        return {**base, "decoders": page, "count": len(page),
+                "total": len(rows), "has_more": offset + len(page) < len(rows)}
+    if action == "identify":
+        digest = data.strip()
+        if not digest:
+            return _dq_err("identify needs the digest in data", action=action)
+        candidates = identify_hash(digest)
+        db = getattr(context, "db", None) if context is not None else None
+        return {**base, "digest": digest, "candidates": candidates,
+                "known": (known_hash_lookup_chained(db, digest)
+                          if candidates else None),
+                "note": None if candidates else "does not look like a hash digest"}
+    if action == "crack":
+        if not data.strip():
+            return _dq_err("crack needs the digest in data", action=action)
+        db = getattr(context, "db", None) if context is not None else None
+        out = auto_attack(data, algo=algo or "", charset=charset or "",
+                          min_len=min_len, max_len=max_len,
+                          max_candidates=max_candidates, db=db)
+        return {**base, **out}
+    # analyze / decode
+    if bool(data) == bool(path):
+        return _dq_err("give exactly one of data or path", action=action)
+    if path:
+        from pathlib import Path as _P
+        p = _P(path)
+        ws = None
+        try:
+            ws = context.settings.workspace_dir
+        except Exception:  # noqa: BLE001
+            ws = None
+        if ws:
+            root = _P(ws).resolve()
+            cand = (p if p.is_absolute() else root / p).resolve()
+            if root != cand and root not in cand.parents:
+                return _dq_err("path escapes the workspace", action=action)
+            p = cand
+        if not p.exists() or not p.is_file():
+            return _dq_err(f"no such file: {path}", kind="not_found",
+                           action=action)
+        report = analyze_path(p, max_depth=max_depth)
+        input_text = ""
+    else:
+        cap = materialize_limit()
+        if cap > 0 and len(data) > cap:
+            return _dq_err(
+                f"data is {len(data):,} bytes — pasted text materializes "
+                f"up to {cap:,} bytes; pass it as a workspace file via "
+                "path instead (files stream with no byte cap)",
+                action=action)
+        report = analyze(data, max_depth=max_depth)
+        input_text = data
+    out = {**base, "report": report.to_dict(),
+           "summary": _summarize(report)}
+    if path:
+        out["path"] = str(p)
+    if action == "decode":
+        best = report.best or {}
+        out["decoded"] = best.get("output")
+        out["chain"] = best.get("chain") or []
+        if not best:
+            out["note"] = "nothing decodable found"
+    want_auto = (auto_crack_default() if auto_crack is None
+                 else auto_crack)
+    hinfo = report.hash
+    if want_auto and hinfo and not hinfo.get("known") and input_text:
+        digest = input_text.strip()
+        if identify_hash(digest):
+            db = getattr(context, "db", None) if context is not None else None
+            try:
+                out["auto_crack"] = auto_attack(
+                    digest, algo=algo or "", charset=charset or "",
+                    min_len=min_len, max_len=max_len,
+                    max_candidates=max_candidates, db=db)
+            except Exception as exc:  # noqa: BLE001
+                out["auto_crack"] = {"cracked": False,
+                                     "note": f"auto-attack failed: {exc}"}
+    return out
+
+def format_decoder_query(out):
+    if not out.get("ok"):
+        return f"Decoder: {out.get('error', 'failed')}"
+    a = out.get("action")
+    if a in ("status", "home"):
+        return (f"Decoder: {out['decoder_count']} decoders offline — "
+                + ", ".join(out["decoders"][:8]) + ", …")
+    if a == "limits":
+        return out["limits"]["text"]
+    if a == "decoders":
+        return "\n".join(f"{r['name']}: {r['description']}"
+                         for r in out["decoders"])
+    if a == "identify":
+        if not out["candidates"]:
+            return f"{out['digest']}: not a hash digest"
+        known = out.get("known")
+        tail = (f" — known: {known['algorithm']} of "
+                f"{known['plaintext']!r}") if known else ""
+        return f"{out['digest']}: {'/'.join(out['candidates'])}{tail}"
+    if a == "crack":
+        if out.get("cracked"):
+            return (f"Cracked ({out.get('algorithm')} via "
+                    f"{out.get('via')}): {out.get('plaintext')!r}")
+        return out.get("note") or "not cracked"
+    if a == "decode" and out.get("decoded") is not None:
+        return f"{' → '.join(out.get('chain') or [])}: {out['decoded']!r}"
+    return out.get("summary") or "nothing decodable found"

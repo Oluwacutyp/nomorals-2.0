@@ -411,6 +411,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/metadata", "devon_metadata"),
     ("GET", "/v1/devon/compress", "devon_compress"),
     ("POST", "/v1/devon/compress", "devon_compress"),
+    ("GET", "/v1/devon/decoder", "devon_decoder"),
+    ("POST", "/v1/devon/decoder", "devon_decoder"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -495,6 +497,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/metadata": "Metadata inspect/extract/fields/hash + reads (JSON {action, source, data_b64, limit, offset}; data_b64 POST-only, never in a query string; source labels supplied bytes)",
     "GET /v1/devon/compress": "Compress status/home/strategies paged + plan (?action=strategies&limit=2 | ?action=plan&source=<workspace path> | ?action=status; local ffmpeg/zip, provenance named)",
     "POST /v1/devon/compress": "Compress a workspace file + reads (JSON {action, source, video_crf, video_preset, audio_bitrate, limit, offset}; compress POST-only, original never overwritten)",
+    "GET /v1/devon/decoder": "Decoder status/home/decoders/limits paged (?action=decoders&limit=5&offset=5 | ?action=status; offline, decoded content inert, never executed)",
+    "POST /v1/devon/decoder": "Decoder identify/analyze/decode/crack + reads (JSON {action, data, path, limit, offset, max_depth, auto_crack, algo, charset, min_len, max_len, max_candidates}; data POST-only, never in a query string)",
 }
 
 
@@ -3657,6 +3661,57 @@ class DevonEndpoints:
         if not out.get("ok"):
             status={"bad_input":400,"not_found":404,"unavailable":503}.get(str(out.get("error_kind")),502)
             raise HttpError(status,str(out.get("error_kind") or "compress_failed"),str(out.get("error") or "compress failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_decoder(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 137: composed decoder query; GET catalogue/limits only,
+        # data-bearing actions POST-only so pasted secrets never ride
+        # a query string. Workspace = <NM_HOME>/workspace.
+        from types import SimpleNamespace
+        from nomorals.tools.decoder import decoder_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        keys = ("action","data","path","limit","offset","max_depth",
+                "auto_crack","algo","charset","min_len","max_len",
+                "max_candidates")
+        q = {k: src.get(k) for k in keys}
+        action = str(q.get("action") or "status").strip().lower()
+        if not is_post and action not in ("status","home","decoders","limits"):
+            raise HttpError(400, "bad_input",
+                            f"{action} is POST-only (data never rides a query string)"
+                            if action in ("identify","analyze","decode","crack")
+                            else f"unknown decoder action {action!r}")
+        nums = {}
+        for name, default in (("limit",20),("offset",0),("max_depth",3),
+                              ("min_len",1),("max_len",6),
+                              ("max_candidates",800000)):
+            raw = q.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        for name in ("data","path","algo","charset"):
+            if q.get(name) is not None and not isinstance(q[name], str):
+                raise HttpError(400, "bad_input", f"{name} must be a string")
+        auto = q.get("auto_crack")
+        if auto is not None and not isinstance(auto, bool):
+            raise HttpError(400, "bad_input", "auto_crack must be true or false")
+        home = os.environ.get("NM_HOME") or os.path.expanduser("~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            workspace_dir=os.path.join(home, "workspace")))
+        out = decoder_query(action=action, data=q.get("data") or "",
+                            path=q.get("path") or "", context=context,
+                            auto_crack=auto, algo=q.get("algo") or "",
+                            charset=q.get("charset") or "", **nums)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,
+                      "unavailable":503}.get(str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind") or "decoder_failed"),
+                            str(out.get("error") or "decoder failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
