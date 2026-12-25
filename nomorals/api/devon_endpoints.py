@@ -394,7 +394,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/wikipedia": "Wikipedia search/summary/status/home, paged (?q=Lagos | ?action=summary&q=Lagos | ?action=search&q=Lagos&limit=5&offset=5&lang=simple)",
     "GET /v1/devon/lyrics": "Song lyrics (lrclib → lyrics.ovh → Genius when keyed)",
     "POST /v1/devon/download": "Download media from a URL (yt-dlp when installed), async job",
-    "POST /v1/devon/units/convert": "Unit conversion (length/mass/temp/volume/area/speed/time/data)",
+    "POST /v1/devon/units/convert": "Units convert/table/units/dimensions/status, paged (JSON {action, value, from, to, dimension, limit, offset}; no action = legacy convert; computed locally)",
     "POST /v1/devon/shorten": "Shorten a URL (is.gd → v.gd → tinyurl)",
     "POST /v1/devon/unshorten": "Follow a short URL to its destination",
     "GET /v1/devon/bible": "Bible passage lookup (bible-api.com → bolls.life)",
@@ -1541,6 +1541,24 @@ class DevonEndpoints:
 
     def h_devon_units(self, request: Request) -> tuple[int, str, bytes]:
         body = request.json()
+        action = str(body.get("action") or "").strip()
+        if action:
+            # Wave-97 query composition on the existing route
+            # (zero census); no action keeps the legacy shape.
+            from nomorals.tools.units import units_query
+
+            out = units_query(
+                action, value=body.get("value", 1),
+                from_unit=str(body.get("from") or "km"),
+                to_unit=str(body.get("to") or "mi"),
+                dimension=str(body.get("dimension") or ""),
+                limit=body.get("limit", 20),
+                offset=body.get("offset", 0))
+            if not out.get("ok"):
+                raise HttpError(
+                    400, "bad_input",
+                    str(out.get("error") or "bad units query")[:400])
+            return 200, "application/json", _json_bytes(out)
         try:
             value = float(body.get("value"))
         except (TypeError, ValueError):
@@ -1939,77 +1957,11 @@ def _json_bytes(payload: Any) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# unit conversion (pure python — no network, no key)
+# unit conversion — organ lives in nomorals.tools.units (wave 97);
+# re-exported here for the legacy import path.
 # ---------------------------------------------------------------------------
 
-#: unit -> (dimension, factor to the dimension's base unit)
-_UNITS: dict[str, tuple[str, float]] = {
-    # length (base: metre)
-    "mm": ("length", 0.001), "cm": ("length", 0.01), "m": ("length", 1.0),
-    "km": ("length", 1000.0), "in": ("length", 0.0254),
-    "inch": ("length", 0.0254), "inches": ("length", 0.0254),
-    "ft": ("length", 0.3048), "feet": ("length", 0.3048),
-    "yd": ("length", 0.9144), "mi": ("length", 1609.344),
-    "mile": ("length", 1609.344), "miles": ("length", 1609.344),
-    "nmi": ("length", 1852.0),
-    # mass (base: kilogram)
-    "mg": ("mass", 1e-6), "g": ("mass", 0.001), "kg": ("mass", 1.0),
-    "t": ("mass", 1000.0), "oz": ("mass", 0.028349523125),
-    "lb": ("mass", 0.45359237), "lbs": ("mass", 0.45359237),
-    "stone": ("mass", 6.35029318),
-    # volume (base: litre)
-    "ml": ("volume", 0.001), "l": ("volume", 1.0), "litre": ("volume", 1.0),
-    "liter": ("volume", 1.0), "cl": ("volume", 0.01),
-    "gal": ("volume", 3.785411784), "qt": ("volume", 0.946352946),
-    "pt": ("volume", 0.473176473), "cup": ("volume", 0.2365882365),
-    "tbsp": ("volume", 0.0147867648), "tsp": ("volume", 0.00492892159),
-    "floz": ("volume", 0.0295735295625),
-    # area (base: square metre)
-    "m2": ("area", 1.0), "sqm": ("area", 1.0), "cm2": ("area", 0.0001),
-    "km2": ("area", 1e6), "ha": ("area", 10000.0), "acre": ("area", 4046.8564224),
-    "ft2": ("area", 0.09290304), "sqft": ("area", 0.09290304),
-    "mi2": ("area", 2589988.110336),
-    # speed (base: m/s)
-    "m/s": ("speed", 1.0), "km/h": ("speed", 1 / 3.6),
-    "kph": ("speed", 1 / 3.6), "mph": ("speed", 0.44704),
-    "kn": ("speed", 0.514444444444), "knot": ("speed", 0.514444444444),
-    # time (base: second)
-    "ms": ("time", 0.001), "s": ("time", 1.0), "sec": ("time", 1.0),
-    "min": ("time", 60.0), "h": ("time", 3600.0), "hr": ("time", 3600.0),
-    "day": ("time", 86400.0), "week": ("time", 604800.0),
-    # data (base: byte)
-    "b": ("data", 1.0), "kb": ("data", 1000.0), "mb": ("data", 1e6),
-    "gb": ("data", 1e9), "tb": ("data", 1e12),
-    "kib": ("data", 1024.0), "mib": ("data", 1024.0 ** 2),
-    "gib": ("data", 1024.0 ** 3), "tib": ("data", 1024.0 ** 4),
-}
-
-_TEMP = {"c", "celsius", "f", "fahrenheit", "k", "kelvin"}
-
-
-def convert_units(value: float, from_unit: str, to_unit: str) -> float:
-    """Convert ``value`` from one unit to another in the same dimension."""
-    f, t = from_unit.lower(), to_unit.lower()
-    if f in _TEMP or t in _TEMP:
-        if f not in _TEMP or t not in _TEMP:
-            raise ValueError(
-                f"cannot convert temperature {from_unit!r} to {to_unit!r}")
-        c = {"c": value, "celsius": value,
-             "f": (value - 32) * 5 / 9, "fahrenheit": (value - 32) * 5 / 9,
-             "k": value - 273.15, "kelvin": value - 273.15}[f]
-        return {"c": c, "celsius": c,
-                "f": c * 9 / 5 + 32, "fahrenheit": c * 9 / 5 + 32,
-                "k": c + 273.15, "kelvin": c + 273.15}[t]
-    if f not in _UNITS:
-        raise ValueError(f"unknown unit {from_unit!r}")
-    if t not in _UNITS:
-        raise ValueError(f"unknown unit {to_unit!r}")
-    dim_f, fac_f = _UNITS[f]
-    dim_t, fac_t = _UNITS[t]
-    if dim_f != dim_t:
-        raise ValueError(
-            f"cannot convert {dim_f} ({from_unit}) to {dim_t} ({to_unit})")
-    return value * fac_f / fac_t
+from nomorals.tools.units import convert_units  # noqa: E402,F401
 
 
 # ---------------------------------------------------------------------------
