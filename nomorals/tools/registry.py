@@ -45,6 +45,7 @@ from ..core.result import Err, Ok, Outcome
 from ..storage.hashchain import append_chained
 from .lease_needs import declared_lease_needs
 from .registry_failures import record_failure
+from .registry_incidents import IncidentsLedger
 from .typed_encoding import _decode_typed, _encode_typed
 
 __all__ = ["ToolRegistry", "ToolSpec", "ToolHealth", "OpResult", "current_call_frame",
@@ -3163,8 +3164,7 @@ class ToolRegistry:
             self._needs_brain_cache_path = Path(needs_brain_cache)
             self._needs_brain_cache_disabled = False
         self._tools: dict[str, ToolSpec] = {}
-        self._incidents: list[dict[str, Any]] = []
-        self._incident_keys: set[tuple] = set()
+        self._ledger = IncidentsLedger()
         self.calls: list[dict[str, Any]] = []
         self._call_limit = 2000
         self.stats = {"calls": 0, "denied": 0, "errors": 0, "seconds": 0.0}
@@ -3211,38 +3211,16 @@ class ToolRegistry:
 
     def record_incident(self, kind: str, name: str, reason: str,
                         existing: str = "", incoming: str = "") -> None:
-        if kind not in self.INCIDENT_KINDS:
-            raise ValidationError(f"unknown incident kind {kind!r}")
-        if not str(reason or "").strip():
-            raise ValidationError("incident reason required")
-        key = (kind, str(name), existing, incoming)
-        with self._lock:
-            if key in self._incident_keys:
-                for _i in self._incidents:
-                    if (_i["kind"], _i["name"], _i["existing"], _i["incoming"]) == key:
-                        _i["count"] += 1
-                        _i["last_seen"] = time.time()
-                        break
-                return
-            self._incident_keys.add(key)
-            self._incidents.append({
-                "seq": len(self._incidents) + 1, "kind": kind,
-                "name": str(name), "reason": str(reason),
-                "existing": existing, "incoming": incoming,
-                "count": 1, "ts": time.time(), "mono": time.monotonic(),
-                "last_seen": time.time()})
+        try:
+            self._ledger.record(kind, name, reason, existing, incoming)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
 
     def incidents(self, kind: str | None = None) -> tuple[dict[str, Any], ...]:
-        with self._lock:
-            return tuple(dict(i) for i in self._incidents
-                         if kind is None or i["kind"] == kind)
+        return self._ledger.snapshot(kind)
 
     def incident_counts(self) -> dict[str, int]:
-        with self._lock:
-            out: dict[str, int] = {}
-            for i in self._incidents:
-                out[i["kind"]] = out.get(i["kind"], 0) + i["count"]
-            return out
+        return self._ledger.counts()
 
     def register_capability_extension(self, capability: str) -> None:
         """Register an extension capability (outside Capability.ALL).
