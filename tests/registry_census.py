@@ -119,7 +119,9 @@ from __future__ import annotations
 #: neither derives needs-brain — both declared False).
 #: 1183 after Wave-1 media/streaming parity (+ streaming tool,
 #: declared needs_brain=False).
-TOOL_CENSUS = 1183
+#: 1186 after Wave-1 temp-comms + sports parity (+ tempmail,
+#: tempnumber, sports tools, all declared needs_brain=False).
+TOOL_CENSUS = 1186
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -163,8 +165,10 @@ NEEDS_BRAIN_CENSUS = 83
 #: undeclared ceiling is unchanged (1182 - 8 - 7 = 1167).
 #: Streaming parity: +1 declared-False (7 -> 8), undeclared
 #: ceiling unchanged (1183 - 8 - 8 = 1167).
+#: Temp-comms + sports parity: +3 declared-False (8 -> 11),
+#: undeclared ceiling unchanged (1186 - 8 - 11 = 1167).
 NEEDS_BRAIN_DECLARED_TRUE = 8
-NEEDS_BRAIN_DECLARED_FALSE = 8
+NEEDS_BRAIN_DECLARED_FALSE = 11
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -207,13 +211,19 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: derives inputs/outputs/cost/latency/surfaces and declares
 #: idempotent (read-only discovery), so declared idempotency
 #: 9 -> 10, every unknown ceiling unchanged, surfaces derived
-#: 1183 (1102 brain + 81 internal).
+#: 1183 (1102 brain + 81 internal). Temp-comms + sports parity
+#: (1186 tools): tempmail/tempnumber/sports each derive
+#: inputs/outputs/cost/latency/surfaces (parameters schema +
+#: net.out) and declare idempotency (tempmail False — create/
+#: delete mutate; tempnumber/sports True — read-only), so
+#: declared idempotency 10 -> 13, every unknown ceiling
+#: unchanged, surfaces derived 1186 (1105 brain + 81 internal).
 GRAPH_DECLARED = {
     "inputs": 0,
     "outputs": 0,
     "cost": 0,
     "latency": 0,
-    "idempotency": 10,
+    "idempotency": 13,
     "surfaces": 0,
 }
 GRAPH_UNKNOWN_CEILING = {
