@@ -166,3 +166,147 @@ class DispatchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BreakerRegressionTests(unittest.TestCase):
+    def test_archive_server_and_dir_host_validated(self) -> None:
+        for server, directory in (("evil.example", "/items/notld"),
+                                  ("ia1.archive.org.evil.example",
+                                   "/items/notld"),
+                                  ("ia800000.us.archive.org",
+                                   "/items/other"),
+                                  ("ia800000.us.archive.org",
+                                   "/items/../secret")):
+            meta = dict(META, server=server, dir=directory)
+            out = st.sources("archive:notld",
+                             fetcher=lambda url, m=meta: m)
+            self.assertFalse(out["ok"], (server, directory))
+            self.assertEqual(out["error_kind"], "rung_failed")
+            self.assertIn("untrusted server/dir", out["error"])
+
+    def test_official_site_http_only(self) -> None:
+        for site in ("javascript:alert(1)", "data:text/html,x",
+                     "//evil.example/x", "ftp://example.com/x"):
+            show = dict(SHOW, officialSite=site)
+            out = st.sources("tvmaze:169", fetcher=lambda url, show=show: show)
+            self.assertEqual(out["sources"], [], site)
+        out = st.sources("tvmaze:169", fetcher=fetcher)
+        self.assertTrue(out["sources"][0]["url"].startswith("http"))
+
+    def test_identifier_traversal_refused_before_fetch(self) -> None:
+        def never(url: str):
+            raise AssertionError(f"fetched {url}")
+        for ref in ("archive:../secret", "archive:a/b",
+                    "archive:a%2fb", "archive:..", "tvmaze:169/episodes",
+                    "tvmaze:../169"):
+            for fn in (st.title_details, st.sources):
+                out = fn(ref, fetcher=never)
+                self.assertFalse(out["ok"], ref)
+                self.assertEqual(out["error_kind"], "bad_input")
+        out = st.episodes("tvmaze:../169", fetcher=never)
+        self.assertEqual(out["error_kind"], "bad_input")
+
+    def test_license_null_labelled_not_lawful(self) -> None:
+        meta = {"server": "ia800000.us.archive.org", "dir": "/items/notld",
+                "metadata": {"title": "X", "identifier": "notld"},
+                "files": [{"name": "x.mp4", "format": "h.264"}]}
+        out = st.sources("archive:notld", fetcher=lambda url: meta)
+        self.assertTrue(out["ok"])
+        self.assertIsNone(out["sources"][0]["license"])
+        self.assertIn("not stated", out["sources"][0]["license_label"])
+        self.assertIn("lawfulness not claimed", out["text"])
+        row = st.search_titles("x", kind="movie", fetcher=lambda url: {
+            "response": {"docs": [dict(ARCHIVE_DOC, licenseurl=None)]}})
+        self.assertIn("not stated", row["results"][0]["license_label"])
+
+    def test_drama_lane_labelled_and_archive_filtered(self) -> None:
+        seen = []
+
+        def fetch(url: str):
+            seen.append(url)
+            return fetcher(url)
+        out = st.search_titles("drama", kind="drama", fetcher=fetch)
+        self.assertTrue(out["results"])
+        for row in out["results"]:
+            self.assertEqual(row["lane"], "short-drama")
+            self.assertIn("short-drama lane", row["lane_label"])
+        archive_urls = [u for u in seen if "advancedsearch" in u]
+        self.assertTrue(any("subject" in u for u in archive_urls))
+
+    def test_partial_rung_failure_labelled_in_text(self) -> None:
+        def half_down(url: str):
+            if "tvmaze" in url:
+                raise OSError("tvmaze down")
+            return fetcher(url)
+        out = st.search_titles("x", fetcher=half_down)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["partial"])
+        self.assertIn("Partial results", out["text"])
+        self.assertIn("TVMaze rung failed", out["text"])
+        out = st.trending(fetcher=half_down)
+        self.assertTrue(out["partial"])
+        self.assertIn("Partial results", out["text"])
+
+    def test_details_id_mismatch_refused(self) -> None:
+        out = st.title_details("tvmaze:169",
+                               fetcher=lambda url: dict(SHOW, id=999))
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "rung_failed")
+        self.assertIn("mismatch refused", out["error"])
+        meta = dict(META, metadata=dict(META["metadata"],
+                                        identifier="other_item"))
+        out = st.title_details("archive:notld", fetcher=lambda url: meta)
+        self.assertFalse(out["ok"])
+        self.assertIn("mismatch refused", out["error"])
+
+    def test_limit_and_season_value_errors_named(self) -> None:
+        for out in (st.search_titles("x", limit="many", fetcher=fetcher),
+                    st.trending(limit="many", fetcher=fetcher),
+                    st.similar("tvmaze:169", limit="many",
+                               fetcher=fetcher),
+                    st.episodes("tvmaze:169", season="first",
+                                fetcher=fetcher),
+                    st.streaming(action="search", query="x",
+                                 limit="many", fetcher=fetcher)):
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["error_kind"], "bad_input")
+            self.assertTrue("limit must be an integer" in out["error"]
+                            or "season must be an integer" in out["error"])
+
+    def test_endpoint_client_400_vs_rung_502(self) -> None:
+        from types import SimpleNamespace
+
+        from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
+        endpoint = object.__new__(DevonEndpoints)
+
+        def call(query):
+            return endpoint.h_devon_streaming(
+                SimpleNamespace(query=query))
+        # Client mistakes: unknown action/kind, traversal, bad numbers.
+        for query in ({"action": "download"},
+                      {"action": "search", "q": "x", "kind": "podcast"},
+                      {"action": "details", "ref": "archive:../secret"},
+                      {"action": "search", "q": "x", "limit": "many"},
+                      {"action": "episodes", "ref": "tvmaze:169",
+                       "season": "first"}):
+            with self.assertRaises(HttpError) as caught:
+                call(query)
+            self.assertEqual(caught.exception.status, 400, query)
+        # Upstream rung failure stays 502 (no network in tests: the
+        # tool's fetcher is not injectable here, so stub the module fn).
+        original = st.streaming
+        try:
+            st.streaming = lambda **kw: {
+                "ok": False, "error_kind": "rung_failed",
+                "error": "every search rung failed"}
+            with self.assertRaises(HttpError) as caught:
+                call({"action": "search", "q": "x"})
+            self.assertEqual(caught.exception.status, 502)
+            st.streaming = lambda **kw: {
+                "ok": False, "error_kind": "not_found",
+                "error": "no TVMaze show '1'"}
+            with self.assertRaises(HttpError) as caught:
+                call({"action": "details", "ref": "tvmaze:1"})
+            self.assertEqual(caught.exception.status, 404)
+        finally:
+            st.streaming = original
