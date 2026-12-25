@@ -33,7 +33,7 @@ def register(registry: Any) -> None:
             "Manage persistent side conversation threads. Actions: create, "
             "list, history, archive, delete, search."
         ),
-        capability="memory",
+        capability="mem.write",
         parameters={
             "action": "str — create|list|history|archive|delete|search",
             "thread_id": "str — thread id (history/archive/delete)",
