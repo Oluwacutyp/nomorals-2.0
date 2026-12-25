@@ -17,14 +17,34 @@ Each was adjudicated against its call sites:
 
 No non-owner role preset is widened by the registration: a domain
 capability reaches a role only when that preset is re-audited.
+
+Persisted grants/denies written before the migration still carry
+the legacy alias strings. Reads canonicalize them (a stored
+``network`` grant grants ``net.out``; a stored ``network`` deny
+denies it) and writes store only canonical names, so standing
+authority survives the rename in both directions.
 """
 
 from __future__ import annotations
 
+import json
+import sqlite3
+import tempfile
+import time
 import unittest
+from pathlib import Path
 
 from nomorals.community.policy import COMMUNITY_CAPABILITIES
-from nomorals.core.policy import ROLE_PRESETS, Capability, CapabilitySet
+from nomorals.core.grant_registry import GrantRegistry
+from nomorals.core.policy import (
+    LEGACY_CAPABILITY_ALIASES,
+    ROLE_PRESETS,
+    Capability,
+    CapabilitySet,
+    Policy,
+    TimedGrant,
+    canonical_capability,
+)
 from nomorals.tools.registry import ToolRegistry, ToolSpec
 
 LEGITIMATE = {
@@ -93,6 +113,129 @@ class CapabilityAdjudicationTests(unittest.TestCase):
         reg.register_capability_extension("adopted.write")
         self.assertEqual(
             reg.validate_capabilities()["unregistered_extensions"], [])
+
+
+EXPECTED_ALIASES = {
+    "network": "net.out",
+    "shell": "exec.shell",
+    "code.bisect": "exec.shell",
+    "media": "media.gen",
+    "memory": "mem.write",
+    "memory.write": "mem.write",
+    "memory.read": "mem.read",
+}
+
+
+class _Db:
+    """The execute/query DB seam Policy.save_rules/load_rules use,
+    backed by real sqlite so the persisted rows are the proof."""
+
+    def __init__(self) -> None:
+        self._conn = sqlite3.connect(":memory:")
+        self._conn.row_factory = sqlite3.Row
+
+    def execute(self, sql, params=()):
+        self._conn.execute(sql, params)
+        self._conn.commit()
+
+    def query(self, sql, params=()):
+        return [dict(r) for r in self._conn.execute(sql, params)]
+
+
+class LegacyAliasPersistenceTests(unittest.TestCase):
+    def test_alias_map_is_exactly_the_adjudicated_seven(self) -> None:
+        self.assertEqual(LEGACY_CAPABILITY_ALIASES, EXPECTED_ALIASES)
+        for legacy, canonical in EXPECTED_ALIASES.items():
+            self.assertEqual(canonical_capability(legacy), canonical)
+            self.assertIn(canonical, Capability.ALL)
+        # Canonical names, patterns and extensions pass through.
+        for name in ("net.out", "fs.*", "*", "adopted.cap"):
+            self.assertEqual(canonical_capability(name), name)
+
+    def test_legacy_persisted_grant_bites_on_canonical(self) -> None:
+        db = _Db()
+        Policy(audit_mode="memory").save_rules(db)  # create schema
+        for legacy in ("network", "memory.write", "code.bisect"):
+            db.execute(
+                "INSERT INTO policy_grants (capability) VALUES (?)",
+                (legacy,))
+        policy = Policy(audit_mode="memory")
+        policy.load_rules(db)
+        self.assertEqual(
+            policy.list_grants(), ["exec.shell", "mem.write", "net.out"])
+        for canonical in ("net.out", "mem.write", "exec.shell"):
+            decision = policy.check(canonical, actor="owner")
+            self.assertTrue(decision.allowed, (canonical, decision.reason))
+        # The legacy spelling itself resolves to the same capability.
+        decision = policy.check("network", actor="owner")
+        self.assertTrue(decision.allowed, decision.reason)
+        self.assertEqual(decision.capability, "net.out")
+
+    def test_legacy_persisted_deny_bites_on_canonical(self) -> None:
+        db = _Db()
+        Policy(audit_mode="memory").save_rules(db)  # create schema
+        db.execute(
+            "INSERT INTO policy_grants (capability) VALUES ('net.out')")
+        db.execute(
+            "INSERT INTO policy_rules"
+            " (capability, effect, note, priority, conditional)"
+            " VALUES ('network', 'deny', 'no network', 100, 0)")
+        policy = Policy(audit_mode="memory")
+        policy.load_rules(db)
+        self.assertEqual(
+            [r["capability"] for r in policy.list_rules()], ["net.out"])
+        for spelling in ("net.out", "network"):
+            decision = policy.check(spelling, actor="owner")
+            self.assertFalse(decision.allowed, spelling)
+            self.assertEqual(decision.reason, "no network")
+
+    def test_writes_store_only_canonical_names(self) -> None:
+        db = _Db()
+        policy = Policy(audit_mode="memory")
+        policy.grant("network", "memory", "media")
+        policy.deny("shell", note="no shell")
+        policy.allow("memory.read")
+        policy.save_rules(db)
+        grants = {r["capability"]
+                  for r in db.query("SELECT capability FROM policy_grants")}
+        rules = {r["capability"]
+                 for r in db.query("SELECT capability FROM policy_rules")}
+        self.assertEqual(grants, {"net.out", "mem.write", "media.gen"})
+        self.assertEqual(rules, {"exec.shell", "mem.read"})
+        self.assertTrue((grants | rules).isdisjoint(EXPECTED_ALIASES))
+        # In-memory grant objects are canonical by construction too.
+        self.assertEqual(
+            CapabilitySet.of("network").patterns, frozenset({"net.out"}))
+        self.assertEqual(
+            TimedGrant("memory.write", ttl_s=60).patterns,
+            frozenset({"mem.write"}))
+
+    def test_legacy_grant_registry_row_reads_canonical(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "grant-registry.json"
+            path.write_text(json.dumps({
+                "format": "core.grant_registry.v1",
+                "grants": {"grt_legacy": {
+                    "grant_id": "grt_legacy",
+                    "patterns": ["network", "memory.read"],
+                    "actor": "owner", "subject": "", "note": "",
+                    "source": "test", "issued_at": time.time(),
+                    "expires_at": time.time() + 3600, "ttl_s": 3600,
+                    "state": "active", "revoked_at": None,
+                    "revoked_by": "", "revoke_note": "",
+                }},
+                "events": [],
+            }))
+            registry = GrantRegistry(path)
+            self.assertTrue(registry.grants("grt_legacy", "net.out"))
+            self.assertTrue(registry.grants("grt_legacy", "mem.read"))
+            self.assertEqual(
+                registry.get("grt_legacy")["patterns"],
+                ["mem.read", "net.out"])
+            registry.save()
+            stored = path.read_text()
+            self.assertNotIn('"network"', stored)
+            self.assertNotIn('"memory.read"', stored)
 
 
 if __name__ == "__main__":
