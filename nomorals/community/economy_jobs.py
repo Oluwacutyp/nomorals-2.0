@@ -826,7 +826,13 @@ def _tick_group(surface: Any, key: str, platform: str,
         return
 
     def _deliver(chat: Any, text: str,
-                 button_rows: list) -> tuple[bool, str]:
+                 button_rows: list) -> tuple[bool, str, bool]:
+        """``(ok, error, in_flight)`` — ``in_flight`` (wave 81)
+        is a delivery-unknown or adapter-queued outcome: the
+        card may already be live or sits in the adapter outbox
+        for its one delivery, so claims stay in flight (never
+        mark_failed/release/pending, which would open a second
+        copy) and the person is not counted uncovered."""
         mode = ("HTML" if platform.startswith("telegram")
                 and "<" in text else "")
         try:
@@ -845,11 +851,15 @@ def _tick_group(surface: Any, key: str, platform: str,
                               buttons=button_rows,
                               parse_mode=mode)
         except Exception as exc:  # noqa: BLE001 - one bad DM
-            return False, str(exc)
+            return False, str(exc), bool(
+                getattr(exc, "delivery_unknown", False)
+                or getattr(exc, "queued", False))
         if isinstance(result, bool):
-            return result, "" if result else "send failed"
+            return result, "" if result else "send failed", False
         ok = bool(getattr(result, "ok", False))
-        return ok, str(getattr(result, "error", "") or "")
+        return ok, str(getattr(result, "error", "") or ""), bool(
+            not ok and (getattr(result, "delivery_unknown", False)
+                        or getattr(result, "queued", False)))
 
     delivered_stamps: dict[str, Any] = {}
     dm_delivered = 0
@@ -1128,6 +1138,15 @@ def _tick_group(surface: Any, key: str, platform: str,
                     summary["dm_ephemeral"] += 1
                     _delivered(f"{platform}-ephemeral")
                     continue
+                if isinstance(eres, dict) and (
+                        eres.get("delivery_unknown")
+                        or eres.get("queued")):
+                    # Wave 81: ephemeral dispatch may be live /
+                    # queued once — falling through to DM would
+                    # duplicate it. Claims stay in flight.
+                    summary["dm_in_flight"] = \
+                        summary.get("dm_in_flight", 0) + 1
+                    continue
                 # Not admin / not delivered: fall through to DM
                 # (started members), then pending.  Ephemeral
                 # delivery is best-effort by API design, so a
@@ -1135,9 +1154,17 @@ def _tick_group(surface: Any, key: str, platform: str,
             chat = chat_ref(
                 platform=platform, chat_id=person["dm_id"],
                 kind="dm", peer=person["dm_id"])
-            ok, error = _deliver(chat, text, button_rows)
+            ok, error, in_flight = _deliver(chat, text, button_rows)
             if ok:
                 _delivered(platform)
+            elif in_flight:
+                # Wave 81: leave every claim in flight — no
+                # mark_failed (failover copy), no release
+                # (re-claim copy), no pending queue, and not
+                # uncovered (the aggregate would duplicate a
+                # card that may already be live / queued once).
+                summary["dm_in_flight"] = \
+                    summary.get("dm_in_flight", 0) + 1
             elif any(marker in error.lower() for marker in (
                     "can't initiate", "cant initiate",
                     "chat not found", "bot was blocked",
@@ -1270,7 +1297,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                             delivered_stamps.update(
                                 out["pending"])
             if summary_claim is None or summary_claim.claimed:
-                summary_sent, _serr = _deliver(
+                summary_sent, _serr, _in_flight = _deliver(
                     chat_ref.parse(key, kind="group"), text,
                     _dedupe_buttons(
                         group_buttons,
@@ -1280,6 +1307,13 @@ def _tick_group(surface: Any, key: str, platform: str,
                         ledger.mark_delivered(
                             summary_claim, surface=platform,
                             now=now)
+                    elif _in_flight:
+                        # Wave 81: unknown/queued summary leaves
+                        # its claim in flight — mark_failed would
+                        # open the failover copy of a summary that
+                        # may already be live / queued once.
+                        summary["summary_in_flight"] = \
+                            summary.get("summary_in_flight", 0) + 1
                     else:
                         ledger.mark_failed(
                             summary_claim,

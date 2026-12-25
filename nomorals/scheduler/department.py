@@ -668,7 +668,8 @@ def deprecated_deletion_verdict(db: Any = None) -> dict[str, Any]:
         "safe_next_steps": [
             "prove each owner DB's legacy live rows zero, migrated, "
             "or explicitly accepted as unmigratable "
-            "(legacy_store_status + nm schedule migrate)",
+            "(nm schedule legacy-gate scan|proof|verify per "
+            "machine + nm schedule migrate)",
             "then delete scheduler/scheduler.py; keep migration.py "
             "+ journal/ledger until every store is proven drained",
         ],
@@ -678,13 +679,26 @@ def deprecated_deletion_verdict(db: Any = None) -> dict[str, Any]:
             from .migration import legacy_store_status
 
             status = legacy_store_status(db)
-            verdict["live_rows"] = status
+            # Wave 81: live_rows is the COUNT (status["live_rows"]);
+            # the old code stored the whole status dict under
+            # live_rows and tested status.get("live") — a key
+            # that never exists, so the "no live rows" note fired
+            # even with live rows owed.
+            verdict["live_rows"] = int(status.get("live_rows") or 0)
+            verdict["legacy_store_status"] = status
             verdict["evidence_basis"] = (
                 "static audit + live store status")
-            if not status.get("live"):
+            if verdict["live_rows"] == 0:
                 verdict["live_rows_note"] = (
                     "this store holds no live legacy rows; other "
                     "owner machines remain unproven")
+            else:
+                verdict["live_rows_note"] = (
+                    f"this store still holds "
+                    f"{verdict['live_rows']} live legacy row(s) "
+                    "— migrate/accept them (nm schedule migrate, "
+                    "nm schedule legacy-gate scan) before "
+                    "deletion")
         except Exception as exc:  # noqa: BLE001 - honest absence
             verdict["live_rows_error"] = (
                 f"{type(exc).__name__}: {exc}")

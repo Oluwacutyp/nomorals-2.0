@@ -9,7 +9,9 @@
 //
 // Request:  {"id": <int>, "method": <string>, "params": {...}}
 // Response: {"id": <int>, "ok": true,  "result": {...}}
-//           {"id": <int>, "ok": false, "error": "..."}
+//
+//	{"id": <int>, "ok": false, "error": "..."}
+//
 // One response line per request line. Requests are handled serially.
 package main
 
@@ -18,8 +20,38 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 )
+
+// Build identity, surfaced by --version (wave 81 — the desktop
+// bridge had no handshake at all, so a stale binary was
+// indistinguishable from a current one) and in the probe result.
+// Stamps are set at build time via -ldflags
+// (-X main.bridgeCommit=<short hash> -X main.bridgeBuilt=<RFC3339
+// UTC> -X main.bridgeSourceHash=<sha256 of the desktopbridge
+// sources>); an unstamped build reports dev/unknown/unknown and
+// the publish gate treats that as unproven, never as current.
+const (
+	bridgeVersion   = "desktopbridge/1.0.0"
+	protocolVersion = 1
+)
+
+var (
+	bridgeCommit     = "dev"
+	bridgeBuilt      = "unknown"
+	bridgeSourceHash = "unknown"
+)
+
+// versionString is what --version / -version prints, mirroring
+// the WhatsApp bridge handshake shape so one parser family reads
+// both: devon-desktop-bridge desktopbridge/1.0.0 (commit X,
+// built Y, source Z, protocol 1, platform linux/amd64).
+func versionString() string {
+	return fmt.Sprintf("devon-desktop-bridge %s (commit %s, built %s, source %s, protocol %d, platform %s/%s)",
+		bridgeVersion, bridgeCommit, bridgeBuilt, bridgeSourceHash,
+		protocolVersion, runtime.GOOS, runtime.GOARCH)
+}
 
 // WindowInfo is one top-level window as the perception layer sees it.
 type WindowInfo struct {
@@ -44,6 +76,12 @@ type ProbeInfo struct {
 	Width     int      `json:"width"`
 	Height    int      `json:"height"`
 	Features  []string `json:"features"`
+	// Build handshake (wave 81), filled by dispatch on probe so
+	// every backend reports it identically.
+	Program    string `json:"program,omitempty"`
+	Commit     string `json:"commit,omitempty"`
+	Built      string `json:"built,omitempty"`
+	SourceHash string `json:"source_hash,omitempty"`
 }
 
 // Driver is the platform backend. Every method must be safe to call
@@ -85,6 +123,12 @@ type response struct {
 }
 
 func main() {
+	// --version handshake before any driver/display work: the
+	// probe must answer on a headless host with no desktop.
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Println(versionString())
+		return
+	}
 	drv := newDriver()
 	defer drv.Close()
 	sc := bufio.NewScanner(os.Stdin)
@@ -134,7 +178,12 @@ func params(req request, v interface{}) error {
 func dispatch(drv Driver, req request) (interface{}, error) {
 	switch req.Method {
 	case "probe":
-		return drv.Probe(), nil
+		info := drv.Probe()
+		info.Program = bridgeVersion
+		info.Commit = bridgeCommit
+		info.Built = bridgeBuilt
+		info.SourceHash = bridgeSourceHash
+		return info, nil
 	case "ping":
 		if err := drv.Ping(); err != nil {
 			return nil, err

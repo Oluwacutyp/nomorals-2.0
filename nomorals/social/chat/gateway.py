@@ -1973,9 +1973,17 @@ class ChatGateway:
                     buttons_form=buttons_form if is_last else "",
                 )
                 if not result.ok:
+                    # Wave 81: the chunk verdict's exactly-once
+                    # flags ride the wrapper — dropping them here
+                    # made an unconfirmed/queued chunk look like a
+                    # clean failure to claim ledgers and lanes.
                     return SendResult(
                         ok=False, platform=platform,
-                        error=f"chunk {i + 1}/{total}: {result.error}")
+                        message_id=str(result.message_id or ""),
+                        error=f"chunk {i + 1}/{total}: {result.error}",
+                        delivery_unknown=bool(getattr(
+                            result, "delivery_unknown", False)),
+                        queued=bool(getattr(result, "queued", False)))
                 last = result
             return last
 
@@ -2086,7 +2094,10 @@ class ChatGateway:
                 return SendResult(
                     ok=bool(stored["ok"]), platform=platform,
                     message_id=str(stored.get("message_id") or ""),
-                    error=str(stored.get("error") or ""))
+                    error=str(stored.get("error") or ""),
+                    delivery_unknown=bool(
+                        stored.get("delivery_unknown")),
+                    queued=bool(stored.get("queued")))
         outcomes = self.outbox.deliver_chat(
             chat.key, platform, self._deliver_outbox_payload)
         by_job = {o["job_id"]: o for o in outcomes}
@@ -2098,13 +2109,29 @@ class ChatGateway:
                 if stored is not None and stored["ok"]:
                     last_id = str(stored.get("message_id") or last_id)
                     continue
+                if stored is not None and (
+                        stored.get("delivery_unknown")
+                        or stored.get("queued")):
+                    return SendResult(
+                        ok=False, platform=platform,
+                        message_id=str(
+                            stored.get("message_id") or ""),
+                        error=str(stored.get("error") or ""),
+                        delivery_unknown=bool(
+                            stored.get("delivery_unknown")),
+                        queued=bool(stored.get("queued")))
                 return SendResult(
                     ok=False, platform=platform,
                     error="queued for retry (see: nm sent --to "
                           f"{chat.key})")
             if not outcome["ok"]:
                 return SendResult(
-                    ok=False, platform=platform, error=str(outcome["error"]))
+                    ok=False, platform=platform,
+                    message_id=str(outcome.get("message_id") or ""),
+                    error=str(outcome["error"]),
+                    delivery_unknown=bool(
+                        outcome.get("delivery_unknown")),
+                    queued=bool(outcome.get("queued")))
             last_id = str(outcome.get("message_id") or last_id)
         return SendResult(ok=True, platform=platform, message_id=last_id)
 
@@ -2305,7 +2332,16 @@ class ChatGateway:
                                     or "")
                         partial = error.startswith("chunk ") and \
                             not error.startswith("chunk 1/")
-                        if not partial and "queued for retry" \
+                        # Wave 81: unconfirmed (may be live) and
+                        # queued (already in the adapter outbox)
+                        # results are exactly-once outcomes — a
+                        # lane round re-entering either duplicates.
+                        exactly_once = bool(
+                            getattr(result, "delivery_unknown",
+                                    False)
+                            or getattr(result, "queued", False))
+                        if not exactly_once and not partial \
+                                and "queued for retry" \
                                 not in error:
                             from .send_retry import \
                                 classify_send_error
@@ -2823,6 +2859,21 @@ class ChatGateway:
                     _notif_claim,
                     message_id=str(result.message_id or ""),
                     surface=str(chat.platform or ""))
+            elif getattr(result, "delivery_unknown", False) \
+                    or getattr(result, "queued", False):
+                # Wave 81: not a clean failure. The dispatch may
+                # already be live (unknown) or sits in the
+                # adapter's durable outbox for its one delivery
+                # (queued) — leave the claim IN FLIGHT; marking
+                # it failed opens the one failover and the
+                # person gets a second copy. Lease expiry is the
+                # reconciliation path.
+                _log.info(
+                    "gateway.send: %s for %s — claim left in "
+                    "flight, no failover",
+                    "delivery unknown" if getattr(
+                        result, "delivery_unknown", False)
+                    else "queued in adapter outbox", chat.key)
             else:
                 _ledger.mark_failed(
                     _notif_claim,

@@ -322,6 +322,17 @@ class Outbox:
                 (job_id,),
             )
             stored = _parse_json((row or {}).get("result"))
+            if stored.get("delivery_unknown") or stored.get("queued"):
+                # A handed-off row (wave 81) is terminal for this
+                # outbox but was never a confirmed delivery.
+                return {"ok": False,
+                        "message_id": str(
+                            stored.get("message_id") or ""),
+                        "attempts": job.attempts,
+                        "error": str(stored.get("error") or ""),
+                        "delivery_unknown": bool(
+                            stored.get("delivery_unknown")),
+                        "queued": bool(stored.get("queued"))}
             return {"ok": True, "message_id": str(stored.get("message_id") or ""),
                     "attempts": job.attempts, "error": ""}
         if job.status == "dead":
@@ -448,6 +459,43 @@ class Outbox:
                 outcomes.append({"job_id": job.id, "ok": True, "state": "sent",
                                  "attempts": job.attempts,
                                  "message_id": message_id, "error": ""})
+                continue
+            if getattr(result, "delivery_unknown", False) or \
+                    getattr(result, "queued", False):
+                # Wave 81 exactly-once handoff: the adapter has
+                # taken ownership — queued in its own durable
+                # outbox for one delivery, or dispatched with a
+                # lost ack (may already be live). This row must
+                # neither retry (a duplicate) nor fail terminal
+                # (a failover copy): complete it as handed off
+                # and carry the flags to the caller.
+                state = ("queued" if getattr(result, "queued",
+                                             False)
+                         else "delivery_unknown")
+                try:
+                    self.queue.complete(
+                        job.id,
+                        result={"message_id": message_id,
+                                "state": state,
+                                "delivery_unknown": bool(getattr(
+                                    result, "delivery_unknown",
+                                    False)),
+                                "queued": bool(getattr(
+                                    result, "queued", False)),
+                                "error": error},
+lease_token=job.lease_token)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning(
+                        "outbox: handoff complete failed for %s: %s",
+                        job.id, exc)
+                outcomes.append({
+                    "job_id": job.id, "ok": False, "state": state,
+                    "attempts": job.attempts,
+                    "message_id": message_id, "error": error,
+                    "delivery_unknown": bool(getattr(
+                        result, "delivery_unknown", False)),
+                    "queued": bool(getattr(result, "queued",
+                                           False))})
                 continue
             kind = classify_send_error(error or "unknown")
             if kind == "terminal":

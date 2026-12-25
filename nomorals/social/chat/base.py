@@ -520,6 +520,24 @@ class SendResult:
     #: (wave 32: the buttons probe reads its render evidence
     #: here, per send, not from a racy adapter-wide stash).
     buttons_form: str = ""
+    #: Wave 81: the dispatch reached the platform/bridge but its
+    #: ack was lost — the message may already be live. This is
+    #: NOT a clean failure and NOT retryable: retry layers must
+    #: stop at exactly one attempt and claim ledgers must leave
+    #: the claim in flight (marking it failed opens a failover
+    #: copy of a message that may already have landed).
+    delivery_unknown: bool = False
+    #: Wave 81: the send was accepted into a durable outbox
+    #: (bridge down) and will be delivered exactly once on
+    #: reconnect. ``ok`` stays False — it has not landed yet —
+    #: but it is NOT retryable: re-entering the send would queue
+    #: a second copy. Claim ledgers leave the claim in flight.
+    queued: bool = False
+
+    @property
+    def non_retryable(self) -> bool:
+        """True when no retry layer may re-enter this send."""
+        return bool(self.delivery_unknown or self.queued)
 
     def to_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "platform": self.platform, "message_id": self.message_id,
@@ -527,7 +545,9 @@ class SendResult:
                 "delivery_degraded": self.delivery_degraded,
                 "media_file_id": self.media_file_id,
                 "views": self.views,
-                "buttons_form": self.buttons_form}
+                "buttons_form": self.buttons_form,
+                "delivery_unknown": self.delivery_unknown,
+                "queued": self.queued}
 
 
 class ChatAdapter(ABC):

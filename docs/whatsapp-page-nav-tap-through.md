@@ -1,10 +1,12 @@
 # WhatsApp page navigation — tap-through checklist
 
 Next/back pagination for crowded WhatsApp menus
-(`feat/wa-pagination`, 2026-12-13). A wide menu goes out as ONE
-native message — page 1, up to two item buttons plus **Next ›** —
-and the rest waits in a page session. Tapping **Next ›** / **‹ Back**
-re-renders that page of the SAME screen; item taps still run the
+(`feat/wa-pagination`, 2026-12-13; wave 81 list default). A menu
+with >3 buttons goes out as a list: 4–10 buttons in ONE whole
+ListMessage, wider menus as ONE list page — page 1, nine item
+rows plus **Next ›** — and the rest waits in a page session.
+Tapping **Next ›** / **‹ Back** re-renders that page of the SAME
+screen (off the bridge reader thread); item taps still run the
 item. Nothing on a paged menu needs a typed id any more.
 
 This checklist is the phone proof the automated tests cannot give:
@@ -16,24 +18,24 @@ what follows is what a human taps through on their own phone.
 
 - Branch `feat/wa-pagination` merged and running on your box; the
   WhatsApp bridge connected (Go engine default).
-- Navigation is on by default. To compare with the old shape:
+- Navigation is on by default, list form by default. To compare:
   `NM_WA_BUTTON_NAV=off` restores send-every-page-at-once
-  (list form); `NM_WA_BUTTON_NAV_FORM=list` pages ten-row lists
-  with nav rows instead of three-button native pages.
+  (list form); `NM_WA_BUTTON_NAV_FORM=native` pages three-button
+  native pages instead of ten-row lists.
 
 ## 1. `/game shop` — the coin shop (20 items)
 
 1. Send `/game shop`.
 2. Confirm: ONE message arrives (not a flood), titled with the shop
-   and your balance, carrying two **Buy …** buttons and **Next ›**.
+   and your balance, carrying nine **Buy …** rows and **Next ›** (tap the list button to open it).
 3. Tap **Next ›**. Confirm: a new message arrives, same shop, title
-   plus `continued 2/…`, carrying **‹ Back**, one **Buy …** button,
-   **Next ›**.
+   plus `continued 2/…`, carrying **‹ Back**, the next **Buy …**
+   rows, **Next ›**.
 4. Tap **‹ Back**. Confirm: page 1 arrives again with the full shop
-   body and the first two **Buy …** buttons.
+   body and the first nine **Buy …** rows.
 5. Tap **Next ›** repeatedly to the last page. Confirm: the last
-   message carries **‹ Back** and two **Buy …** buttons — and NO
-   **Next ›**.
+   message carries **‹ Back** and the remaining **Buy …** rows —
+   and NO **Next ›**.
 6. On any page, tap a **Buy …** button. Confirm: the item buys (or
    the "not enough coins" answer arrives) — the button opens the
    item it labels, not another item.
@@ -41,7 +43,7 @@ what follows is what a human taps through on their own phone.
 ## 2. `/gshop` — the group shop (44 buttons: shelf + premium + arsenal)
 
 1. Send `/gshop` in a group where the conflict layer runs.
-2. Confirm: ONE message, page 1 with two **Buy …** buttons + **Next ›**.
+2. Confirm: ONE message, page 1 with nine **Buy …** rows + **Next ›**.
 3. Page to an item marked `*not yet*` (unaffordable) and tap its
    **Buy …** button. Confirm: the "not enough sparks" answer
    arrives with **Mine** / **Work** buttons — every shelf item has
@@ -52,7 +54,7 @@ what follows is what a human taps through on their own phone.
 ## 3. `/game list` — the game catalogue (45 games)
 
 1. Send `/game list`.
-2. Confirm: ONE message, two game buttons + **Next ›** (not 45
+2. Confirm: ONE message, nine game rows + **Next ›** (not 45
    buttons, not a flood of list messages).
 3. Page forward twice, then back once. Confirm: each page shows a
    different slice of games, and Back returns to the slice you
@@ -70,9 +72,8 @@ what follows is what a human taps through on their own phone.
 ## 5. A 4–5 button card (draft review / poll)
 
 1. Open any 5-action draft review card (or a 5-option poll).
-2. Confirm: ONE native message with two actions + **Next ›**;
-   tapping **Next ›** shows the remaining actions with **‹ Back**;
-   no action is reachable only by typing.
+2. Confirm: ONE list message with every action as a row (no
+   **Next ›** needed); no action is reachable only by typing.
 
 ## 6. Navigation safety
 

@@ -1,4 +1,4 @@
-# Bridge release artifacts — binaries out of git (wave 63)
+# Bridge release artifacts — binaries out of git (wave 63; publish gates wave 81)
 
 ## Why
 
@@ -34,6 +34,12 @@ computer provision, wave-49 rebuild, chat doctor) still resolves
    before an atomic install. No pin → no fetch (Devon never
    installs an unverified binary). Checksum/size mismatch →
    download discarded, nothing installed, fall through.
+   **Unpublished pin → fetch skipped entirely** (wave 81): while
+   `status` is not `published` there is no release to download,
+   so Devon goes straight to build instead of burning a
+   guaranteed-404 round-trip. An explicit owner coordinate
+   override (`NM_BRIDGE_ARTIFACT_REPO`/`_TAG`/`_BASE_URL`)
+   re-enables fetch — the owner is pointing at a real release.
 3. **Build** — from in-repo Go sources: WhatsApp via the wave-49
    pipeline (`bridge/rebuild.sh|.bat`), desktop via
    `computer.provision.build_bridge`.
@@ -79,21 +85,60 @@ python -m nomorals.bridge_artifacts --publish-plan
 `--publish-plan` stages the four pinned binaries +
 `SHA256SUMS` + `ARTIFACTS.json` under `bridge/bin/release-assets/`
 (gitignored) and prints the exact `gh` command; upload itself
-needs owner credentials and is never done implicitly. It refuses
-unpinned/mismatched bytes and refuses a stale pin unless
-`--allow-stale`.
+needs owner credentials and is never done implicitly.
 
-### Current pin state (wave 63, honest)
+Wave-81 publish gates (every failure named; stale-class gates
+downgrade to labelled warnings only under `--allow-stale`
+continuity, completeness/pin-byte/target gates never do):
 
-`bridge/ARTIFACTS.json` pins the last git-committed binaries
-under tag `bridge-2026.12.24.1`, status **`unpublished`** — no
-release exists yet, so the fetch leg currently 404s into the
-build/setup-card legs. The pinned WhatsApp pair is **stale**
-(built 2026-11-23, commit `99fb54ce`, no wave-49 source stamp).
-Preferred order: rebuild on a Go host → `--repin` → publish.
-Publishing the current pins is only a labelled continuity
-release (`--allow-stale`) so an RDP with no Go toolchain keeps
-today's behaviour instead of none.
+* **Completeness** — exactly the four expected assets pinned
+  (whatsapp+desktop × linux+windows), pin identity
+  bridge/platform/arch + sha256 + size well-formed, tag/repo
+  valid, present bytes matching their pin.
+* **Source-hash** — `sources_hash_at_pin` equals the current
+  `bridge/gobridge` + `bridge/desktopbridge` source hash.
+* **Pins** — recorded `bridge_pins` equals the current registry
+  (Baileys/whatsmeow/sqlite/Go/Node floor).
+* **Native handshake** — each native-platform binary's
+  `--version` is executed and must prove the current source
+  hash (WhatsApp: + capabilities + whatsmeow pin; desktop: +
+  protocol 1 — desktop gained `--version` in wave 81, stamped
+  via `-ldflags` commit/built/source by
+  `computer.provision.build_bridge`, mirroring WhatsApp).
+  Cross-platform assets cannot execute on the producer host;
+  their proof is the sha256 pin + completeness, named in the
+  plan (`handshake_scope`).
+* **Target** — the printed command is
+  `gh release create <tag> … --target <full HEAD sha>` and the
+  bridge tree (manifest, both Go source dirs, `package.json`)
+  must be clean vs HEAD: commit the repin/sources first so the
+  tag describes the pinned bytes. Release `--notes` carry the
+  target commit, every asset sha256, source hashes and pins
+  (plus the continuity warnings under `--allow-stale`), so the
+  release page itself is auditable.
+
+### Current pin state (wave 81, honest)
+
+`bridge/ARTIFACTS.json` pins tag **`bridge-2026.12.25.1`**,
+status **`unpublished`** — no release exists yet, so fetch is
+skipped (wave 81) and hosts build from source or land on the
+setup card. `stale_pin: false`. Recorded pins: Baileys 7.3.0,
+whatsmeow `v0.0.0-20261222190848-64f7de68a738`, sqlite v1.64.0,
+Go 1.27.3, Node floor 20 — matching the current registry.
+WhatsApp pair (28,550,453 / 28,759,552 bytes) is current with
+gobridge sources (`45060db5…`). **Desktop pair is now behind**:
+wave 81 added the desktop `--version` handshake, so
+desktopbridge sources moved (`69a9e30c…` at pin →
+`f119941a…` current) and the pinned desktop binaries print no
+handshake. `--publish-plan` therefore refuses today naming
+exactly that (source-hash + handshake + dirty-tree gates).
+Producer order to publish: commit wave 81 → rebuild desktop
+(both platforms, stamped) → `--repin --tag bridge-YYYY.MM.DD.N`
+→ commit manifest → `--publish-plan` → run the printed
+`gh release create … --target <HEAD>` → flip `status` to
+`published` and commit. Publishing the current pins as-is is
+only a labelled continuity release (`--allow-stale`, warnings
+in the release notes).
 
 ### ⚠ Pulling the wave-63 commit deletes local binaries
 
@@ -113,3 +158,10 @@ and size rejection, no-pin refusal, 404→build, no-build→setup
 card, owner stop, fetch-off, present-binary untouched, profile
 sizing, repin/publish-plan gates, pairing + provision + rebuild
 wiring, gitignore/untracked pins.
+`tests/test_wave81_bridge_legacy_prep.py` — wave-81 gates:
+unpublished fetch-skip (+ override re-enables), publish
+completeness/source-hash/pins/native-handshake/target gates,
+`--target` + notes hashes in the `gh` command, desktop
+`--version` parser, legacy-gate custom storage path,
+department `live_rows` count. Desktop Go handshake:
+`bridge/desktopbridge/main_test.go`.

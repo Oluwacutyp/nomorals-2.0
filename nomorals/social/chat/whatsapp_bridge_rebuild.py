@@ -639,8 +639,15 @@ def toolchain_report(repo: Path | None = None, *,
         code, text = runner([go, "version"], None, environ, 10.0)
         report["go_version"] = text.strip().splitlines()[0] \
             if code == 0 and text.strip() else ""
-        if code != 0:
-            report["problems"].append(f"go does not run: {text[:120]}")
+        if code != 0 or not report["go_version"]:
+            # Found but unusable (broken/wrong-arch binary, dead
+            # shim): not a toolchain.  Clearing ``go`` routes the
+            # rebuild to the fetch/refusal ladder instead of a
+            # doomed ``go build`` reporting plain "failed".
+            report["problems"].append(
+                f"go at {go} does not run: {text[:120]} — "
+                "treated as no usable Go toolchain")
+            report["go"] = ""
     else:
         report["problems"].append(
             "no Go toolchain (PATH, ~/workspace/tools/go, "

@@ -89,6 +89,37 @@ func TestDispatchScreenshotBase64(t *testing.T) {
 	}
 }
 
+// Wave 81: --version handshake shape (the publish gate parses
+// exactly this) + probe carries the same build identity.
+func TestVersionStringHandshake(t *testing.T) {
+	s := versionString()
+	for _, want := range []string{
+		"devon-desktop-bridge desktopbridge/1.0.0",
+		"commit " + bridgeCommit,
+		"built " + bridgeBuilt,
+		"source " + bridgeSourceHash,
+		"protocol 1",
+		"platform ",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("version string %q lacks %q", s, want)
+		}
+	}
+}
+
+func TestDispatchProbeCarriesHandshake(t *testing.T) {
+	res, err := dispatch(&fakeDriver{},
+		request{ID: 1, Method: "probe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := res.(ProbeInfo)
+	if info.Program != bridgeVersion || info.Commit != bridgeCommit ||
+		info.Built != bridgeBuilt || info.SourceHash != bridgeSourceHash {
+		t.Fatalf("probe handshake not filled: %+v", info)
+	}
+}
+
 type fakeDriver struct{}
 
 func (f *fakeDriver) Probe() ProbeInfo {
@@ -113,6 +144,6 @@ func (f *fakeDriver) Focus(window uint32) error                    { return nil 
 func (f *fakeDriver) Launch(argv []string, cwd string) (int, error) {
 	return 4242, nil
 }
-func (f *fakeDriver) Kill(pid int) error            { return nil }
+func (f *fakeDriver) Kill(pid int) error              { return nil }
 func (f *fakeDriver) CloseWindow(window uint32) error { return nil }
-func (f *fakeDriver) Close()                        {}
+func (f *fakeDriver) Close()                          {}

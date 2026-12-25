@@ -1330,21 +1330,26 @@ class NotificationLedger:
                 getattr(sent, "ok", False))
             unknown = (not ok and bool(
                 getattr(sent, "delivery_unknown", False)
-                or getattr(sent, "uncertain", False)))
+                or getattr(sent, "uncertain", False)
+                or getattr(sent, "queued", False)))
             if unknown:
-                # Wave 22: delivery unknown is NOT a real failure.
-                # Marking failed opened the one failover and the
-                # person got the notification twice. Leave the
-                # claim in flight (lease expiry is the
-                # reconciliation path) and stop the fan-out.
+                # Wave 22/81: delivery unknown — and an adapter-
+                # queued send that will land exactly once — is
+                # NOT a real failure. Marking failed opened the
+                # one failover and the person got the notification
+                # twice. Leave the claim in flight (lease expiry
+                # is the reconciliation path) and stop the fan-out.
                 result.suppressed = True
                 result.surface = surface_l
-                result.error = "delivery_unknown"
+                result.error = (
+                    "queued" if getattr(sent, "queued", False)
+                    and not getattr(sent, "delivery_unknown", False)
+                    else "delivery_unknown")
                 result.attempts.append({
                     "surface": surface_l, "chat_key": chat_key,
                     "state": "uncertain",
-                    "error": "delivery unknown — failover withheld "
-                             "until reconciliation"})
+                    "error": "delivery unknown/queued — failover "
+                             "withheld until reconciliation"})
                 continue
             if ok:
                 message_id = str(getattr(sent, "message_id", "") or "")

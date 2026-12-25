@@ -313,16 +313,20 @@ class Outbox:
             _log.warning("whatsapp outbox unreadable (%s) — starting fresh", exc)
             return []
 
-    def _write_all(self, entries: list[dict[str, Any]]) -> None:
-        tmp = self.path + ".tmp"
+    def _write_all(self, entries: list[dict[str, Any]]) -> bool:
+        tmp = f"{self.path}.tmp.{os.getpid()}.{threading.get_ident()}"
         try:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as fh:
                 for entry in entries:
                     fh.write(json.dumps(entry, separators=(",", ":")) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
             os.replace(tmp, self.path)
+            return True
         except Exception as exc:  # noqa: BLE001 - outbox is best-effort
             _log.debug("whatsapp outbox write failed: %s", exc)
+            return False
 
     def pending(self) -> list[dict[str, Any]]:
         """Entries not yet delivered (oldest first). Never raises."""
@@ -332,18 +336,48 @@ class Outbox:
     def pending_count(self) -> int:
         return len(self.pending())
 
-    def enqueue(self, entry: dict[str, Any]) -> bool:
-        """Append one entry. False when the entry was dropped (too old)."""
+    #: Row bookkeeping that is not part of a send's identity.
+    _DEDUPE_IGNORE = frozenset({
+        "enqueued_at", "dispatched_at", "held", "held_reason",
+        "_dispatched_text", "_outcome_known"})
+
+    @classmethod
+    def dedupe_key(cls, entry: dict[str, Any]) -> str:
+        """Canonical identity of one queued send (wave 81): the
+        whole payload minus flush bookkeeping, so a retry layer
+        re-entering the identical bridge-down send recognises
+        the row already queued instead of queueing a twin."""
+        payload = {k: v for k, v in (entry or {}).items()
+                   if k not in cls._DEDUPE_IGNORE}
+        return json.dumps(payload, sort_keys=True,
+                          separators=(",", ":"), default=str)
+
+    def enqueue_once(self, entry: dict[str, Any]) -> str:
+        """Queue ``entry`` exactly once: ``"queued"`` (new row),
+        ``"deduped"`` (an identical row is already pending —
+        fresh, dispatched or held — so this re-entry adds
+        nothing), or ``"failed"`` (the store could not be
+        written). Dedupe spans held rows too: a held row may
+        already have landed, and a fresh twin would deliver
+        the duplicate the hold exists to prevent."""
         with self._lock:
             entries = self._read_all()
+            key = self.dedupe_key(entry)
+            if any(self.dedupe_key(row) == key for row in entries):
+                return "deduped"
             entries.append({**entry, "enqueued_at": time.time()})
             # Bound: drop oldest first (skipped entirely at 0).
             if self.max_entries and len(entries) > self.max_entries:
                 dropped = len(entries) - self.max_entries
                 entries = entries[dropped:]
                 _log.warning("whatsapp outbox full — dropped %d oldest", dropped)
-            self._write_all(entries)
-            return True
+            return "queued" if self._write_all(entries) else "failed"
+
+    def enqueue(self, entry: dict[str, Any]) -> bool:
+        """Append one entry. True only when a new row was queued
+        (False = deduped against a pending identical row, or
+        the write failed — see :meth:`enqueue_once`)."""
+        return self.enqueue_once(entry) == "queued"
 
     def clear(self) -> None:
         with self._lock:
@@ -942,6 +976,20 @@ class WhatsAppAdapter(ChatAdapter):
         #: again and loop. Thread-local: sends run on the adapter
         #: thread and the outbox-flush thread.
         self._render_local = threading.local()
+        #: Wave 81: page-session store lock — load/modify/save of
+        #: whatsapp_button_pages.json is one atomic step, so two
+        #: chats opening menus (or a nav expiry prune racing an
+        #: open) cannot lose each other's sessions. RLock: the
+        #: load/save helpers take it too.
+        self._button_pages_lock = threading.RLock()
+        #: Wave 81 nav lane: next/back renders run OFF the bridge
+        #: reader thread (see _handle_page_nav). Lazily built
+        #: PriorityLaneExecutor, per-chat FIFO; futures tracked
+        #: so tests/shutdown can wait for idle.
+        self._nav_executor: Any = None
+        self._nav_executor_lock = threading.Lock()
+        self._nav_futures: set[Any] = set()
+        self._nav_futures_lock = threading.Lock()
         # The form evidence above is persisted beside the outbox
         # and restored here (buttons completion repair, 2026-11-11):
         # it used to live only in these two attributes, so every
@@ -964,10 +1012,15 @@ class WhatsAppAdapter(ChatAdapter):
         screen itself and consumes the turn (an unknown or
         expired session falls through to the handler instead —
         the tap is then an unknown command, honestly, never a
-        silent swallow)."""
+        silent swallow). Wave 81: the render runs on the nav
+        lane, never on this (reader) thread — the render's send
+        waits for a bridge ack only the reader can deliver, so
+        rendering inline stalled intake until the ack timed out
+        ambiguous. The fall-through, when the lane finds no
+        session/page, is delivered from the lane too."""
         self._track_inbound(message)
         try:
-            if self._handle_page_nav(message):
+            if self._handle_page_nav(message, handler):
                 return
         except Exception as exc:  # noqa: BLE001 - nav never breaks intake
             record_failure(
@@ -1500,11 +1553,23 @@ class WhatsAppAdapter(ChatAdapter):
             return DEFAULT_BUTTON_PAGE_SESSIONS
         return cap if cap > 0 else DEFAULT_BUTTON_PAGE_SESSIONS
 
+    def _button_pages_guard(self) -> threading.RLock:
+        """The page-session lock, lazily minted for partially
+        constructed adapters (tests that skip __init__)."""
+        lock = getattr(self, "_button_pages_lock", None)
+        if lock is None:
+            lock = self._button_pages_lock = threading.RLock()
+        return lock
+
     def _load_button_pages(self) -> dict[str, Any]:
         """The page-session store with expired sessions pruned.
         A missing or corrupt store reads as empty — a lost
         session only ever costs a tap its page (the tap falls
         through to the handler), never a send or a startup."""
+        with self._button_pages_guard():
+            return self._load_button_pages_locked()
+
+    def _load_button_pages_locked(self) -> dict[str, Any]:
         path = self._button_pages_path()
         try:
             with open(path, encoding="utf-8") as fh:
@@ -1534,17 +1599,31 @@ class WhatsAppAdapter(ChatAdapter):
             kept[str(key)] = session
         return kept
 
-    def _save_button_pages(self, sessions: dict[str, Any]) -> None:
-        """Persist the page-session store. Never raises: a lost
-        write only ever costs a later tap its page."""
-        try:
+    def _save_button_pages(self, sessions: dict[str, Any]) -> bool:
+        """Persist the page-session store atomically (tmp +
+        fsync + os.replace under the store lock). Returns
+        whether the write landed; never raises — a lost write
+        only ever costs a later tap its page, and the caller
+        that minted a session falls back instead of handing
+        out a key no tap can resolve (wave 81)."""
+        with self._button_pages_guard():
             path = self._button_pages_path()
-            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump({"sessions": sessions}, fh)
-        except Exception as exc:  # noqa: BLE001 - store only
-            record_failure(
-                "whatsapp.WhatsAppAdapter._save_button_pages", exc)
+            tmp = (f"{path}.tmp.{os.getpid()}"
+                   f".{threading.get_ident()}")
+            try:
+                os.makedirs(os.path.dirname(path) or ".",
+                            exist_ok=True)
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump({"sessions": sessions}, fh)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, path)
+                return True
+            except Exception as exc:  # noqa: BLE001 - store only
+                record_failure(
+                    "whatsapp.WhatsAppAdapter._save_button_pages",
+                    exc)
+                return False
 
     def _open_button_page_session(
             self, chat: ChatRef, text: str, buttons: Any,
@@ -1554,44 +1633,48 @@ class WhatsAppAdapter(ChatAdapter):
         then sends the keyboard the old way instead of breaking
         the send). The session keeps the whole keyboard, the
         screen's body and title, and the form, so any page of the
-        same screen re-renders from it."""
+        same screen re-renders from it. Load/modify/save is one
+        locked step: concurrent menu opens in other chats keep
+        their sessions (wave 81)."""
         try:
-            sessions = self._load_button_pages()
-            key = ""
-            for _ in range(8):
-                candidate = secrets.token_hex(4)
-                if candidate not in sessions:
-                    key = candidate
-                    break
-            if not key:
-                key = secrets.token_hex(8)
-            title = ""
-            for line in str(text or "").splitlines():
-                if line.strip():
-                    title = line.strip()[:80]
-                    break
-            sessions[key] = {
-                "chat_id": self._jid(chat),
-                "title": title,
-                "body": str(text or ""),
-                "buttons": [[str(label), str(data)]
-                            for label, data
-                            in flatten_buttons(buttons)],
-                "form": str(form or "quick"),
-                "page_size": clamp_page_size(
-                    form, button_page_size_from_env()),
-                "created": time.time(),
-            }
-            cap = self._button_page_session_cap()
-            if cap and len(sessions) > cap:
-                ordered = sorted(
-                    sessions.items(),
-                    key=lambda kv: float(
-                        (kv[1] or {}).get("created") or 0))
-                for old_key, _ in ordered[:len(sessions) - cap]:
-                    sessions.pop(old_key, None)
-            self._save_button_pages(sessions)
-            return key
+            with self._button_pages_guard():
+                sessions = self._load_button_pages_locked()
+                key = ""
+                for _ in range(8):
+                    candidate = secrets.token_hex(4)
+                    if candidate not in sessions:
+                        key = candidate
+                        break
+                if not key:
+                    key = secrets.token_hex(8)
+                title = ""
+                for line in str(text or "").splitlines():
+                    if line.strip():
+                        title = line.strip()[:80]
+                        break
+                sessions[key] = {
+                    "chat_id": self._jid(chat),
+                    "title": title,
+                    "body": str(text or ""),
+                    "buttons": [[str(label), str(data)]
+                                for label, data
+                                in flatten_buttons(buttons)],
+                    "form": str(form or "list"),
+                    "page_size": clamp_page_size(
+                        form, button_page_size_from_env()),
+                    "created": time.time(),
+                }
+                cap = self._button_page_session_cap()
+                if cap and len(sessions) > cap:
+                    ordered = sorted(
+                        sessions.items(),
+                        key=lambda kv: float(
+                            (kv[1] or {}).get("created") or 0))
+                    for old_key, _ in ordered[:len(sessions) - cap]:
+                        sessions.pop(old_key, None)
+                if not self._save_button_pages(sessions):
+                    return ""
+                return key
         except Exception as exc:  # noqa: BLE001 - session never breaks a send
             record_failure(
                 "whatsapp.WhatsAppAdapter._open_button_page_session",
@@ -1604,27 +1687,33 @@ class WhatsAppAdapter(ChatAdapter):
         the screen's own body on page 1, its title plus the
         ``continued i/n`` line after, and that page's buttons
         (items + Next/Back) as one native-or-list message. True
-        when a page was rendered (the tap is consumed); False
-        when there is no such session or page — the tap then
-        falls through to the handler."""
+        when the tap is consumed — the page landed, is queued
+        for its one delivery, or its dispatch is unconfirmed
+        (falling through would double-handle it); False when
+        there is no such session/page or the render definitively
+        failed — the tap then falls through to the handler
+        instead of being silently swallowed (wave 81). The store
+        lock is never held across the send."""
         try:
-            sessions = self._load_button_pages()
-            session = sessions.get(key)
-            if not isinstance(session, dict):
-                return False
-            if str(session.get("chat_id") or "") != self._jid(chat):
-                return False
-            ttl = self._button_page_ttl_s()
-            try:
-                created = float(session.get("created") or 0)
-            except (TypeError, ValueError):
-                created = 0.0
-            if ttl > 0 and created and \
-                    time.time() - created > ttl:
-                sessions.pop(key, None)
-                self._save_button_pages(sessions)
-                return False
-            form = str(session.get("form") or "quick")
+            with self._button_pages_guard():
+                sessions = self._load_button_pages_locked()
+                session = sessions.get(key)
+                if not isinstance(session, dict):
+                    return False
+                if str(session.get("chat_id") or "") != self._jid(chat):
+                    return False
+                ttl = self._button_page_ttl_s()
+                try:
+                    created = float(session.get("created") or 0)
+                except (TypeError, ValueError):
+                    created = 0.0
+                if ttl > 0 and created and \
+                        time.time() - created > ttl:
+                    sessions.pop(key, None)
+                    self._save_button_pages(sessions)
+                    return False
+                session = dict(session)
+            form = str(session.get("form") or "list")
             try:
                 page_size = int(session.get("page_size") or 0)
             except (TypeError, ValueError):
@@ -1663,17 +1752,142 @@ class WhatsAppAdapter(ChatAdapter):
                 chat_id = str(getattr(chat, "chat_id", "") or "")
                 self._last_command.pop(chat_id, None)
                 self._last_inbound_was_command[chat_id] = False
-            return True
+                return True
+            return bool(getattr(result, "queued", False)
+                        or getattr(result, "delivery_unknown",
+                                   False))
         except Exception as exc:  # noqa: BLE001 - nav never breaks intake
             record_failure(
                 "whatsapp.WhatsAppAdapter._send_button_page", exc)
             return False
 
-    def _handle_page_nav(self, message: Any) -> bool:
-        """Consume a next/back navigation tap: re-render the
-        requested page of the stored menu. False when the turn
-        is not a nav tap, or its session/page is gone — the turn
-        then flows to the handler as usual."""
+    # ── nav lane (wave 81: renders off the reader thread) ─────
+    def _nav_lane(self) -> Any:
+        """The per-chat FIFO lane nav renders ride. Private
+        threads (farm=False): a render blocks waiting for a
+        bridge ack, and that wait must own a real thread the
+        reader can feed — never the reader itself."""
+        executor = getattr(self, "_nav_executor", None)
+        if executor is not None:
+            return executor
+        lock = getattr(self, "_nav_executor_lock", None)
+        if lock is None:
+            lock = self._nav_executor_lock = threading.Lock()
+        with lock:
+            if getattr(self, "_nav_executor", None) is None:
+                from ...core.lanes import PriorityLaneExecutor
+
+                self._nav_executor = PriorityLaneExecutor(
+                    workers=8, interactive_reserve=2,
+                    thread_name_prefix="wa-nav", farm=False,
+                    work_kind="io")
+            return self._nav_executor
+
+    def _submit_nav(self, chat: ChatRef, job: Any) -> bool:
+        """Queue one nav job on its chat's lane (FIFO per chat,
+        parallel across chats). False only when no lane/thread
+        could take it — the caller then falls through to the
+        handler rather than rendering on the reader."""
+        futures = getattr(self, "_nav_futures", None)
+        if futures is None:
+            futures = self._nav_futures = set()
+        lock = getattr(self, "_nav_futures_lock", None)
+        if lock is None:
+            lock = self._nav_futures_lock = threading.Lock()
+
+        def _track(future: Any) -> None:
+            with lock:
+                futures.add(future)
+
+            def _done(done: Any) -> None:
+                with lock:
+                    futures.discard(done)
+
+            future.add_done_callback(_done)
+
+        try:
+            future = self._nav_lane().submit(
+                job, priority=0,
+                key=f"wa-nav:{self._jid(chat)}")
+        except Exception as exc:  # noqa: BLE001 - lane fallback below
+            record_failure(
+                "whatsapp.WhatsAppAdapter._submit_nav", exc)
+            from concurrent.futures import Future
+
+            future = Future()
+
+            def _run() -> None:
+                try:
+                    job()
+                except BaseException as job_exc:  # noqa: BLE001
+                    future.set_exception(job_exc)
+                else:
+                    future.set_result(None)
+
+            _track(future)
+            try:
+                threading.Thread(
+                    target=_run, name="wa-nav-fallback",
+                    daemon=True).start()
+                return True
+            except Exception as exc2:  # noqa: BLE001
+                future.cancel()
+                record_failure(
+                    "whatsapp.WhatsAppAdapter._submit_nav.thread",
+                    exc2)
+                return False
+        _track(future)
+        return True
+
+    def _wait_nav_idle(self, timeout: float = 5.0) -> bool:
+        """Wait until queued nav renders finish (tests, shutdown
+        drain). True when idle within ``timeout``."""
+        deadline = time.time() + max(0.0, float(timeout))
+        while True:
+            lock = getattr(self, "_nav_futures_lock", None)
+            if lock is None:
+                snapshot = list(
+                    getattr(self, "_nav_futures", ()) or ())
+            else:
+                with lock:
+                    snapshot = list(
+                        getattr(self, "_nav_futures", ()) or ())
+            futures = [f for f in snapshot if not f.done()]
+            if not futures:
+                return True
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return False
+            for future in futures:
+                try:
+                    future.result(timeout=min(remaining, 0.5))
+                except Exception:  # noqa: BLE001 - job errors are ledgered in-job
+                    pass
+
+    def stop(self) -> None:  # type: ignore[override]
+        super().stop()
+        executor = getattr(self, "_nav_executor", None)
+        if executor is not None:
+            self._nav_executor = None
+            try:
+                executor.shutdown(wait=False)
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "whatsapp.WhatsAppAdapter.stop.nav", exc)
+
+    def _handle_page_nav(self, message: Any,
+                         handler: Any = None) -> bool:
+        """Consume a next/back navigation tap: queue the
+        re-render of the requested page on the nav lane and
+        return True immediately — the reader thread that
+        delivered this tap is the only thread that can deliver
+        the render send's bridge ack, so it must never wait on
+        the render (wave 81). False when the turn is not a nav
+        tap at all. When the lane finds no session/page (or the
+        render definitively fails) the turn is delivered to
+        ``handler`` from the lane — an unknown command,
+        honestly, never a silent swallow; with no handler the
+        render is still attempted and its verdict dropped."""
         try:
             text = str(getattr(message, "text", "") or "")
             parsed = parse_nav_data(text)
@@ -1683,7 +1897,19 @@ class WhatsAppAdapter(ChatAdapter):
             if chat is None:
                 return False
             key, page = parsed
-            return self._send_button_page(chat, key, page)
+
+            def _job() -> None:
+                try:
+                    if self._send_button_page(chat, key, page):
+                        return
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "whatsapp.WhatsAppAdapter._handle_page_nav"
+                        ".job", exc)
+                if handler is not None:
+                    ChatAdapter._deliver(self, handler, message)
+
+            return self._submit_nav(chat, _job)
         except Exception as exc:  # noqa: BLE001 - nav never breaks intake
             record_failure(
                 "whatsapp.WhatsAppAdapter._handle_page_nav", exc)
@@ -1714,9 +1940,11 @@ class WhatsAppAdapter(ChatAdapter):
           however wide the keyboard is; the draft card's
           Edit/Discard and the session menu's sections were the
           demotion bug this policy ends. With navigation on (the
-          default) a wide keyboard instead pages one at a time
-          in the native form — pages of three tappable native
-          buttons with Next/Back (see :meth:`_nav_paging_form`).
+          default) a keyboard wider than a list page (>10) pages
+          one list at a time — nine rows plus Next/Back — while
+          4–10 buttons ride one whole list (wave 81: list is the
+          default nav form for >3 buttons; native 2/1/2 paging
+          is explicit NM_WA_BUTTON_NAV_FORM=native opt-in).
 
         A "text" preference outranks both grounds: the evidence
         ladder already walked past list on this account, so
@@ -1737,9 +1965,10 @@ class WhatsAppAdapter(ChatAdapter):
         or a page size below 3 (no room for a nav button beside
         an item). A pinned list preference pages in the list
         form; otherwise the configured nav form
-        (NM_WA_BUTTON_NAV_FORM — native by default, so a wide
-        keyboard goes out as pages of three tappable native
-        buttons instead of one over-cap list). The returned name
+        (NM_WA_BUTTON_NAV_FORM — list by default since wave 81,
+        so a >3-button keyboard is one list or list pages of
+        nine rows + Next/Back, never a 2/1/2 native walk; the
+        returned name
         is the requested-form name (\"quick\" for native),
         matching :meth:`_buttons_requested_form`."""
         if not buttons:
@@ -2502,17 +2731,32 @@ class WhatsAppAdapter(ChatAdapter):
         )
 
     def _enqueue(self, entry: dict[str, Any]) -> SendResult:
-        """Queue one send for the reconnect flush. Returns a queued result."""
+        """Queue one send for the reconnect flush. Returns a queued result.
+
+        Wave 81 exactly-once: the result is flagged ``queued``
+        (non-retryable — send_retry, gateway lanes and claim
+        ledgers must not re-enter it or mark it failed) and the
+        outbox dedupes an identical pending row, so however many
+        retry layers ask, one row — and one delivery — exists.
+        The queued id is derived from the send's identity, so a
+        deduped re-entry reports the same handle."""
         if not self.outbox_enabled:
             return SendResult(ok=False, platform=self.name,
                               error="bridge not connected (outbox disabled)")
-        self.outbox.enqueue(entry)
-        _log.info("whatsapp: bridge down — queued %s send for %s",
-                  entry.get("kind"), entry.get("chat_id"))
+        outcome = self.outbox.enqueue_once(entry)
+        if outcome == "failed":
+            return SendResult(
+                ok=False, platform=self.name,
+                error="bridge not connected (outbox write failed)")
+        _log.info("whatsapp: bridge down — %s %s send for %s",
+                  outcome, entry.get("kind"), entry.get("chat_id"))
+        digest = hashlib.sha256(
+            Outbox.dedupe_key(entry).encode()).hexdigest()[:8]
         return SendResult(
             ok=False, platform=self.name,
-            message_id="queued-" + uuid.uuid4().hex[:8],
+            message_id="queued-" + digest,
             error="bridge not connected — queued for delivery on reconnect",
+            queued=True,
         )
 
     def _note_bridge_staleness(self) -> None:
@@ -2618,7 +2862,9 @@ class WhatsAppAdapter(ChatAdapter):
                         entry.get("origin_command") or "") or None,
                     buttons_form=str(
                         entry.get("buttons_form") or ""))
-                if result.ok or result.error != UNCONFIRMED_SEND_ERROR:
+                if result.ok or not (result.delivery_unknown
+                                     or result.error
+                                     == UNCONFIRMED_SEND_ERROR):
                     entry["_outcome_known"] = True
                 return bool(result.ok)
             # Text entries render EXACTLY like the live path in send():
@@ -2649,7 +2895,9 @@ class WhatsAppAdapter(ChatAdapter):
                     entry.get("origin_command") or "") or None,
                 buttons_form=str(entry.get("buttons_form") or ""))
             if rendered is not None:
-                if rendered.ok or rendered.error != UNCONFIRMED_SEND_ERROR:
+                if rendered.ok or not (rendered.delivery_unknown
+                                       or rendered.error
+                                       == UNCONFIRMED_SEND_ERROR):
                     entry["_outcome_known"] = True
                 return bool(rendered.ok)
             chunks = _split_text(text)
@@ -3867,6 +4115,7 @@ class WhatsAppAdapter(ChatAdapter):
                                   seconds=time.perf_counter() - started), True
             return SendResult(ok=False, platform=self.name,
                               error=UNCONFIRMED_SEND_ERROR,
+                                  delivery_unknown=True,
                               seconds=time.perf_counter() - started), False
         last_error = "bridge rejected send"
         request: dict[str, Any] = {"cmd": "send", "chat": jid,
@@ -3952,6 +4201,7 @@ class WhatsAppAdapter(ChatAdapter):
                 self.stats["send_errors"] += 1
                 return SendResult(ok=False, platform=self.name,
                                   error=UNCONFIRMED_SEND_ERROR,
+                                  delivery_unknown=True,
                                   seconds=time.perf_counter()
                                   - started), False
             if response.get("ok"):
@@ -4009,6 +4259,7 @@ class WhatsAppAdapter(ChatAdapter):
                 self.stats["send_errors"] += 1
                 return SendResult(ok=False, platform=self.name,
                                   error=UNCONFIRMED_SEND_ERROR,
+                                  delivery_unknown=True,
                                   seconds=time.perf_counter() - started), False
             last_error = str(response.get("error") or last_error)
             # only retry transient failures, not rejections
@@ -4099,7 +4350,8 @@ class WhatsAppAdapter(ChatAdapter):
                     buttons_form=buttons_form)
             finally:
                 self._render_local.active = False
-            if result.ok or result.error == UNCONFIRMED_SEND_ERROR:
+            if result.ok or result.delivery_unknown \
+                    or result.error == UNCONFIRMED_SEND_ERROR:
                 return result
             # Definitive refusal (nothing was dispatched) — fall
             # through to the plain-text path below.
@@ -4561,6 +4813,7 @@ class WhatsAppAdapter(ChatAdapter):
         if self._unconfirmed_at(media_key) is not None:
             return SendResult(ok=False, platform=self.name,
                               error=UNCONFIRMED_SEND_ERROR,
+                                  delivery_unknown=True,
                               seconds=time.perf_counter() - started)
         cmd: dict[str, Any] = {
             "cmd": "send_media",
@@ -4607,6 +4860,7 @@ class WhatsAppAdapter(ChatAdapter):
             self._note_unconfirmed(media_key)
             return SendResult(ok=False, platform=self.name,
                               error=UNCONFIRMED_SEND_ERROR,
+                                  delivery_unknown=True,
                               seconds=time.perf_counter() - started)
         if response.get("ok"):
             self._clear_unconfirmed(media_key)
@@ -4641,6 +4895,7 @@ class WhatsAppAdapter(ChatAdapter):
             self._note_unconfirmed(media_key)
             return SendResult(ok=False, platform=self.name,
                               error=UNCONFIRMED_SEND_ERROR,
+                                  delivery_unknown=True,
                               seconds=time.perf_counter() - started)
         return SendResult(ok=False, platform=self.name,
                           error=str(response.get("error") or "bridge rejected media"),

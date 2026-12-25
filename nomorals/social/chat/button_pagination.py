@@ -547,8 +547,11 @@ def button_nav_from_env(
 def button_nav_form_from_env(
         env: Mapping[str, str] | None = None) -> str:
     """The form nav paging uses for a wide keyboard with no
-    pinned preference: ``native`` (default — pages of three
-    tappable native buttons) or ``list`` (ten-row pages with
-    nav rows); anything else is native."""
+    pinned preference: ``list`` (default, wave 81 — ten-row
+    pages with nav rows) or ``native`` (pages of three
+    tappable native buttons) only when explicitly configured;
+    unset/garbage keeps the list default, so a typo never
+    shrinks a wide menu back to 2/1/2-item native pages."""
     raw = str(_env(env).get(ENV_NAV_FORM) or "").strip().lower()
-    return "list" if raw == "list" else "native"
+    return "native" if raw in ("native", "quick", "interactive") \
+        else "list"

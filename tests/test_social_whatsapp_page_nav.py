@@ -92,9 +92,12 @@ def _nav_key(adapter: WhatsAppAdapter) -> str:
 def _tap(adapter: WhatsAppAdapter, delivered: list,
          text: str) -> None:
     """One inbound turn through the adapter's delivery funnel,
-    recording whatever reaches the handler."""
+    recording whatever reaches the handler. Wave 81: nav
+    renders run on the nav lane off the reader thread, so the
+    tap waits for the lane to drain before asserting."""
     adapter._deliver(delivered.append, ChatMessage(
         chat=_wa_chat(), incoming=True, text=text))
+    assert adapter._wait_nav_idle(timeout=5.0)
 
 
 class PlanNavTests(unittest.TestCase):
@@ -208,20 +211,29 @@ class PlanNavTests(unittest.TestCase):
                 button_nav_from_env({"NM_WA_BUTTON_NAV": off}))
         self.assertTrue(
             button_nav_from_env({"NM_WA_BUTTON_NAV": "junk"}))
-        self.assertEqual(button_nav_form_from_env({}), "native")
+        # Wave 81: list is the default nav form; native only
+        # when explicitly configured, junk keeps the default.
+        self.assertEqual(button_nav_form_from_env({}), "list")
         self.assertEqual(
             button_nav_form_from_env(
                 {"NM_WA_BUTTON_NAV_FORM": "list"}), "list")
         self.assertEqual(
             button_nav_form_from_env(
-                {"NM_WA_BUTTON_NAV_FORM": "junk"}), "native")
+                {"NM_WA_BUTTON_NAV_FORM": "native"}), "native")
+        self.assertEqual(
+            button_nav_form_from_env(
+                {"NM_WA_BUTTON_NAV_FORM": "junk"}), "list")
 
 
 class AdapterNavTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
+        # These walk tests pin the explicit native nav form;
+        # the wave-81 list default is covered in
+        # test_wave81_wa_p0.py.
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("NM_WA_")}
+        env["NM_WA_BUTTON_NAV_FORM"] = "native"
         patcher = mock.patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -318,6 +330,7 @@ class AdapterNavTests(unittest.TestCase):
                          chat_id="999999@g.us", kind=ChatKind.GROUP),
             incoming=True, text=f"/wa_page {key} 2")
         adapter._deliver(delivered.append, other)
+        self.assertTrue(adapter._wait_nav_idle(timeout=5.0))
         self.assertEqual(len(delivered), 1)
         self.assertEqual(len(calls), before)
 

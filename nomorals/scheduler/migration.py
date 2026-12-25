@@ -1576,6 +1576,10 @@ def deletion_readiness(db: Any = None, *,
 # fail-closed:
 #
 # * ``scan_legacy_gate`` opens every database under ``$NM_HOME/data``
+#   plus the configured storage path when it points elsewhere
+#   (wave 81: ``NM_DB_PATH`` env > ``$NM_HOME/.env`` >
+#   ``config.toml`` ``storage.path``; a custom path that is
+#   missing/unreadable-config is a named blocker, never skipped)
 #   read-only (``mode=ro`` + ``query_only``; the write adapter raises)
 #   and never creates, checkpoints, or mutates anything.  A database
 #   it cannot read, a schema it cannot interpret, an orphan companion
@@ -1599,7 +1603,10 @@ def deletion_readiness(db: Any = None, *,
 
 #: Bump when scanner semantics change; proofs name the version that
 #: produced them and verification flags a version drift by name.
-LEGACY_GATE_SCANNER_VERSION = "wave20-1"
+# Wave 81: gate scope consults the configured storage path
+# (NM_DB_PATH / .env / config.toml storage.path), not only
+# <home>/data — semantics change, version bumped.
+LEGACY_GATE_SCANNER_VERSION = "wave81-1"
 
 #: Every table the legacy engine / migration owns.  The fingerprint
 #: covers exactly these (schema + rows); unrelated canonical writes
@@ -1639,28 +1646,107 @@ def legacy_gate_home(home: Any = None) -> Path:
     return Path(raw).expanduser()
 
 
-def discover_legacy_dbs(home: Any = None) -> tuple[Path, list[Path], str | None]:
-    """``(home, db_paths, problem)`` for ``<home>/data`` databases.
+def _configured_db_path(root: Path,
+                        ) -> tuple[Path | None, str | None, str]:
+    """(path, problem, source) for the configured storage DB.
 
-    ``problem`` is a named blocker string when the data directory is
-    missing/unreadable (unknown ≠ empty); an existing empty data
-    directory is a proven zero and returns no problem.
-    """
+    Wave 81 gate-scope consult: the canonical store is
+    ``storage.path`` (default ``data/nomorals.db``), overridable
+    via ``NM_DB_PATH`` / ``$NM_HOME/.env`` / ``config.toml`` —
+    a custom path outside ``<home>/data`` (or with a nonstandard
+    suffix) was invisible to the gate, so live legacy rows there
+    could read as proven-gone.  Precedence mirrors
+    ``core.config.load_settings`` (env, incl. .env, over TOML)
+    without importing the config stack into the scanner.
+    ``path`` is None only when nothing custom is configured
+    (the default lives in the data-dir sweep); an unreadable
+    config is a named problem, never silently defaulted."""
+    raw = (os.environ.get("NM_DB_PATH") or "").strip()
+    source = "env NM_DB_PATH"
+    if not raw:
+        env_file = root / ".env"
+        try:
+            if env_file.is_file():
+                for line in env_file.read_text(
+                        errors="replace").splitlines():
+                    line = line.strip()
+                    if line.startswith("NM_DB_PATH="):
+                        raw = line.split("=", 1)[1].strip().strip(
+                            "\"'")
+                        source = ".env NM_DB_PATH"
+        except OSError as exc:
+            return None, f".env unreadable ({exc}) — configured " \
+                         "storage path unknown", ".env"
+    if not raw:
+        config = root / "config.toml"
+        if config.is_file():
+            try:
+                import tomllib
+                data = tomllib.loads(config.read_text())
+            except Exception as exc:  # noqa: BLE001 - unknown blocks
+                return None, (f"config.toml unreadable "
+                              f"({type(exc).__name__}: {exc}) — "
+                              "configured storage path unknown"), \
+                    "config.toml"
+            storage = data.get("storage") if isinstance(
+                data, dict) else None
+            if isinstance(storage, dict) and \
+                    str(storage.get("path") or "").strip():
+                raw = str(storage["path"]).strip()
+                source = "config.toml storage.path"
+    if not raw:
+        return None, None, ""
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = root / path
+    return path, None, source
+
+
+def discover_legacy_dbs(home: Any = None) -> tuple[Path, list[Path], str | None]:
+    """``(home, db_paths, problem)`` for the gate's database scope.
+
+    Scope: every ``*.db``/``*.sqlite``/``*.sqlite3`` under
+    ``<home>/data`` plus the configured storage path
+    (:func:`_configured_db_path`) when it points elsewhere.
+    ``problem`` is a named blocker string when the data directory
+    is missing/unreadable or a configured custom DB is missing
+    (unknown ≠ empty); an existing empty data directory with no
+    custom path is a proven zero and returns no problem."""
     root = legacy_gate_home(home)
     data = root / "data"
+    problems: list[str] = []
+    paths: list[Path] = []
     if not data.is_dir():
-        return root, [], (
+        problems.append(
             f"data directory {data} does not exist — cannot prove "
             "this is the right NM_HOME or that no legacy rows live "
             "elsewhere on this machine")
-    try:
-        paths = sorted(
-            p for p in data.iterdir()
-            if p.is_file() and p.suffix.lower() in _DB_SUFFIXES)
-    except OSError as exc:
-        return root, [], f"data directory {data} unreadable: {exc}"
-    return root, paths, None
-
+    else:
+        try:
+            paths = sorted(
+                p for p in data.iterdir()
+                if p.is_file() and p.suffix.lower() in _DB_SUFFIXES)
+        except OSError as exc:
+            problems.append(f"data directory {data} unreadable: {exc}")
+    configured, cfg_problem, cfg_source = _configured_db_path(root)
+    if cfg_problem:
+        problems.append(cfg_problem)
+    elif configured is not None:
+        known = {str(p) for p in paths}
+        try:
+            known |= {str(p.resolve()) for p in paths}
+            resolved = str(configured.resolve())
+        except OSError:
+            resolved = str(configured)
+        if str(configured) not in known and resolved not in known:
+            if configured.is_file():
+                paths.append(configured)
+            else:
+                problems.append(
+                    f"configured storage path {configured} "
+                    f"({cfg_source}) does not exist — cannot "
+                    "prove no legacy rows live there")
+    return root, paths, "; ".join(problems) or None
 
 class _ReadOnlyDb:
     """Duck-typed ``Database`` twin over a read-only sqlite connection.
@@ -1975,7 +2061,9 @@ def scan_legacy_gate(home: Any = None, *,
     """Read-only deletion-gate scan of one machine's data home.
 
     Scans every ``*.db``/``*.sqlite``/``*.sqlite3`` under
-    ``<home>/data`` (``home``: explicit > ``$NM_HOME`` >
+    ``<home>/data`` plus the configured storage path when custom
+    (``NM_DB_PATH`` / ``.env`` / ``config.toml`` ``storage.path``,
+    wave 81), (``home``: explicit > ``$NM_HOME`` >
     ``~/.nomorals``), or exactly ``db_paths`` when given.  Writes
     nothing, creates nothing.  Verdict ``ready`` only when every
     scanned database is readable, reconciled, and free of live /
@@ -1996,6 +2084,9 @@ def scan_legacy_gate(home: Any = None, *,
         if problem:
             blockers.append({"class": "data_dir_unknown",
                              "reason": problem})
+    configured_path, _cfg_problem, configured_source = \
+        (None, None, "") if db_paths is not None else \
+        _configured_db_path(root)
     dbs = [_scan_one_db(p, now=at) for p in paths]
     for entry in dbs:
         blockers.extend(entry["blockers"])
@@ -2038,6 +2129,9 @@ def scan_legacy_gate(home: Any = None, *,
             at, tz=timezone.utc).isoformat(),
         "home": str(root),
         "explicit_db_paths": db_paths is not None,
+        "configured_db_path": (str(configured_path)
+                               if configured_path else None),
+        "configured_db_source": configured_source or None,
         "dbs": dbs,
         "totals": totals,
         "blockers": blockers,
@@ -2085,6 +2179,8 @@ def make_legacy_gate_proof(scan: dict[str, Any], *,
             at, tz=timezone.utc).isoformat(),
         "home": scan.get("home"),
         "explicit_db_paths": bool(scan.get("explicit_db_paths")),
+        "configured_db_path": scan.get("configured_db_path"),
+        "configured_db_source": scan.get("configured_db_source"),
         "fingerprint": scan.get("fingerprint"),
         "totals": scan.get("totals"),
         "verdict": scan.get("verdict"),
@@ -2114,7 +2210,9 @@ def make_legacy_gate_proof(scan: dict[str, Any], *,
             else scan.get("verdict")),
         "scope_note": "This proof covers only the databases listed, "
                       "on the machine labelled, at created_at. Every "
-                      "owner machine needs its own proof; deleting "
+                      "owner machine needs its own proof (scope "
+                      "includes the configured storage path, wave "
+                      "81); deleting "
                       "the legacy module does not delete legacy "
                       "tables or history.",
     }

@@ -3594,6 +3594,17 @@ class Arena:
                 else:
                     message_id = transport(person, text)
             except Exception as exc:  # noqa: BLE001
+                if getattr(exc, "delivery_unknown", False) \
+                        or getattr(exc, "queued", False):
+                    # Wave 81: may already be live / queued once
+                    # — claim stays in flight, no failover copy.
+                    results.append({
+                        "member": member, "tenant": scope,
+                        "person": person, "event_key": event_key,
+                        "delivered": False, "suppressed": True,
+                        "reason": "delivery_unknown",
+                        "error": str(exc)})
+                    continue
                 ledger.mark_failed(claim, error=str(exc), now=now)
                 results.append({"member": member, "tenant": scope,
                                 "person": person,

@@ -10,6 +10,12 @@ as on raised exceptions. Classes:
   fail loudly, **never retry** (exactly 1 attempt).
 * **unknown** — anything else: retry twice (3 attempts), then treat as
   terminal.
+* **non-retryable outcomes** (wave 81) — a result flagged
+  ``delivery_unknown`` (dispatched, ack lost: may already be live)
+  or ``queued`` (accepted into a durable outbox: will land exactly
+  once) stops at exactly 1 attempt whatever its error text says;
+  the matching error strings classify terminal too, so string-only
+  callers (durable outbox, gateway lanes) cannot re-enter either.
 
 The loop is built on :mod:`nomorals.core.retry` primitives
 (:class:`BackoffPolicy` for the schedule, :class:`RetryBudget` per
@@ -74,6 +80,10 @@ _TERMINAL_PATTERNS: tuple[str, ...] = (
     # call can never succeed, and an adapter that raised AFTER
     # dispatching would double-send on every retry (wave67:
     # one /ping answered three times through this path).
+    # Wave 81 exactly-once outcomes, string form: an unconfirmed
+    # dispatch may already be live and a queued send already sits
+    # in the durable outbox — re-entering either duplicates it.
+    "bridge ack unconfirmed", "queued for delivery on reconnect",
     "unexpected keyword argument",
     "got multiple values for argument",
     "missing a required argument",
@@ -199,11 +209,20 @@ def send_with_retry(
             result = SendResult(
                 ok=False, platform=platform,
                 error=f"{type(exc).__name__}: {exc}",
+                delivery_unknown=bool(
+                    getattr(exc, "delivery_unknown", False)),
+                queued=bool(getattr(exc, "queued", False)),
             )
         if not isinstance(result, SendResult):
             result = SendResult(ok=False, platform=platform,
                                 error=f"send returned {type(result).__name__}")
         if result.ok:
+            return result, attempts
+        if getattr(result, "delivery_unknown", False) or \
+                getattr(result, "queued", False):
+            # Exactly one attempt: the message may already be
+            # live (unknown) or already queued for its one
+            # delivery (queued) — a retry is a duplicate.
             return result, attempts
         last = result
         kind = classify_send_error(result.error)

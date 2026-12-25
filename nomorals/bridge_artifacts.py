@@ -66,7 +66,9 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
 import urllib.request
 from dataclasses import dataclass, field
@@ -93,6 +95,7 @@ __all__ = [
     "load_manifest",
     "main",
     "owner_stopped",
+    "parse_desktop_version_string",
     "profile_sizing",
     "publish_plan",
     "repin",
@@ -347,6 +350,22 @@ def fetch_artifact(bridge: str, repo: Path, dest: Path,
         return False, (f"no sha256 pin for {dest.name} in "
                        f"{MANIFEST_REL} — refusing an unverified "
                        "download")
+    # Wave 81: an unpublished pin has no release to fetch — skip
+    # the guaranteed-404 round-trip and go straight to build.
+    # An explicit owner coordinate override (mirror/fork/other
+    # tag) is the owner pointing at a real release: fetch then.
+    status = str(manifest.get("status") or "unknown")
+    overridden = any(str(environ.get(k, "")).strip() for k in (
+        "NM_BRIDGE_ARTIFACT_BASE_URL", "NM_BRIDGE_ARTIFACT_TAG",
+        "NM_BRIDGE_ARTIFACT_REPO"))
+    if status != "published" and not overridden:
+        return False, (
+            f"release {manifest.get('tag') or '(untagged)'} is "
+            f"{status} — fetch skipped (nothing published to "
+            "download yet); build-from-source leg follows. "
+            "Producer: rebuild, --repin, --publish-plan, gh "
+            "release create, flip status to published "
+            "(docs/BRIDGE_RELEASE_ARTIFACTS.md)")
     url = artifact_url(manifest, dest.name, environ)
     if not url:
         return False, ("no valid release coordinates (repo/tag/"
@@ -579,27 +598,265 @@ def repin(repo: Path | None = None, *, tag: str,
     return manifest
 
 
+#: Desktop bridge wire protocol the --version handshake must name
+#: (nomorals/computer/protocol.py PROTOCOL_VERSION).
+DESKTOP_PROTOCOL = 1
+
+_DESKTOP_VERSION_RE = re.compile(
+    r"devon-desktop-bridge\s+(?P<program>\S+)\s*"
+    r"\(commit\s+(?P<commit>[^,]+),\s*built\s+(?P<built>[^,]+),"
+    r"\s*source\s+(?P<source>[0-9a-fA-F]+|unknown),"
+    r"\s*protocol\s+(?P<protocol>\d+),"
+    r"\s*platform\s+(?P<platform>[^)]+)\)")
+
+
+def parse_desktop_version_string(text: str) -> dict[str, Any]:
+    """Parse a desktop-bridge ``--version`` line (wave 81).
+    ``{}`` when the line is not that handshake — a pre-wave-81
+    binary prints nothing, which is exactly the stale signal."""
+    match = _DESKTOP_VERSION_RE.search(text or "")
+    if not match:
+        return {}
+    return {
+        "program": match.group("program"),
+        "commit": match.group("commit").strip(),
+        "built": match.group("built").strip(),
+        "source_hash": match.group("source").strip().lower(),
+        "protocol": int(match.group("protocol")),
+        "platform": match.group("platform").strip(),
+    }
+
+
+# HandshakeRunner(argv) -> (returncode, combined_output).
+HandshakeRunner = Callable[[Sequence[str]], tuple[int, str]]
+
+
+def _default_handshake_runner(argv: Sequence[str],
+                              ) -> tuple[int, str]:
+    try:
+        # stdin DEVNULL: a pre-wave-81 desktop binary treats
+        # --version as protocol input and would wait on stdin.
+        done = subprocess.run(list(argv), capture_output=True,
+                              stdin=subprocess.DEVNULL,
+                              text=True, timeout=10)
+    except Exception as exc:  # noqa: BLE001 - failure is the answer
+        return 1, f"{type(exc).__name__}: {exc}"
+    return done.returncode, (done.stdout or "") + (done.stderr or "")
+
+
+def _git_target(root: Path) -> tuple[str, list[str]]:
+    """(HEAD sha, problems) for ``gh release create --target``.
+
+    The tag must point at the commit whose tree carries the
+    manifest + sources the assets were pinned from, so a dirty
+    bridge tree (uncommitted repin/source/pin edits) refuses:
+    commit first, then publish — never a tag describing bytes
+    its tree does not contain."""
+    def git(*args: str) -> tuple[int, str]:
+        try:
+            done = subprocess.run(
+                ["git", *args], cwd=str(root), capture_output=True,
+                text=True, timeout=30)
+        except Exception as exc:  # noqa: BLE001
+            return 1, f"{type(exc).__name__}: {exc}"
+        return done.returncode, (done.stdout or "") + \
+            (done.stderr or "")
+
+    code, out = git("rev-parse", "HEAD")
+    sha = out.strip().splitlines()[0].strip() if out.strip() else ""
+    if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return "", [f"cannot resolve HEAD for --target "
+                    f"({out.strip()[:160] or 'no git checkout'}) — "
+                    "publish from the committed tree"]
+    code, out = git(
+        "status", "--porcelain", "--", str(MANIFEST_REL),
+        "bridge/gobridge", "bridge/desktopbridge",
+        "bridge/package.json")
+    dirty = [line for line in out.splitlines() if line.strip()]
+    if code != 0:
+        return sha, [f"cannot check bridge tree cleanliness: "
+                     f"{out.strip()[:160]}"]
+    if dirty:
+        return sha, ["bridge sources/manifest dirty vs HEAD "
+                     f"({'; '.join(dirty[:6])}) — commit the "
+                     "repin/sources first so --target HEAD "
+                     "describes the pinned bytes"]
+    return sha, []
+
+
+def _native_handshakes(root: Path, current_sources: dict[str, str],
+                       current_pins: Mapping[str, Any],
+                       runner: HandshakeRunner,
+                       ) -> tuple[dict[str, Any], list[str]]:
+    """Run each native-platform binary's ``--version`` and check
+    it against current sources/pins.  Cross-platform assets
+    cannot execute here; their sha256 pin + completeness gate
+    is their proof, named as such in the plan.  Returns
+    (handshake-by-bridge, stale-class problems)."""
+    problems: list[str] = []
+    shakes: dict[str, Any] = {}
+    for bridge in ARTIFACTS:
+        name = artifact_filename(bridge)
+        path = root / "bridge" / "bin" / name
+        if not path.is_file():
+            shakes[bridge] = {"binary": name, "checked": False,
+                              "reason": "missing (completeness "
+                                        "gate names it)"}
+            continue
+        code, text = runner([str(path), "--version"])
+        if bridge == "whatsapp":
+            try:
+                from .social.chat.whatsapp_bridge_rebuild import (
+                    CAPABILITIES, parse_version_string)
+                shake = parse_version_string(text) \
+                    if code == 0 else {}
+                caps = list(CAPABILITIES)
+            except Exception:  # noqa: BLE001
+                shake, caps = {}, []
+            shakes[bridge] = {"binary": name, "checked": True,
+                              **shake}
+            if not shake:
+                problems.append(
+                    f"{name} --version handshake failed (exit "
+                    f"{code}): {text.strip()[:160] or 'no output'}")
+                continue
+            if shake.get("source_hash") != current_sources[bridge]:
+                problems.append(
+                    f"{name} handshake source "
+                    f"{str(shake.get('source_hash'))[:12]}… != "
+                    f"current gobridge sources "
+                    f"{current_sources[bridge][:12]}… — rebuild "
+                    "+ repin before publishing")
+            missing = [c for c in caps
+                       if c not in shake.get("capabilities", [])]
+            if missing:
+                problems.append(
+                    f"{name} handshake missing capabilities: "
+                    + ", ".join(missing))
+            pin = str(current_pins.get("whatsmeow") or "")
+            if pin and shake.get("whatsmeow") != pin:
+                problems.append(
+                    f"{name} handshake whatsmeow "
+                    f"{shake.get('whatsmeow')} != go.mod pin {pin}")
+        else:
+            shake = parse_desktop_version_string(text) \
+                if code == 0 else {}
+            shakes[bridge] = {"binary": name, "checked": True,
+                              **shake}
+            if not shake:
+                problems.append(
+                    f"{name} --version handshake failed (exit "
+                    f"{code}): {text.strip()[:160] or 'no output'} "
+                    "— pre-wave-81 binary or not a desktop "
+                    "bridge; rebuild + repin before publishing")
+                continue
+            if shake.get("source_hash") != current_sources[bridge]:
+                problems.append(
+                    f"{name} handshake source "
+                    f"{str(shake.get('source_hash'))[:12]}… != "
+                    f"current desktopbridge sources "
+                    f"{current_sources[bridge][:12]}… — rebuild "
+                    "+ repin before publishing")
+            if shake.get("protocol") != DESKTOP_PROTOCOL:
+                problems.append(
+                    f"{name} handshake protocol "
+                    f"{shake.get('protocol')} != expected "
+                    f"{DESKTOP_PROTOCOL}")
+    return shakes, problems
+
+
+
 def publish_plan(repo: Path | None = None, *,
                  allow_stale: bool = False,
-                 stage: bool = True) -> dict[str, Any]:
+                 stage: bool = True,
+                 runner: HandshakeRunner | None = None,
+                 head_sha: str | None = None) -> dict[str, Any]:
     """Stage the four pinned binaries + SHA256SUMS for a GitHub
     Release and return the exact publish command.  Upload itself
-    needs owner credentials and is never done here.  Refuses to
-    stage a stale pin unless ``allow_stale`` (labelled continuity
-    release) or when a present binary contradicts its pin."""
+    needs owner credentials and is never done here.
+
+    Wave-81 gates, all named in ``problems`` (stale-class gates
+    downgrade to ``warnings`` under ``allow_stale`` — a labelled
+    continuity release; completeness/pin-byte/target gates never
+    downgrade):
+
+    * completeness — exactly the four expected assets pinned
+      (whatsapp+desktop × linux+windows), each pin's
+      bridge/platform/arch/sha256/size well-formed, tag/repo
+      valid, present bytes matching their pin;
+    * source-hash — ``sources_hash_at_pin`` equals the current
+      gobridge/desktopbridge source hash for both bridges;
+    * pins — recorded ``bridge_pins`` equals the current
+      single-source registry (baileys/whatsmeow/sqlite/go/node);
+    * native handshake — each native-platform binary's
+      ``--version`` proves current source (+ caps/whatsmeow for
+      WhatsApp, protocol for desktop); cross-platform assets
+      ride their sha256 pin, named in the plan;
+    * target — ``gh release create --target <HEAD sha>`` with a
+      clean bridge tree, so the tag describes the pinned bytes.
+
+    ``runner``/``head_sha`` are test seams (fake handshake legs,
+    no git checkout needed); production resolves both for real.
+    Release notes carry every asset sha256 + source hashes +
+    pins, so the release page itself is auditable."""
     root = Path(repo) if repo is not None else repo_root_default()
     manifest = load_manifest(root)
     problems: list[str] = []
+    warnings: list[str] = []
+
+    def stale_gate(msg: str) -> None:
+        (warnings if allow_stale else problems).append(msg)
+
     if not manifest:
         problems.append(f"no {MANIFEST_REL} manifest")
-    if manifest.get("stale_pin") and not allow_stale:
-        problems.append(
+    if manifest.get("stale_pin"):
+        stale_gate(
             "pinned WhatsApp binaries are stale (pre-wave-49, no "
             "source stamp) — rebuild + repin first, or pass "
             "--allow-stale for a labelled continuity release")
+    tag = str(manifest.get("tag") or "")
+    repo_slug = str(manifest.get("repo") or "")
+    if not _TAG_RE.match(tag):
+        problems.append(f"manifest tag {tag!r} is not a valid "
+                        "release tag — repin with --tag")
+    if not _SLUG_RE.match(repo_slug):
+        problems.append(f"manifest repo {repo_slug!r} is not an "
+                        "owner/name slug")
+
+    # Completeness: exactly the expected four, well-formed pins,
+    # present bytes matching.
+    expected: dict[str, tuple[str, str]] = {
+        spec[plat]: (bridge, plat)
+        for bridge, spec in ARTIFACTS.items()
+        for plat in ("linux", "windows")}
+    pinned = manifest.get("artifacts") or {}
+    if not isinstance(pinned, dict):
+        problems.append("manifest artifacts is not a mapping")
+        pinned = {}
+    for name in sorted(set(pinned) - set(expected)):
+        problems.append(f"manifest pins unknown artifact {name} "
+                        "— completeness is exactly the four "
+                        "bridge binaries")
     assets: list[Path] = []
-    for name, pin in sorted((manifest.get("artifacts")
-                             or {}).items()):
+    for name, (bridge, plat) in sorted(expected.items()):
+        pin = pinned.get(name)
+        if not isinstance(pin, dict):
+            problems.append(f"{name} not pinned in {MANIFEST_REL} "
+                            "— repin after a full rebuild")
+            continue
+        if pin.get("bridge") != bridge or \
+                pin.get("platform") != plat or \
+                pin.get("arch") != "amd64":
+            problems.append(
+                f"{name} pin identity {pin.get('bridge')}/"
+                f"{pin.get('platform')}/{pin.get('arch')} != "
+                f"{bridge}/{plat}/amd64")
+        if not re.fullmatch(r"[0-9a-f]{64}",
+                            str(pin.get("sha256") or "")):
+            problems.append(f"{name} pin sha256 malformed")
+        if not isinstance(pin.get("size"), int) or \
+                int(pin.get("size") or 0) <= 0:
+            problems.append(f"{name} pin size missing/invalid")
         path = root / "bridge" / "bin" / name
         if not path.is_file():
             problems.append(f"{name} missing from bridge/bin/")
@@ -607,13 +864,102 @@ def publish_plan(repo: Path | None = None, *,
             problems.append(
                 f"{name} does not match its pin — repin after a "
                 "rebuild, never publish unpinned bytes")
+        elif isinstance(pin.get("size"), int) and \
+                path.stat().st_size != pin["size"]:
+            problems.append(f"{name} size {path.stat().st_size} "
+                            f"!= pin size {pin['size']}")
         else:
             assets.append(path)
+
+    # Source-hash + pins gates vs the tree as it stands now.
+    current_sources = {b: _source_hash(root, b) for b in ARTIFACTS}
+    recorded_sources = manifest.get("sources_hash_at_pin") or {}
+    for bridge in ARTIFACTS:
+        recorded = str(recorded_sources.get(bridge) or "")
+        if not recorded:
+            stale_gate(f"manifest records no {bridge} source "
+                       "hash at pin — repin so the release "
+                       "proves which sources it carries")
+        elif recorded != current_sources[bridge]:
+            stale_gate(
+                f"{bridge} sources moved since pin: recorded "
+                f"{recorded[:12]}… != current "
+                f"{current_sources[bridge][:12]}… — rebuild + "
+                "repin, or --allow-stale continuity")
+    current_pins = _bridge_pins_dict(root)
+    recorded_pins = manifest.get("bridge_pins") or {}
+    if not recorded_pins:
+        stale_gate("manifest records no bridge_pins — repin so "
+                   "the release proves its dependency pins")
+    else:
+        for key in ("baileys", "whatsmeow", "sqlite",
+                    "go_version", "node_floor"):
+            if recorded_pins.get(key) != current_pins.get(key):
+                stale_gate(
+                    f"bridge pin {key} moved since pin: "
+                    f"recorded {recorded_pins.get(key)!r} != "
+                    f"current {current_pins.get(key)!r} — "
+                    "rebuild + repin, or --allow-stale "
+                    "continuity")
+
+    # Native handshake gate.
+    shakes, shake_problems = _native_handshakes(
+        root, current_sources, current_pins,
+        runner or _default_handshake_runner)
+    for msg in shake_problems:
+        stale_gate(msg)
+
+    # Target gate.
+    if head_sha is not None:
+        target = head_sha.strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", target):
+            problems.append(f"head_sha {head_sha!r} is not a "
+                            "full commit sha for --target")
+    else:
+        target, target_problems = _git_target(root)
+        problems.extend(target_problems)
+
+    notes_lines = [
+        "WhatsApp + desktop Go bridge binaries; sha256 pins in "
+        "bridge/ARTIFACTS.json.",
+        f"target commit: {target or '(unresolved)'}",
+        "assets (sha256):",
+    ]
+    for path in assets:
+        notes_lines.append(f"  {_sha256(path)}  {path.name}")
+    notes_lines.append("source hashes at pin:")
+    for bridge in sorted(ARTIFACTS):
+        notes_lines.append(
+            f"  {bridge}: "
+            f"{recorded_sources.get(bridge) or '(unrecorded)'}")
+    notes_lines.append(
+        "bridge pins: " + ", ".join(
+            f"{k}={recorded_pins.get(k) or '(unrecorded)'}"
+            for k in ("baileys", "whatsmeow", "sqlite",
+                      "go_version", "node_floor")))
+    if warnings:
+        notes_lines.append("LABELLED CONTINUITY RELEASE "
+                           "(--allow-stale):")
+        notes_lines += [f"  ! {w}" for w in warnings]
+    notes = "\n".join(notes_lines)
+
     plan: dict[str, Any] = {
         "ok": not problems, "problems": problems,
-        "tag": manifest.get("tag", ""), "repo": manifest.get("repo", ""),
+        "warnings": warnings,
+        "tag": tag, "repo": repo_slug,
+        "status": manifest.get("status", "unknown"),
+        "target": target, "head_sha": target,
         "assets": [str(p) for p in assets], "command": "",
-        "staged_to": "",
+        "staged_to": "", "notes": notes,
+        "source_hashes": {"recorded": dict(recorded_sources),
+                          "current": current_sources},
+        "bridge_pins": {"recorded": dict(recorded_pins),
+                        "current": current_pins},
+        "handshake": shakes,
+        "handshake_scope": (
+            "native-platform binaries executed (--version); "
+            "cross-platform assets proven by sha256 pin + "
+            "completeness only"),
     }
     if problems:
         return plan
@@ -631,19 +977,19 @@ def publish_plan(repo: Path | None = None, *,
     names = " ".join(f"bridge/bin/release-assets/{p.name}"
                      for p in assets)
     plan["command"] = (
-        f"gh release create {manifest['tag']} {names} "
+        f"gh release create {shlex.quote(tag)} {names} "
         "bridge/bin/release-assets/SHA256SUMS "
         "bridge/bin/release-assets/ARTIFACTS.json "
-        f"--repo {manifest['repo']} "
-        f"--title \"Devon bridge binaries {manifest['tag']}\" "
-        "--notes \"WhatsApp + desktop Go bridge binaries; "
-        "sha256 pins in bridge/ARTIFACTS.json\"")
+        f"--repo {shlex.quote(repo_slug)} "
+        f"--target {target} "
+        f"--title {shlex.quote(f'Devon bridge binaries {tag}')} "
+        f"--notes {shlex.quote(notes)}")
     plan["after_publish"] = (
         "flip bridge/ARTIFACTS.json status to \"published\" and "
         "commit; owner hosts then self-provision via "
-        "bridge/fetch.sh|fetch.bat or automatically at launch")
+        "bridge/fetch.sh|fetch.bat or automatically at launch "
+        "(fetch skips unpublished pins, wave 81)")
     return plan
-
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
@@ -690,6 +1036,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             for problem in plan["problems"]:
                 print(f"  ! {problem}")
+            for warning in plan.get("warnings") or []:
+                print(f"  ~ continuity (--allow-stale): {warning}")
             if plan["ok"]:
                 print(f"staged: {plan['staged_to']}")
                 print(f"publish (owner credentials):\n"

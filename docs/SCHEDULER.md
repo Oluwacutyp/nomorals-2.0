@@ -70,7 +70,17 @@ registrar (email triage, red-team, legal, events, watchers, saved
 search, evergreen, shorts, marketing, drafts, inbox, triggers).
 Physically deleting `nomorals/scheduler/scheduler.py` waits on one
 gate: per-owner-machine live-row proof (`legacy_store_status`
-live_rows == 0 or every row migrated/accepted). See
+live_rows == 0 or every row migrated/accepted). The proof verb is
+`nm schedule legacy-gate scan|proof|verify [--home PATH]
+[--db PATH]… [--json]` (wave 20): `scan` is a read-only census,
+`proof` freezes it into a digest-sealed record, `verify`
+re-scans and checks digest/freshness/fingerprint. Gate scope is
+every database under `$NM_HOME/data` **plus the configured
+storage path when custom** (wave 81: `NM_DB_PATH` env >
+`$NM_HOME/.env` > `config.toml` `storage.path` — a custom path
+outside `data/` or with a nonstandard suffix is scanned too, and
+a missing custom path or unreadable config blocks by name
+instead of reading as proven-empty). See
 `nomorals/scheduler/PARITY.md`.
 
 Shared surface grammar/rendering lives in

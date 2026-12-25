@@ -372,5 +372,13 @@ CLI/partner `_schedule_cron` command handlers (canonical).
       unmigratable.** No evidence in this wave covers owner
       machines; `deletion_readiness(None, production_imports=0,
       test_imports=0)` stays fail-closed. This is the only gate.
+      Proof verb (wave 20): `nm schedule legacy-gate
+      scan|proof|verify` per machine. Gate scope (wave 81):
+      `$NM_HOME/data` databases **plus the configured storage
+      path** (`NM_DB_PATH` > `.env` > `config.toml`
+      `storage.path`) when custom; missing custom path /
+      unreadable config blocks by name. Scanner
+      `wave81-1` (pre-wave-81 proofs verify with a version-drift
+      warning and re-scan under current scope).
 - [ ] Then delete `scheduler/scheduler.py`; keep `migration.py` +
       journal/ledger until every store is proven drained.

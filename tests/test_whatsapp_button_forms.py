@@ -153,15 +153,17 @@ class PolicySeamTests(unittest.TestCase):
         self.assertFalse(self.adapter._buttons_list_form([]))
         self.assertFalse(self.adapter._buttons_list_form(one))
         self.assertFalse(self.adapter._buttons_list_form(three))
-        # Four buttons no longer go list: next/back navigation
-        # (2026-12-13) pages them native one page at a time
-        # instead — the list form is now only the pinned
-        # preference's shape (see the test below).
-        self.assertFalse(self.adapter._buttons_list_form(four))
+        # Wave 81: >3 buttons default to the list form — four
+        # ride one whole list (no nav session needed), eleven
+        # nav-page as list pages. Native paging is explicit
+        # NM_WA_BUTTON_NAV_FORM=native opt-in only.
+        self.assertTrue(self.adapter._buttons_list_form(four))
         self.assertIsNone(self.adapter._nav_paging_form(one))
         self.assertIsNone(self.adapter._nav_paging_form(three))
-        self.assertEqual(self.adapter._nav_paging_form(four),
-                         "quick")
+        self.assertIsNone(self.adapter._nav_paging_form(four))
+        eleven = [[(f"B{i}", f"cmd {i}")] for i in range(11)]
+        self.assertEqual(self.adapter._nav_paging_form(eleven),
+                         "list")
 
     def test_persisted_list_preference_wins_at_any_width(self) -> None:
         self.adapter.set_buttons_form_preference("list")
@@ -187,12 +189,11 @@ class TextFormTests(unittest.TestCase):
         self.assertTrue(out.ok)
         send_cmd = _first(calls, "send")
         assert send_cmd is not None
-        # Next/back navigation (2026-12-13): page 1 goes out
-        # native (two section rows + Next) and the whole menu
-        # waits in the page session — every row stays tappable
-        # without the list form.
-        self.assertNotIn("buttons_style", send_cmd)
-        self.assertEqual(len(_sent_payloads(calls)), 3)
+        # Wave 81 list nav: page 1 is nine section rows + Next
+        # in one ListMessage and the whole menu waits in the
+        # page session — every row stays tappable.
+        self.assertEqual(send_cmd.get("buttons_style"), "list")
+        self.assertEqual(len(_sent_payloads(calls)), 10)
         sessions = adapter._load_button_pages()
         self.assertEqual(len(sessions), 1)
         session = next(iter(sessions.values()))
@@ -210,35 +211,40 @@ class TextFormTests(unittest.TestCase):
         adapter.send(_wa_chat(), page.text, buttons=page.buttons)
         send_cmd = _first(calls, "send")
         assert send_cmd is not None
-        if len(_flat(page.buttons)) > 3:
-            # Nav-paged native: page 1 carries two rows + Next,
+        if len(_flat(page.buttons)) > 10:
+            # Wave 81 list nav: page 1 carries nine rows + Next,
             # the rest waits in the session.
-            self.assertNotIn("buttons_style", send_cmd)
-            self.assertEqual(len(_sent_payloads(calls)), 3)
+            self.assertEqual(send_cmd.get("buttons_style"), "list")
+            self.assertEqual(len(_sent_payloads(calls)), 10)
             sessions = adapter._load_button_pages()
             self.assertEqual(len(sessions), 1)
             session = next(iter(sessions.values()))
             self.assertEqual(
                 set(data for _l, data in session["buttons"]),
                 set(_flat(page.buttons)))
+        elif len(_flat(page.buttons)) > 3:
+            # 4-10 buttons: one whole list, no session.
+            self.assertEqual(send_cmd.get("buttons_style"), "list")
+            self.assertEqual(set(_sent_payloads(calls)),
+                             set(_flat(page.buttons)))
+            self.assertEqual(adapter._load_button_pages(), {})
         else:
             self.assertNotIn("buttons_style", send_cmd)
             self.assertEqual(set(_sent_payloads(calls)),
                              set(_flat(page.buttons)))
 
     def test_five_option_poll_card_nav_pages(self) -> None:
+        # Wave 81: five options ride ONE list (all tappable in
+        # one tap), no nav session, no native 2/1/2 walk.
         adapter, calls = _wa_adapter(self.tmp.name, _ok_responder)
         keyboard = _poll_keyboard(5)
         adapter.send(_wa_chat(), "🗳️ Poll", buttons=keyboard)
         send_cmd = _first(calls, "send")
         assert send_cmd is not None
-        self.assertNotIn("buttons_style", send_cmd)
-        self.assertEqual(len(_sent_payloads(calls)), 3)
-        sessions = adapter._load_button_pages()
-        self.assertEqual(len(sessions), 1)
-        session = next(iter(sessions.values()))
-        self.assertEqual(set(data for _l, data in session["buttons"]),
+        self.assertEqual(send_cmd.get("buttons_style"), "list")
+        self.assertEqual(set(_sent_payloads(calls)),
                          {f"vote poll42 {i}" for i in range(1, 6)})
+        self.assertEqual(adapter._load_button_pages(), {})
 
     def test_three_option_poll_card_keeps_native_form(self) -> None:
         adapter, calls = _wa_adapter(self.tmp.name, _ok_responder)
@@ -261,13 +267,11 @@ class TextFormTests(unittest.TestCase):
         adapter.send(_wa_chat(), "pair home", buttons=keyboard)
         send_cmd = _first(calls, "send")
         assert send_cmd is not None
-        self.assertNotIn("buttons_style", send_cmd)
-        self.assertEqual(len(_sent_payloads(calls)), 3)
-        sessions = adapter._load_button_pages()
-        self.assertEqual(len(sessions), 1)
-        session = next(iter(sessions.values()))
-        self.assertEqual(set(data for _l, data in session["buttons"]),
+        # Wave 81: six toggles ride one whole list.
+        self.assertEqual(send_cmd.get("buttons_style"), "list")
+        self.assertEqual(set(_sent_payloads(calls)),
                          set(_flat(keyboard)))
+        self.assertEqual(adapter._load_button_pages(), {})
 
     def test_derived_keyboard_rides_the_same_seam(self) -> None:
         # A reply whose producer declared no keyboard: the
@@ -346,10 +350,11 @@ class MediaFormTests(unittest.TestCase):
         self.assertEqual(media_cmd.get("caption"), "")
         follow = _first(calls, "send")
         assert follow is not None
-        # Crowded menus nav-page now (wa-pagination): the follow-up
-        # carries page one natively and the session holds the full
-        # keyboard walkable via next/back.
-        self.assertNotIn("buttons_style", follow)
+        # Crowded menus list-nav-page (wave 81): the follow-up
+        # carries list page one (nine rows + Next) and the
+        # session holds the full keyboard walkable via next/back.
+        self.assertEqual(follow.get("buttons_style"), "list")
+        self.assertEqual(len(_sent_payloads(calls)), 10)
         sessions = adapter._load_button_pages()
         self.assertEqual(len(sessions), 1)
         session = next(iter(sessions.values()))
@@ -371,13 +376,13 @@ class MediaFormTests(unittest.TestCase):
         self.assertNotIn("buttons", _first(calls, "send_media"))
         follow = _first(calls, "send")
         assert follow is not None
-        self.assertNotIn("buttons_style", follow)
-        self.assertEqual(len(_sent_payloads(calls)), 3)
-        sessions = adapter._load_button_pages()
-        self.assertEqual(len(sessions), 1)
-        session = next(iter(sessions.values()))
-        payloads = set(data for _l, data in session["buttons"])
-        self.assertEqual(payloads, set(_flat(keyboard)))
+        # Wave 81: the 5-button draft card rides one whole list
+        # follow-up — every payload tappable in one tap.
+        self.assertEqual(follow.get("buttons_style"), "list")
+        self.assertEqual(set(_sent_payloads(calls)),
+                         set(_flat(keyboard)))
+        self.assertEqual(adapter._load_button_pages(), {})
+        payloads = set(_sent_payloads(calls))
         # The two buttons WhatsApp used to print as dead text:
         self.assertIn(f"draft:discard:{self.draft.id}", payloads)
         self.assertIn(f"draft:edit:{self.draft.id}", payloads)
@@ -453,13 +458,11 @@ class MediaFormTests(unittest.TestCase):
         self.assertNotIn("buttons", media_cmd)
         follow = _first(calls, "send")
         assert follow is not None
-        self.assertNotIn("buttons_style", follow)
-        self.assertEqual(len(_sent_payloads(calls)), 3)
-        sessions = adapter._load_button_pages()
-        self.assertEqual(len(sessions), 1)
-        session = next(iter(sessions.values()))
-        self.assertEqual(set(data for _l, data in session["buttons"]),
+        # Wave 81: four buttons ride one whole list follow-up.
+        self.assertEqual(follow.get("buttons_style"), "list")
+        self.assertEqual(set(_sent_payloads(calls)),
                          set(_flat(keyboard)))
+        self.assertEqual(adapter._load_button_pages(), {})
 
     def test_video_note_keyboard_rides_a_native_followup(self):
         adapter, calls = _wa_adapter(self.tmp.name, _ok_responder)
@@ -553,8 +556,8 @@ class MediaFormTests(unittest.TestCase):
         self.assertNotIn("buttons", _first(calls, "send_media"))
         follow = _first(calls, "send")
         assert follow is not None
-        self.assertNotIn("buttons_style", follow)
-        self.assertEqual(len(_sent_payloads(calls)), 3)
+        self.assertEqual(follow.get("buttons_style"), "list")
+        self.assertEqual(len(_sent_payloads(calls)), 10)
         sessions = adapter._load_button_pages()
         self.assertEqual(len(sessions), 1)
         session = next(iter(sessions.values()))

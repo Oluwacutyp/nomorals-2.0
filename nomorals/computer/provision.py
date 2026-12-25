@@ -34,6 +34,7 @@ __all__ = [
     "process_alive",
 ]
 
+import hashlib
 import os
 import secrets
 import shutil
@@ -42,6 +43,7 @@ import struct
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -125,6 +127,45 @@ def find_go() -> str | None:
     return None
 
 
+def _desktop_source_hash(src: Path) -> str:
+    """sha256 over the exact desktopbridge build inputs, same
+    digest shape as ``bridge_artifacts._source_hash`` (name \0
+    bytes \0, sorted; tests excluded) so the --version stamp
+    and the release pin compare directly."""
+    files = [q for q in sorted(src.glob("*.go"))
+             if not q.name.endswith("_test.go")]
+    for name in ("go.mod", "go.sum"):
+        if (src / name).is_file():
+            files.append(src / name)
+    digest = hashlib.sha256()
+    for path in sorted(files, key=lambda q: q.name):
+        digest.update(path.name.encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _build_ldflags(src: Path) -> str:
+    """Wave-81 build stamps for the desktop --version handshake:
+    commit (short HEAD, "dev" outside a checkout), built (UTC),
+    source hash.  Mirrors the WhatsApp rebuild pipeline."""
+    commit = "dev"
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(repo_root()), capture_output=True, text=True,
+            timeout=10)
+        if proc.returncode == 0 and proc.stdout.strip():
+            commit = proc.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    built = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (f"-X main.bridgeCommit={commit} "
+            f"-X main.bridgeBuilt={built} "
+            f"-X main.bridgeSourceHash={_desktop_source_hash(src)}")
+
+
 def build_bridge(into: Path | None = None) -> Path:
     """Build the desktop bridge from in-repo source. Returns its path.
 
@@ -149,7 +190,8 @@ def build_bridge(into: Path | None = None) -> Path:
     env["GOARCH"] = "amd64"
     try:
         proc = subprocess.run(
-            [go, "build", "-o", str(target), "."],
+            [go, "build", "-trimpath", "-ldflags",
+             _build_ldflags(src), "-o", str(target), "."],
             cwd=str(src), env=env, capture_output=True, text=True,
             timeout=600)
     except (OSError, subprocess.TimeoutExpired) as exc:

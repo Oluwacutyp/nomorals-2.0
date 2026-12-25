@@ -14,12 +14,12 @@ These tests pin the fix:
   pages (10,10,10,10,4) and native pages of at most 3, with
   page size configurable and clamped to the platform ceiling;
 * next/back navigation (2026-12-13, default on) sends a wide
-  keyboard one native page at a time — page 1 carries two item
-  buttons plus Next, middle pages one item between Back and
-  Next, the last page Back plus two items — and a tap walks
-  the same screen instead of blasting every page at once;
-  NM_WA_BUTTON_NAV=off restores the old send-every-page list
-  shape;
+  keyboard one page at a time and a tap walks the same screen
+  instead of blasting every page at once; wave 81 made LIST
+  the default nav form (page 1 = nine items plus Next), with
+  native 2/1/2 paging on explicit NM_WA_BUTTON_NAV_FORM=native
+  and NM_WA_BUTTON_NAV=off restoring the old send-every-page
+  list shape;
 * the adapter sends the pagination contract (buttons_overflow
   + buttons_page_size) on text, media and edit paths, and the
   journal names the paginated request;
@@ -205,44 +205,44 @@ class AdapterPaginationTests(unittest.TestCase):
         self._tmp.cleanup()
         failures.clear_failures()
 
-    def test_wide_keyboard_nav_pages_native_one_page_at_a_time(
+    def test_wide_keyboard_nav_pages_list_one_page_at_a_time(
             self) -> None:
-        # The new default (navigation on): a 44-button shop
-        # keyboard goes out as ONE native message — page 1, two
-        # item buttons plus Next — and the rest waits in the page
-        # session for a tap to ask for it.
+        # Wave 81 default (navigation on, list form): a
+        # 44-button shop keyboard goes out as ONE ListMessage —
+        # page 1, nine item rows plus Next — and the rest waits
+        # in the page session for a tap to ask for it.
         adapter, calls = _wa_adapter(self._tmp.name)
         result = adapter.send(_wa_chat(), "shop",
                               buttons=_keyboard(44))
         self.assertTrue(result.ok, result)
         self.assertEqual(len(calls), 1)
         send_cmd = calls[-1]
-        self.assertNotIn("buttons_style", send_cmd)
+        self.assertEqual(send_cmd.get("buttons_style"), "list")
         self.assertEqual(send_cmd.get("buttons_overflow"),
                          "paginate")
-        self.assertEqual(send_cmd.get("buttons_page_size"), 3)
+        self.assertEqual(send_cmd.get("buttons_page_size"), 10)
         page_buttons = send_cmd["buttons"]
         self.assertEqual(len(page_buttons), 1)
-        self.assertEqual(len(page_buttons[0]), 3)
+        self.assertEqual(len(page_buttons[0]), 10)
         self.assertEqual(page_buttons[0][0], ["B0", "cmd 0"])
-        self.assertEqual(page_buttons[0][1], ["B1", "cmd 1"])
-        self.assertEqual(page_buttons[0][2][0], "Next ›")
-        self.assertRegex(page_buttons[0][2][1],
+        self.assertEqual(page_buttons[0][8], ["B8", "cmd 8"])
+        self.assertEqual(page_buttons[0][9][0], "Next ›")
+        self.assertRegex(page_buttons[0][9][1],
                          r"^wa_page [0-9a-f]+ 2$")
         sessions = adapter._load_button_pages()
         self.assertEqual(len(sessions), 1)
         session = next(iter(sessions.values()))
         self.assertEqual(len(session["buttons"]), 44)
-        self.assertEqual(session["form"], "quick")
-        # The journal names the nav request, and the native
-        # evidence count has started (not the list one).
+        self.assertEqual(session["form"], "list")
+        # The journal names the nav request, and the list
+        # evidence count has started (not the native one).
         rows = _journal_rows(adapter)
         self.assertEqual(rows[-1]["requested_form"],
-                         "quick:42pages")
-        self.assertEqual(rows[-1]["requested_pages"], 42)
+                         "list:6pages")
+        self.assertEqual(rows[-1]["requested_pages"], 6)
         self.assertTrue(rows[-1]["requested_nav"])
-        self.assertEqual(adapter._buttons_unacked_interactive, 1)
-        self.assertEqual(adapter._buttons_unacked_list, 0)
+        self.assertEqual(adapter._buttons_unacked_interactive, 0)
+        self.assertEqual(adapter._buttons_unacked_list, 1)
 
     def test_wide_keyboard_nav_off_requests_paginated_list(
             self) -> None:

@@ -73,6 +73,29 @@ def _builder(ok: bool = True, calls: list | None = None):
     return build
 
 
+_HEAD = "a" * 40
+
+
+def _handshake_runner(root: Path):
+    """Wave-81 fake native --version legs matching fake sources."""
+    def run(argv):
+        name = Path(argv[0]).name
+        if "whatsapp" in name:
+            return 0, (
+                "devon-whatsapp-bridge gobridge/1.0.0 (commit "
+                "abc1234, built 2027-01-01T00:00:00Z, source "
+                f"{ba._source_hash(root, 'whatsapp')}, caps "
+                "unwrap_inbound+buttons_native+buttons_list+"
+                "nav_token_filter+biz_node+interactive_verbs, "
+                "whatsmeow unknown)")
+        return 0, (
+            "devon-desktop-bridge desktopbridge/1.0.0 (commit "
+            "abc1234, built 2027-01-01T00:00:00Z, source "
+            f"{ba._source_hash(root, 'desktop')}, protocol 1, "
+            "platform linux/amd64)")
+    return run
+
+
 # ── ladder ────────────────────────────────────────────────────────
 
 def test_present_binary_kept_no_fetch(tmp_path):
@@ -237,9 +260,12 @@ def test_repin_and_publish_plan(tmp_path):
     assert manifest["stale_pin"] is False
     assert set(manifest["sources_hash_at_pin"]) == {
         "whatsapp", "desktop"}
-    plan = ba.publish_plan(root)
-    assert plan["ok"] and "gh release create bridge-2027.01.01.1" \
+    plan = ba.publish_plan(root, runner=_handshake_runner(root),
+                           head_sha=_HEAD)
+    assert plan["ok"], plan["problems"]
+    assert "gh release create bridge-2027.01.01.1" \
         in plan["command"]
+    assert f"--target {_HEAD}" in plan["command"]
     staged = Path(plan["staged_to"])
     assert (staged / "SHA256SUMS").is_file()
     assert (staged / "whatsapp-bridge.exe").read_bytes() == PAYLOAD
@@ -262,10 +288,11 @@ def test_publish_plan_stale_and_mismatch_gates(tmp_path):
     plan = ba.publish_plan(root)
     assert not plan["ok"] and any("stale" in p
                                   for p in plan["problems"])
-    assert ba.publish_plan(root, allow_stale=True)["ok"]
+    assert ba.publish_plan(root, allow_stale=True,
+                           head_sha=_HEAD)["ok"]
     # Bytes contradicting the pin never publish.
     (root / "bridge" / "bin" / "desktop-bridge.exe").write_bytes(b"X")
-    plan = ba.publish_plan(root, allow_stale=True)
+    plan = ba.publish_plan(root, allow_stale=True, head_sha=_HEAD)
     assert not plan["ok"] and any("does not match its pin" in p
                                   for p in plan["problems"])
 
@@ -319,10 +346,15 @@ def test_provision_fetch_leg_and_owner_stop(tmp_path, monkeypatch):
         tmp_path / "desktop-bridge-linux") is None
 
 
-def test_rebuild_no_go_fetches_current_artifact(tmp_path):
+def test_rebuild_no_go_fetches_current_artifact(tmp_path,
+                                                monkeypatch):
     """No toolchain + pinned artifact whose handshake is current
     → fetched, not refused.  Fake runner + fake fetcher."""
     from nomorals.social.chat import whatsapp_bridge_rebuild as wbr
+    # _find_go searches past PATH (real home / checkout ancestors,
+    # wave 80), so PATH="" alone is not a hermetic no-Go leg on a
+    # host with ~/workspace/tools/go — pin discovery off.
+    monkeypatch.setattr(wbr, "_find_go", lambda env: None)
     root = _fake_repo(tmp_path)
     expected = wbr.source_hash(wbr.go_source_files(root))
     caps = "+".join(wbr.CAPABILITIES)
@@ -350,8 +382,10 @@ def test_rebuild_no_go_fetches_current_artifact(tmp_path):
     assert report.ok and report.action == "fetched", report.render()
 
 
-def test_rebuild_no_go_no_artifact_still_refused(tmp_path):
+def test_rebuild_no_go_no_artifact_still_refused(tmp_path,
+                                                 monkeypatch):
     from nomorals.social.chat import whatsapp_bridge_rebuild as wbr
+    monkeypatch.setattr(wbr, "_find_go", lambda env: None)
     root = _fake_repo(tmp_path)
     (root / "bridge" / "ARTIFACTS.json").write_text("{}")
 
@@ -363,6 +397,20 @@ def test_rebuild_no_go_no_artifact_still_refused(tmp_path):
                                 env={"PATH": ""})
     assert not report.ok and report.action == "refused"
     assert "no Go toolchain" in report.detail
+
+
+def test_broken_go_is_no_usable_toolchain(tmp_path, monkeypatch):
+    """A go binary that cannot even print its version must not
+    send the rebuild into a doomed build: toolchain_report
+    clears it, so the fetch/refusal ladder runs instead."""
+    from nomorals.social.chat import whatsapp_bridge_rebuild as wbr
+    monkeypatch.setattr(wbr, "_find_go", lambda env: "/fake/go")
+    root = _fake_repo(tmp_path)
+    tools = wbr.toolchain_report(
+        root, runner=lambda *a: (1, "exec format error"),
+        env={"PATH": ""})
+    assert tools["go"] == "" and tools["go_version"] == ""
+    assert any("does not run" in p for p in tools["problems"])
 
 
 # ── repo state pins ───────────────────────────────────────────────
