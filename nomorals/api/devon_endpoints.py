@@ -398,7 +398,7 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/shorten": "Shorten a URL (is.gd → v.gd → tinyurl)",
     "POST /v1/devon/unshorten": "Follow a short URL to its destination",
     "GET /v1/devon/bible": "Bible passage lookup (bible-api.com → bolls.life)",
-    "GET /v1/devon/prayer": "Prayer times computed locally (?place=Lagos or ?lat=&lon=&tz=, ?method=&asr=)",
+    "GET /v1/devon/prayer": "Prayer today/date/next/qibla/hijri/methods/calendar/status computed locally, paged days (?place=Lagos | ?lat=6.52&lon=3.38&tz=Africa/Lagos | ?action=calendar&place=Lagos&days=30&limit=7&offset=7 | ?action=status)",
     "GET /v1/devon/quran": "Quran lookup quoted exactly (?ref=2:255 | ?surah=36 | ?search=patience, ?edition=asad)",
     "GET /v1/devon/streaming": "Film/show/drama search/details/episodes/sources/subtitles/trending/similar/genres/status, paged (?q=dark | ?action=episodes&ref=tvmaze:169 | ?action=trending&limit=8&offset=8)",
     "POST /v1/devon/tempmail": "Disposable receive-only inbox (JSON body action=create|inbox|message|delete|domains; password in body, never query)",
@@ -1588,42 +1588,49 @@ class DevonEndpoints:
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_prayer(self, request: Request) -> tuple[int, str, bytes]:
-        from datetime import date as _date
+        from nomorals.tools.prayer import prayer_query
 
-        from nomorals.tools import faith
-
-        place = (request.query.get("place")
-                 or request.query.get("q") or "").strip()
-        lat_q = request.query.get("lat")
-        lon_q = request.query.get("lon")
-        tz = (request.query.get("tz") or "").strip()
-        label = place
-        try:
-            if lat_q is not None and lon_q is not None:
-                lat, lon = float(lat_q), float(lon_q)
-                tz = tz or "UTC"
-            elif place:
-                lat, lon, geo_tz, label = faith._place_coords(place)
-                tz = tz or geo_tz
-            else:
+        action = (request.query.get("action") or "").strip()
+        if not action:
+            action = "date" if request.query.get("date") else "today"
+        numbers = {}
+        for name, default in (("asr", 1), ("days", 7),
+                              ("limit", 7), ("offset", 0)):
+            raw = request.query.get(name)
+            try:
+                numbers[name] = int(raw) if raw else default
+            except ValueError:
                 raise HttpError(
                     400, "bad_input",
-                    "send ?place=Lagos or ?lat=6.52&lon=3.38&tz=Africa/Lagos")
-            on = (_date.fromisoformat(request.query["date"])
-                  if request.query.get("date")
-                  else faith._today(tz))
-            result = faith.compute_prayer_times(
-                lat, lon, on, tz,
-                (request.query.get("method") or "mwl").strip(),
-                int(request.query.get("asr") or 1))
-        except HttpError:
-            raise
-        except (ValueError, KeyError) as exc:
-            raise HttpError(400, "bad_input", str(exc)[:400]) from None
-        result["place"] = label
-        result["hijri"] = faith.hijri_from_gregorian(on)
-        result["next"] = faith.next_prayer(result)
-        return 200, "application/json", _json_bytes(result)
+                    f"{name} must be an integer, got {raw!r}") from None
+        lat_q, lon_q = (request.query.get("lat"),
+                        request.query.get("lon"))
+        try:
+            lat = float(lat_q) if lat_q is not None else None
+            lon = float(lon_q) if lon_q is not None else None
+        except ValueError:
+            raise HttpError(400, "bad_input",
+                            "lat/lon must be numbers") from None
+        out = prayer_query(
+            action,
+            place=(request.query.get("place")
+                   or request.query.get("q") or "").strip(),
+            lat=lat, lon=lon,
+            tz=(request.query.get("tz") or "").strip(),
+            on=(request.query.get("date") or "").strip(),
+            method=(request.query.get("method") or "mwl").strip(),
+            asr_factor=numbers["asr"], days=numbers["days"],
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            kind = out.get("error_kind")
+            status = (400 if kind == "bad_input"
+                      else 404 if kind == "not_found" else 502)
+            code = ("bad_input" if status == 400
+                    else "not_found" if status == 404
+                    else "prayer_failed")
+            raise HttpError(status, code,
+                            str(out.get("error") or "prayer failed")[:400])
+        return 200, "application/json", _json_bytes(out)
 
     def h_devon_quran(self, request: Request) -> tuple[int, str, bytes]:
         from nomorals.tools.quran import quran_query
