@@ -389,6 +389,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/deals", "devon_deals"),
     ("GET", "/v1/devon/wisdom", "devon_wisdom"),
     ("POST", "/v1/devon/wisdom", "devon_wisdom"),
+    ("GET", "/v1/devon/documents", "devon_documents"),
+    ("POST", "/v1/devon/documents", "devon_documents"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -451,6 +453,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/deals": "Deals track/check_watchlists + reads (JSON {action, query, sites, max_price, threshold, url, user_id, target_price, category, min_discount, limit, offset})",
     "GET /v1/devon/wisdom": "Wisdom status/corpus/traditions/seeds/ask/synthesize/read/digest/brief paged passages+provenance (?q=creation | ?action=traditions&limit=5&offset=5 | ?action=read&work=gospel-of-thomas | ?action=status; WisdomKeeper corpus)",
     "POST /v1/devon/wisdom": "Wisdom ingest queue + reads (JSON {action, query, tradition, mode, work, chapter, page, slug, url, title, sub, limit, offset})",
+    "GET /v1/devon/documents": "Documents status/formats/capabilities/read/summarize/compare/citations/contract/versions paged lines+provenance (?action=formats&limit=5&offset=5 | ?action=read&source=<path>&limit=20 | ?action=status; local stdlib parsers, offline)",
+    "POST /v1/devon/documents": "Documents convert + version writes + reads (JSON {action, source, text, target, output, other, subaction, version, version_a, version_b, label, keep, contract_type, style, home, limit, offset})",
 }
 
 
@@ -2867,6 +2871,68 @@ class DevonEndpoints:
                                 or "wisdom_failed"),
                             str(out.get("error")
                                 or "wisdom failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_documents(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 126: composed documents query over the universal
+        # document organ. GET serves reads; convert/version
+        # writes are POST-only.
+        from nomorals.tools.documents import documents_query
+
+        fields = ("action", "source", "text", "target", "output",
+                  "other", "subaction", "version", "version_a",
+                  "version_b", "label", "keep", "contract_type",
+                  "style", "home", "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+        else:
+            q = {k: request.query.get(k) for k in fields}
+        action = str(q.get("action") or
+                     ("read" if q.get("source") else "status"))
+        verb = str(q.get("subaction") or "list").lower()
+        if not is_post and (action == "convert" or (
+                action == "versions" and verb in (
+                    "snapshot", "restore", "prune"))):
+            raise HttpError(400, "bad_input",
+                            "documents writes are POST-only")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("keep", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        out = documents_query(
+            action=action, source=str(q.get("source") or ""),
+            text=str(q.get("text") or ""),
+            target=str(q.get("target") or ""),
+            output=str(q.get("output") or ""),
+            other=str(q.get("other") or ""),
+            subaction=verb, version=str(q.get("version") or ""),
+            version_a=str(q.get("version_a") or ""),
+            version_b=str(q.get("version_b") or ""),
+            label=str(q.get("label") or ""), keep=numbers["keep"],
+            contract_type=str(q.get("contract_type") or "auto"),
+            style=str(q.get("style") or "full"),
+            home=str(q.get("home") or ""),
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "documents_failed"),
+                            str(out.get("error")
+                                or "documents failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
