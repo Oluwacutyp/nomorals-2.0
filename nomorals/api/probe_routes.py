@@ -104,15 +104,19 @@ attach after the API starts): explicit kwargs to
         own_account_bulk_dm, phone_exposed, pending_queued,
         start_bot_button, personal_cards_sent,
         ephemeral_cards_sent, ready_members, twin_groups_ticked,
-        retick_performed, retick_new_sends
+        retick_performed, retick_new_sends, unresolved_sends,
+        stand_down_already_delivered
     buttons_runner(kinds: tuple[str, ...], timeout_s)
         sent, render, route, tap_received, dispatched_once,
         duplicate_dispatches, kinds_tapped (every requested kind
-        tapped for ok), dispatch_scope=probe_handler_registry,
+        tapped for ok), kind_blocks, unresolved_sends,
+        dispatch_scope=probe_handler_registry,
         runtime_dispatch_proven=false [, kind_tapped]
     start_bot_runner(phase, timeout_s)
-        bypass_attempted, start_received, deep_link_valid,
-        pending_delivered, menu_dispatched
+        bypass_attempted_by_runner,
+        bypass_observed_deployment_wide="unknown",
+        start_received, deep_link_valid, pending_delivered,
+        menu_dispatched, unresolved_sends
 
 Counts must be real ints (bools/floats/strings are malformed,
 never coerced into a claim) and flags real bools; extra runner
@@ -141,7 +145,14 @@ __all__ = [
     "register_probe_routes",
 ]
 
-SCHEMA = "nomorals.probe/v1"
+# v2 (claim 3, the one coordinated A+B ack bump): every ack
+# carries a verdict enum (ok/failed/unresolved/inconclusive),
+# sparks acks carry unresolved/stand-down counts, buttons acks
+# carry per-kind blocks, start-bot bypass is scoped
+# (by_runner + deployment-wide unknown).  Old-shape runner
+# results are malformed, never ok.
+SCHEMA = "nomorals.probe/v2"
+_VERDICTS = ("ok", "failed", "unresolved", "inconclusive")
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _EVENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
@@ -384,6 +395,11 @@ def _sparks_ack(result: Any, latency_ms: float) -> dict[str, Any]:
     twins = _req_int(result, "twin_groups_ticked")
     retick = _req_bool(result, "retick_performed")
     retick_sends = _req_int(result, "retick_new_sends")
+    # Claim 3: classification counts are required evidence.  A
+    # runner that cannot classify suppression before ok cannot
+    # mint an exactly-once ack from this endpoint.
+    unresolved = _req_int(result, "unresolved_sends")
+    stand_down = _req_int(result, "stand_down_already_delivered")
     if not triggered and (summaries or duplicates or bulk or pending
                           or personal or ephemeral or retick_sends):
         # Sends reported for a pass that never triggered are
@@ -401,12 +417,23 @@ def _sparks_ack(result: Any, latency_ms: float) -> dict[str, Any]:
     covered_all = bool(ready and pending == 0
                        and personal + ephemeral >= ready)
     aggregate_ok = summaries == 1 or (summaries == 0 and covered_all)
+    delivered_any = bool(summaries or personal or ephemeral)
     ok = (triggered and aggregate_ok and duplicates == 0
           and bulk == 0 and not phone_exposed
           and retick and retick_sends == 0
+          and unresolved == 0 and delivered_any
           and (pending == 0 or start_button))
+    # Verdict enum: unresolved beats failed (the message may
+    # have landed; exactly-once is unproven either way);
+    # stand-down with nothing delivered by this probe is
+    # inconclusive, never ok.
+    verdict = ("ok" if ok else
+               "unresolved" if unresolved else
+               "inconclusive" if stand_down and not delivered_any
+               else "failed")
     ack: dict[str, Any] = {
         "ok": ok,
+        "verdict": verdict,
         "probe": "sparks-exactly-once",
         "schema": SCHEMA,
         "triggered": triggered,
@@ -422,6 +449,8 @@ def _sparks_ack(result: Any, latency_ms: float) -> dict[str, Any]:
         "twin_groups_ticked": twins,
         "retick_performed": retick,
         "retick_new_sends": retick_sends,
+        "unresolved_sends": unresolved,
+        "stand_down_already_delivered": stand_down,
         # Legs actually exercised, built here from counts —
         # never runner free text.  twin=0 narrows the claim in
         # the ack itself instead of silently implying it.
@@ -433,6 +462,9 @@ def _sparks_ack(result: Any, latency_ms: float) -> dict[str, Any]:
     }
     if not ok:
         ack["error_code"] = (
+            "delivery_unresolved" if unresolved else
+            "already_delivered_before_probe"
+            if verdict == "inconclusive" else
             "phone_exposed" if phone_exposed else
             "own_account_bulk_dm" if bulk else
             "duplicates" if duplicates else
@@ -484,20 +516,60 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
         # This endpoint can never ack runtime-menu dispatch:
         # the observer claims the tap before the runtime hook.
         raise _Malformed("runtime_dispatch_proven")
-    if tap and not sent:
-        raise _Malformed("tap_received")
+    # tap with top-level sent=false is coherent per-kind: one
+    # kind delivered+tapped, its sibling suppressed (claim 3).
+    # kind_blocks below carries the per-kind truth.
     if dispatched and not tap:
         raise _Malformed("dispatched_once")
     if kind_tapped is not None and not tap:
         raise _Malformed("kind_tapped")
+    unresolved = _req_int(result, "unresolved_sends")
+    kind_blocks_raw = _field(result, "kind_blocks")
+    if not isinstance(kind_blocks_raw, Mapping):
+        raise _Malformed("kind_blocks")
+    kind_blocks: dict[str, Any] = {}
+    for kind_name, block in kind_blocks_raw.items():
+        if kind_name not in _BUTTON_KINDS \
+                or not isinstance(block, Mapping):
+            raise _Malformed("kind_blocks")
+        classification = block.get("classification")
+        if not isinstance(classification, str) \
+                or not re.match(
+                    r"^(delivered|failed|delivery_unknown|queued"
+                    r"|suppressed:[a-z][a-z0-9_]{0,63})$",
+                    classification):
+            raise _Malformed("kind_blocks.classification")
+        kind_blocks[kind_name] = {
+            "sent": _req_bool(block, "sent"),
+            "classification": classification,
+            "render": str(block.get("render") or ""),
+            "tap_received": _req_bool(block, "tap_received"),
+            "dispatched_once": _req_bool(
+                block, "dispatched_once"),
+        }
+        # A suppressed/unresolved card can never read sent.
+        if classification != "delivered" \
+                and kind_blocks[kind_name]["sent"]:
+            raise _Malformed("kind_blocks.sent")
+    if set(kind_blocks) != set(kinds):
+        raise _Malformed("kind_blocks")
+    if tap and not any(b["sent"] for b in kind_blocks.values()):
+        raise _Malformed("tap_received")
     route_known = route in _BUTTON_ROUTES
     # One tap covers only its own kind: every requested kind
     # must have been tapped for an ok ack.
     all_kinds_tapped = set(kinds_tapped) >= set(kinds)
     ok = (sent and render == "native" and route_known and tap
-          and dispatched and dup == 0 and all_kinds_tapped)
+          and dispatched and dup == 0 and all_kinds_tapped
+          and unresolved == 0
+          and all(b["sent"] and b["tap_received"]
+                  and b["dispatched_once"]
+                  for b in kind_blocks.values()))
+    verdict = ("ok" if ok else
+               "unresolved" if unresolved else "failed")
     ack: dict[str, Any] = {
         "ok": ok,
+        "verdict": verdict,
         "probe": "whatsapp-buttons",
         "schema": SCHEMA,
         "sent": sent,
@@ -510,6 +582,8 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
         "dispatched_once": dispatched,
         "duplicate_dispatches": dup,
         "kinds_tapped": kinds_tapped,
+        "kind_blocks": kind_blocks,
+        "unresolved_sends": unresolved,
         "dispatch_scope": dispatch_scope,
         "runtime_dispatch_proven": False,
         "deduped": False,
@@ -519,6 +593,7 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
         ack["kind_tapped"] = kind_tapped
     if not ok:
         ack["error_code"] = (
+            "delivery_unresolved" if unresolved else
             "not_sent" if not sent else
             "render_not_native" if render != "native" else
             "route_unknown" if not route_known else
@@ -531,7 +606,15 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
 
 def _start_bot_ack(result: Any, phase: str,
                    latency_ms: float) -> dict[str, Any]:
-    bypass = _req_bool(result, "bypass_attempted")
+    bypass = _req_bool(result, "bypass_attempted_by_runner")
+    bypass_wide = _field(result,
+                         "bypass_observed_deployment_wide")
+    if bypass_wide != "unknown":
+        # No trustworthy deployment-wide observation seam exists
+        # yet; claiming observed/false would launder runner
+        # scope into a deployment claim.
+        raise _Malformed("bypass_observed_deployment_wide")
+    unresolved = _req_int(result, "unresolved_sends")
     start_received = _req_bool(result, "start_received")
     deep_link_valid = _req_bool(result, "deep_link_valid")
     delivered = _req_int(result, "pending_delivered")
@@ -542,16 +625,21 @@ def _start_bot_ack(result: Any, phase: str,
         raise _Malformed("menu_dispatched")
     if phase == "await_start":
         ok = (not bypass and start_received and deep_link_valid
-              and delivered >= 1 and menu)
+              and delivered >= 1 and menu and unresolved == 0)
     else:
         ok = (not bypass and start_received and deep_link_valid
-              and delivered == 0 and menu)
+              and delivered == 0 and menu and unresolved == 0)
+    verdict = ("ok" if ok else
+               "unresolved" if unresolved else "failed")
     ack: dict[str, Any] = {
         "ok": ok,
+        "verdict": verdict,
         "probe": "sparks-start-bot",
         "schema": SCHEMA,
         "phase": phase,
-        "bypass_attempted": bypass,
+        "bypass_attempted_by_runner": bypass,
+        "bypass_observed_deployment_wide": bypass_wide,
+        "unresolved_sends": unresolved,
         "start_received": start_received,
         "deep_link_valid": deep_link_valid,
         "pending_delivered": delivered,
@@ -562,6 +650,7 @@ def _start_bot_ack(result: Any, phase: str,
     if not ok:
         ack["error_code"] = (
             "bypass_attempted" if bypass else
+            "delivery_unresolved" if unresolved else
             "start_not_received" if not start_received else
             "deep_link_invalid" if not deep_link_valid else
             "pending_not_delivered"
@@ -573,7 +662,8 @@ def _start_bot_ack(result: Any, phase: str,
 
 def _failure_ack(probe: str, error_code: str,
                  detail: str) -> dict[str, Any]:
-    return {"ok": False, "probe": PROBE_SPECS[probe]["probe"],
+    return {"ok": False, "verdict": "failed",
+            "probe": PROBE_SPECS[probe]["probe"],
             "schema": SCHEMA, "error_code": error_code,
             "error": detail, "deduped": False}
 
@@ -877,6 +967,7 @@ def register_probe_routes(
             # inside the first ack (retick_new_sends).
             replay = {
                 "ok": cached.get("ok") is True,
+                "verdict": cached.get("verdict", "failed"),
                 "probe": "sparks-exactly-once",
                 "schema": SCHEMA,
                 "triggered": False,
@@ -952,7 +1043,8 @@ def register_probe_routes(
                     "(owner or LIVE_PROOF_START_BOT_BEARER): "
                     "phase await_start then await_start_again via "
                     "the injected runner, counts only, "
-                    "bypass_attempted must be false; phases are "
+                    "bypass_attempted_by_runner must be false; "
+                    "phases are "
                     "state-machined and a completed second phase "
                     "replays instead of re-delivering. 503 when "
                     "no runner is wired.")
@@ -1025,7 +1117,7 @@ def register_probe_routes(
                 # Runner error / malformed: cycle position is
                 # unchanged, so the same phase may be retried.
                 return status, ack
-            if ack.get("bypass_attempted") is True:
+            if ack.get("bypass_attempted_by_runner") is True:
                 # Stop condition: abort the cycle outright.
                 server.probe_state.start_stage = ""
                 server.probe_state.start_first_ack = None

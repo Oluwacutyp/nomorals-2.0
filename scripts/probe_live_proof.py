@@ -1237,6 +1237,27 @@ def _probe_post(env: Mapping[str, str], url_env: str, bearer_env: str,
     return _json_body(raw, what), raw, latency
 
 
+_ACK_SCHEMA = "nomorals.probe/v2"
+
+
+def _require_verdict_ok(body: Mapping[str, Any], what: str) -> None:
+    """Minting gate (claim 3): only verdict == "ok" under the
+    current ack schema mints.  unresolved/inconclusive/failed,
+    a missing verdict, or a schema mismatch mint nothing —
+    unknown stays unknown at the evidence layer too."""
+    if body.get("schema") != _ACK_SCHEMA:
+        raise ProbeFailure(
+            f"{what} ack schema {body.get('schema')!r} is not "
+            f"{_ACK_SCHEMA} -- mixed deploy; partial proof mints "
+            "nothing")
+    verdict = body.get("verdict")
+    if verdict != "ok" or body.get("ok") is not True:
+        raise ProbeFailure(
+            f"{what} ack verdict {verdict!r} is not ok -- "
+            "unresolved/inconclusive evidence mints nothing; "
+            "see remedy in plan")
+
+
 def _ack_int(body: Mapping[str, Any], field: str, what: str) -> int:
     value = body.get(field)
     if not isinstance(value, int) or isinstance(value, bool):
@@ -1256,6 +1277,12 @@ def _live_sparks_exactly_once(env: Mapping[str, str],
     first, raw1, latency1 = _probe_post(
         env, "LIVE_PROOF_SPARKS_PROBE_URL", "LIVE_PROOF_SPARKS_BEARER",
         payload, transport, "sparks-exactly-once")
+    _require_verdict_ok(first, "sparks-exactly-once")
+    if _ack_int(first, "unresolved_sends",
+                "sparks-exactly-once") != 0:
+        raise ProbeFailure(
+            "sparks pass left unresolved sends -- delivery "
+            "unknown/queued is not exactly-once proof")
     if first.get("triggered") is not True:
         raise ProbeFailure("deployment did not confirm the sparks "
                            "pass triggered -- no proof, no record")
@@ -1361,6 +1388,26 @@ def _live_whatsapp_buttons(env: Mapping[str, str],
         {"probe": "whatsapp-buttons",
          "kinds": ["quick_reply", "list"]},
         transport, "whatsapp-buttons")
+    _require_verdict_ok(body, "whatsapp-buttons")
+    if _ack_int(body, "unresolved_sends",
+                "whatsapp-buttons") != 0:
+        raise ProbeFailure(
+            "button card send was unresolved/suppressed -- a "
+            "deduped-ok card is not native-render proof")
+    kind_blocks = body.get("kind_blocks")
+    if not isinstance(kind_blocks, dict) or any(
+            not isinstance(kind_blocks.get(kind), dict)
+            or kind_blocks[kind].get("sent") is not True
+            or kind_blocks[kind].get("classification")
+            != "delivered"
+            or kind_blocks[kind].get("tap_received") is not True
+            or kind_blocks[kind].get("dispatched_once")
+            is not True
+            for kind in ("quick_reply", "list")):
+        raise ProbeFailure(
+            "ack per-kind blocks do not prove each kind sent "
+            "(delivered, not suppressed), tapped and dispatched "
+            "exactly once -- one kind covers only itself")
     if body.get("sent") is not True:
         raise ProbeFailure("deployment did not confirm the "
                            "interactive card sent -- no proof, "
@@ -1422,12 +1469,19 @@ def _live_sparks_start_bot(env: Mapping[str, str],
         "LIVE_PROOF_START_BOT_BEARER",
         {"probe": "sparks-start-bot", "phase": "await_start"},
         transport, "sparks-start-bot")
-    if first.get("bypass_attempted") is not False:
+    _require_verdict_ok(first, "sparks-start-bot")
+    if first.get("bypass_attempted_by_runner") is not False:
         raise ProbeFailure(
-            "ack does not confirm bypass_attempted=false -- this "
-            "probe proves the legitimate Start route only; a "
+            "ack does not confirm "
+            "bypass_attempted_by_runner=false -- this probe "
+            "proves the legitimate Start route only; a "
             "deployment DM-ing non-starters is the wave-29 bug, "
             "not a route")
+    if first.get("bypass_observed_deployment_wide") != "unknown":
+        raise ProbeFailure(
+            "ack does not scope bypass honestly "
+            "(deployment-wide unknown) -- runner scope must "
+            "never read as a deployment claim")
     if first.get("start_received") is not True:
         raise ProbeFailure(
             "no /start received -- tap the Start bot button in the "
@@ -1469,7 +1523,8 @@ def _live_sparks_start_bot(env: Mapping[str, str],
         round_trip_target="bot DM")
     return record, (f"Start deep link delivered {delivered} queued "
                     "sparks card(s) exactly once; second /start "
-                    "delivered 0; no bypass attempted")
+                    "delivered 0; no bypass leg in runner "
+                    "(deployment-wide bypass not observed)")
 
 
 

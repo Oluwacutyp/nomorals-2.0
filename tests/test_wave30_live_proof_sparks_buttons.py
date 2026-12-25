@@ -70,7 +70,11 @@ class FakeTransport:
 SPARKS_ENV = {"LIVE_PROOF_SPARKS_PROBE_URL":
               "https://deployment.invalid/probe/sparks",
               "LIVE_PROOF_SPARKS_BEARER": FAKE_BEARER}
-SPARKS_FIRST_OK = {"triggered": True, "aggregate_summaries": 1,
+SPARKS_FIRST_OK = {"ok": True, "verdict": "ok",
+                   "schema": "nomorals.probe/v2",
+                   "unresolved_sends": 0,
+                   "stand_down_already_delivered": 0,
+                   "triggered": True, "aggregate_summaries": 1,
                    "personal_cards_sent": 0, "ephemeral_cards_sent": 0,
                    "ready_members": 2, "twin_groups_ticked": 1,
                    "retick_performed": True, "retick_new_sends": 0,
@@ -83,16 +87,35 @@ SPARKS_SECOND_OK = {"deduped": True, "new_sends": 0,
 
 BUTTONS_ENV = {"LIVE_PROOF_BUTTONS_PROBE_URL":
                "https://deployment.invalid/probe/buttons"}
-BUTTONS_OK = {"sent": True, "render": "native", "route": "baileys",
+BUTTONS_OK = {"ok": True, "verdict": "ok",
+              "schema": "nomorals.probe/v2",
+              "sent": True, "render": "native", "route": "baileys",
               "tap_received": True, "dispatched_once": True,
               "duplicate_dispatches": 0,
               "kinds_tapped": ["quick_reply", "list"],
+              "kind_blocks": {
+                  "quick_reply": {"sent": True,
+                                  "classification": "delivered",
+                                  "render": "interactive",
+                                  "tap_received": True,
+                                  "dispatched_once": True},
+                  "list": {"sent": True,
+                           "classification": "delivered",
+                           "render": "list",
+                           "tap_received": True,
+                           "dispatched_once": True}},
+              "unresolved_sends": 0,
               "dispatch_scope": "probe_handler_registry",
               "runtime_dispatch_proven": False}
 
 START_ENV = {"LIVE_PROOF_START_BOT_PROBE_URL":
              "https://deployment.invalid/probe/start-bot"}
-START_FIRST_OK = {"bypass_attempted": False, "start_received": True,
+START_FIRST_OK = {"ok": True, "verdict": "ok",
+                  "schema": "nomorals.probe/v2",
+                  "bypass_attempted_by_runner": False,
+                  "bypass_observed_deployment_wide": "unknown",
+                  "unresolved_sends": 0,
+                  "start_received": True,
                   "deep_link_valid": True, "pending_delivered": 1,
                   "menu_dispatched": True}
 START_SECOND_OK = {"pending_delivered": 0}
@@ -174,7 +197,11 @@ def test_sparks_exactly_once_success_same_event_id():
      "not deduped"),
     (SPARKS_FIRST_OK, {**SPARKS_SECOND_OK, "new_sends": 1},
      "new message"),
-    ({"triggered": True}, SPARKS_SECOND_OK, "aggregate_summaries"),
+    ({"triggered": True}, SPARKS_SECOND_OK, "schema"),
+    ({**SPARKS_FIRST_OK, "verdict": "unresolved", "ok": False,
+      "unresolved_sends": 1}, SPARKS_SECOND_OK, "verdict"),
+    ({**SPARKS_FIRST_OK, "verdict": "inconclusive", "ok": False},
+     SPARKS_SECOND_OK, "verdict"),
 ])
 def test_sparks_failures_mint_nothing(first, second, match):
     transport = FakeTransport((200, first), (200, second))
@@ -232,11 +259,11 @@ def test_sparks_start_bot_success_exactly_once():
     assert phases == ["await_start", "await_start_again"]
     assert record["surface"] == "telegram"
     assert validate_probe_record("surface", record)["valid"]
-    assert "no bypass attempted" in verdict
+    assert "no bypass leg in runner" in verdict
 
 
 @pytest.mark.parametrize("first,second,match", [
-    ({**START_FIRST_OK, "bypass_attempted": True},
+    ({**START_FIRST_OK, "bypass_attempted_by_runner": True},
      START_SECOND_OK, "bypass_attempted"),
     ({**START_FIRST_OK, "start_received": False},
      START_SECOND_OK, "no /start"),

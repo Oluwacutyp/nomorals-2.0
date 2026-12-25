@@ -18,7 +18,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.api.probe_runners import build_probe_runners, probe_runner_config
+from nomorals.api.probe_runners import (
+    _classify_probe_send,
+    build_probe_runners,
+    probe_runner_config,
+)
 from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef, SendResult
 from nomorals.social.chat.interactive import InteractiveRegistry
 from nomorals.social.chat.notification_ledger import NotificationLedger, deliver_pending_sparks
@@ -245,13 +249,19 @@ def _buttons(gw, **env_extra):
 def test_buttons_runner_native_both_kinds_tap_dispatches_once():
     gw = FakeGateway()
     ack = _buttons(gw).buttons(("quick_reply", "list"), 2.0)
-    assert ack == {
-        "sent": True, "render": "native", "route": "whatsmeow",
-        "tap_received": True, "dispatched_once": True,
-        "duplicate_dispatches": 0, "kind_tapped": "quick_reply",
-        "kinds_tapped": ["list", "quick_reply"],
-        "dispatch_scope": "probe_handler_registry",
-        "runtime_dispatch_proven": False}
+    assert ack["sent"] is True and ack["render"] == "native"
+    assert ack["route"] == "whatsmeow"
+    assert ack["tap_received"] is True
+    assert ack["dispatched_once"] is True
+    assert ack["duplicate_dispatches"] == 0
+    assert ack["kinds_tapped"] == ["list", "quick_reply"]
+    assert ack["unresolved_sends"] == 0
+    for kind in ("quick_reply", "list"):
+        block = ack["kind_blocks"][kind]
+        assert block["sent"] is True
+        assert block["classification"] == "delivered"
+        assert block["tap_received"] is True
+        assert block["dispatched_once"] is True
     # each card rode its authored form, direct (not durable)
     assert [s["buttons_form"] for s in gw.sent] == ["quick", "list"]
     # bound wire ids, never a bare command
@@ -341,11 +351,13 @@ def test_start_bot_runner_pending_delivers_and_menu(tmp_path):
         person_key="p1", dm_id="999", group_scope="telegram:-1",
         event_keys=["id:e1"], text="your sparks card")
     ack = _run_start(runners, gw, ledger)
-    assert ack == {"bypass_attempted": False,
+    assert ack == {"bypass_attempted_by_runner": False,
+                   "bypass_observed_deployment_wide": "unknown",
                    "start_received": True,
                    "deep_link_valid": True,
                    "pending_delivered": 1,
-                   "menu_dispatched": True}
+                   "menu_dispatched": True,
+                   "unresolved_sends": 0}
     assert gw.in_obs == [] and gw.out_obs == []
     # second /start: nothing re-delivers
     ack2 = _run_start(runners, gw, ledger)
@@ -360,7 +372,7 @@ def test_start_bot_runner_no_start_and_bad_payload(tmp_path):
     ack = runners.start_bot("await_start", 0.2)
     assert ack["start_received"] is False
     assert ack["pending_delivered"] == 0
-    assert ack["bypass_attempted"] is False
+    assert ack["bypass_attempted_by_runner"] is False
     ack = _run_start(runners, gw, ledger, payload="hello",
                      deliver=False)
     assert ack["start_received"] is True
@@ -509,3 +521,71 @@ def test_docs_pin_deployment_config_and_honest_gates():
                    "no real traffic",
                    "Still owed"):
         assert needle in text, needle
+
+
+
+# ── claim 3: classify before ok ──────────────────────────────────
+
+
+@pytest.mark.parametrize("result,expected", [
+    (SendResult(ok=True, platform="whatsapp", message_id="m1"), "delivered"),
+    (SendResult(ok=True, platform="whatsapp",
+                message_id="deduped:delivery_unknown_escalated"),
+     "suppressed:delivery_unknown_escalated"),
+    (SendResult(ok=True, platform="whatsapp", message_id="deduped:already_delivered"),
+     "suppressed:already_delivered"),
+    (SendResult(ok=True, platform="whatsapp", message_id="deduped:"),
+     "suppressed:unknown_reason"),
+    ({"ok": True, "delivery_unknown": True}, "delivery_unknown"),
+    ({"ok": True, "queued": True}, "queued"),
+    ({"ok": False, "error": "boom"}, "failed"),
+    (True, "delivered"),
+    (False, "failed"),
+])
+def test_classify_probe_send_before_ok(result, expected):
+    assert _classify_probe_send(result) == expected
+
+
+def test_sparks_runner_deduped_unknown_excluded_from_sends():
+    class DedupedGateway(FakeGateway):
+        def send(self, platform, chat, text, **kw):
+            return SendResult(
+                ok=True, platform=platform,
+                message_id="deduped:delivery_unknown_escalated")
+
+    def tick(*, send, **kw):
+        group = ChatRef(platform="whatsapp",
+                        chat_id="120363000000000000@g.us",
+                        kind=ChatKind.GROUP)
+        send("whatsapp", group, "summary",
+             buttons=[[("Start bot",
+                        "https://t.me/Bot?start=sparks")]])
+        return {"groups": 1, "dm_pending": 0, "ready_members": 2}
+
+    runners = build_probe_runners(
+        _ctx(), env={"NM_PROBE_SPARKS_GROUP": WA_GROUP},
+        gateway=DedupedGateway(tap=False), surface=object(),
+        tick=tick)
+    ack = runners.sparks("probe-0123456789abcdef", 25.0)
+    assert ack["aggregate_summaries"] == 0
+    assert ack["personal_cards_sent"] == 0
+    assert ack["unresolved_sends"] == 2  # both legs
+    assert ack["stand_down_already_delivered"] == 0
+    assert ack["start_bot_button"] is False
+
+
+def test_buttons_runner_deduped_ok_card_not_sent():
+    class DedupedGateway(FakeGateway):
+        def send(self, platform, chat, text, **kw):
+            return SendResult(
+                ok=True, platform=platform,
+                message_id="deduped:queued_escalated",
+                buttons_form="list")
+
+    ack = _buttons(DedupedGateway(tap=False)).buttons(
+        ("list",), 0.2)
+    assert ack["sent"] is False
+    assert ack["unresolved_sends"] == 1
+    assert ack["kind_blocks"]["list"]["sent"] is False
+    assert ack["kind_blocks"]["list"]["classification"] == \
+        "suppressed:queued_escalated"
