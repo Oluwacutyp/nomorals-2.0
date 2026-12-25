@@ -34,7 +34,7 @@ from ..core.text import safe_filename
 
 __all__ = ["detect_tts_engines", "tts", "stt", "audio_info", "register",
            "VoiceTagger", "VOICE_TAGGER_NATIVE_ENGINES",
-           "wav_to_voice_ogg"]
+           "wav_to_voice_ogg", "audio_query", "format_audio_query"]
 
 _log = get_logger(__name__)
 
@@ -1745,3 +1745,214 @@ def register(registry: Any) -> None:
             raise ToolError("voice_chat_mode status needs a chat_key")
         return {"chat": key,
                 "voice_mode": _conv.voice_mode_on(key, voices_dir())}
+
+
+# -- Wave 131: composed query surface over the audio organ ----------
+_QUERY_ACTIONS = ("status", "home", "engines", "paces", "formats",
+                  "speak", "transcribe", "info")
+_QUERY_READS = ("status", "home", "engines", "paces", "formats",
+                "info")
+_QUERY_SOURCE = ("Devon audio organ (local TTS engines first, "
+                 "edge/OpenAI-compatible rung, whisper STT)")
+_TTS_NOTES = {
+    "espeak_ng": "local espeak-ng binary, no network",
+    "pico2wave": "local pico2wave binary, no network",
+    "say": "platform say service, no network",
+    "edge_tts": "edge-tts package, network voice",
+    "openai_compat": "OpenAI-compatible /audio/speech when configured",
+}
+_STT_NOTES = {
+    "openai_compat": "OpenAI-compatible /audio/transcriptions when configured",
+    "whisper_cpp": "local whisper.cpp binary + model, no network",
+}
+
+
+def _qbad(msg: str) -> dict[str, Any]:
+    return {"ok": False, "error_kind": "bad_input", "error": msg,
+            "source": _QUERY_SOURCE}
+
+
+def _qpage(rows: list, limit: int, offset: int):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def audio_query(action="status", *, text="", path="", home="",
+                engine="auto", voice="", pace="natural", speed=1.0,
+                gap_ms=0, auto_tags=True, provider="auto",
+                language="en", limit=20, offset=0,
+                base_url="", api_key="", model=""):
+    """Composed audio surface: paged engines/paces/formats with
+    detected availability named, speak/transcribe delegating to
+    the organ exactly, info over a real file. Validation before
+    any engine/file touch; provenance (engine/provider) on every
+    result; no backend is named unavailable, never a fake file
+    or invented transcript. Secrets are inputs only, never echoed.
+    ``home`` isolates generated audio under ``home/audio``."""
+    action = str(action or "status").strip().lower()
+    if action not in _QUERY_ACTIONS:
+        return _qbad(f"unknown audio action {action!r}")
+    for name, val in (("limit", limit), ("offset", offset),
+                      ("gap_ms", gap_ms)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return _qbad(f"{name} must be an integer")
+    if limit < 1 or offset < 0 or gap_ms < 0:
+        return _qbad("limit >= 1, offset >= 0, gap_ms >= 0")
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)):
+        return _qbad("speed must be a number")
+    speed = float(speed)
+    if speed != speed or speed in (float("inf"), float("-inf")) \
+            or not 0.25 <= speed <= 4.0:
+        return _qbad("speed must be finite within 0.25-4.0")
+    if not isinstance(auto_tags, bool):
+        return _qbad("auto_tags must be a boolean")
+    engine = str(engine or "auto").strip().lower()
+    if engine not in ("auto",) + TTS_ENGINE_ORDER + ("openai_compat",):
+        return _qbad(f"unknown tts engine {engine!r}")
+    pace = str(pace or "natural").strip().lower()
+    if pace not in PACE_PROFILES:
+        return _qbad(f"unknown pace {pace!r}")
+    provider = str(provider or "auto").strip().lower()
+    if provider not in ("auto", "api", "openai_compat", "whisper_cpp"):
+        return _qbad(f"unknown stt provider {provider!r}")
+    text = str(text or "")
+    path = str(path or "").strip()
+    home = str(home or "").strip()
+    language = str(language or "en").strip() or "en"
+    if action == "speak" and not text.strip():
+        return _qbad("audio speak needs text")
+    if action in ("transcribe", "info") and not path:
+        return _qbad(f"audio {action} needs a path")
+    try:
+        if action in ("status", "home"):
+            tts_found = detect_tts_engines()
+            stt_found = detect_stt(provider, base_url=base_url,
+                                   api_key=api_key)
+            return {"ok": True, "action": action,
+                    "actions": list(_QUERY_ACTIONS),
+                    "reads": list(_QUERY_READS),
+                    "tts_engines": tts_found,
+                    "tts_order": list(TTS_ENGINE_ORDER),
+                    "stt_provider": stt_found,
+                    "paces": sorted(PACE_PROFILES),
+                    "source": _QUERY_SOURCE,
+                    "note": "local engines first; speak/transcribe "
+                            "name the rung that actually ran; no "
+                            "backend = unavailable, never faked"}
+        if action == "engines":
+            found = set(detect_tts_engines())
+            rows = [{"name": name, "kind": "tts",
+                     "available": name in found
+                     or (name == "openai_compat"
+                         and bool(base_url and api_key)),
+                     "note": _TTS_NOTES[name]}
+                    for name in TTS_ENGINE_ORDER + ("openai_compat",)]
+            stt_found = detect_stt("auto", base_url=base_url,
+                                   api_key=api_key)
+            rows += [{"name": name, "kind": "stt",
+                      "available": stt_found == name
+                      or (name == "whisper_cpp"
+                          and bool(_whisper_cpp_binary())),
+                      "note": _STT_NOTES[name]}
+                     for name in ("openai_compat", "whisper_cpp")]
+            page, meta = _qpage(rows, limit, offset)
+            return {"ok": True, "action": action, "engines": page,
+                    **meta, "source": _QUERY_SOURCE}
+        if action == "paces":
+            rows = [{"name": name, **PACE_PROFILES[name]}
+                    for name in sorted(PACE_PROFILES)]
+            page, meta = _qpage(rows, limit, offset)
+            return {"ok": True, "action": action, "paces": page,
+                    **meta, "source": _QUERY_SOURCE}
+        if action == "formats":
+            rows = [{"extension": ext, "mime": mime}
+                    for ext, mime in sorted(_AUDIO_MIME_BY_EXT.items())]
+            page, meta = _qpage(rows, limit, offset)
+            return {"ok": True, "action": action, "formats": page,
+                    **meta, "source": _QUERY_SOURCE}
+        if action == "info":
+            if not Path(path).expanduser().exists():
+                return {"ok": False, "error_kind": "not_found",
+                        "error": f"no such audio file: {path}",
+                        "source": _QUERY_SOURCE}
+            return {"ok": True, "action": action,
+                    **audio_info(path), "source": _QUERY_SOURCE}
+        if action == "transcribe":
+            if not Path(path).expanduser().exists():
+                return {"ok": False, "error_kind": "not_found",
+                        "error": f"no such audio file: {path}",
+                        "source": _QUERY_SOURCE}
+            if not detect_stt(provider, base_url=base_url,
+                              api_key=api_key):
+                return {"ok": False, "error_kind": "unavailable",
+                        "error": "no STT backend available — "
+                                 "configure an OpenAI-compatible "
+                                 "endpoint or whisper.cpp",
+                        "source": _QUERY_SOURCE}
+            out = stt(path, provider=provider, language=language,
+                      base_url=base_url, api_key=api_key, model=model)
+            return {"ok": True, "action": action, **out,
+                    "source": _QUERY_SOURCE}
+        out_dir = Path(home).expanduser() / "audio" if home \
+            else Path(os.environ.get("NM_HOME")
+                      or "~/.nomorals").expanduser() / "audio"
+        out = tts(text, engine=engine, voice=str(voice or ""),
+                  out_dir=out_dir, base_url=base_url,
+                  api_key=api_key, model=model, speed=speed,
+                  pace=pace, gap_ms=gap_ms, auto_tags=auto_tags)
+        return {"ok": True, "action": action, **out,
+                "source": _QUERY_SOURCE}
+    except ToolError as exc:
+        msg = str(exc)
+        kind = ("unavailable" if "no STT backend" in msg
+                or "no TTS" in msg or "not available" in msg
+                else "bad_input" if "needs" in msg
+                or "unknown" in msg else "upstream")
+        return {"ok": False, "error_kind": kind,
+                "error": msg[:400], "source": _QUERY_SOURCE}
+    except Exception as exc:  # noqa: BLE001 — named, never faked
+        return {"ok": False, "error_kind": "upstream",
+                "error": f"audio {action} failed: {exc}"[:400],
+                "source": _QUERY_SOURCE}
+
+
+def format_audio_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"audio: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    if action in ("status", "home"):
+        tts_found = ", ".join(out.get("tts_engines") or []) \
+            or "none detected"
+        return (f"Audio ready — TTS: {tts_found}; STT: "
+                f"{out.get('stt_provider') or 'none detected'}. "
+                f"Say 'say <words>' or send a voice note.")
+    if action == "engines":
+        lines = [f"audio engines ({out.get('total', 0)})"]
+        lines += [f"- {r['kind']} {r['name']}: "
+                  + ("available" if r.get("available")
+                     else "not detected")
+                  for r in out.get("engines") or []]
+        return "\n".join(lines)
+    if action == "paces":
+        lines = [f"speech paces ({out.get('total', 0)})"]
+        lines += [f"- {r['name']}: sentence {r['sentence']}ms, "
+                  f"comma {r['comma']}ms"
+                  for r in out.get("paces") or []]
+        return "\n".join(lines)
+    if action == "formats":
+        lines = [f"audio formats ({out.get('total', 0)})"]
+        lines += [f"- {r['extension']} {r['mime']}"
+                  for r in out.get("formats") or []]
+        return "\n".join(lines)
+    if action == "speak":
+        return (f"spoke via {out.get('engine')}: {out.get('path')} "
+                f"({out.get('bytes', 0)} bytes)")
+    if action == "transcribe":
+        return (f"transcript via {out.get('provider')}: "
+                f"{out.get('text') or ''}")
+    if action == "info":
+        return (f"{out.get('format')} audio, {out.get('bytes', 0)} "
+                f"bytes, duration {out.get('duration')}")
+    return "audio done"

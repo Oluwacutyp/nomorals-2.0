@@ -399,6 +399,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/research", "devon_research"),
     ("GET", "/v1/devon/speedtest", "devon_speedtest"),
     ("POST", "/v1/devon/speedtest", "devon_speedtest"),
+    ("GET", "/v1/devon/audio", "devon_audio"),
+    ("POST", "/v1/devon/audio", "devon_audio"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -471,6 +473,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/research": "Research schedule/run/remove/gap/investigate/defaults/tick + reads (JSON {action, topic, queries, cadence_hours, goals, watch_id, question, gap_context, gap_id, home, limit, offset})",
     "GET /v1/devon/speedtest": "Speedtest status/seeds/history/latest/baseline paged (?action=history&limit=5&offset=5 | ?action=baseline&target=cloudflare | ?action=status; throughput to named seeds from this host, vantage labelled)",
     "POST /v1/devon/speedtest": "Speedtest run + reads (JSON {action, target, home, down_only, budget_mb, max_seconds, days, limit, offset}; public seeds need NM_NET_ALLOWED_TARGETS)",
+    "GET /v1/devon/audio": "Audio status/engines/paces/formats/info paged (?action=engines&limit=5&offset=5 | ?action=info&path=<file> | ?action=status; detected rungs named, none faked)",
+    "POST /v1/devon/audio": "Audio speak/transcribe + reads (JSON {action, text, path, home, engine, voice, pace, speed, gap_ms, provider, language, limit, offset}; credentials from server env only, never echoed)",
 }
 
 
@@ -3228,6 +3232,82 @@ class DevonEndpoints:
                                 or "speedtest failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
+
+
+    def h_devon_audio(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 131: composed audio query over the TTS/STT organ.
+        # GET serves reads; speak/transcribe are POST-only.
+        # Credentials come from server env only, never the caller.
+        from nomorals.tools.audio import audio_query
+
+        fields = ("action", "text", "path", "home", "engine",
+                  "voice", "pace", "speed", "gap_ms", "auto_tags",
+                  "provider", "language", "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+        else:
+            q = {k: request.query.get(k) for k in fields}
+        action = str(q.get("action") or "status").strip().lower()
+        if not is_post and action not in (
+                "status", "home", "engines", "paces", "formats",
+                "info"):
+            raise HttpError(400, "bad_input",
+                            "audio speak/transcribe are POST-only")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("gap_ms", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        raw_speed = q.get("speed")
+        if isinstance(raw_speed, bool):
+            raise HttpError(400, "bad_input", "speed must be a number")
+        try:
+            speed = float(raw_speed) if raw_speed not in (None, "") \
+                else 1.0
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "speed must be a number") from None
+        auto_tags = q.get("auto_tags")
+        if isinstance(auto_tags, str):
+            auto_tags = auto_tags.strip().lower() in (
+                "1", "true", "yes")
+        home = str(q.get("home") or "") or \
+            os.environ.get("NM_HOME") or \
+            os.path.expanduser("~/.nomorals")
+        out = audio_query(
+            action=action, text=str(q.get("text") or ""),
+            path=str(q.get("path") or ""), home=home,
+            engine=str(q.get("engine") or "auto"),
+            voice=str(q.get("voice") or ""),
+            pace=str(q.get("pace") or "natural"), speed=speed,
+            gap_ms=numbers["gap_ms"],
+            auto_tags=True if auto_tags is None else bool(auto_tags),
+            provider=str(q.get("provider") or "auto"),
+            language=str(q.get("language") or "en"),
+            limit=numbers["limit"], offset=numbers["offset"],
+            base_url=os.environ.get("NM_AUDIO_STT_BASE_URL", ""),
+            api_key=os.environ.get("NM_AUDIO_STT_API_KEY", ""))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "audio_failed"),
+                            str(out.get("error")
+                                or "audio failed")[:400])
+        return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 99: compose the translation ladder organ instead of a
