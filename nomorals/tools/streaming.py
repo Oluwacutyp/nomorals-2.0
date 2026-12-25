@@ -607,6 +607,7 @@ def register(registry: Any) -> None:
         capability=Capability.NET_OUT,
         needs_brain=False,
         read_only=True,
+        annotations={"idempotent": True},
         parameters={
             "action": "str — search|details|episodes|seasons|sources|"
                       "subtitles|trending|home|similar|suggest",

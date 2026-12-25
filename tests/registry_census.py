@@ -186,6 +186,45 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: countdown,chain,traditions}; measured live 2026-12-24).
 #: 1016 after convtxt picker lane (+ /convtxt alias kind,
 #: owner-only; measured live 2026-12-25).
+#: Graph declarations ratchet (2026-12-25): per dimension
+#: (inputs/outputs/cost/latency/idempotency/surfaces), how many of
+#: the TOOL_CENSUS tools author-DECLARED the dimension
+#: (metadata["graph"] or an explicit ToolSpec field), how many a
+#: labelled derivation rule read off the spec, and how many are
+#: UNKNOWN. Declared counts are exact pins; unknown counts are
+#: CEILINGS that only shrink — a new tool arriving unknown on a
+#: dimension fails the measurement gate until its author declares
+#: the dimension or a derivation rule is argued in. Derived is the
+#: remainder (TOOL_CENSUS - declared - unknown) and is reported in
+#: the measurement artifact with its rule histogram. Measured
+#: 2026-12-25, run 51803315166 on bf0760a (pre-walk census, so the
+#: cost/latency model rule keys on the 8 DECLARED needs-brain tools
+#: only, 1182 tools): inputs 0/1053/129, outputs 0/990/192, cost
+#: 0/298/884, latency 0/309/873, idempotency 9/4/1169 (kind is
+#: degenerate "io" for nearly every tool, so idempotency is the
+#: widest honest gap), surfaces 0/1182/0 (1101 brain + 81 internal
+#: ticks). Rebased onto 1183 tools (streaming, PR #13): streaming
+#: derives inputs/outputs/cost/latency/surfaces and declares
+#: idempotent (read-only discovery), so declared idempotency
+#: 9 -> 10, every unknown ceiling unchanged, surfaces derived
+#: 1183 (1102 brain + 81 internal).
+GRAPH_DECLARED = {
+    "inputs": 0,
+    "outputs": 0,
+    "cost": 0,
+    "latency": 0,
+    "idempotency": 10,
+    "surfaces": 0,
+}
+GRAPH_UNKNOWN_CEILING = {
+    "inputs": 129,
+    "outputs": 192,
+    "cost": 884,
+    "latency": 873,
+    "idempotency": 1169,
+    "surfaces": 0,
+}
+
 CONTROL_COMMAND_CENSUS = 1016
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
@@ -220,6 +259,8 @@ __all__ = [
     "NEEDS_BRAIN_DECLARED_FALSE",
     "NEEDS_BRAIN_DERIVED_TRUE_CEILING",
     "NEEDS_BRAIN_UNDECLARED_CEILING",
+    "GRAPH_DECLARED",
+    "GRAPH_UNKNOWN_CEILING",
     "CONTROL_COMMAND_CENSUS",
     "PUBLIC_COMMAND_CENSUS",
     "SCHEMA_VERSION",

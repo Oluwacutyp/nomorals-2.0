@@ -29,8 +29,11 @@ import time
 import unittest
 from collections import Counter
 
+from nomorals.tools.graph_declarations import graph_declaration_census
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import (
+    GRAPH_DECLARED,
+    GRAPH_UNKNOWN_CEILING,
     NEEDS_BRAIN_CENSUS,
     NEEDS_BRAIN_DECLARED_FALSE,
     NEEDS_BRAIN_DECLARED_TRUE,
@@ -133,6 +136,11 @@ class RegistryMeasurementTests(unittest.TestCase):
         # legitimately lower the pre-walk undeclared count (cached
         # verdicts count as derived); it may never raise it.
         pre_walk_split = reg.needs_brain_split()
+        # Graph census also pre-walk: derivation overwrites
+        # spec.needs_brain, and the cost/latency rules key on the
+        # DECLARED flag — post-walk they would census derived
+        # verdicts as author declarations.
+        graph_census = graph_declaration_census(reg._tools.values())
         tool_names = sorted(reg._tools)
         # derive_all (not a per-tool derived_needs_brain loop) so the
         # disk cache is saved: the workflow caches
@@ -168,6 +176,12 @@ class RegistryMeasurementTests(unittest.TestCase):
                 *declared_true_names,
                 f"phase_register_seconds={self.register_seconds:.2f}",
                 f"phase_derivation_seconds={derivation_seconds:.2f}",
+                f"graph_declarations={graph_census['dimensions']}",
+                f"graph_rules={graph_census['rules']}",
+                "graph_declared_orphan_inputs="
+                f"{graph_census['declared_orphan_inputs']}",
+                "graph_declared_dead_end_outputs="
+                f"{graph_census['declared_dead_end_outputs']}",
                 f"failed_modules={reg.failed_modules()}",
                 f"duplicate_registrations={sorted(set(self.capture.duplicates))}",
                 f"tool_names_sha256={tool_names_hash}",
@@ -202,6 +216,23 @@ class RegistryMeasurementTests(unittest.TestCase):
             "at registration instead of raising the ceiling")
         self.assertEqual(
             split["declared_true"] + split["derived_true"], counted)
+        for dimension, counts in graph_census["dimensions"].items():
+            self.assertEqual(
+                counts["declared"] + counts["derived"]
+                + counts["unknown"], TOOL_CENSUS, dimension)
+            self.assertEqual(
+                counts["declared"], GRAPH_DECLARED[dimension],
+                f"graph {dimension} declared count moved: an author "
+                f"declaration landed or was removed — update "
+                f"GRAPH_DECLARED in tests/registry_census.py with "
+                f"the accounting, never silently")
+            self.assertLessEqual(
+                counts["unknown"], GRAPH_UNKNOWN_CEILING[dimension],
+                f"graph {dimension} unknown rose above its ceiling: "
+                f"a tool arrived without declaring {dimension} and "
+                f"no derivation rule covers it — declare it in "
+                f"metadata['graph'] at registration instead of "
+                f"raising the ceiling")
         identity_msg = (
             "tool-name identity drift: a tool was renamed, removed, or "
             "substituted (count pins alone cannot see this). If the "
