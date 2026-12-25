@@ -39,13 +39,13 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from ...llm.brain import brain_for
-from ..search.engine import SearchEngine
 from ...core.ids import new_short_id
+from ...llm.brain import brain_for
 from ...storage.kv import KVStore
+from ..search.engine import SearchEngine
 from . import activity
-from .topics import sample_topic, surprise_topic
 from .failures import record_failure
+from .topics import surprise_topic
 
 __all__ = ["Arena", "run_cycle_safe"]
 

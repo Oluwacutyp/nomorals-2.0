@@ -32,8 +32,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..facemcap.take import FaceTake
 from ..caps import max_detect_width
+from ..facemcap.take import FaceTake
 from .errors import FaceMeshError
 from .provision import ensure_mediapipe, ensure_model
 from .take import Landmarks, landmarks_to_take

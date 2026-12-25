@@ -13,9 +13,7 @@ classical path with an honest message; workstation gets tiles.
 
 from __future__ import annotations
 
-import math
-
-from . import ImgGenError, TORCH_AVAILABLE
+from . import TORCH_AVAILABLE, ImgGenError
 
 __all__ = [
     "upscale_classical",
@@ -79,9 +77,8 @@ def upscale_diffusion(pipeline, image, prompt: str = "",
     """
     if not TORCH_AVAILABLE:  # pragma: no cover
         raise ImgGenError("diffusion upscaling needs torch")
-    from PIL import Image
-
     import numpy as np
+    from PIL import Image
 
     from .edit import img2img
 

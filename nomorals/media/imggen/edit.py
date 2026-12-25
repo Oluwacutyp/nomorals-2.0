@@ -19,7 +19,7 @@ it used, so callers never have to guess. :func:`feather_mask`,
 
 from __future__ import annotations
 
-from . import ImgGenError, TORCH_AVAILABLE
+from . import TORCH_AVAILABLE, ImgGenError
 
 __all__ = [
     "img2img",
@@ -38,9 +38,9 @@ __all__ = [
 
 # Auto-mask lives in masks.py (one home, no scattering); re-exported
 # here so edit.py is the single entry point for all editing ops.
-from .masks import auto_mask  # noqa: E402
-
 import importlib.util as _importlib_util
+
+from .masks import auto_mask  # noqa: E402
 
 try:
     PIL_AVAILABLE = _importlib_util.find_spec("PIL") is not None
@@ -164,7 +164,6 @@ def img2img(pipeline, image, prompt: str,
     _need_torch()
     import torch
     _require_pil()
-    from PIL import Image
 
     from .pipeline import PipelineConfig
 
@@ -603,7 +602,7 @@ def pyramid_blend(a, b, mask, levels: int = 4):
     _require_numpy()
     import numpy as np
     _require_pil()
-    from PIL import Image, ImageFilter
+    from PIL import Image
 
     a_arr = np.asarray(a.convert("RGB")).astype(np.float64)
     b_arr = np.asarray(b.convert("RGB").resize(a.size, Image.BILINEAR)
@@ -711,7 +710,6 @@ def outpaint_cpu(image, prompt: str = "", left: int = 0,
     _require_pil()
     from PIL import Image, ImageFilter
 
-    from .masks import box_mask
 
     w, h = image.size
     canvas = edge_extend_fill(image, left, right, top, bottom)

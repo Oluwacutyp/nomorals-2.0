@@ -21,10 +21,10 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
-from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ...core.logging_setup import get_logger
 from .camera import Camera
 from .config import CameraConfig, camera_from_dict, load_config

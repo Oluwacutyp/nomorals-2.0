@@ -22,9 +22,10 @@ From docs/MINING_INDEX.md §3.
 """
 
 from __future__ import annotations
-from .failures import record_failure
 
 from pathlib import Path
+
+from .failures import record_failure
 
 try:
     import numpy as np
@@ -130,9 +131,7 @@ def face_swap(source: Image.Image, target: Image.Image) -> tuple[Image.Image, st
     st = faceswap_status()
     if not st["available"]:
         raise ModelUnavailable(st["reason"])
-    import onnxruntime as ort
-    import tempfile
-    import os
+
     # inswapper needs its repo's swapper module; fall back to direct ONNX
     # if the repo isn't cloned — do the honest minimal path.
     repo = MODELS_DIR / "inswapper" / "repo"
@@ -400,6 +399,7 @@ def _detect_face_box(image: Image.Image
         record_failure("ai_edit.expression_detect_faces", exc)
     try:
         import tempfile
+
         from ..facemesh.capture import capture_image
         with tempfile.NamedTemporaryFile(suffix=".png",
                                         delete=False) as tmp:

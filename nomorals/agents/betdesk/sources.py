@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+
 from .failures import record_failure
 
 __all__ = [
@@ -109,8 +110,7 @@ _SEED_EXTRAS: dict[str, dict[str, Any]] = {
 
 def _seed_descriptor(nation: str, domain: str, name: str, auth: bool,
                      notes: str) -> Any:
-    from ...media.source_registry import (
-        Licence, SourceDescriptor, TrustTier)
+    from ...media.source_registry import Licence, SourceDescriptor, TrustTier
     extras = _SEED_EXTRAS.get(domain, {})
     return SourceDescriptor(
         nation=nation, language="en", domain=domain, name=name,
@@ -298,8 +298,7 @@ def _open_key_page(tab: Any, service: Any, *, step: str,
     can be cleared: a login wall means the session restore failed
     (loud step error, the hf_token_flow contract); a CAPTCHA goes
     through the solver, or blocks the flow for a human."""
-    from ...accounts.provisioning import (
-        FlowBlocked, FlowStepError, _detect_captchas, _tab_text)
+    from ...accounts.provisioning import FlowBlocked, FlowStepError, _detect_captchas, _tab_text
     tab.navigate(service.token_url)
     text = _tab_text(tab)
     url = str(getattr(tab, "url", "") or "")
@@ -592,8 +591,12 @@ def ensure_provisioning() -> list[str]:
     fetchers, so a provisioned key takes effect with no restart).
     """
     from ...accounts.provisioning import (
-        ProvisionService, _PAGE_FLOWS, _SIGNUP_FLOWS, _VALIDATORS,
-        register_provision_service)
+        _PAGE_FLOWS,
+        _SIGNUP_FLOWS,
+        _VALIDATORS,
+        ProvisionService,
+        register_provision_service,
+    )
 
     _VALIDATORS.setdefault("odds_api_key", _validate_odds_api)
     _VALIDATORS.setdefault("football_data_key", _validate_football_data)

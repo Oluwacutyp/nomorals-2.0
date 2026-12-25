@@ -22,9 +22,12 @@ import json
 import zipfile
 from dataclasses import dataclass, field
 
-from ..caps import (max_json_depth_material, max_nodes_material,
-                    max_package_bytes_material,
-                    max_part_bytes_material)
+from ..caps import (
+    max_json_depth_material,
+    max_nodes_material,
+    max_package_bytes_material,
+    max_part_bytes_material,
+)
 from .errors import MaterialError, MaterialErrorKind
 
 FORMAT_VERSION = 1

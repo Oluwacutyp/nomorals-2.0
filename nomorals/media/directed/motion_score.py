@@ -20,13 +20,14 @@ never the ceiling. The only limit is physical plausibility.
 """
 
 from __future__ import annotations
-from .failures import record_failure
 
 import json
 import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+from .failures import record_failure
 
 try:
     import numpy as np
@@ -44,11 +45,23 @@ def _require_numpy() -> None:
 
 
 from .pose_rig import (
-    BODY_NAMES, N_KP, R_HAND, L_HAND, PoseTrack, rest_pose,
-    FINGERS, finger_state_from_pose, expand_flex, render_fingers,
+    BODY_NAMES,
+    FINGERS,
+    L_HAND,
+    R_HAND,
+    PoseTrack,
+    _fist,
+    _open_hand,
+    _peace_hand,
+    _point_hand,
+    _thumbs_hand,
+    build_track,
+    expand_flex,
     finger_ik,
-    _fist, _open_hand, _peace_hand, _point_hand, _thumbs_hand,
-    _ease, _phase, resolve_action, build_track,
+    finger_state_from_pose,
+    render_fingers,
+    resolve_action,
+    rest_pose,
 )
 
 SuggestFn = Callable[[str], str]  # (prompt) -> model text

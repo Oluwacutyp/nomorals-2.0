@@ -49,8 +49,7 @@ from .bisect import render_bisect_card
 from .build import render_build_card
 from .diff import render_diff_card, render_diff_md
 from .dissect import render_dossier_card, render_dossier_md
-from .forge import (ApkForge, render_list, render_project,
-                    render_status, render_toolchain)
+from .forge import ApkForge, render_list, render_project, render_status, render_toolchain
 from .museum import render_artifacts
 from .project import apkforge_dir, museum_card, techforge_feed
 from .signatures import render_signatures

@@ -6,8 +6,8 @@ import importlib
 import inspect
 import re
 
-from .base import NichePlugin
 from ..failures import record_failure
+from .base import NichePlugin
 
 _REGISTRY: dict[str, NichePlugin] = {}
 _BOOTSTRAPPED = False

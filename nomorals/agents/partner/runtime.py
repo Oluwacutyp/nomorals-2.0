@@ -17,11 +17,10 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime
 from typing import Any
 
-from ...core.logging_setup import get_logger
 from ...core.lanes import work_kind
+from ...core.logging_setup import get_logger
 from ...core.turn_extras import begin_turn as _begin_turn_extras
 from ...core.turn_extras import end_turn as _end_turn_extras
-from ..wise_selfheal_boot import WiseBootRuntimeMixin
 from ...llm.brain import brain_for
 from ...partner.chat_modes import feature_disabled_reply as _chat_modes_disabled_reply
 from ...partner.chat_modes import feature_for_command as _chat_modes_feature_for
@@ -36,45 +35,11 @@ from ...social.chat.base import ChatKind, ChatMessage, ChatRef
 from ...social.chat.gateway import ChatGateway
 from ...social.chat.typography import apply_stamp, escape_unknown_html_tags
 from ...storage.kv import KVStore
+from ..wise_selfheal_boot import WiseBootRuntimeMixin
 from .approvals import _direct_approve, _direct_deny, _key_set
 from .brain import PartnerBrain
 from .brain_gate import BrainGate, is_personal_platform
-from .chat_jobs import (
-    LONG_CHAT_VERBS, maybe_async_chat_job, strip_sync_flag)
-from .runtime_live import RuntimeLiveMixin
-from .runtime_meta import RuntimeMetaMixin
-from .runtime_mission import RuntimeMissionMixin
-from .runtime_cognition import RuntimeCognitionMixin
-from .runtime_build import RuntimeBuildMixin
-from .runtime_schedule import RuntimeScheduleMixin
-from .runtime_storage import RuntimeStorageMixin
-from .runtime_voice import RuntimeVoiceMixin
-from .runtime_mocap import RuntimeMocapMixin
-from .runtime_smarthome import RuntimeSmarthomeMixin
-from .runtime_camwall import RuntimeCamwallMixin
-from .runtime_env import RuntimeEnvMixin
-from .runtime_robot import RuntimeRobotMixin
-from .runtime_hardware_mesh import RuntimeHardwareMeshMixin
-from .runtime_memory import RuntimeMemoryMixin
-from .runtime_games import RuntimeGamesMixin
-from .runtime_provision import RuntimeProvisionMixin
-from .runtime_group import RuntimeGroupMixin
-from .runtime_expression import RuntimeExpressionMixin
-from .runtime_fun import RuntimeFunMixin
-from .runtime_system import RuntimeSystemMixin
-from .runtime_media import RuntimeMediaMixin, play_claim_var, play_owner_var
-from .runtime_intel import RuntimeIntelMixin
-from .runtime_search import RuntimeSearchMixin
-from .runtime_wisdom import RuntimeWisdomMixin
-from .runtime_reach import RuntimeReachMixin
-from .runtime_anime import RuntimeAnimeMixin
-from .runtime_chatops import RuntimeChatOpsMixin
-from .runtime_makers import RuntimeMakersMixin
-from .runtime_mock_screens import RuntimeMockScreensMixin
-from .runtime_fonts import RuntimeFontsMixin
-from .runtime_workflow import RuntimeWorkflowMixin
-from .runtime_plan import RuntimePlanMixin
-from .runtime_grill import RuntimeGrillMixin
+from .chat_jobs import LONG_CHAT_VERBS, maybe_async_chat_job, strip_sync_flag
 from .failures import failure_count, recent_failures, record_failure
 from .reply_guard import (
     deliberation_reason,
@@ -86,6 +51,7 @@ from .runtime_anime import RuntimeAnimeMixin
 from .runtime_build import RuntimeBuildMixin
 from .runtime_camwall import RuntimeCamwallMixin
 from .runtime_chatops import RuntimeChatOpsMixin
+from .runtime_cognition import RuntimeCognitionMixin
 from .runtime_env import RuntimeEnvMixin
 from .runtime_expression import RuntimeExpressionMixin
 from .runtime_fonts import RuntimeFontsMixin
@@ -93,6 +59,7 @@ from .runtime_fun import RuntimeFunMixin
 from .runtime_games import RuntimeGamesMixin
 from .runtime_grill import RuntimeGrillMixin
 from .runtime_group import RuntimeGroupMixin
+from .runtime_hardware_mesh import RuntimeHardwareMeshMixin
 from .runtime_intel import RuntimeIntelMixin
 from .runtime_live import RuntimeLiveMixin
 from .runtime_makers import RuntimeMakersMixin
@@ -109,6 +76,7 @@ from .runtime_robot import RuntimeRobotMixin
 from .runtime_schedule import RuntimeScheduleMixin
 from .runtime_search import RuntimeSearchMixin
 from .runtime_smarthome import RuntimeSmarthomeMixin
+from .runtime_storage import RuntimeStorageMixin
 from .runtime_system import RuntimeSystemMixin
 from .runtime_voice import RuntimeVoiceMixin
 from .runtime_wisdom import RuntimeWisdomMixin
@@ -1240,8 +1208,7 @@ class PartnerRuntime(
         self._transport_fingerprint = fingerprint
         previous = getattr(self, "transport_boot", None)
         try:
-            from ...social.chat.transport_seams import (
-                build_boot_transport)
+            from ...social.chat.transport_seams import build_boot_transport
 
             boot = build_boot_transport(
                 adapters, env=env,
@@ -2967,8 +2934,7 @@ class PartnerRuntime(
                                 if _plain in ("recover disk", "fix disk")
                                 else "/update")
             elif message.incoming and _plain.isdigit():
-                from ...social.chat.numbered_actions import \
-                    resolve_numbered
+                from ...social.chat.numbered_actions import resolve_numbered
 
                 _resolved = resolve_numbered(message.chat.key, _plain)
                 if _resolved:
@@ -4215,8 +4181,7 @@ class PartnerRuntime(
                     # never a competence success/failure.
                     self._record_command_outcome(
                         command.kind, False, 0.0, status="denied")
-                    from ...social.chat.design import (
-                        frame_refusal as _frame_refusal)
+                    from ...social.chat.design import frame_refusal as _frame_refusal
 
                     refusal = _frame_refusal(
                         _PUBLIC_BOT_NOT_AVAILABLE, command.kind)
@@ -5746,8 +5711,7 @@ class PartnerRuntime(
                     # live AutoSync when configured (NM_SYNC_MODE);
                     # honest no-op when off/unconfigured.
                     try:
-                        from ...sync.jobs import (ensure_sync_job,
-                                                  start_autosync)
+                        from ...sync.jobs import ensure_sync_job, start_autosync
                         ensure_sync_job(self._scheduler)
                         start_autosync(self.context)
                     except Exception as exc:  # noqa: BLE001
@@ -5880,8 +5844,7 @@ class PartnerRuntime(
                 # but was never called in production — the daily
                 # job simply never ran.  Idempotent by name.
                 try:
-                    from ...travel.watchers import ensure_schedule \
-                        as ensure_price_watch_schedule
+                    from ...travel.watchers import ensure_schedule as ensure_price_watch_schedule
 
                     ensure_price_watch_schedule(
                         self._scheduler, context=self.context)
@@ -6194,8 +6157,7 @@ class PartnerRuntime(
                 # drift / disk accounting beat (configurable interval,
                 # NM_PROVISION_HEALTH_INTERVAL_HOURS=0 disables).
                 try:
-                    from ...tools.models_provision import (
-                        ensure_provisioning_job)
+                    from ...tools.models_provision import ensure_provisioning_job
                     ensure_provisioning_job(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("provisioning health job not "
@@ -6291,8 +6253,7 @@ class PartnerRuntime(
                     # /watch revival: saved-search matchers + hourly
                     # sweep on the engine scheduler, owner-DM push.
                     try:
-                        from ...triggers.saved_search import (
-                            register_saved_search)
+                        from ...triggers.saved_search import register_saved_search
                         def _owner_push(text, _self=self):
                             for _key in _key_set(
                                     _self.settings.partner.owner_chats):
@@ -6306,8 +6267,7 @@ class PartnerRuntime(
                         _log.warning("saved-search not registered: %s", exc)
                     # entity_state feeders (HA/MQTT) when configured.
                     try:
-                        from ...triggers.entity_feed import (
-                            attach_entity_feeders)
+                        from ...triggers.entity_feed import attach_entity_feeders
                         attach_entity_feeders(_engine, self.context)
                     except Exception as exc:  # noqa: BLE001
                         _log.warning("entity feeders not attached: %s", exc)
@@ -6730,7 +6690,8 @@ class PartnerRuntime(
                     try:
                         from ..goldenswing_watch import (
                             GoldenSwingBundleWatcher,
-                            ensure_goldenswing_watch_job)
+                            ensure_goldenswing_watch_job,
+                        )
 
                         self._goldenswing_watcher = \
                             GoldenSwingBundleWatcher(
@@ -6940,8 +6901,7 @@ class PartnerRuntime(
                 # NM_IDENTITY_REMINDER_SPEC) pinging the owner about
                 # documents overdue / expiring within the lead window.
                 try:
-                    from ...identity.service import (
-                        ensure_identity_expiry_job)
+                    from ...identity.service import ensure_identity_expiry_job
 
                     ensure_identity_expiry_job(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
@@ -7107,8 +7067,7 @@ class PartnerRuntime(
                 # __arena_tick__ tool exists but no job ever fires
                 # it. Idempotent; best-effort.
                 try:
-                    from ...arena.binding import (
-                        ensure_arena_tick_jobs_at_boot)
+                    from ...arena.binding import ensure_arena_tick_jobs_at_boot
 
                     ensure_arena_tick_jobs_at_boot(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
@@ -7120,8 +7079,7 @@ class PartnerRuntime(
                 # tool over the same gated hub chat/CLI drive.
                 # Idempotent; NM_HOME_TICK_CADENCE=off retires it.
                 try:
-                    from ...integrations.home.jobs import (
-                        ensure_home_jobs)
+                    from ...integrations.home.jobs import ensure_home_jobs
 
                     ensure_home_jobs(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
@@ -7165,8 +7123,7 @@ class PartnerRuntime(
                 # producers -> ladder -> velocity ledger ->
                 # failure-learning on regression.
                 try:
-                    from ...capability_ladder.daily import (
-                        ensure_daily_ladder)
+                    from ...capability_ladder.daily import ensure_daily_ladder
 
                     ensure_daily_ladder(
                         self._scheduler,
@@ -8293,8 +8250,7 @@ class PartnerRuntime(
             "nomorals.media.download_swarm",
         ]
         from ...core.lanes import get_shared_farm
-        from ..runtime_vcpu import (IdleWorkRegistry, file_index_idle,
-                                    module_warm_idle)
+        from ..runtime_vcpu import IdleWorkRegistry, file_index_idle, module_warm_idle
 
         farm = get_shared_farm()
         registry = IdleWorkRegistry(farm)
@@ -8333,8 +8289,8 @@ class PartnerRuntime(
         # here never breaks chat; it is recorded by name.
         try:
             from pathlib import Path
-            from .evolution_binding import (
-                bind_production_evolution)
+
+            from .evolution_binding import bind_production_evolution
             _evo_state = (os.environ.get("NM_HOME", "").strip()
                           or root or str(Path.home() / ".nomorals"))
             _evo = bind_production_evolution(
@@ -13770,10 +13726,8 @@ class PartnerRuntime(
                                  parse_mode=parse_mode,
                                  buttons=btn_rows)
                 except TypeError:
-                    from ...social.chat.platforms import (
-                        strip_html)
-                    from ...social.chat.tgbot_buttons import (
-                        append_action_lines)
+                    from ...social.chat.platforms import strip_html
+                    from ...social.chat.tgbot_buttons import append_action_lines
 
                     try:
                         _out = _verb(
@@ -14634,8 +14588,11 @@ class PartnerRuntime(
         the NL hook. Logs a help gap when nothing (confident)
         matched. Text-only when there is no real message."""
         from ...social.chat.helpdesk import (
-            help_config, render_search_page, search_button_rows,
-            search_commands)
+            help_config,
+            render_search_page,
+            search_button_rows,
+            search_commands,
+        )
         public_only = self._help_public_only(message, chat_key)
         platform = (chat_key or "").partition(":")[0].strip().lower()
         hits = search_commands(query, public_only=public_only,
@@ -14660,8 +14617,7 @@ class PartnerRuntime(
                             message=None):  # type: ignore[no-untyped-def]
         """Did-you-mean card for an unknown slash command, or
         None when the mode is off / nothing is close."""
-        from ...social.chat.helpdesk import (
-            help_config, search_button_rows, suggest_unknown)
+        from ...social.chat.helpdesk import help_config, search_button_rows, suggest_unknown
         if help_config()["unknown_mode"] == "off":
             return None
         typed = text.strip().lstrip("/").split()[0] \
@@ -14701,8 +14657,7 @@ class PartnerRuntime(
         below the confidence threshold it stays conversation
         (and the gap is logged). Never plain-chat hijack: only
         explicit how/can-you framing fires."""
-        from ...social.chat.helpdesk import (
-            help_config, is_how_question, search_commands)
+        from ...social.chat.helpdesk import help_config, is_how_question, search_commands
         text = (message.text or "").strip()
         if not is_how_question(text):
             return None
@@ -14725,8 +14680,7 @@ class PartnerRuntime(
         if config["nl_mode"] == "auto":
             # Answer directly with the best command's page.
             from ...social.chat.control import detailed_help
-            from ...social.chat.helpdesk import (
-                related_button_row, safe_run_example)
+            from ...social.chat.helpdesk import related_button_row, safe_run_example
             from ...social.chat.tgbot_buttons import actionable
             best = hits[0].doc
             rows = []
@@ -14803,8 +14757,7 @@ class PartnerRuntime(
         (never plain chat, never on help/menu themselves).
         related = the related graph; smart = related re-ranked
         by this chat's frequent/recent use."""
-        from ...social.chat.helpdesk import (
-            help_config, related_button_row, suggest_for)
+        from ...social.chat.helpdesk import help_config, related_button_row, suggest_for
         mode = help_config()["next_step"]
         if mode == "off" or message is None:
             return reply
@@ -14884,8 +14837,10 @@ class PartnerRuntime(
                 and not self._owner_proposal_decision(text, message):
             try:
                 from ...social.chat.parity import (
-                    DispatchContext, ParityDispatcher,
-                    PendingCaptureStore)
+                    DispatchContext,
+                    ParityDispatcher,
+                    PendingCaptureStore,
+                )
                 _disp = getattr(self, "_parity_dispatcher", None)
                 if _disp is None:
                     def _parity_handler(_text, _ctx):
@@ -14936,8 +14891,7 @@ class PartnerRuntime(
                     _ledger = None
                     try:
                         from ...core.failure_store import home_dir as _hd
-                        from ...social.chat.route_router import (
-                            SqliteDedupeLedger)
+                        from ...social.chat.route_router import SqliteDedupeLedger
                         # Wave 28: the dedupe ledger belongs to THIS
                         # runtime's home (settings), not the process
                         # NM_HOME/~/.nomorals. Two runtimes with
@@ -15066,8 +15020,7 @@ class PartnerRuntime(
                 pass
         try:
             if _command is not None and message is not None:
-                from ...social.chat.handler_containment import (
-                    frame_for_command, handler_audience)
+                from ...social.chat.handler_containment import frame_for_command, handler_audience
                 _grp = self._group_key_or_none(message)
                 _frame = frame_for_command(
                     _command.kind, _command.tail,
@@ -15104,8 +15057,8 @@ class PartnerRuntime(
             try:
                 from .brain_dispatch import (
                     apply_brain_pass,
-                    digest_failed_note,
                     digest_applies,
+                    digest_failed_note,
                     gate_decision,
                     no_model_note,
                 )
@@ -18311,8 +18264,7 @@ class PartnerRuntime(
             # Browser fleet: hand Devon a link, parallel independent
             # own/disposable accounts. Owner-only; honest setup card
             # until a real driver is configured (never fake live).
-            from ...social.chat.fleet_command import (
-                FleetContext, handle_fleet_command)
+            from ...social.chat.fleet_command import FleetContext, handle_fleet_command
             _chat = getattr(message, "chat", None)
             _ck = str(getattr(_chat, "kind", "") or "").lower()
             _res = handle_fleet_command(
@@ -19200,8 +19152,7 @@ class PartnerRuntime(
                     "wallpaper", "themecheck", "audiosticker",
                     "saudio", "birthday", "bday", "birthdays",
                     "bdays", "richmsg", "card"}:
-            from ...social.chat.wave26_commands import (
-                CommandContext, handle_wave26_command)
+            from ...social.chat.wave26_commands import CommandContext, handle_wave26_command
             _platform = (chat_key or "").partition(":")[0].lower() or "whatsapp"
             _chat = getattr(message, "chat", None)
             _ck = str(getattr(_chat, "kind", "") or "").lower()
@@ -19366,8 +19317,7 @@ class PartnerRuntime(
         try:
             import re as _re
 
-            from ...arena.card_photo_lane import (
-                card_photo_media_head, photo_lane_note)
+            from ...arena.card_photo_lane import card_photo_media_head, photo_lane_note
             settings = getattr(getattr(self, "context", None),
                                "settings", None)
             home = (getattr(settings, "home_path", None)
@@ -19421,8 +19371,7 @@ class PartnerRuntime(
         menu_spec = getattr(result, "menu", None)
         if not menu_spec or not reply:
             if card_media and reply:
-                from ...social.chat.tgbot_buttons import (
-                    actionable)
+                from ...social.chat.tgbot_buttons import actionable
                 return actionable(reply, [], media=card_media)
             return reply
         try:
@@ -19482,8 +19431,7 @@ class PartnerRuntime(
             if card_media:
                 # bind failure loses the buttons, never the
                 # photo: caption + numbered picks ride it
-                from ...social.chat.tgbot_buttons import (
-                    actionable)
+                from ...social.chat.tgbot_buttons import actionable
                 return actionable(reply, [], media=card_media)
             return reply
 
@@ -19536,8 +19484,7 @@ class PartnerRuntime(
             # exact action id/label only — no arena state read
             # for ordinary chat (core + department menus)
             try:
-                from ...arena.departments import (
-                    DEPARTMENT_ACTIONS)
+                from ...arena.departments import DEPARTMENT_ACTIONS
                 from ...arena.menus import MENUS
                 labels = {
                     str(a.label).lower()
@@ -19546,8 +19493,7 @@ class PartnerRuntime(
                 ids = {a.id for spec in MENUS.values()
                        for a in spec["actions"]}
                 ids |= set(DEPARTMENT_ACTIONS)
-                from ...social.chat.design_wiring import (
-                    DESIGN_ACTIONS)
+                from ...social.chat.design_wiring import DESIGN_ACTIONS
                 ids |= set(DESIGN_ACTIONS)
             except Exception:  # noqa: BLE001
                 return None
@@ -19561,14 +19507,12 @@ class PartnerRuntime(
                 message, message.chat.key,
                 is_owner=self._is_operator(message))
             if is_tap:
-                from ...social.chat.interactive import (
-                    TapContext, dispatch_tap)
+                from ...social.chat.interactive import TapContext, dispatch_tap
 
                 def _handler(command, args, params, tap_ctx):
                     # command is arena:<action> from the
                     # registration, never from tap text
-                    from ...arena.binding import (
-                        handle_arena_menu_text)
+                    from ...arena.binding import handle_arena_menu_text
                     return handle_arena_menu_text(
                         str(command or ""), ctx,
                         context=self.context)

@@ -35,7 +35,7 @@ class Segmentation:
 def _pyscenedetect_segments(src: str, min_length: float = 1.0) -> list[tuple[float, float]] | None:
     """Try PySceneDetect AdaptiveDetector. Returns None if unavailable."""
     try:
-        from scenedetect import detect, AdaptiveDetector
+        from scenedetect import AdaptiveDetector, detect
     except ImportError:
         return None
     try:

@@ -10,7 +10,6 @@ model is missing: no fake tracks, ever.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 
 
@@ -108,7 +107,6 @@ def track_characters(src: str, *, sample_fps: float = 2.0,
     all_dets: list[Detection] = []
     frame_i = 0
 
-    import numpy as np
     while True:
         ok, frame = cap.read()
         if not ok:

@@ -19,14 +19,14 @@ From docs/MINING_INDEX.md §2.
 """
 
 from __future__ import annotations
-from .failures import record_failure
 
 import importlib.util
-import os
 import subprocess
 import tempfile
 from pathlib import Path
 from shutil import which
+
+from .failures import record_failure
 
 try:
     from PIL import Image, ImageFilter
@@ -357,8 +357,7 @@ def _find_pipeline():
         if p and os.path.exists(p):
             try:
                 from ..imggen.registry import resolve
-                from ..imggen.sdcompat import (
-                    SD15Pipeline, SD15StudioAdapter)
+                from ..imggen.sdcompat import SD15Pipeline, SD15StudioAdapter
 
                 entry = resolve(p)
                 if entry is None or not entry["loadable"] \

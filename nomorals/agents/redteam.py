@@ -31,9 +31,9 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.result import Err, Ok
 from ..scheduler.ensure import ensure_job
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 _log = logging.getLogger(__name__)
 
@@ -413,8 +413,7 @@ class RedTeam:
                 or len(scenarios) <= 1:
             findings = [self.run_scenario(sc) for sc in scenarios]
         else:
-            from ..core.lanes import (INTERACTIVE, STANDARD,
-                                      PriorityLaneExecutor)
+            from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
 
             width = (len(scenarios) if workers is not None
                      and int(workers) == 0

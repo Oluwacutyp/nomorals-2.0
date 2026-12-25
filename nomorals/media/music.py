@@ -43,7 +43,6 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..llm.brain import brain_for
 from ..core.errors import ToolError
 from ..core.logging_setup import get_logger
 from ..core.midi import (
@@ -61,6 +60,7 @@ from ..core.midi import (
     transpose_root,
 )
 from ..core.policy import Capability
+from ..llm.brain import brain_for
 
 _log = get_logger(__name__)
 

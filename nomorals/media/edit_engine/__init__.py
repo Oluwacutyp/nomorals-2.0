@@ -14,10 +14,58 @@ from .audio import (
     mix_layers,
     normalize_loudness,
 )
+from .audio_ops import (
+    EMOTIONS,
+    EmotionOp,
+    LoudnessSpec,
+    SpatialParams,
+    StemSet,
+    ambience_filter,
+    check_loudness,
+    emotion_op_for_line,
+    emotion_timeline,
+    loudness_spec_for,
+    neural_emotion_available,
+    separate_stems,
+    spatial_filter,
+    stem_mix,
+)
+from .beat_cut import (
+    beat_cut_segments,
+    beat_grid,
+    cut_to_beats,
+    plan_beat_cuts,
+    snap_to_beat,
+)
+from .board import (
+    SHAPE_TYPES,
+    THEMES,
+    BoardBinding,
+    BoardDocument,
+    BoardError,
+    BoardShape,
+    BoardStore,
+    board_from_diagram,
+    board_live_html,
+    default_boards_dir,
+    render_board,
+    write_board_page,
+)
+from .document import (
+    TRACK_KINDS,
+    DocTrack,
+    Document,
+    UndoStack,
+    audio_document,
+    diff_documents,
+    image_document,
+    transcript_document,
+    voiceover_document,
+)
 from .effects import (
     DEFERRED_EFFECTS,
-    EFFECTS,
     EFFECT_PROPERTIES,
+    EFFECTS,
     KEYFRAMABLE_PARAMS,
     PROPERTY_EFFECTS,
     ParamSpec,
@@ -30,14 +78,69 @@ from .effects import (
     list_effects,
     validate_effect_params,
 )
+from .formats import (
+    FormatError,
+    FormatSpec,
+    ResolvedFormat,
+    apply_format,
+    formats_data,
+    get_format,
+    list_formats,
+    load_format_file,
+    pack_for_format,
+    register_format,
+    resolve_format,
+    scaffold_format,
+    validate_format,
+)
 from .frametime import (
     FrameGrid,
     frame_grid,
     quantize_seconds,
     sum_frame_durations,
 )
+from .genops import GEN_OPS, apply_genop, execute_genop, genop_to_spec, validate_genop
 from .host import HostCapabilities, LocalHost, RenderHost, probe_host
+from .image_four import (
+    finish_pass,
+    multi_ref_identity,
+    neural_relight_available,
+    pose_control,
+    pose_control_image,
+    relight_after_composite,
+    text_fidelity_finish,
+)
 from .keyframes import Keyframe, KeyframeTrack
+from .pure_render import (
+    PROXY_HEIGHT,
+    apply_pack,
+    canonical_spec_dict,
+    proxy_spec,
+    render_cache_key,
+    render_proxy_then_full,
+    render_pure,
+    source_fingerprint,
+)
+from .qa_measure import (
+    check_lighting_palette,
+    check_typography,
+    check_word_sync,
+    detect_duplicated_frames,
+    measure_beat_sync,
+    measure_lighting_signalstats,
+    measure_loudness,
+    measure_motion_smoothness,
+    ocr_engine_name,
+    ocr_image,
+)
+from .qc import (
+    CONTACT_SHEET_PASSES,
+    MEASURER_RUNGS,
+    build_contact_sheet,
+    measure_render,
+    qc_render,
+)
+from .quality_gate import QualityGate, auto_fix, quality_gate
 from .render import (
     HEIGHT,
     WIDTH,
@@ -48,52 +151,15 @@ from .render import (
     render_timeline,
     render_vertical,
 )
-from .beat_cut import (
-    beat_cut_segments,
-    beat_grid,
-    cut_to_beats,
-    plan_beat_cuts,
-    snap_to_beat,
+from .render_queue import (
+    PROXY_HEIGHT as RENDER_PROXY_HEIGHT,
 )
-from .spec import EditSpec, render, render_report
-from .text import (
-    STTTranscriber,
-    TextLayer,
-    Transcriber,
-    build_captions,
-    burn_text_layers,
-    captions_from_audio,
-    captions_sidecar,
-    estimate_word_timings,
-    karaoke_layer,
-    layer_to_ass,
-    words_to_ass,
-)
-from .genops import GEN_OPS, apply_genop, execute_genop, genop_to_spec, validate_genop
-from .document import (
-    TRACK_KINDS,
-    DocTrack,
-    Document,
-    UndoStack,
-    diff_documents,
-    audio_document,
-    image_document,
-    transcript_document,
-    voiceover_document,
-)
-from .board import (
-    THEMES,
-    BoardBinding,
-    BoardDocument,
-    BoardError,
-    BoardShape,
-    BoardStore,
-    SHAPE_TYPES,
-    board_from_diagram,
-    board_live_html,
-    default_boards_dir,
-    render_board,
-    write_board_page,
+from .render_queue import (
+    RenderFailure,
+    RenderQueue,
+    Segment,
+    resolve_render_profile,
+    segments_for_ranges,
 )
 from .scene import SCENE_KINDS, Scene, scenes_to_edit_spec
 from .scene3d import (
@@ -132,39 +198,31 @@ from .scene3d import (
     scene_state_dict,
     unregister_renderer,
 )
-from .render_queue import (
-    PROXY_HEIGHT as RENDER_PROXY_HEIGHT,
-    RenderFailure,
-    RenderQueue,
-    Segment,
-    resolve_render_profile,
-    segments_for_ranges,
+from .spec import EditSpec, render, render_report
+from .text import (
+    STTTranscriber,
+    TextLayer,
+    Transcriber,
+    build_captions,
+    burn_text_layers,
+    captions_from_audio,
+    captions_sidecar,
+    estimate_word_timings,
+    karaoke_layer,
+    layer_to_ass,
+    words_to_ass,
 )
-from .audio_ops import (
-    EMOTIONS,
-    EmotionOp,
-    LoudnessSpec,
-    SpatialParams,
-    StemSet,
-    ambience_filter,
-    check_loudness,
-    emotion_op_for_line,
-    emotion_timeline,
-    loudness_spec_for,
-    neural_emotion_available,
-    separate_stems,
-    spatial_filter,
-    stem_mix,
+from .timeline import (
+    Clip,
+    Effect,
+    OverlayTrack,
+    Timeline,
+    Track,
+    Transition,
+    canonical_effect,
 )
-from .image_four import (
-    finish_pass,
-    multi_ref_identity,
-    neural_relight_available,
-    pose_control,
-    pose_control_image,
-    relight_after_composite,
-    text_fidelity_finish,
-)
+from .transcript import compile_transcript_edit, keeps_for
+from .transitions import is_overlap, list_transitions, validate_transition
 from .video_four import (
     ASPECTS,
     auto_broll,
@@ -174,62 +232,6 @@ from .video_four import (
     reframe_dims,
     tighten,
     tighten_keeps,
-)
-from .quality_gate import QualityGate, auto_fix, quality_gate
-from .qc import (
-    CONTACT_SHEET_PASSES,
-    MEASURER_RUNGS,
-    build_contact_sheet,
-    measure_render,
-    qc_render,
-)
-from .qa_measure import (
-    check_lighting_palette,
-    check_typography,
-    check_word_sync,
-    detect_duplicated_frames,
-    measure_beat_sync,
-    measure_lighting_signalstats,
-    measure_loudness,
-    measure_motion_smoothness,
-    ocr_engine_name,
-    ocr_image,
-)
-from .pure_render import (
-    PROXY_HEIGHT,
-    apply_pack,
-    canonical_spec_dict,
-    proxy_spec,
-    render_cache_key,
-    render_proxy_then_full,
-    render_pure,
-    source_fingerprint,
-)
-from .timeline import (
-    Clip,
-    Effect,
-    OverlayTrack,
-    Track,
-    Timeline,
-    Transition,
-    canonical_effect,
-)
-from .transcript import compile_transcript_edit, keeps_for
-from .transitions import is_overlap, list_transitions, validate_transition
-from .formats import (
-    FormatError,
-    FormatSpec,
-    ResolvedFormat,
-    apply_format,
-    formats_data,
-    get_format,
-    list_formats,
-    load_format_file,
-    pack_for_format,
-    register_format,
-    resolve_format,
-    scaffold_format,
-    validate_format,
 )
 
 __all__ = [

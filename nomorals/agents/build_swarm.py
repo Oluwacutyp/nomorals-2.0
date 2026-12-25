@@ -40,11 +40,11 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.ids import new_short_id
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger

@@ -21,12 +21,11 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from ...media_edit.videos import MediaEditError
-from .timeline import Clip, Effect
 from .failures import record_failure
+from .timeline import Clip, Effect
 
 __all__ = [
     "ASPECTS",

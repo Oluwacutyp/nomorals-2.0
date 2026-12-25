@@ -2,6 +2,9 @@
 and power-gated candidate builds that the owner reviews one by one."""
 
 from . import challenge_packs as challenge_packs
+from . import sampling as sampling
+from . import scoring as scoring
+from . import ship as ship
 from .challenges import (
     KINDS,
     challenge,
@@ -9,9 +12,6 @@ from .challenges import (
     validate_pack,
 )
 from .core import Arena, run_cycle_safe
-from . import sampling as sampling
-from . import scoring as scoring
-from . import ship as ship
 from .topics import (
     CATEGORIES,
     DEFAULT_ANTI_REPEAT,

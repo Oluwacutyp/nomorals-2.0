@@ -410,8 +410,7 @@ class RuntimeMakersMixin:
         of the platform files are named in the caption.
         """
         from ...media_edit.images import MediaEditError
-        from ...media_edit.productshot import (
-            PhotoLibrary, default_photo_library_path, product_shot)
+        from ...media_edit.productshot import PhotoLibrary, default_photo_library_path, product_shot
         from ...social.chat.base import MediaRef
 
         tail = str(tail or "").strip()
@@ -501,10 +500,13 @@ class RuntimeMakersMixin:
         """
         from ...commerce.store import CommerceStore, default_commerce_path
         from ...media.promo import (
-            BrandKit, default_brand_kit_path, find_product_candidates,
-            make_flyer, resolve_product)
-        from ...media_edit.productshot import (
-            PhotoLibrary, default_photo_library_path)
+            BrandKit,
+            default_brand_kit_path,
+            find_product_candidates,
+            make_flyer,
+            resolve_product,
+        )
+        from ...media_edit.productshot import PhotoLibrary, default_photo_library_path
         from ...social.chat.base import MediaRef
 
         tail = str(tail or "").strip()

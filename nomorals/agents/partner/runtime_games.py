@@ -42,16 +42,15 @@ def _attached_photo(message: Any) -> tuple[str, str | None]:
         if path:
             try:
                 from pathlib import Path as _Path
-                from ...games.tournaments_seasons import (
-                    ScavengerHuntGame as _Hunt)
+
+                from ...games.tournaments_seasons import ScavengerHuntGame as _Hunt
                 data = _Path(path).read_bytes()
                 photo_hash = _Hunt.photo_hash_for_bytes(data)
             except Exception:  # noqa: BLE001 - fall back to file id
                 photo_hash = None
         if photo_hash is None and file_id:
             try:
-                from ...games.tournaments_seasons import (
-                    ScavengerHuntGame as _Hunt)
+                from ...games.tournaments_seasons import ScavengerHuntGame as _Hunt
                 photo_hash = _Hunt.photo_hash_for(file_id)
             except Exception:  # noqa: BLE001
                 photo_hash = None
@@ -741,9 +740,15 @@ class RuntimeGamesMixin:
                       is_group_admin: bool | None = None) -> Any:
         from ...core.ids import new_short_id
         from ...games.daily_quiz import (
-            QUIZ_DEFAULT_HOUR_UTC, QuizRound, DailyQuizStore,
-            answer_round, close_round, deal_quiz_question,
-            quiz_answer_buttons, quiz_root, quiz_status,
+            QUIZ_DEFAULT_HOUR_UTC,
+            DailyQuizStore,
+            QuizRound,
+            answer_round,
+            close_round,
+            deal_quiz_question,
+            quiz_answer_buttons,
+            quiz_root,
+            quiz_status,
             render_quiz_post,
         )
 
@@ -975,10 +980,12 @@ class RuntimeGamesMixin:
     def _control_tournament(self, parts: list, chat_key: str, *,
                             player: Any = None, kind: str = "dm") -> Any:
         from ...games.tournaments import (
-            TOURNAMENT_FORMATS, cancel_tournament,
-            list_tournaments, load_tournament, new_tournament,
+            TOURNAMENT_FORMATS,
+            cancel_tournament,
+            list_tournaments,
+            load_tournament,
+            new_tournament,
         )
-        from ...games.tournaments_seasons import record_season_results
 
         sub = parts[1].lower() if len(parts) > 1 else "list"
         name = self._group_games_name(player) if player else ""
@@ -1147,7 +1154,8 @@ class RuntimeGamesMixin:
                 # before the first match is played.
                 try:
                     from ...games.tournament_predictions import (
-                        book_for, ensure_open_markets,
+                        book_for,
+                        ensure_open_markets,
                     )
                     ensure_open_markets(book_for(t), t)
                 except Exception:  # noqa: BLE001 - markets never block a start
@@ -1183,7 +1191,8 @@ class RuntimeGamesMixin:
                 platform = chat_key.split(":", 1)[0]
                 try:
                     from ...games.tournament_predictions import (
-                        book_for, refund_open,
+                        book_for,
+                        refund_open,
                     )
                     book = book_for(t)
                     refunds = refund_open(book, engine.store, platform)
@@ -1219,7 +1228,9 @@ class RuntimeGamesMixin:
         implied odds, and the predictor leaderboard.
         """
         from ...games.tournament_predictions import (
-            book_for, book_text, place_prediction,
+            book_for,
+            book_text,
+            place_prediction,
         )
         from ...games.tournaments import list_tournaments, load_tournament
 
@@ -1294,7 +1305,11 @@ class RuntimeGamesMixin:
         play-test → promote. A thin command shell over
         ``games.game_jam`` — the rules live there."""
         from ...games.game_jam import (
-            GameJam, active_jam, jam_store, new_jam, save_jam,
+            GameJam,
+            active_jam,
+            jam_store,
+            new_jam,
+            save_jam,
         )
         from ...games.tournaments_seasons import record_season_results
 
@@ -1458,11 +1473,13 @@ class RuntimeGamesMixin:
         settle the week, close the season. Thin shell over
         ``games.leagues.FilmLeague``."""
         from ...games.leagues import (
-            load_film_league, new_film_league, save_film_league,
+            league_store,
+            load_film_league,
+            new_film_league,
+            save_film_league,
         )
         from ...games.tournaments import _player_for_key
         from ...games.tournaments_seasons import record_season_results
-        from ...games.leagues import league_store
 
         store = league_store(self.context)
         sub = args[0].lower() if args else "status"
@@ -1621,7 +1638,8 @@ class RuntimeGamesMixin:
         if t.matches:
             try:
                 from ...games.tournament_predictions import (
-                    book_for, resolve_match,
+                    book_for,
+                    resolve_match,
                 )
                 engine = self._game_engine()
                 book = book_for(t)
@@ -1672,9 +1690,14 @@ class RuntimeGamesMixin:
         a scavenger photo proof is the attachment, not a typed id.
         """
         from ...games.tournaments_seasons import (
-            ElectionGame, MurderMysteryGame,
-            ScavengerHuntGame, active_async_game, async_settle_results,
-            async_store, rehydrate_async_game, record_season_results,
+            ElectionGame,
+            MurderMysteryGame,
+            ScavengerHuntGame,
+            active_async_game,
+            async_settle_results,
+            async_store,
+            record_season_results,
+            rehydrate_async_game,
             save_async_game,
         )
 
@@ -1752,8 +1775,7 @@ class RuntimeGamesMixin:
             # every member who has ever solved one, best first.
             if game == "mystery" and obj is not None:
                 try:
-                    from ...games.deepening import (
-                        detective_rank, duel_rating)
+                    from ...games.deepening import detective_rank, duel_rating
 
                     members = dict(getattr(obj.state, "members", None)
                                    or {})
@@ -2454,7 +2476,8 @@ class RuntimeGamesMixin:
                 # group). The global ledger board below has no room
                 # attribution and stays the DM view.
                 from ...games.tournaments_seasons import (
-                    current_all_time, current_season,
+                    current_all_time,
+                    current_season,
                 )
 
                 season, board = current_season(
@@ -2731,8 +2754,7 @@ class RuntimeGamesMixin:
                 # election policy: a live shop_sale in this chat
                 # discounts the buy — the receipt names it.
                 try:
-                    from ...games.tournaments_seasons import (
-                        policy_multipliers_for_chat)
+                    from ...games.tournaments_seasons import policy_multipliers_for_chat
                     _sale = float(policy_multipliers_for_chat(
                         self.context, chat_key).get("shop_sale") or 0.0)
                 except Exception:  # noqa: BLE001 - no sale, list price
@@ -3135,8 +3157,10 @@ class RuntimeGamesMixin:
             if player is None:
                 return "onboarding needs a chat sender — run it where you play."
             from ...games.onboarding import (
-                complete_tutorial_step, normalize_step_id,
-                onboarding_status_text, start_boost,
+                complete_tutorial_step,
+                normalize_step_id,
+                onboarding_status_text,
+                start_boost,
             )
             from ...games.progression import award_xp
             sub = parts[1].lower() if len(parts) > 1 else "status"
@@ -3582,8 +3606,7 @@ class RuntimeGamesMixin:
                         # returning False here left the spin
                         # unanimated and the settle to a fresh
                         # send on every queue-less surface.
-                    from ...social.chat.live_session import (
-                        edit_session_message)
+                    from ...social.chat.live_session import edit_session_message
                     return bool(edit_session_message(
                         adapter, chat, message_id, text,
                         buttons=buttons if final else None))
@@ -7471,8 +7494,7 @@ class RuntimeGamesMixin:
             # account, fresh persona), name-shape=realistic|
             # disposable, persona, name=First_Last, --yes.  Standing
             # defaults live in /account config.
-            from ...social.chat.owner_config_command import (
-                parse_trial_assist_tail)
+            from ...social.chat.owner_config_command import parse_trial_assist_tail
             opts = parse_trial_assist_tail(parts[1:])
             if opts["error"]:
                 return f"⛔ {opts['error']}"

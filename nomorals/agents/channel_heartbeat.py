@@ -34,8 +34,7 @@ import contextlib
 import time
 from typing import Any
 
-from .routine_jobs import (cadence_from_env, ensure_routine_job,
-                           parse_cadence, remove_job_by_name)
+from .routine_jobs import cadence_from_env, ensure_routine_job, parse_cadence, remove_job_by_name
 
 HEARTBEAT_JOB = "channel heartbeat tick"
 HEARTBEAT_SPEC = "every 1m"
@@ -269,10 +268,15 @@ def run_channel_heartbeat_once(
     and due posts go out — no message required.  Routine and
     silent; one bad channel never kills the pass.  Unclaimed
     channels hold (the claim is the license)."""
-    from .group_rhythm import (BOT_ABSENT_COOLDOWN_S, BOT_WAIT_S,
-                               _claim, _claimed_by,
-                               _open_claim_ledger, _run_identity,
-                               _wait_for_bot_claim)
+    from .group_rhythm import (
+        BOT_ABSENT_COOLDOWN_S,
+        BOT_WAIT_S,
+        _claim,
+        _claimed_by,
+        _open_claim_ledger,
+        _run_identity,
+        _wait_for_bot_claim,
+    )
 
     now = now if now is not None else time.time()
     if surface is None:
@@ -306,8 +310,7 @@ def run_channel_heartbeat_once(
                      "workspace_dir", ".") or "."
     if ws is not None:
         with contextlib.suppress(Exception):
-            from ..social.chat.owner_system import \
-                default_registry
+            from ..social.chat.owner_system import default_registry
 
             registry = default_registry(ws)
     own, derived_owner = _run_identity(adapters_by_platform,

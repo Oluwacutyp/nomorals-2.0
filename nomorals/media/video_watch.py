@@ -35,7 +35,6 @@ from __future__ import annotations
 import os
 import tempfile
 from collections.abc import Callable
-from .caps import max_watch_frames
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +46,7 @@ from ..media_edit.videos import (
     extract_frames,
     video_probe,
 )
+from .caps import max_watch_frames
 
 _log = get_logger(__name__)
 

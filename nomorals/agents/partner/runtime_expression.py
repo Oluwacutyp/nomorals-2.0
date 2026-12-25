@@ -33,7 +33,6 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any
 
 from ...core.limits import register_cap
 from .failures import record_failure

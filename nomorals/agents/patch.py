@@ -17,9 +17,9 @@ from typing import Any
 
 from ..core.diff import (
     _DEV_NULL,
+    DiffApplyError,
     _apply_parsed_diff,
     _parse_unified_diff,
-    DiffApplyError,
 )
 
 __all__ = ["apply_unified_diff", "parse_unified_diff", "FilePatch", "Hunk"]

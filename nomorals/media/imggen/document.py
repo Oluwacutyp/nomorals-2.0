@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import ImgGenError, TORCH_AVAILABLE
+from . import TORCH_AVAILABLE, ImgGenError
 from .masks import MaskRef
 
 __all__ = [
@@ -163,7 +163,7 @@ class RenderedImage:
 # ---------------------------------------------------------------------------
 
 def _run_classic(img, op_id: str, params: dict, ctx: _RenderContext):
-    from ...media_edit.images import apply_chain, op_watermark, load_image
+    from ...media_edit.images import apply_chain, load_image, op_watermark
 
     if op_id == "watermark":
         p = dict(params)

@@ -20,7 +20,6 @@ Legal weather (also surfaced in packet output):
 
 from __future__ import annotations
 
-import json
 import os
 import time
 import uuid
@@ -414,8 +413,8 @@ def parse_distribute_request(text: str) -> dict | None:
 # ───────────────────────── tool registration ────────────────────────────────
 
 def register(registry: Any) -> None:
-    from ..core.policy import Capability
     from ..core.errors import ToolError
+    from ..core.policy import Capability
 
     @registry.register(
         "distribute",

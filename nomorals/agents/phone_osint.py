@@ -334,8 +334,7 @@ def hlr_lookup(phone: str, *, provider: str = "twilio",
                     "tried": "hlr: no answer from Twilio Lookup"}
         detail = parse_lookup_response(data)
     else:
-        from ..connectors.twilio import TwilioError
-        from ..connectors.twilio import lookup_number_with_creds
+        from ..connectors.twilio import TwilioError, lookup_number_with_creds
 
         try:
             detail = lookup_number_with_creds(sid, token, e164)

@@ -721,8 +721,7 @@ class RuntimeReachMixin:
             with _INIT_LOCK:
                 mgr = getattr(self, "_takeover_manager_inst", None)
                 if mgr is None:
-                    from ...browser.takeover import (
-                        TakeoverConfig, shared_manager)
+                    from ...browser.takeover import TakeoverConfig, shared_manager
 
                     cfg = TakeoverConfig.from_settings(self.settings)
                     # One manager per data dir per process
@@ -1114,9 +1113,7 @@ class RuntimeReachMixin:
         over CDP — the grant's tab is an ExternalTabAdapter
         rebuilt from the recorded endpoint, never a faked drive.
         """
-        from ...browser.jobs import (
-            STATUS_BLOCKED, STATUS_CANCELLED, STATUS_DONE,
-            STATUS_FAILED)
+        from ...browser.jobs import STATUS_BLOCKED, STATUS_CANCELLED, STATUS_DONE, STATUS_FAILED
 
         store = self._user_session_store()
         parked = False
@@ -1251,8 +1248,11 @@ class RuntimeReachMixin:
                 live = False
                 if existing is not None:
                     from ...browser.jobs import (
-                        STATUS_BLOCKED, STATUS_CANCELLED, STATUS_DONE,
-                        STATUS_FAILED)
+                        STATUS_BLOCKED,
+                        STATUS_CANCELLED,
+                        STATUS_DONE,
+                        STATUS_FAILED,
+                    )
                     live = str(getattr(existing, "status", "")) not in (
                         STATUS_DONE, STATUS_BLOCKED, STATUS_FAILED,
                         STATUS_CANCELLED)
@@ -1313,8 +1313,7 @@ class RuntimeReachMixin:
             return {"ok": False, "error": "this page's browser can't "
                     "be switched from here — it belongs to a Devon "
                     "run, not a user session."}
-        from ...browser.engines import (
-            ENGINE_NAMES, engine_registry, probe_engine)
+        from ...browser.engines import ENGINE_NAMES, engine_registry, probe_engine
         from ...browser.proxy_picker import picker_rows
 
         engines = []
@@ -1605,8 +1604,7 @@ class RuntimeReachMixin:
                 from playwright.sync_api import sync_playwright
 
                 from ...browser.attached_page import AttachedPageTab
-                from ...browser.engines import (
-                    connect_attached, open_attached_page)
+                from ...browser.engines import connect_attached, open_attached_page
 
                 with sync_playwright() as pw:
                     attached = connect_attached(pw, http_base)
@@ -1911,9 +1909,13 @@ class RuntimeReachMixin:
         says so.
         """
         from ...browser.engines import (
-            EngineError, ExternalTabAdapter, engine_registry,
-            probe_engine, set_profile_proxy, start_profile,
-            stop_profile)
+            EngineError,
+            ExternalTabAdapter,
+            engine_registry,
+            probe_engine,
+            set_profile_proxy,
+            start_profile,
+        )
 
         info = engine_registry()[browser_name]
         available, reason = probe_engine(browser_name)
@@ -2323,8 +2325,7 @@ class RuntimeReachMixin:
                     # to a silent use of the refused proxy. An
                     # unrecognised tier string is treated as
                     # free (fail-closed), never as trusted.
-                    from ...core.proxy_tiers import (
-                        TierGate, TierGateRefusal, normalize_tier)
+                    from ...core.proxy_tiers import TierGate, TierGateRefusal, normalize_tier
 
                     try:
                         tier = normalize_tier(hit.get("tier"))
@@ -2427,8 +2428,7 @@ class RuntimeReachMixin:
         the country is unknown — the profile's own values stand
         then. The override is per-tab only; the stored profile
         is never mutated by a switch."""
-        from ...browser.devon_browser import (
-            locale_timezone_for_country)
+        from ...browser.devon_browser import locale_timezone_for_country
 
         country = self._proxy_country_for_ref(ref)
         if not country:
@@ -2845,8 +2845,7 @@ class RuntimeReachMixin:
                 # A vendor profile, created + claimed as Devon's.
                 # Only AdsPower's create call is verified — the
                 # rest refuse honestly (see engines.create_profile).
-                from ...browser.engines import (
-                    EngineError, create_profile)
+                from ...browser.engines import EngineError, create_profile
                 try:
                     vendor_id = create_profile(
                         engine, name, proxy_url=proxy_url)
@@ -2978,8 +2977,7 @@ class RuntimeReachMixin:
                     "Proxies still work by full URL: /browser start "
                     "<url> proxy http://host:port.")
         try:
-            from ...browser.proxy_picker import (
-                describe_rows, picker_rows)
+            from ...browser.proxy_picker import describe_rows, picker_rows
 
             rows = picker_rows(pool)
         except Exception:  # noqa: BLE001 - picker errors are data
@@ -3116,8 +3114,13 @@ class RuntimeReachMixin:
         and says so plainly.
         """
         from ...browser.engines import (
-            EngineError, ExternalTabAdapter, engine_registry,
-            set_profile_proxy, start_profile, stop_profile)
+            EngineError,
+            ExternalTabAdapter,
+            engine_registry,
+            set_profile_proxy,
+            start_profile,
+            stop_profile,
+        )
 
         name = (rec.browser or "chromium")
         profile_id = getattr(rec, "profile_id", "") or ""
@@ -3227,8 +3230,7 @@ class RuntimeReachMixin:
         rec = store.find(ref)
         if rec is None:
             return (f"no user session {ref!r}.\n" + store.describe())
-        from ...browser.engines import (
-            ENGINE_NAMES, describe_engines, probe_engine)
+        from ...browser.engines import ENGINE_NAMES, describe_engines, probe_engine
 
         if name not in ENGINE_NAMES:
             return (f"unknown browser {name!r}.\n" + describe_engines())
@@ -3389,8 +3391,12 @@ class RuntimeReachMixin:
                                     chat_key: str = "") -> str:
         """Switch a live session to an external anti-detect engine."""
         from ...browser.engines import (
-            EngineError, ExternalTabAdapter, engine_registry,
-            set_profile_proxy, start_profile)
+            EngineError,
+            ExternalTabAdapter,
+            engine_registry,
+            set_profile_proxy,
+            start_profile,
+        )
 
         info = engine_registry()[name]
         if not profile_id:
@@ -3524,7 +3530,7 @@ class RuntimeReachMixin:
         """
         if message is None or not self._is_operator(message):
             return "browser sessions is owner-only — run it from the owner's chat."
-        from ...browser.sessions import describe_sessions, live_sessions
+        from ...browser.sessions import live_sessions
 
         store = self._user_session_store()
         lines = [store.describe()]
@@ -4228,8 +4234,7 @@ class RuntimeReachMixin:
             from playwright.sync_api import sync_playwright
 
             from ...browser.attached_page import AttachedPageTab
-            from ...browser.engines import (
-                connect_attached, open_attached_page)
+            from ...browser.engines import connect_attached, open_attached_page
 
             service = self._browser_service_for_takeover()
             try:
@@ -4324,8 +4329,7 @@ class RuntimeReachMixin:
 
             return self._browser_run_jobs().start(
                 url, goal, _runner, force=force)
-        from ...browser.engines import (
-            EngineError, engine_registry, start_profile)
+        from ...browser.engines import EngineError, engine_registry, start_profile
 
         info = engine_registry().get(engine)
         if info is None or info.kind != "external":
@@ -4370,9 +4374,7 @@ class RuntimeReachMixin:
         profile. Either way she drives the tab the owner was
         driving — no second tab, no lost state.
         """
-        from ...browser.jobs import (
-            STATUS_BLOCKED, STATUS_CANCELLED, STATUS_DONE,
-            STATUS_FAILED)
+        from ...browser.jobs import STATUS_BLOCKED, STATUS_CANCELLED, STATUS_DONE, STATUS_FAILED
 
         store = self._user_session_store()
         browser = (rec.browser or "chromium")
@@ -5210,8 +5212,7 @@ class RuntimeReachMixin:
         Owner-only like /family (absent from PUBLIC_COMMANDS); speaks
         as the roster owner, role visibility enforced in the service.
         """
-        from ...household.service import (
-            HouseholdService, handle_household_command)
+        from ...household.service import HouseholdService, handle_household_command
 
         svc = HouseholdService(registry=self._family_registry())
         try:
@@ -5245,8 +5246,10 @@ class RuntimeReachMixin:
         if str(getattr(chat, "kind", "") or "").lower() != "dm":
             return None
         from ...social.chat.owner_config_command import (
-            OwnerConfigContext, handle_owner_config_command,
-            parse_owner_config_text)
+            OwnerConfigContext,
+            handle_owner_config_command,
+            parse_owner_config_text,
+        )
         parsed = parse_owner_config_text(
             str(getattr(message, "text", "") or ""))
         if parsed is None:
@@ -5336,8 +5339,10 @@ class RuntimeReachMixin:
         # filtering config (on/off, per-role modes, owner terms),
         # same handler on every surface (owner_config_command).
         from ...social.chat.owner_config_command import (
-            OwnerConfigContext, handle_owner_config_command,
-            is_family_safety_tail)
+            OwnerConfigContext,
+            handle_owner_config_command,
+            is_family_safety_tail,
+        )
         if is_family_safety_tail(tail):
             _members = household.list_members(actor_role="owner")
             _has_owner = any(m.get("role") == "owner"
@@ -6052,8 +6057,7 @@ class RuntimeReachMixin:
         Owner-only: the kind is absent from PUBLIC_COMMANDS, so
         caller_may_run denies non-owners before this runs.
         """
-        from ...profiles.service import (
-            ProfileService, render_profile, render_profiles)
+        from ...profiles.service import ProfileService, render_profile, render_profiles
 
         usage = ("usage: /profile list | show [id] | switch <id> "
                  "| create <name> [kind=custom|member] [person_id=<id>] "
@@ -6790,8 +6794,10 @@ class RuntimeReachMixin:
         # Config only: chat still never takes a password and never
         # creates/mutates an account itself.
         from ...social.chat.owner_config_command import (
-            OwnerConfigContext, handle_owner_config_command,
-            is_account_config_tail)
+            OwnerConfigContext,
+            handle_owner_config_command,
+            is_account_config_tail,
+        )
         if is_account_config_tail(tail):
             _res = handle_owner_config_command(
                 "account", tail,
@@ -7034,8 +7040,9 @@ class RuntimeReachMixin:
                 f"database: integrity={db['integrity']} · "
                 f"{db['tables']} tables · schema v{db['schema_version']}")
             try:
-                from ...storage.health import _local_backups
                 import time as _time
+
+                from ...storage.health import _local_backups
 
                 local = _local_backups(backup_dir, _time.time())
                 lines.append(
@@ -7213,12 +7220,11 @@ class RuntimeReachMixin:
                             + "\n".join(f"  - {p}" for p in problems))
                 return f"[local] verify {name}: OK (restore-checked)"
             # coordinator run / ship / drill
-            from ...tools.backup import _build_coordinator
-
             # (slice 37) the coordinator pipeline reports each stage
             # to the running chat job and stops between stages on
             # cancel — see BackupCoordinator.run_backup / run_drill.
             from ...core.jobs import job_hooks
+            from ...tools.backup import _build_coordinator
 
             report, cancelled = job_hooks()
             coordinator = _build_coordinator(self.context)

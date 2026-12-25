@@ -1,6 +1,7 @@
 """RuntimeLiveMixin: PartnerRuntime command group (live)."""
 
 from __future__ import annotations
+
 from .failures import record_failure
 
 
@@ -1768,8 +1769,7 @@ class RuntimeLiveMixin:
             try:
                 adapter = self._adapter_for(platform)
                 if adapter is not None:
-                    from ...social.chat.output_style import (
-                        mark_copyable_commands)
+                    from ...social.chat.output_style import mark_copyable_commands
                     adapter.send(
                         self._ref_from_key(key),
                         mark_copyable_commands(
@@ -2321,7 +2321,7 @@ class RuntimeLiveMixin:
         # Wave-83 query verbs (plain words, read-only, no notifier):
         # /news tech | /news headlines [category] | /news search <topic>
         # /news trending [category] | /news sources [category]
-        from ..news import FEED_CATEGORIES, _NEWS_ALIASES
+        from ..news import _NEWS_ALIASES, FEED_CATEGORIES
 
         def _render_query(report):
             if not report.get("ok"):
@@ -2806,8 +2806,8 @@ class RuntimeLiveMixin:
         /finance doctor
         /finance macro — live DXY / US10Y wind + desk equity
         """
-        from ..financial_expert import FinancialExpert
         from ...integrations import sentinel_bridge as bridge
+        from ..financial_expert import FinancialExpert
 
         parts = (tail or "").strip().split(None, 1)
         verb = parts[0].lower() if parts else ""

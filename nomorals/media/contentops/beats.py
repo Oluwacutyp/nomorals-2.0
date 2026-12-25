@@ -24,6 +24,7 @@ import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
 from .failures import record_failure
 
 try:
@@ -43,7 +44,7 @@ def _require_numpy() -> None:
 
 from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
-from ...media_edit.videos import MediaEditError, ffmpeg_path, run_ffmpeg
+from ...media_edit.videos import MediaEditError, run_ffmpeg
 
 _log = get_logger(__name__)
 

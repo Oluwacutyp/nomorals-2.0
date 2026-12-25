@@ -9,21 +9,23 @@ import re
 import threading
 import time
 from typing import Any, Callable
+
 from ...core.config import Settings
 from ...core.ids import ulid_now
-from ...core.turn_extras import TURN_EXTRA_KEYS, turn_extra as _turn_extra
 from ...core.logging_setup import get_logger
+from ...core.turn_extras import TURN_EXTRA_KEYS
+from ...core.turn_extras import turn_extra as _turn_extra
 from ...llm.base import Message, SamplingParams
-from ...storage.kv import KVStore
 from ...partner.background import BackgroundSelector
+from ...partner.gating import gate_decision, is_owner_chat, is_restricted
 from ...partner.lexicon_feed import LexiconFeed, seed_partner_lexicon
 from ...partner.mood import MoodEngine
 from ...partner.persona import Persona, default_persona
-from ...partner.gating import gate_decision, is_owner_chat, is_restricted
-from ...partner.presence import Presence, decide_presence, human_typing_seconds
+from ...partner.presence import decide_presence
 from ...partner.relationship import Relationship
 from ...partner.responder import PartnerResponder, detect_signals
 from ...social.chat.base import ChatKind, ChatMessage, ChatRef
+from ...storage.kv import KVStore
 from .outcome import PresenceOutcome
 
 
@@ -36,6 +38,7 @@ def _extras_for_turn(context: Any) -> dict[str, Any]:
     return {k: _turn_extra(context, k) for k in TURN_EXTRA_KEYS}
 from .approvals import _key_set
 from .failures import record_failure
+
 _log = get_logger(__name__)
 
 
@@ -535,8 +538,7 @@ class PartnerBrain:
         flag alone — is what feeds generation: a line from another
         group or the owner's private context cannot enter a group
         prompt however it was fetched."""
-        from .group_runtime import scoped_lines, \
-            snapshot_keep_from_tune
+        from .group_runtime import scoped_lines, snapshot_keep_from_tune
 
         scope = self._context_scope(message, is_owner)
         keep = snapshot_keep_from_tune(
@@ -573,8 +575,9 @@ class PartnerBrain:
             return True
         if scope.get("allow_cross_chat"):
             return True
-        from .group_runtime import canonical_chat_key
         from types import SimpleNamespace
+
+        from .group_runtime import canonical_chat_key
 
         platform, _, chat_id = origin_key.partition(":")
         canon = canonical_chat_key(SimpleNamespace(
@@ -821,8 +824,7 @@ class PartnerBrain:
                 # transient failure on a later attempt. Keyed per media
                 # path: two voice notes in one message keep their own
                 # transcripts instead of sharing the last one.
-                from ...voice.pingpong import \
-                    get_cached_transcript as _get_cached
+                from ...voice.pingpong import get_cached_transcript as _get_cached
                 cached = _get_cached(
                     getattr(message, "meta", None), getattr(media, "path", ""))
                 if cached:
@@ -836,8 +838,7 @@ class PartnerBrain:
                 note, reason = self._transcribe_media_note_with_reason(media)
                 if note:
                     any_transcribed = True
-                    from ...voice.pingpong import \
-                        cache_transcript as _cache_t
+                    from ...voice.pingpong import cache_transcript as _cache_t
                     _cache_t(getattr(message, "meta", None),
                              getattr(media, "path", ""),
                              note.split("—", 1)[-1].strip())
@@ -998,8 +999,7 @@ class PartnerBrain:
                 # guessing music-ID. Per-path so two notes in one
                 # message never share a transcript.
                 try:
-                    from ...voice.pingpong import \
-                        cache_transcript as _cache_t2
+                    from ...voice.pingpong import cache_transcript as _cache_t2
                     _cache_t2(getattr(message, "meta", None),
                               getattr(media, "path", ""), text)
                     meta = getattr(message, "meta", None)
@@ -1090,8 +1090,8 @@ class PartnerBrain:
         """
         if limit <= 0:
             return []
-        from ...storage.conversations import ConversationLog
         from ...memory.total_recall import conversation_keys_for
+        from ...storage.conversations import ConversationLog
         _log = ConversationLog(self.context.db)
         rows = []
         for _key in conversation_keys_for(chat_key):
@@ -1352,7 +1352,7 @@ class PartnerBrain:
         abstention gate.  (It used to return the parts directly; the
         result carries the grounding the gate needs.)
         """
-        from ...core.policy import CapabilitySet, Capability
+        from ...core.policy import Capability, CapabilitySet
         loop = self._tool_loop()
         chat = message.chat
         actor = "owner" if is_owner else "outsider"
@@ -1946,10 +1946,9 @@ class PartnerBrain:
         room_query = message.text
         if chat.kind == ChatKind.GROUP:
             try:
-                from ...partner.group_context import (
-                    build_group_context, recent_texts)
-                from ...storage.conversations import ConversationLog
                 from ...memory.total_recall import conversation_keys_for
+                from ...partner.group_context import build_group_context, recent_texts
+                from ...storage.conversations import ConversationLog
                 _clog = ConversationLog(self.context.db)
                 _rows = []
                 for _key in conversation_keys_for(session_id):
@@ -2054,7 +2053,7 @@ class PartnerBrain:
         # weird. Best-effort; a missing profile is just no extra context.
         profile_lines: list[str] = []
         try:
-            from ...partner.chat_profile import get_profile, build_context_lines
+            from ...partner.chat_profile import build_context_lines, get_profile
             profile_lines = build_context_lines(
                 get_profile(self.context.db, chat.key))
         except Exception as e:

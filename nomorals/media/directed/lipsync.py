@@ -17,7 +17,6 @@ translate-text -> TTS voice -> lip sync -> mux for dubbing.
 """
 
 from __future__ import annotations
-from .failures import record_failure
 
 import os
 import subprocess
@@ -29,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.gpu import detect_gpu
+from .failures import record_failure
 
 try:
     import numpy as np

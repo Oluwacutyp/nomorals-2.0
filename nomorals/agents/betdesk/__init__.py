@@ -12,10 +12,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from .crash import CrashRound, CrashStore, betdesk_dir
 from .books import SessionBookCollector
-from .desk import BettingDesk, render_collect, render_library, \
-    render_status
+from .crash import CrashRound, CrashStore, betdesk_dir
+from .desk import BettingDesk, render_collect, render_library, render_status
 from .jobs import ensure_betdesk_jobs
 
 __all__ = [

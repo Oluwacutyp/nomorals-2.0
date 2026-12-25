@@ -200,8 +200,8 @@ def ops_alerts(context: Any, *, force: bool = False,
             # Formatting F5: the finding publishes as a presentation
             # Doc (its structured facts as rows) under the exact
             # historical kind + title.
-            from .alert_templates import ops_finding_doc
             from ..social.chat.present import body_text
+            from .alert_templates import ops_finding_doc
 
             doc = ops_finding_doc(f)
             # Pass 7 completion (F7): classify by what the finding

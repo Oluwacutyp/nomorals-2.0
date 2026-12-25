@@ -28,8 +28,7 @@ Three gaps closed in one module, on top of the existing organs:
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
 
 from ...media_edit.videos import MediaEditError
@@ -249,7 +248,7 @@ def separate_stems(source: str, *, out_dir: str = "stems",
     contract: missing model / too-small profile raises with the install
     recipe, never fake stems. ``separator`` is injectable (tests).
     """
-    from ..stems import STEM_NAMES, separate as _separate
+    from ..stems import separate as _separate
     result = _separate(source, out_dir=out_dir, profile=profile,
                        separator=separator) if separator is not None else \
         _separate(source, out_dir=out_dir, profile=profile)

@@ -21,7 +21,7 @@
     "F401": 1467,
     "F402": 2,
     "F601": 5,
-    "F811": 37,
+    "F811": 34,
     "F821": 81,
     "F822": 8,
     "F841": 332,
@@ -61,11 +61,11 @@
     "W292": 3,
     "W293": 1244
   },
-  "note": "Lint-debt ratchet (Echelon Wave 8): per-code ceilings may only decrease. Tightened downward-only 2026-12-25 (lint tranche 2: UP045 eliminated 1419->0 whole-tree, I001/F401 safe-fixed in the 302 UP045-touched files, UP045 ceiling dropped; overrun ceilings unchanged, never raised).",
+  "note": "Lint-debt ratchet (Echelon Wave 8): per-code ceilings may only decrease. Tightened downward-only 2026-12-25 (lint tranche 3: I001/F401 safe-fixed in nomorals/agents+nomorals/media, 275 files, F811 ceiling 37->34 (duplicate cinema_look/parse_variant removed); overrun ceilings unchanged, never raised).",
   "paths": [
     "nomorals/",
     "tests/"
   ],
   "ruff_version": "0.17.3",
-  "total": 9896
+  "total": 9893
 }

@@ -20,15 +20,12 @@ and dispatch on kind. The last decision is persisted to
 
 from __future__ import annotations
 
-import json
 import random
 import time
 from typing import Any
 
-from . import activity
-from . import scoring
-from . import topics
 from ...storage.kv import KVStore
+from . import activity, scoring, topics
 from .failures import record_failure
 
 __all__ = [

@@ -249,8 +249,8 @@ class UpgradeQueue:
         # (rationale complete — the old body cut it at 400 chars —
         # facts as rows, conflicts named) under the exact historical
         # kind + title.
-        from .alert_templates import upgrade_proposed_doc
         from ..social.chat.present import body_text
+        from .alert_templates import upgrade_proposed_doc
 
         doc = upgrade_proposed_doc(
             pid=pid, title=title, rationale=rationale, source=source,
@@ -316,8 +316,8 @@ class UpgradeQueue:
                                        other_title=target.get("title") or "",
                                        now=now)
         _log.info("upgrade proposal %s merged into %s", pid, target["id"])
-        from .alert_templates import upgrade_merged_doc
         from ..social.chat.present import body_text
+        from .alert_templates import upgrade_merged_doc
 
         doc = upgrade_merged_doc(pid=pid, title=new['title'],
                                  target_id=target["id"])
@@ -396,8 +396,8 @@ class UpgradeQueue:
             "decided_at = ?, decided_by = ? WHERE id = ?",
             (time.time(), by, proposal_id),
         )
-        from .alert_templates import upgrade_decided_doc
         from ..social.chat.present import body_text
+        from .alert_templates import upgrade_decided_doc
 
         doc = upgrade_decided_doc(pid=proposal_id, title=row['title'],
                                   by=by, approved=True)
@@ -420,8 +420,8 @@ class UpgradeQueue:
             "decided_at = ?, decided_by = ? WHERE id = ?",
             (reason, time.time(), by, proposal_id),
         )
-        from .alert_templates import upgrade_decided_doc
         from ..social.chat.present import body_text
+        from .alert_templates import upgrade_decided_doc
 
         doc = upgrade_decided_doc(pid=proposal_id, title=row['title'],
                                   by=by, approved=False, reason=reason)
@@ -444,8 +444,8 @@ class UpgradeQueue:
             "evolution_proposal_id = ? WHERE id = ?",
             (status, json.dumps(result), evo_id, proposal_id),
         )
-        from .alert_templates import upgrade_implemented_doc
         from ..social.chat.present import body_text
+        from .alert_templates import upgrade_implemented_doc
 
         doc = upgrade_implemented_doc(pid=proposal_id, status=status,
                                       evo_id=evo_id, result=result)

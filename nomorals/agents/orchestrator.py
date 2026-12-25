@@ -16,28 +16,27 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Sequence
+from typing import Any, Callable
 
-from ..llm.brain import brain_for
 from ..core.errors import NoMoralsError, classify
 from ..core.ids import new_id
 from ..core.jsonutil import extract_json as _extract_json
 from ..core.logging_setup import get_logger
-from ..core.result import Ok, Err
+from ..core.result import Err, Ok
+from ..core.tasks import Task, TaskGraph, TaskKind, TaskState
+from ..llm.brain import brain_for
 from .base import Budget
 from .blackboard import Blackboard
 from .checkpoints import CheckpointStore
 from .debate import (
-    DEFAULT_RUBRIC,
     Critique,
     Debate,
     Issue,
     WorkArtifact,
 )
-from .role_specs import RoleRegistry, RoleAgent, default_registry
+from .role_specs import RoleAgent, RoleRegistry, default_registry
 from .runtime import ExecutionReport, HybridExecutor
 from .supervisor import Supervisor
-from ..core.tasks import Task, TaskGraph, TaskKind, TaskState
 
 __all__ = ["MasterOrchestrator", "OrchestratorPlan", "Plan", "OrchestratorPlanStep", "PlanStep", "OrchestrationResult",
            "Reevaluation", "StopDirective"]
@@ -408,6 +407,7 @@ class MasterOrchestrator:
         # layout and connector catalog instead of guessing.
         try:
             import re as _re
+
             from .orientation import repo_orientation_block
             if _re.search(r"\b(devon|nomorals|connect|link|integrat|"
                           r"connector|repo|codebase|spotify|github|gmail)\b",

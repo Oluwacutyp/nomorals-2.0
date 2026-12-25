@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+
 from .failures import record_failure
 
 #: Chars of chapter text per reading-pager page (the menu session's
@@ -342,8 +343,7 @@ class RuntimeSearchMixin:
         if mode == "quick":
             low = query.lower()
             if low in ("status", "sources", "backends"):
-                from ...search.status import (
-                    render_search_status, search_status)
+                from ...search.status import render_search_status, search_status
                 return render_search_status(search_status(self.context))
             for prefix, local_only in (("all ", False), ("local ", True)):
                 if low.startswith(prefix) and query[len(prefix):].strip():
@@ -774,8 +774,7 @@ class RuntimeSearchMixin:
                             # through the navigation's end note
                             try:
                                 reader.read(slug, chapter=number + 1)
-                                from ...books.manifest import (
-                                    manifest_from_story)
+                                from ...books.manifest import manifest_from_story
                                 session = svc.open(
                                     f"chat:{chat_key}",
                                     manifest_from_story(reader, slug),
@@ -3487,8 +3486,8 @@ class RuntimeSearchMixin:
         reads it herself (library + bible digestion) in the
         background; new chapters are read on discovery.
         """
-        from ...books.reader import StoryReader, ReaderError
         from ...books.continuation import StoryContinuer
+        from ...books.reader import ReaderError, StoryReader
 
         parts = (tail or "").strip().split(None, 1)
         verb = parts[0].lower() if parts else "list"
@@ -3864,8 +3863,8 @@ class RuntimeSearchMixin:
                 return "usage: /novel scene <slug> <character> <scene prompt>"
             slug, character, prompt = bits
             try:
-                from ...characters.store import CharacterStore
                 from ...books.collab import CollaborativeSession
+                from ...characters.store import CharacterStore
                 store = CharacterStore()
                 char = store.get(character) or store.get_by_name(character)
                 if char is None:

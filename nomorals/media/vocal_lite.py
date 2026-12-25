@@ -368,7 +368,6 @@ def mix_vocal_track(bed_path: str, vocal_path: str,
             # concerns — math.tanh is fine here (one pass over the mix)
             import math
             mix[i] = math.tanh(v * 1.2) * 0.95
-    import struct
     from . import caps
 
     pcm = array("h", (max(-32768, min(32767, int(s * 32767)))
@@ -445,9 +444,14 @@ def render_sung_vocal(song: Any, workdir: str, melody_events: Any,
     ``tts_fn(text, out_path) -> {"ok", "path"|"reason"}``.
     """
     try:
-        from ..audio.dsp import (fade_edges, normalize_peak,
-                                 pitch_shift_to, read_mono_wav,
-                                 soft_limiter, write_mono_wav)
+        from ..audio.dsp import (
+            fade_edges,
+            normalize_peak,
+            pitch_shift_to,
+            read_mono_wav,
+            soft_limiter,
+            write_mono_wav,
+        )
         regions = section_regions(song)
         if not regions:
             return {"ok": False, "reason": "song has no sections"}
@@ -550,7 +554,8 @@ def _render_hum_tone(freq: float, n: int, velocity: float,
     vibrato_rate Hz, like a human voice. Never raises.
     """
     import math
-    from .synth import _sine, _adsr, SAMPLE_RATE
+
+    from .synth import SAMPLE_RATE, _adsr, _sine
     out = array("d", [0.0]) * n
     try:
         if n <= 0 or freq <= 0:
@@ -620,7 +625,7 @@ def render_hummed_vocal(song: Any, workdir: str, melody_events: Any,
     {"ok": False, "reason"}. Never raises.
     """
     try:
-        from .synth import midi_to_freq, SAMPLE_RATE
+        from .synth import SAMPLE_RATE, midi_to_freq
         regions = chorus_regions(song)
         if not regions:
             return {"ok": False, "reason": "no chorus regions to hum"}
@@ -697,6 +702,7 @@ def mix_hum_track(bed_path: str, hum_path: str, out_path: str,
             for i, s in enumerate(mix):
                 mix[i] = math.tanh(s * norm * 1.2) * 0.95
         import struct  # noqa: F401  (parity with mix_vocal_track)
+
         from . import caps
         pcm = array("h", (max(-32768, min(32767, int(s * 32767)))
                           for s in mix))

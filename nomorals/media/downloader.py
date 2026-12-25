@@ -1605,8 +1605,7 @@ class MediaDownloader:
         and asks only."""
         if self._cookie_store is None:
             try:
-                from ..accounts.cf_cookie_store import (
-                    default_cf_cookie_store)
+                from ..accounts.cf_cookie_store import default_cf_cookie_store
                 self._cookie_store = default_cf_cookie_store(
                     self.context, actor="downloader-cloudflare")
             except Exception as e:  # store is an
@@ -3541,8 +3540,7 @@ class MediaDownloader:
 
     def _browser_session(self) -> Any | None:
         try:
-            from ..tools.browser import get_session, \
-                seed_session_from_persisted
+            from ..tools.browser import get_session, seed_session_from_persisted
             session_dir = self._session_dir()
             if session_dir:
                 # Same persisted profile the interactive browser tool

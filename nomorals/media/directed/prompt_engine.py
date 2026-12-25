@@ -28,7 +28,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-
 # ── curated vocabularies (mined, not guessed) ────────────────────────
 NEGATIVE_VIDEO = (
     "blurry, low quality, distorted, watermark, text, logo, "

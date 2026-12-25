@@ -232,6 +232,7 @@ class PromptArchitect:
             return None
         try:
             import json as _json
+
             from ..llm.base import Message, SamplingParams
             from ..llm.brain import brain_for
 

@@ -19,9 +19,6 @@ the same draft instead of being generated independently and layered.
 from __future__ import annotations
 
 import logging
-import re
-from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 _log = logging.getLogger(__name__)
@@ -180,8 +177,8 @@ def perform_draft(draft: Any, context: Any = None,
         # draft-driven vocal: contours → melody events → sung vocal
         melody = draft_melody_events(draft)
         try:
-            from .vocal_lite import add_vocal_track
             from ..tools.filesystem import safe_path
+            from .vocal_lite import add_vocal_track
             base = safe_path(context, (workdir or "music").strip("/"))
             vr = add_vocal_track(song, str(bed_path), str(base),
                                  melody_events=melody)

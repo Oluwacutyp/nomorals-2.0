@@ -24,22 +24,43 @@ from . import signatures as sig_mod
 from . import srcbuild as srcbuild_mod
 from .build import BuildError, build_project, render_build_card
 from .diff import diff_dossiers, render_diff_card, render_diff_md
-from .edit import (EditError, edit_manifest, edit_strings,
-                   ensure_decoded, list_edits, read_string,
-                   read_text_file, resource_add, resource_remove,
-                   resource_replace, undo_edit, write_text_file)
+from .dissect import dissect_apk, render_dossier_card, render_dossier_md
+from .edit import (
+    EditError,
+    edit_manifest,
+    edit_strings,
+    ensure_decoded,
+    list_edits,
+    read_string,
+    read_text_file,
+    resource_add,
+    resource_remove,
+    resource_replace,
+    undo_edit,
+    write_text_file,
+)
 from .patch import PatchError, apply_patch
+from .project import (
+    Project,
+    apkforge_dir,
+    find_project,
+    list_projects,
+    museum_card,
+    sha256_file,
+    techforge_feed,
+)
 from .signing import SigningError, ensure_keystore, list_keystores
-from .splits import (SplitsError, extract_split, generate_splits,
-                     installset, list_splits, merge_bundle)
+from .splits import (
+    SplitsError,
+    extract_split,
+    generate_splits,
+    installset,
+    list_splits,
+    merge_bundle,
+)
 from .srcbuild import SrcBuildError, render_srcbuild_card
-from .toolchain import (ToolchainError, probe_capabilities, provision,
-                        provision_srcbuild)
-from .dissect import (dissect_apk, light_identity, render_dossier_card,
-                      render_dossier_md)
-from .project import (Project, apkforge_dir, find_project, list_projects,
-                      museum_card, sha256_file, techforge_feed)
 from .teach import teach_lesson
+from .toolchain import ToolchainError, probe_capabilities, provision, provision_srcbuild
 
 __all__ = ["ApkForge", "render_status", "render_list", "render_project",
            "render_build_card", "render_toolchain"]
@@ -628,7 +649,6 @@ class ApkForge:
         .zip URL (downloaded via the shared HTTP organ, then
         extracted).  Returns (project dir, provenance)."""
         import hashlib
-        import re as _re
         import subprocess as _sp
 
         raw = (source or "").strip()

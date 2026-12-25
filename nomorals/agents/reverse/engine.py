@@ -57,8 +57,8 @@ import struct
 from pathlib import Path
 from typing import Any
 
-from . import android_graph, dynamic, firmware, ghidra, lightbin, provision, traffic
 from ...core.limits import register_cap
+from . import android_graph, dynamic, firmware, ghidra, lightbin, provision, traffic
 from .evidence import EvidenceStore, UnknownCloseError
 from .failures import failure_count, record_failure
 from .inspectors import PROVIDER_ID, PROVIDER_NAME, PROVIDER_VERSION, elf_info, inspect_bytes

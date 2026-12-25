@@ -17,14 +17,13 @@ drop WAV in chat.
 from __future__ import annotations
 
 import logging
-import math
 import os
 import re
 import shutil
 import subprocess
 import time
 from array import array
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -193,8 +192,8 @@ def _to_wav(src: str, wd: Path) -> str:
 def _read_segment(path: str, skip_s: float, play_s: float) -> array:
     """Read [skip_s, skip_s+play_s) as mono float samples."""
     try:
-        import wave
         import struct
+        import wave
         with wave.open(path, "rb") as f:
             sr = f.getframerate()
             ch = f.getnchannels()
@@ -223,8 +222,8 @@ def _read_segment(path: str, skip_s: float, play_s: float) -> array:
 
 def _write_wav(path: str, samples: array, sr: int = _SR) -> str:
     try:
-        import wave
         import struct
+        import wave
         clipped = array("d", (max(-1.0, min(1.0, s)) for s in samples))
         with wave.open(path, "wb") as f:
             f.setnchannels(1)

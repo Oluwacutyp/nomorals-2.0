@@ -14,7 +14,6 @@ with its result, and reported back to the owner through the notifier.
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from typing import Any
@@ -182,7 +181,6 @@ class DirectivesAgent:
                 "no model available to understand this directive "
                 "(dynamic routing needs the brain)")
         from ..llm.base import Message, SamplingParams
-        from ..llm.brain import Brain
 
         catalog = "\n".join(f"- {name}: {desc}"
                             for name, desc in _DIRECTIVE_SUBSYSTEMS)
@@ -283,8 +281,8 @@ class DirectivesAgent:
         try:
             # Formatting F5: the outcome publishes as a presentation
             # Doc under the exact historical kind + title.
-            from .alert_templates import task_notice_doc
             from ..social.chat.present import body_text
+            from .alert_templates import task_notice_doc
 
             doc = task_notice_doc(title, body)
             self.notifier.publish("task", title, body_text(doc), doc=doc)
