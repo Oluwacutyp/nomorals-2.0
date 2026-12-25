@@ -2,11 +2,19 @@ name: Registry measurement
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'nomorals/**/*.py'
+      - tests/test_registry_measurement.py
+      - tests/registry_census.py
+      - .github/workflows/measurement.yml
+      - .github/workflows/shared-measurement.yml
   pull_request:
     branches: [main]
     paths:
+      - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
-      - nomorals/tools/**
       - tests/registry_census.py
       - .github/workflows/measurement.yml
       - .github/workflows/shared-measurement.yml
