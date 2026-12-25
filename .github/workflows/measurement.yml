@@ -8,6 +8,7 @@ on:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
       - tests/test_capability_adjudication.py
+      - tests/test_max_capability_rungs.py
       - tests/test_registry_incidents.py
       - tests/test_core_infra_pass40.py
       - tests/test_tools.py
@@ -20,6 +21,7 @@ on:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
       - tests/test_capability_adjudication.py
+      - tests/test_max_capability_rungs.py
       - tests/test_registry_incidents.py
       - tests/test_core_infra_pass40.py
       - tests/test_tools.py

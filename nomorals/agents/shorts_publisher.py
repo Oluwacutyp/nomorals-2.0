@@ -554,7 +554,11 @@ def register(registry: Any) -> None:
             " every 30 minutes; call it directly only when the"
             " owner asks for due shorts to go out now."
         ),
-        capability="net.out",
+        # action=run publishes to platforms (social.post max, not
+        # net.out); status is a calendar read.
+        capability="social.post",
+        action_capabilities={"run": "social.post",
+                             "status": "fs.read"},
         parameters={
             "action": "str — run | status",
             "limit": "int — max due posts per sweep (default 10)",

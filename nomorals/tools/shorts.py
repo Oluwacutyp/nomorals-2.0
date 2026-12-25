@@ -85,7 +85,11 @@ def register(registry: Any) -> None:
             "re-times the captions, and the publish rung posts it when "
             "a platform's OAuth is configured. Returns ok/path/run_id/"
             "job_id/rungs/notes with every rung named honestly."),
-        capability="media.gen",
+        # Max rung is the publish post (social.post); rendering
+        # alone is media.gen via the "*" fallback narrowing.
+        capability="social.post",
+        action_capabilities={"@publish": "social.post",
+                             "*": "media.gen"},
         examples=[
             'make_short("why the brain deletes most of what you see")',
             'make_short("compound interest", niche="finance_facts", '
