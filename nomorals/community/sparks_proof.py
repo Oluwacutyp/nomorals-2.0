@@ -402,10 +402,23 @@ def render_sparks_proof(result: dict[str, Any]) -> str:
              "unknown": "UNKNOWN", "not_attached": "NOT-ATTACHED",
              "not_checked": "NOT-CHECKED (--sim-only)"}[verdict]
     stuck = (live or {}).get("stuck") or []
-    if verdict == "anomalies" and stuck:
-        esc = sum(1 for r in stuck if r.get("escalated"))
-        label += f" ({len(stuck)} stuck" + (
-            f", {esc} escalated)" if esc else ")")
+    if verdict == "anomalies":
+        # Headline totals derive from full state counts; the
+        # stuck detail list is capped at 5 rows (inspect_recent
+        # LIMIT 5), so len(stuck) would undercount past 5.
+        counts = (live or {}).get("counts") or {}
+        if counts:
+            total_stuck = sum(
+                int(counts.get(s) or 0) for s in _STUCK_STATES)
+            esc = sum(int(counts.get(s) or 0) for s in (
+                "delivery_unknown_escalated",
+                "queued_escalated"))
+        else:
+            total_stuck = len(stuck)
+            esc = sum(1 for r in stuck if r.get("escalated"))
+        if total_stuck:
+            label += f" ({total_stuck} stuck" + (
+                f", {esc} escalated)" if esc else ")")
     lines = [
         "✨ sparks live-proof prep — fake legs, no live traffic",
         f"SIMULATION {sim} · LIVE-LEDGER {label} · "
@@ -455,6 +468,10 @@ def render_sparks_proof(result: dict[str, Any]) -> str:
                 f"via {row['surface'] or '?'} · {row['event']}"
                 + (f" · attempts={row['attempts']}"
                    if int(row.get("attempts") or 0) > 1 else ""))
+    if verdict == "clean":
+        lines.append(
+            "* CLEAN is ledger-clean only — live proof "
+            "still owed below.")
     lines.append(
         "live proof still owed: next real tick should show "
         "exactly 1 ephemeral/DM card per person, 0 aggregate "

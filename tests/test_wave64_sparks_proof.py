@@ -195,3 +195,38 @@ def test_inspect_recent_stuck_read_only():
     assert stuck["age_s"] == 3600
     assert "2348000000001" not in repr(view)
     assert claim.token not in repr(view)
+
+
+def test_stuck_headline_totals_from_counts_past_five():
+    # Detail list capped at 5; headline must count all rows
+    # from state counts, escalated included.
+    detail = [{"identity": f"{i:010d}",
+               "state": "delivery_unknown_escalated",
+               "age_s": 3600, "reason": "ack lost",
+               "escalated": True} for i in range(5)]
+    live = {"available": True, "rows": [],
+            "counts": {"delivery_unknown": 4, "queued": 2,
+                       "delivery_unknown_escalated": 3,
+                       "queued_escalated": 1, "delivered": 9},
+            "pending": 0, "duplicate_identities": 0,
+            "stuck": detail}
+    text = render_sparks_proof({**_result(live), "checks": [],
+                                "simulated_ledger": {}})
+    assert "LIVE-LEDGER ANOMALIES (10 stuck, 4 escalated)" in text
+    assert text.count("⚠ stuck") == 5  # detail stays capped
+
+
+def test_clean_asterisk_footnote_scope():
+    clean = {"available": True,
+             "rows": [{"identity": "0123456789",
+                       "state": "delivered",
+                       "surface": "telegram-bot",
+                       "event": "sparks:daily", "attempts": 1}],
+             "counts": {"delivered": 1},
+             "pending": 0, "duplicate_identities": 0,
+             "stuck": []}
+    text = render_sparks_proof({**_result(clean), "checks": [],
+                                "simulated_ledger": {}})
+    assert "LIVE-LEDGER CLEAN*" in text
+    assert "* CLEAN is ledger-clean only" in text
+    assert "live proof still owed" in text
