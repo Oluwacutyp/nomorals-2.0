@@ -421,6 +421,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/git", "devon_git"),
     ("GET", "/v1/devon/hardware", "devon_hardware"),
     ("POST", "/v1/devon/hardware", "devon_hardware"),
+    ("GET", "/v1/devon/bench", "devon_bench"),
+    ("POST", "/v1/devon/bench", "devon_bench"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -515,6 +517,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/git": "Git commit/push/stash/restore + reads (JSON {action, repo, ref, paths, message, remote, branch, path, limit, offset}; writes POST-only, scoped commit refusal kept)",
     "GET /v1/devon/hardware": "Hardware status/home/subsystems/kinect/robots/serial/present/missing paged (?action=subsystems&limit=2&offset=2 | ?action=status; missing hardware reported, never faked)",
     "POST /v1/devon/hardware": "Hardware probe + reads (JSON {action, frames, limit, offset}; probe frames>0 POST-only, real capture probe)",
+    "GET /v1/devon/bench": "Bench status/home/sections/metrics/learning/doctor/history paged (?action=history&limit=2&offset=2 | ?action=status; recorded runs only, never faked)",
+    "POST /v1/devon/bench": "Bench speed_proofs + reads (JSON {action, limit, offset}; speed proofs measure live and record, POST-only)",
 }
 
 
@@ -3922,6 +3926,42 @@ class DevonEndpoints:
                                 or "hardware_failed"),
                             str(out.get("error")
                                 or "hardware failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_bench(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 142: composed bench query; GET reads, measured
+        # speed proofs POST-only.
+        from nomorals.tools.bench import bench_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        if not is_post and action in ("speed_proofs", "dept-speed",
+                                      "dept_speed", "speed-proof",
+                                      "speed"):
+            raise HttpError(400, "bad_input",
+                            "speed_proofs is POST-only")
+        out = bench_query(action=action, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "bench_failed"),
+                            str(out.get("error")
+                                or "bench failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
