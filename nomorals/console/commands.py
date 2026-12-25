@@ -99,7 +99,7 @@ def _build_help_text() -> str:
         if usage.startswith("dashboard"):
             lines.append(f"  {'':<{width}}  ({_WATCH_KEYS})")
     lines.append("")
-    lines.append("anything else is sent to Devon as chat.")
+    lines.append("anything else is not a console command (chat lives in the bot).")
     return "\n".join(lines)
 
 
@@ -347,7 +347,7 @@ class ConsoleCommands:
         result = self.handle(cmd)
         if result is not None:
             return result
-        return f"(sent to Devon: {cmd})"
+        return paint(f"unknown console command: {cmd} — type 'help'", WARN)
 
     def _handle_theme(self, args: list[str]) -> str:
         if not args:

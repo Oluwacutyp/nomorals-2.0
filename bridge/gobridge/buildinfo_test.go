@@ -70,7 +70,7 @@ func TestBuildInfoCarriesWave49Handshake(t *testing.T) {
 	build := bridgeBuildInfo()
 	for _, key := range []string{
 		"buttons_native", "buttons_list", "nav_token_filter",
-		"biz_node",
+		"biz_node", "interactive_verbs",
 	} {
 		if build[key] != true {
 			t.Errorf("build.%s = %v, want true", key, build[key])
@@ -81,7 +81,7 @@ func TestBuildInfoCarriesWave49Handshake(t *testing.T) {
 	}
 	s := versionString()
 	for _, want := range []string{"source ", "caps ",
-		"nav_token_filter", "biz_node"} {
+		"nav_token_filter", "biz_node", "interactive_verbs"} {
 		if !contains(s, want) {
 			t.Errorf("version string lacks %q: %q", want, s)
 		}

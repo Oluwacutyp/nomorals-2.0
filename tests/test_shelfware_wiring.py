@@ -40,6 +40,7 @@ from nomorals.core.incidents import IncidentJournal
 from nomorals.core.leases import LeaseStore, live_lease_for_resource
 from nomorals.missions.mission import Mission, MissionStatus, MissionStore
 from nomorals.storage.db import Database
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 
@@ -248,12 +249,14 @@ class LeaseSeatTests(unittest.TestCase):
         reg = ToolRegistry(context=ctx)
         reg.register("gpu_render", self.leased_fn,
                      description="renders on the gpu",
+                     capability="media.gen",
                      cancellation="cooperative", lease_needs=["gpu"])
         return reg
 
     def test_call_acquires_and_releases_through_dispatch(self):
         reg = self._registry()
-        outcome = reg.call("gpu_render", actor="test")
+        outcome = reg.call("gpu_render", actor="test",
+                         capabilities=CapabilitySet.all())
         self.assertTrue(outcome.ok, outcome)
         during = self.seen["during"]
         self.assertIsNotNone(during)
@@ -267,7 +270,8 @@ class LeaseSeatTests(unittest.TestCase):
         grant = store.acquire("gpu", "job:other-holder", ttl_s=600)
         self.assertTrue(grant["granted"])
         reg = self._registry()
-        outcome = reg.call("gpu_render", actor="test")
+        outcome = reg.call("gpu_render", actor="test",
+                         capabilities=CapabilitySet.all())
         self.assertFalse(outcome.ok)
         self.assertIn("gpu", str(outcome.error))
         self.assertIn("job:other-holder", str(outcome.error))
@@ -276,22 +280,29 @@ class LeaseSeatTests(unittest.TestCase):
         # next call takes generation 2 — fencing is monotonic.
         store.release(grant["lease"]["lease_id"],
                       grant["lease"]["generation"])
-        outcome = reg.call("gpu_render", actor="test")
+        outcome = reg.call("gpu_render", actor="test",
+                         capabilities=CapabilitySet.all())
         self.assertTrue(outcome.ok, outcome)
         self.assertEqual(self.seen["during"]["generation"], 2)
         self.assertIsNone(live_lease_for_resource(self.db, "gpu"))
 
-    def test_no_db_context_calls_unfenced_but_working(self):
+    def test_no_db_context_refuses_unfenced(self):
+        # A lease-declaring tool with no lease store available must
+        # refuse, never run unfenced behind a held lease elsewhere.
         reg = self._registry(with_db=False)
-        outcome = reg.call("gpu_render", actor="test")
-        self.assertTrue(outcome.ok, outcome)
-        self.assertIsNone(self.seen["during"])
+        outcome = reg.call("gpu_render", actor="test",
+                         capabilities=CapabilitySet.all())
+        self.assertFalse(outcome.ok, outcome)
+        self.assertIn("lease", str(outcome.error))
+        self.assertNotIn("during", self.seen)
 
     def test_undeclared_tool_never_touches_the_lease_store(self):
         reg = self._registry()
         reg.register("plain", lambda **kw: "plain-ran",
-                     description="no declarations")
-        outcome = reg.call("plain", actor="test")
+                     description="no declarations",
+                     capability="mem.read")
+        outcome = reg.call("plain", actor="test",
+                         capabilities=CapabilitySet.all())
         self.assertTrue(outcome.ok, outcome)
         LeaseStore(self.db)  # construction creates the (empty) table
         rows = self.db.query(
@@ -303,12 +314,15 @@ class GroupedListingConsumerTests(unittest.TestCase):
     def _registry(self):
         reg = ToolRegistry(context=SimpleNamespace())
         reg.register("plain_tool", lambda **kw: "x",
-                     description="a plain tool")
+                     description="a plain tool",
+                     capability="none", read_only=True)
         reg.register("final_tool", lambda **kw: "x",
                      description="cannot be cancelled",
+                     capability="none", read_only=True,
                      cancellation="none")
         reg.register("gpu_render", lambda **kw: "x",
                      description="renders on the gpu",
+                     capability="none", read_only=True,
                      cancellation="cooperative", lease_needs=["gpu"])
         return reg
 

@@ -188,17 +188,31 @@ def test_lipsync_sadtaker_cuda_delegates(monkeypatch):
 
 def _ace_run(args, timeout=None, cwd=None):
     """mp._run dispatcher: git/uv/pip succeed; the old torch check
-    says no CUDA."""
+    says no CUDA. A faked clone must land what a real clone lands
+    (the repo's pyproject.toml) — _provision_ace_step now verifies
+    the repo exists after sync and honestly reports "failed" when
+    it does not, so a clone fake that creates nothing is a broken
+    rig, not an installed engine."""
+    if args[:2] == ["git", "clone"]:
+        from pathlib import Path
+
+        repo = Path(args[-1])
+        repo.mkdir(parents=True, exist_ok=True)
+        (repo / "pyproject.toml").write_text(
+            '[project]\nname = "ace-step-fake"\n', encoding="utf-8")
     if "-c" in args:
         return types.SimpleNamespace(returncode=0, stdout="False\n",
                                      stderr="")
     return types.SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
 
 
-def test_models_ace_note_delegates(monkeypatch):
+def test_models_ace_note_delegates(monkeypatch, tmp_path):
     # Old seam (subprocess torch check) says no CUDA; shared
     # detector's seam says a local GPU is present. The installed
     # report must carry no GPU note after the migration.
+    # Isolated repo dir: the fake clone lands in tmp, never the
+    # owner's real NM_HOME.
+    monkeypatch.setenv("NM_ACE_STEP_DIR", str(tmp_path / "ACE-Step-1.5"))
     monkeypatch.setattr(mp, "_run", _ace_run)
     _fake_gpu_present(monkeypatch)
     report = mp._provision_ace_step({})

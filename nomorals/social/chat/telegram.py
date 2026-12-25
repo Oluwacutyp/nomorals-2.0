@@ -12272,21 +12272,11 @@ class TelegramBotAdapter(ChatAdapter):
             params["text"] = str(text)[:128]
         return self._verdict("giftPremiumSubscription", **params)
 
-    def get_bot_profile(self) -> dict[str, Any]:
-        """Bot profile read: name/description/short description
-        in one verdict (getMyName + descriptions)."""
-        out: dict[str, Any] = {"ok": True}
-        for method, key in (("getMyName", "name"),
-                            ("getMyDescription", "description"),
-                            ("getMyShortDescription",
-                             "short_description")):
-            verdict = self._verdict(method)
-            if not verdict.get("ok"):
-                return verdict
-            result = verdict.get("result") or {}
-            out[key] = str(result.get(key) or "") \
-                if isinstance(result, dict) else str(result)
-        return out
+    # get_bot_profile lives with the parity-#18 family above
+    # (getMe + the three BotFather fields, per-field errors
+    # named). A second, poorer definition here shadowed it —
+    # username vanished and a getMe failure read as ok
+    # (wave67 root-fix; duplicate-method sweep is clean).
 
     def set_bot_profile(self, *, name: str = "",
                         description: str = "",

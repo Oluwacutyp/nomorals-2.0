@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-66 working tree
-- **Test files:** 2,942 (`tests/test_*.py`)
-- **Test functions:** 59,795 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-68 working tree
+- **Test files:** 2,945 (`tests/test_*.py`)
+- **Test functions:** 59,837 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,793,554 non-blank, non-comment lines across 7,026 files (1,876,898 lines in `nomorals/` across 4,041 files)
+- **Python in repo :** 2,795,622 non-blank, non-comment lines across 7,030 files (1,877,740 lines in `nomorals/` across 4,042 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -150,7 +150,7 @@ added the 7 missing strategy blurbs, and recorded this measured
 runtime instead of inventing a "minutes" claim.
 
 
-## Campaign — current state (2026-12-24, wave 66)
+## Campaign — current state (2026-12-24, wave 68)
 
 Status: **NOT GREEN — campaign INCOMPLETE.** Per-wave reports are no
 longer kept in the repo (git history holds them; docs budget gate
@@ -158,40 +158,34 @@ longer kept in the repo (git history holds them; docs budget gate
 the living record; update it in place, never append wave spam.
 
 Frozen-plan campaign (2,279 planned files; post-plan test files not
-yet in plan): **120/156 chunks, 1,754/2,279 files, executed 36,830,
-passed 35,917, failed 594, errors 44, skipped 275** at wave-66 slice
-(base `c83172ae`, clean snapshot, parallel 3, deadline 800 s, wall
-1,313 s, exit 2 INCOMPLETE). New chunks (+6): shard3-022 (298
-executed, 2 fails), shard3-023 (297, passed, 20 skipped),
-shard3-024 (303, 6 fails), shard3-025 (298, passed), shard5-003
-(304, 19 fails), shard5-004 (299, 1 fail); shard4-012 timed out
-again but its bisected half recorded 148 executed / 16 fails, and
-shard0-021 timed out again (slow leaf `tests/test_infrastructure.py`,
-weight 469, 148 executed in its 484 s leaf). Failure nodes
-594 -> 638 (44 new, 0 gone). Recorded totals carry pre-fix classes
-until chunks re-run: all 44 new nodes were root-fixed in the
-wave-66 tree and verified targeted isolated (not yet re-run
-in-campaign): capability rigs carry the owner grant / real
-capability (media_edit, opportunity_hunt, pass70 graph, test_tools
-fixtures — deny-closed registry is the design, not the bug),
-media/inbox/self-improvement CLI fixtures scrub `NM_*` so the
-campaign `NM_HOME` cannot relocate their workspace, ensure_job
-pins assert created->unchanged status by id, Pillow is optional at
-import in decks edit/render/parity + videogen codegen (honest
-missing-dependency at use; the hard import crashed the media
-cascade), `connect_hardened` reports an unusable DB parent as
-sqlite `OperationalError` not leaked `FileExistsError`,
-presentation rig drives the owner self-chat (contact-DM private
-lane is correct), riddle pins carry the adaptive next-step row,
-schedule replies drop hint text beside declared buttons, hint
-guard registers the accumulated legitimate exceptions and drops
-9 stale ones, tap rig stamps origin attrs, and the slots spin
-animator (plus confirm-live sibling) falls through a refused
-queue verb to the synchronous edit instead of leaving the settle
-to a fresh send. 36 chunks remain (shard4-012..025,
-shard5-005..025, shard0-021 timeout; shard3 complete); next
-campaign must include post-plan files (663) and re-run fixed
-chunks to clear recorded failures.
+yet in plan): **138/156 chunks, 2,017/2,279 files, executed 42,444,
+passed 41,406, failed 653, errors 44, skipped 341** at wave-68 slice
+(base `0d4d9a7e`, clean snapshot, parallel 3, deadline 1500s, wall
+1812s, exit 2 INCOMPLETE). New chunks (+8): shard4-019..023
+(8/1/3/7/3 fails), shard5-009..011 (3/8 fails, 011 passed);
+weight-changed chunks re-ran and cleared: shard4-017 passed (369),
+shard5-008 passed (299, 11 skipped). shard0-021 and shard4-012
+timed out again (295 and 257 executed recorded; leaves
+`tests/test_infrastructure.py` and
+`tests/test_codevideo_comparison.py`). Failure nodes 686 -> 697
+(33 new, 22 gone). Recorded totals carry pre-fix classes until
+chunks re-run: all 33 new nodes were root-fixed in the wave-68
+tree and verified targeted isolated (33 passed, not yet re-run
+in-campaign): games registry 51 / public menu 48 pins, sentence
+segmenter abbreviation boundary + fake `huggingface_hub` leg (no
+real network), partner roster gains `evolution_binding`,
+research-loop registrar failure ledger via `on_error`, watchers
+upsert no-duplicate on `list_jobs` failure, LLM verify probe
+timeout plumbing + budget-explicit chain rig, total-recall scope
+rig, realism fake gradio leg + `action_capabilities` rigs, AV
+builtin no-match is `unknown` never `clean`, shelfware capability
+grant rigs + lease refuse-unfenced + `/immune` pointer, play
+version/lyrics keyboard + card caption + opt-in shuffle rigs,
+arena kinds 61 pin, arena activity id-reuse/read-your-writes, and
+nav-audit async-reply poll. 18 chunks remain (shard4-024..025,
+shard5-012..025, shard0-021 + shard4-012 timeouts); next campaign
+must include post-plan files (663) and re-run fixed chunks to
+clear recorded failures.
 
 Drill guards: 27 mechanisms, **26 proven / 1 proven-with-gap /
 0 failed** fake legs (deploy handshake closed wave 64; clock:
@@ -208,7 +202,7 @@ low-disk watcher, sparse/shallow route — `/storage disk`. Repo audit:
 tracked 384.7 MB, `.git` pack 742 MB (bridge binary churn in history;
 history rewrite is an owner decision, not done).
 
-Census 59,795 test functions / 2,942 test files; commands 1015
+Census 59,837 test functions / 2,945 test files; commands 1015
 (566 public), parity missing 0. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed (RDP disk verdict/
 cleanup/sparse, drill tick, WA/TG surfaces).

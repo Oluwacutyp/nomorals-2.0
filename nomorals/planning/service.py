@@ -117,6 +117,16 @@ class PlanningService:
             return self._graph
         from .graph import WorldGraph
 
+        # Anchor at the service's home when one was given (the
+        # commitments/decisions pattern, wave67): callers pass
+        # home=home_path expecting THIS home's graph — a bare
+        # WorldGraph() resolves through the process-global
+        # NM_HOME and reads/writes another tenant's nodes.
+        if self.home is not None:
+            from pathlib import Path
+
+            return WorldGraph(str(
+                Path(self.home) / "planning" / "world_graph.db"))
         return WorldGraph()
 
     def route_planner(self) -> Any:

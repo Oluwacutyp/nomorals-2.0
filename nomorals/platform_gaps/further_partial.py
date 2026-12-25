@@ -288,12 +288,14 @@ def validate_buttons(buttons: Any) -> dict[str, Any]:
 class _AckLearning:
     """Per-tenant interactive-rendering evidence.
 
-    A send the bridge calls interactive with no tap coming back
-    is evidence the account did not render it.  After
-    ``threshold`` consecutive unacked sends the verdict flips to
-    the numbered-text fallback -- learned, never assumed, and
-    a single real tap proves rendering and resets the count.
-    Tenants never share counters.
+    Wave 68: unacked is NOT a route failure — no tap coming
+    back never suppresses the authored tappable form into
+    numbered text (that learned-text verdict was Stephanie's
+    live WA /help plain-list bug, wave 48, and this service
+    carried the same sibling). The counters stay as evidence
+    (``rendering_proven`` only on a real tap); plain text is
+    only a send's own fallback when its route actually
+    refuses it. Tenants never share counters.
     """
 
     def __init__(self, threshold: int = 3) -> None:
@@ -320,8 +322,8 @@ class _AckLearning:
     def verdict(self, tenant: str, form: str) -> dict[str, Any]:
         rec = self._rec(tenant, form)
         proven = rec["taps"] > 0
-        fallback = (not proven
-                    and rec["unacked"] >= self.threshold)
+        # Never learned-text (wave 68): see class docstring.
+        fallback = False
         return {"form": form, "sends": rec["sends"],
                 "taps": rec["taps"], "unacked": rec["unacked"],
                 "rendering_proven": proven,
@@ -366,17 +368,11 @@ class WhatsAppFurtherService:
                           form: str, payload: Mapping[str, Any],
                           fallback_text: str) -> dict[str, Any]:
         verdict = self.acks.verdict(tenant, form)
-        if verdict["use_text_fallback"]:
-            resp = _result(self.transport.request("wa.send_text", {
-                "chat_id": chat, "tenant_id": tenant,
-                "text": fallback_text,
-                "interactive_fallback_for": form}))
-            return {"ok": resp.get("ok") is not False,
-                    "proven": bool(resp.get("message_id")
-                                   or resp.get("id")),
-                    "form_sent": "text_fallback",
-                    "learning": verdict}
+        # The authored form always attempts first (wave 68);
+        # fallback_text rides along for a route that truly
+        # cannot carry it, named by the transport seam.
         resp = _result(self.transport.request("wa.send_text", {
+            "interactive_fallback_text": fallback_text,
             "chat_id": chat, "tenant_id": tenant,
             "text": str(payload.get("body") or ""),
             "interactive": {"form": form, **dict(payload)}}))

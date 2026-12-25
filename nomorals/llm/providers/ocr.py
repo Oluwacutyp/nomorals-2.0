@@ -132,7 +132,8 @@ class OCRProvider(LLMProvider):
     def health(self) -> bool:
         return self.health_detail()[0]
 
-    def health_detail(self) -> tuple[bool, str]:
+    def health_detail(self, *, timeout: float | None = None
+                      ) -> tuple[bool, str]:
         """Liveness probe plus the failure reason.
 
         The only way this provider is dead is a missing tesseract

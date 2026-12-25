@@ -103,10 +103,15 @@ def _message(text, *, chat_key="test-chat", message_id="m1",
 
 def test_lookup_key_services_registered():
     svcs = lookup_key_services()
+    # Derive the roster from the registry constant (it grew by 19:
+    # LLM providers + more lookup rungs joined hand-over) instead
+    # of pinning a frozen list that rots on every registration.
     assert [s.id for s in svcs] == list(LOOKUP_KEY_SERVICE_IDS)
-    assert [s.id for s in svcs] == [
-        "numverify", "dehashed", "intelx", "truecaller",
-        "leakcheck", "groq", "openrouter", "venice"]
+    assert len({s.id for s in svcs}) == len(svcs), "no duplicate ids"
+    # The original hand-over core is still registered.
+    assert {"numverify", "dehashed", "intelx", "truecaller",
+            "leakcheck", "groq", "openrouter", "venice"} <= {
+                s.id for s in svcs}
     by_id = {s.id: s for s in svcs}
     assert by_id["numverify"].env_keys == ("NM_NUMVERIFY_API_KEY",)
     assert by_id["dehashed"].env_keys == (
@@ -115,16 +120,22 @@ def test_lookup_key_services_registered():
     assert by_id["truecaller"].env_keys == ("NM_TRUECALLER_TOKEN",)
     assert by_id["leakcheck"].env_keys == ("NM_LEAKCHECK_API_KEY",)
     for svc in svcs:
-        assert svc.token_url.startswith("https://")
-    # Lookup services are pure hand-over; LLM key services
-    # (groq/openrouter/venice) also have a provision drive, so they
-    # are not pure hand-over — /keys set still works via the allowlist.
-    # Five lookup services now (leakcheck joined from lookup-deep).
-    for svc in svcs[:5]:
-        assert _is_key_handoff_service(svc) is True
-    for svc in svcs[5:]:
-        assert _is_key_handoff_service(svc) is False
-        assert svc.flow and svc.validator
+        assert svc.token_url.startswith("https://"), svc.id
+        assert svc.env_keys, svc.id
+    # Classification derives from each service's own shape, not
+    # roster position: pure hand-over services have nothing for a
+    # drive to do; drive-capable ones (LLM providers, numverify
+    # since it gained a flow) carry flow + validator, and /keys set
+    # still arms hand-over for them via the allowlist.
+    for svc in svcs:
+        if _is_key_handoff_service(svc):
+            assert not (svc.flow or svc.validator
+                        or svc.signup_flow or svc.signup_url), svc.id
+        else:
+            assert svc.flow and svc.validator, svc.id
+    # Both classes are actually present in the roster.
+    assert any(_is_key_handoff_service(s) for s in svcs)
+    assert any(not _is_key_handoff_service(s) for s in svcs)
     assert _is_key_handoff_service(
         get_provision_service("huggingface")) is False
 
@@ -167,14 +178,32 @@ def test_keys_set_unknown_service(vault):
     rt = _StubRuntime(vault)
     out = rt._control_keys("set nope", chat_key="test-chat",
                            message=_message(""))
-    assert "no lookup key service" in out
+    # Current wording names the miss and lists what IS hand-over.
+    assert "no key service 'nope'" in out
+    assert LOOKUP_KEY_SERVICE_IDS[0] in out
 
 
 def test_keys_set_drive_service_redirects(vault):
+    # A registered service that is NOT on the hand-over allowlist
+    # (ollama: local, keyless) still redirects to /provision.
     rt = _StubRuntime(vault)
+    assert "ollama" not in LOOKUP_KEY_SERVICE_IDS
+    out = rt._control_keys("set ollama", chat_key="test-chat",
+                           message=_message(""))
+    assert "/provision ollama" in out
+    assert "test-chat" not in rt._provision_state()["intakes"]
+
+
+def test_keys_set_allowlisted_drive_service_arms_capture(vault):
+    # Design (not a bug): drive-capable services ON the hand-over
+    # allowlist (huggingface joined it) arm key capture — the owner
+    # may hand a key over instead of running the drive.
+    rt = _StubRuntime(vault)
+    assert "huggingface" in LOOKUP_KEY_SERVICE_IDS
     out = rt._control_keys("set huggingface", chat_key="test-chat",
                            message=_message(""))
-    assert "/provision huggingface" in out
+    assert "NEXT message" in out
+    assert "test-chat" in rt._provision_state()["intakes"]
 
 
 def test_keys_non_operator_refused(vault):
@@ -253,11 +282,51 @@ def test_dehashed_handoff_email_then_key(vault, env_keys):
 # ── /provision redirect ──────────────────────────────────────────────
 
 def test_provision_redirects_key_handoff_service(vault):
+    # A PURE hand-over service (derived from the registry, not a
+    # frozen name — numverify gained a drive flow, so /provision
+    # numverify now runs the drive instead of redirecting).
+    svc = next(s for s in lookup_key_services()
+               if _is_key_handoff_service(s))
+    rt = _StubRuntime(vault)
+    out = rt._control_provision(svc.id, chat_key="test-chat",
+                                message=_message(""))
+    assert f"/keys set {svc.id}" in out
+    assert svc.token_url in out
+
+
+def test_provision_drive_service_faked_leg_stalls_honestly(
+        vault, monkeypatch):
+    # numverify is drive-capable now: /provision runs the drive,
+    # whose identity leg reaches a real tempmail service. The rig
+    # must fake that leg — never live network in a test — and the
+    # reply must carry the drive's honest stall, nothing stored.
+    import nomorals.accounts.provisioning as provisioning
+
+    calls = []
+
+    class _FakeDriver:
+        def __init__(self, vault_obj, open_tab=None,
+                     captcha_solver=None):
+            calls.append(("init", open_tab is not None))
+
+        def provision(self, service_id, progress=None, cancel=None,
+                      force_new_account=None):
+            calls.append(("provision", service_id))
+            return SimpleNamespace(
+                ok=False, service_id=service_id, step="identity",
+                outcome="stalled", warnings=[],
+                message=(f"provisioning {service_id} stalled at "
+                         "identity (tempmail leg faked in test) — "
+                         "nothing was stored."))
+
+    monkeypatch.setattr(provisioning, "ProvisionDriver", _FakeDriver)
     rt = _StubRuntime(vault)
     out = rt._control_provision("numverify", chat_key="test-chat",
                                 message=_message(""))
-    assert "/keys set numverify" in out
-    assert "numverify.com" in out
+    assert ("provision", "numverify") in calls
+    assert "stalled at identity" in out
+    assert "nothing was stored" in out
+    assert "/keys set numverify" not in out
 
 
 # ── GitHub token handoff ─────────────────────────────────────────────

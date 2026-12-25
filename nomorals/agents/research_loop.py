@@ -54,6 +54,7 @@ from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from ..storage.kv import KVStore
+from .failures import record_failure
 from .features import feature_enabled
 from .notifier import Notifier, _in_quiet_hours_now
 from .topic_engine import TopicEngine, staleness_eligibility, topic_ages
@@ -814,8 +815,15 @@ def ensure_research_job(context: Any) -> dict[str, Any]:
     sched = Scheduler(context)
     hours = research_hours()
     f"every {int(hours * 3600)}s"
-    job = ensure_job(sched, RESEARCH_LOOP_JOB, f"every {hours:g}h", "tool",
-                    {"tool": "research_loop", "args": {"action": "tick"}})
+    job = ensure_job(
+        sched, RESEARCH_LOOP_JOB, f"every {hours:g}h", "tool",
+        {"tool": "research_loop", "args": {"action": "tick"}},
+        # The duck-path failures ensure_job absorbs (list/remove)
+        # belong in the agents failure ledger under this site —
+        # without on_error they vanished when the registrar moved
+        # to the canonical upsert seam.
+        on_error=lambda _site, exc: record_failure(
+            "research_loop.ensure_research_job", exc))
     _log.info("scheduled research loop job: every %.2gh", hours)
     # scheduled = the job now exists at the wanted spec (created
     # OR updated in place); already_scheduled = it existed

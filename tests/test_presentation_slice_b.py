@@ -30,6 +30,11 @@ def _flat(msg) -> dict:
 class _FakeEngine:
     def __init__(self, live=None):
         self._live = live
+        # The real engine's registry: _control_game's list verb
+        # authors one start button per registered game from
+        # engine.games (B3) — the rig mirrors that shape.
+        self.games = {"ttt": SimpleNamespace(name="ttt"),
+                      "chess": SimpleNamespace(name="chess")}
 
     def live(self, chat_key):  # noqa: ARG002
         return self._live
@@ -63,6 +68,8 @@ def test_game_list_buttons_match_the_display_no_live_room():
     # because there is nothing on screen they would act on
     assert "game rematch" not in datas
     assert "game quit" not in datas
+    # one actionable start button per registered game
+    assert "game ttt" in datas
     assert "tic tac toe" in out.text  # the catalog itself
 
 

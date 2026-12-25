@@ -421,11 +421,24 @@ def _joined_text(node: ast.JoinedStr) -> str:
     return "".join(parts)
 
 
-def scan_hints(root: Path) -> list[tuple[str, int, str, str]]:
-    """Every action-hint literal in the funnel under ``root``:
-    (module basename, line, pattern name, literal text)."""
-    hits: list[tuple[str, int, str, str]] = []
-    for path in sorted(root.glob(FUNNEL_GLOB)):
+# Parsed funnel literals, shared by the guard tests: the funnel is
+# ~14 MB of Python and each test used to ast.parse + walk it all
+# again (wave 67).  Keyed by a (path, size, mtime_ns) fingerprint
+# so the planted-bypass test's mutated scratch copy rescans.
+_FUNNEL_CACHE: dict[tuple, list[tuple[str, int, str, str]]] = {}
+
+
+def _funnel_literals(root: Path) -> list[tuple[str, int, str, str]]:
+    """(module, line, text, kind) for every string literal in the
+    funnel; kind is docstring / joined-inner / plain / joined."""
+    paths = sorted(root.glob(FUNNEL_GLOB))
+    fingerprint = tuple(
+        (str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in paths)
+    cached = _FUNNEL_CACHE.get(fingerprint)
+    if cached is not None:
+        return cached
+    literals: list[tuple[str, int, str, str]] = []
+    for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         docs = _docstring_nodes(tree)
         inner: set[int] = set()
@@ -434,24 +447,33 @@ def scan_hints(root: Path) -> list[tuple[str, int, str, str]]:
                 for value in node.values:
                     inner.add(id(value))
         for node in ast.walk(tree):
-            text = ""
-            line = 0
             if isinstance(node, ast.Constant) \
                     and isinstance(node.value, str):
-                if id(node) in docs or id(node) in inner:
-                    continue
-                text = _literal_text(node)
-                line = node.lineno
+                kind = ("docstring" if id(node) in docs
+                        else "joined-inner" if id(node) in inner
+                        else "plain")
+                literals.append((path.name, node.lineno,
+                                 _literal_text(node), kind))
             elif isinstance(node, ast.JoinedStr):
-                text = _joined_text(node)
-                line = node.lineno
-            else:
-                continue
-            for name, rx in HINT_PATTERNS.items():
-                if rx.search(text):
-                    hits.append((path.name, line, name,
-                                 text.replace("\n", " ")))
-                    break
+                literals.append((path.name, node.lineno,
+                                 _joined_text(node), "joined"))
+    _FUNNEL_CACHE.clear()
+    _FUNNEL_CACHE[fingerprint] = literals
+    return literals
+
+
+def scan_hints(root: Path) -> list[tuple[str, int, str, str]]:
+    """Every action-hint literal in the funnel under ``root``:
+    (module basename, line, pattern name, literal text)."""
+    hits: list[tuple[str, int, str, str]] = []
+    for module, line, text, kind in _funnel_literals(root):
+        if kind not in ("plain", "joined"):
+            continue
+        for name, rx in HINT_PATTERNS.items():
+            if rx.search(text):
+                hits.append((module, line, name,
+                             text.replace("\n", " ")))
+                break
     return hits
 
 
@@ -470,17 +492,9 @@ class HintGuardTests(unittest.TestCase):
         literal — the registry cannot quietly rot into a
         blanket grandfather clause."""
         texts: dict[str, list[str]] = {}
-        for path in sorted(_REPO.glob(FUNNEL_GLOB)):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            docs = _docstring_nodes(tree)
-            bucket = texts.setdefault(path.name, [])
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Constant) \
-                        and isinstance(node.value, str) \
-                        and id(node) not in docs:
-                    bucket.append(str(node.value))
-                elif isinstance(node, ast.JoinedStr):
-                    bucket.append(_joined_text(node))
+        for module, _line, text, kind in _funnel_literals(_REPO):
+            if kind != "docstring":
+                texts.setdefault(module, []).append(text)
         for module, key, why in HINT_EXCEPTIONS:
             self.assertTrue(why.strip(), f"empty reason: {key}")
             self.assertTrue(

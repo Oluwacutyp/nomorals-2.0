@@ -282,7 +282,11 @@ class SpeakStreamTest(unittest.TestCase):
     def test_split_sentences_never_raises(self):
         self.assertEqual(_split_sentences(""), [])
         self.assertEqual(_split_sentences("no punctuation"), ["no punctuation"])
-        self.assertEqual(len(_split_sentences("a. b! c? d… e\nf")), 6)
+        # Capitalized sentences: a period before a lowercase word is
+        # an abbreviation/initial ambiguity the segmenter merges by
+        # design (media/sentence.py), not a boundary.
+        self.assertEqual(len(_split_sentences(
+            "Alpha. Bravo! Charlie? Delta… Echo\nFoxtrot")), 6)
 
 
 # --------------------------------------------------------------------------
@@ -502,7 +506,10 @@ class FetchPiperVoiceTest(unittest.TestCase):
         self.assertIn("not found", str(ctx.exception))
 
     def test_missing_hf_hub_is_helpful(self):
-        sys.modules.pop("huggingface_hub", None)
+        # None in sys.modules makes the import fail even on a box
+        # where huggingface_hub is installed — popping it would
+        # re-import the real package and reach the real network.
+        sys.modules["huggingface_hub"] = None
         from nomorals.voice.fetch import fetch_piper_voice
 
         with self.assertRaises(RuntimeError) as ctx:

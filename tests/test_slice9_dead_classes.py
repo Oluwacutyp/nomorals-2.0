@@ -80,26 +80,49 @@ REMOVED_CLASSES = ["_SettleAbort", "SetupLayout", "BehaviorClass"]
 
 
 def _py_files(*bases):
+    from nomorals.core.source_index import python_files
+
     for base in bases:
-        for path in (ROOT / base).rglob("*.py"):
-            yield path
+        yield from python_files(ROOT / base)
+
+
+_OCCURRENCE_CACHE: dict | None = None
 
 
 def _occurrences(name):
-    """(file, line) hits for ``name`` as a word, repo-wide .py files."""
-    pat = re.compile(r"\b" + re.escape(name) + r"\b")
-    hits = []
-    for path in _py_files("nomorals", "tests", "bridge"):
-        if path == Path(__file__):
-            continue  # this file names the removed classes in its verdicts
-        try:
-            text = path.read_text(errors="ignore")
-        except OSError:
-            continue
-        for i, line in enumerate(text.splitlines(), 1):
-            if pat.search(line):
-                hits.append((str(path.relative_to(ROOT)), i))
-    return hits
+    """(file, line) hits for ``name`` as a word, repo-wide .py files.
+
+    One cached pass for all removed names (wave 68) instead of a
+    full repo re-read per name; this file itself is excluded —
+    it names the removed classes in its verdicts.
+    """
+    global _OCCURRENCE_CACHE
+    if _OCCURRENCE_CACHE is None:
+        from nomorals.core.source_index import cached_file_facts
+
+        pat = re.compile(
+            r"\b(?:" + "|".join(map(re.escape, REMOVED_CLASSES))
+            + r")\b")
+
+        def extract(_path, raw):
+            hits: dict[str, list[int]] = {}
+            text = raw.decode("utf-8", errors="ignore")
+            for i, line in enumerate(text.splitlines(), 1):
+                for found in pat.findall(line):
+                    hits.setdefault(found, []).append(i)
+            return hits or None
+
+        paths = [p for p in _py_files("nomorals", "tests", "bridge")
+                 if p != Path(__file__)]
+        _OCCURRENCE_CACHE = cached_file_facts(
+            "slice9-removed-occurrences", ROOT, paths,
+            prefilter=re.compile(
+                rb"(?:_SettleAbort|SetupLayout|BehaviorClass)"),
+            extract=extract)
+    return sorted(
+        (rel, line)
+        for rel, hits in _OCCURRENCE_CACHE.items()
+        for line in hits.get(name, []))
 
 
 class RemovedClassesTests(unittest.TestCase):
@@ -282,34 +305,54 @@ class TemplateLiveTests(unittest.TestCase):
 # ---------------------------------------------------------------- guard
 def _guard_scan():
     """{class name: (def file, non-def reference count)} for builders +
-    documents (templates excluded: generated-project code)."""
-    word_counts: dict[str, int] = {}
-    word_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-    for path in _py_files("nomorals", "tests", "bridge"):
-        rel = str(path.relative_to(ROOT))
-        if any(ex in rel.replace("\\", "/") for ex in GUARD_EXCLUDED):
-            continue
+    documents (templates excluded: generated-project code).
+
+    Two cached phases (wave 68) instead of word-counting every
+    identifier in the repo per run: class names defined in the
+    guarded packages, then occurrence counts of just those names
+    repo-wide.  Later definitions overwrite earlier ones in
+    sorted-path/walk order, exactly as the uncached scan did.
+    """
+    from nomorals.core.source_index import (
+        cached_file_facts, cached_word_counts, python_files)
+
+    def extract_classes(_path, raw):
         try:
-            text = path.read_text(errors="ignore")
-        except OSError:
-            continue
-        for word in word_re.findall(text):
-            word_counts[word] = word_counts.get(word, 0) + 1
-    found = {}
+            tree = ast.parse(raw.decode("utf-8", errors="ignore"))
+        except SyntaxError:
+            return None
+        names = [node.name for node in ast.walk(tree)
+                 if isinstance(node, ast.ClassDef)]
+        return names or None
+
+    guarded = []
     for pkg in ("nomorals/builders", "nomorals/documents"):
-        for path in sorted((ROOT / pkg).rglob("*.py")):
-            rel = str(path.relative_to(ROOT))
-            if any(ex in rel.replace("\\", "/") for ex in GUARD_EXCLUDED):
-                continue
-            try:
-                tree = ast.parse(path.read_text(errors="ignore"))
-            except SyntaxError:
-                continue
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ClassDef):
-                    # one occurrence is the definition line itself
-                    refs = word_counts.get(node.name, 0) - 1
-                    found[node.name] = (rel, max(refs, 0))
+        guarded.extend(
+            p for p in python_files(ROOT / pkg)
+            if not any(ex in p.relative_to(ROOT).as_posix()
+                       for ex in GUARD_EXCLUDED))
+    definitions = cached_file_facts(
+        "slice9-guard-classes", ROOT, sorted(guarded),
+        prefilter=re.compile(rb"class\s"), extract=extract_classes)
+    # cached_file_facts keys by relative path; restore the
+    # sorted-path order the overwrite rule depends on.
+    ordered = [(rel, definitions[rel]) for rel in sorted(definitions)]
+    candidates = {name for _rel, names in ordered for name in names}
+    repo_paths = [
+        p for p in _py_files("nomorals", "tests", "bridge")
+        if not any(ex in p.relative_to(ROOT).as_posix()
+                   for ex in GUARD_EXCLUDED)]
+    counts: dict[str, int] = {}
+    for per_file in cached_word_counts(
+            "slice9-guard", ROOT, repo_paths, candidates).values():
+        for word, count in per_file.items():
+            counts[word] = counts.get(word, 0) + count
+    found = {}
+    for rel, names in ordered:
+        for name in names:
+            # one occurrence is the definition line itself
+            refs = counts.get(name, 0) - 1
+            found[name] = (rel, max(refs, 0))
     return found
 
 

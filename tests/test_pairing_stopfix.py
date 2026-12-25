@@ -323,13 +323,19 @@ def test_fresh_pair_clears_intent(tmp_path):
 # ── 5. /platforms tells the truth ───────────────────────────────────
 
 def test_platforms_renders_owner_stopped(tmp_path):
+    # /platforms renders platform names in the surface's styled
+    # font (design.surface_name) while state words and the /start
+    # command stay plain. Derive the plain reading with the design
+    # system's own stripper instead of pinning styled glyphs.
+    from nomorals.social.chat.design import plain as _plain
+
     sup, registry, _ = make_supervisor(tmp_path)
     rt = make_runtime(tmp_path, sup)
-    plain = rt.handle_control("/platforms", "local:owner")
+    plain = _plain(rt.handle_control("/platforms", "local:owner"))
     assert "whatsapp: not running — start with /start whatsapp" \
         in plain
     registry.set_owner_stopped("whatsapp", True)
-    stopped = rt.handle_control("/platforms", "local:owner")
+    stopped = _plain(rt.handle_control("/platforms", "local:owner"))
     assert "whatsapp: stopped (by you) — /start whatsapp " \
         "to resume" in stopped
     assert "whatsapp: not running" not in stopped

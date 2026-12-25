@@ -70,10 +70,29 @@ class GomokuPlayTests(unittest.TestCase):
         return room
 
     def test_counts(self):
-        # 45 after §3C.5 registered the laser-asteroids game;
-        # 46 when slice 1 added bingo; 48 when slice 15 added
-        # party + predict.
-        self.assertEqual(len(self.engine.games), 48)
+        # Derived, not pinned (wave67): the registry is exactly
+        # the union of the catalogue group tuples the engine
+        # registers — a new game joining a tuple is covered
+        # automatically, a game registered from nowhere (or a
+        # tuple entry silently dropped) fails here. 51 at
+        # wave67 (guesssong/clicker/uno after party+predict's 48).
+        from nomorals.games.games.ambitious import AMBITIOUS_GAMES
+        from nomorals.games.games.arcade import ARCADE_GAMES
+        from nomorals.games.games.cards import CARDS_GAMES
+        from nomorals.games.games.casino import CASINO_GAMES
+        from nomorals.games.games.easy import EASY_GAMES
+        from nomorals.games.games.medium import MEDIUM_GAMES
+        from nomorals.games.games.puzzles import PUZZLE_GAMES
+        from nomorals.games.games.pvp import PVP_GAMES
+        from nomorals.games.games.wild import WILD_GAMES
+
+        catalogue = {g.name for group in (
+            EASY_GAMES, MEDIUM_GAMES, AMBITIOUS_GAMES, WILD_GAMES,
+            ARCADE_GAMES, CARDS_GAMES, CASINO_GAMES, INBOX_GAMES,
+            PUZZLE_GAMES, PVP_GAMES) for g in group}
+        self.assertEqual(set(self.engine.games), catalogue)
+        self.assertTrue(
+            {"guesssong", "clicker", "uno"} <= catalogue)
 
     def test_move_and_house_replies(self):
         room = self._start()
@@ -359,9 +378,15 @@ class InboxAsyncTests(unittest.TestCase):
                         "sudoku",
                         # predict is a slow arena: an unresolved
                         # prediction stays open 3 days, then closes
-                        "predict"):
+                        "predict",
+                        # clicker is an idle game by design: income
+                        # accrues while away, so its table lives a
+                        # month of quiet (30d, arcade.ClickerGame)
+                        "clicker"):
                 continue
             self.assertIsNone(g.idle_ttl, name)
+        self.assertEqual(self.engine.games["clicker"].idle_ttl,
+                         30 * 24 * 3600)
 
 
 # ── 3. trigger gating: NL only in the owner's DM, commands everywhere ───────
@@ -417,7 +442,12 @@ class StructuralGateTests(unittest.TestCase):
     """CoreMind.handle: NL game intents die outside the owner's DM."""
 
     def setUp(self):
-        self.mind = CoreMind(None, runtime=None)
+        # No runtime attached: production CoreMind fails closed
+        # (no DM is the owner's without an operator check), so
+        # the rig opts into the test-only plain-DM gate the
+        # profile-runtime work added for exactly this shape.
+        self.mind = CoreMind(None, runtime=None,
+                             allow_no_runtime_dm=True)
 
     def test_group_chat_nl_never_routes(self):
         for text in ("let's play poker", "play checkers", "start gomoku"):
@@ -500,10 +530,28 @@ class QuitClearsEveryGameTests(unittest.TestCase):
     def test_registry_count(self):
         engine, _db, _sent = make_engine()
         try:
-            # 45 after §3C.5 registered the laser-asteroids game;
-            # 46 when slice 1 added bingo; 48 when slice 15 added
-            # party + predict.
-            self.assertEqual(len(engine.games), 48)
+            # Derived from the catalogue tuples (see test_counts)
+            # — quit coverage below iterates this same registry,
+            # so every registered game is quit-tested by
+            # construction, new games included.
+            from nomorals.games.games.ambitious import (
+                AMBITIOUS_GAMES)
+            from nomorals.games.games.arcade import ARCADE_GAMES
+            from nomorals.games.games.cards import CARDS_GAMES
+            from nomorals.games.games.casino import CASINO_GAMES
+            from nomorals.games.games.easy import EASY_GAMES
+            from nomorals.games.games.medium import MEDIUM_GAMES
+            from nomorals.games.games.puzzles import PUZZLE_GAMES
+            from nomorals.games.games.pvp import PVP_GAMES
+            from nomorals.games.games.wild import WILD_GAMES
+
+            catalogue = {g.name for group in (
+                EASY_GAMES, MEDIUM_GAMES, AMBITIOUS_GAMES,
+                WILD_GAMES, ARCADE_GAMES, CARDS_GAMES,
+                CASINO_GAMES, INBOX_GAMES, PUZZLE_GAMES,
+                PVP_GAMES) for g in group}
+            self.assertEqual(set(engine.games), catalogue)
+            self.assertGreaterEqual(len(engine.games), 51)
         finally:
             engine.shutdown()
 

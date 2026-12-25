@@ -1090,20 +1090,35 @@ def content_spec(kind: str, **fields: Any) -> dict[str, Any]:
             "title": str(fields.get("title", "")),
             "description": str(fields.get("description", "")),
             "buttonText": str(fields.get("button_text", "Options")),
+            # SINGLE_SELECT + the <biz> list node are what
+            # receivers require (waves 49/68); a spec without
+            # listType relays a list clients may drop.
+            "listType": 1,
             "sections": list(fields.get("sections", ())),
         }}
     if kind == "buttons":
+        # Wave 68: the legacy buttonsMessage form is dead on
+        # current clients for unofficial senders (landed as
+        # bare text, no buttons, no error). Migrate to the
+        # InteractiveMessage NativeFlow quick_reply form the
+        # bridges send, biz node beside it at relay time.
+        import json as _json
+
         buttons = list(fields.get("buttons", ()))
         if not (1 <= len(buttons) <= 3):
             raise ValueError("reply buttons cap at 3")
-        return {"buttonsMessage": {
-            "contentText": str(fields.get("text", "")),
-            "buttons": [
-                {"buttonId": str(b.get("id", i)),
-                 "buttonText": {"displayText": str(b.get("text", ""))},
-                 "type": 1}
-                for i, b in enumerate(buttons)],
-            "headerType": 1,
+        return {"interactiveMessage": {
+            "body": {"text": str(fields.get("text", ""))},
+            "nativeFlowMessage": {
+                "buttons": [
+                    {"name": "quick_reply",
+                     "buttonParamsJson": _json.dumps({
+                         "id": str(b.get("id", i)),
+                         "display_text": str(
+                             b.get("text", ""))[:25]})}
+                    for i, b in enumerate(buttons)],
+                "messageVersion": 3,
+            },
         }}
     if kind == "interactive":
         # Typed native-flow spec (wave 28): fields["spec"] is an

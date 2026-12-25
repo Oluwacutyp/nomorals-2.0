@@ -256,14 +256,27 @@ def test_router_verify_sends_no_timeout_field():
     provider = OpenAICompatProvider(base_url="http://x/v1", api_key="k",
                                     model="m", timeout=120.0)
     seen: dict = {}
-    provider.http.post_json = lambda url, payload, **kw: (
-        seen.update(payload=dict(payload), timeout=kw.get("timeout")),
-        _chat_ok("pong"))[1]
+    from types import SimpleNamespace
+
+    def fake_get(url, **kw):
+        seen.update(url=url, timeout=kw.get("timeout"))
+        return SimpleNamespace(ok=True, status_code=200, text="{}")
+
+    def fake_post(url, payload, **kw):  # verify must never generate
+        seen["payload"] = dict(payload)
+        return _chat_ok("pong")
+
+    provider.http.get = fake_get
+    provider.http.post_json = fake_post
     router = LLMRouter()
     router.add(provider, primary=True)
     report = router.verify(timeout_seconds=10.0)
     assert report["ok"] == ["openai_compat"]
-    assert "timeout" not in seen["payload"]
+    # Non-generative probe: GET /models, no chat payload at all
+    # (so no "timeout" field can leak into one), and the verify
+    # budget bounds the probe call itself.
+    assert seen["url"].endswith("/models")
+    assert "payload" not in seen
     assert seen["timeout"] == 10.0
 
 
@@ -282,7 +295,10 @@ def test_router_total_failure_reports_the_whole_chain():
         def chat(self, messages, params=None, **kw):
             return LLMResponse(text="", model="m", error=self._err)
 
-    router = LLMRouter()
+    # Explicit uncapped budget: this pin is about chain reporting,
+    # and budget_mode='required' would (correctly) refuse dispatch
+    # before either provider is attempted.
+    router = LLMRouter(budget_mode="unlimited")
     router.add(Boom("first", "429 rate limited"), primary=True)
     router.add(Boom("second", "401 invalid api key"))
     resp = router.chat([Message.user("hi")])

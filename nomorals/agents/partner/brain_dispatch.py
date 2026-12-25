@@ -306,12 +306,38 @@ def dispatch_kind_handlers() -> dict[str, str]:
     if _KIND_HANDLERS_CACHE is not None \
             and mtime == _KIND_HANDLERS_MTIME:
         return _KIND_HANDLERS_CACHE
-    mapping: dict[str, str] = {}
+    # Cross-process cache: parsing the ~1 MB runtime.py and walking
+    # its 751-branch chain cost seconds in every fresh process
+    # (every PartnerRuntime construction warms this gate — wave 67).
+    # The cached map is keyed by the file's stat/content hash, so a
+    # changed chain always reparses; the chain remains the table.
     try:
-        tree = ast.parse(textwrap.dedent(path.read_text(encoding="utf-8")))
-    except (OSError, SyntaxError) as exc:
+        from ...core.source_index import cached_file_facts
+
+        facts = cached_file_facts(
+            "kind-handlers", path.parent, [path], prefilter=None,
+            extract=lambda _p, raw: _parse_kind_handlers(raw))
+        cached = facts.get(path.name)
+        if isinstance(cached, dict) and cached:
+            _KIND_HANDLERS_CACHE = dict(cached)
+            _KIND_HANDLERS_MTIME = mtime
+            return _KIND_HANDLERS_CACHE
+    except Exception:  # noqa: BLE001 - cache is an optimisation
+        _log.debug("brain_dispatch: kind-handler cache miss",
+                   exc_info=True)
+    mapping = _parse_kind_handlers(path.read_bytes()) or {}
+    _KIND_HANDLERS_CACHE = mapping
+    _KIND_HANDLERS_MTIME = mtime
+    return mapping
+
+
+def _parse_kind_handlers(raw: bytes) -> dict[str, str] | None:
+    try:
+        tree = ast.parse(textwrap.dedent(raw.decode("utf-8")))
+    except (UnicodeDecodeError, SyntaxError) as exc:
         _log.warning("brain_dispatch: cannot parse runtime.py: %s", exc)
-        return dict(_KIND_HANDLERS_CACHE or {})
+        return None
+    mapping: dict[str, str] = {}
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef) \
                 or node.name != "_handle_control_inner":
@@ -333,8 +359,6 @@ def dispatch_kind_handlers() -> dict[str, str]:
                 continue
             for kind in kinds:
                 mapping.setdefault(kind, handler)
-    _KIND_HANDLERS_CACHE = mapping
-    _KIND_HANDLERS_MTIME = mtime
     return mapping
 
 
@@ -379,17 +403,29 @@ def _kinds_in_test(test: ast.AST) -> list[str]:
 
 
 def _first_handler_call(stmt: ast.If) -> str | None:
-    """The first ``self._control_*`` (or module-function) call in a branch."""
-    for node in ast.walk(stmt):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if isinstance(func, ast.Attribute) \
-                and isinstance(func.value, ast.Name) \
-                and func.value.id == "self":
-            return func.attr
-        if isinstance(func, ast.Name):
-            return func.id
+    """The first ``self._control_*`` (or module-function) call in a branch.
+
+    Breadth-first over the branch body only: BFS finds the shallow
+    ``return self._control_x(...)`` before deeper guard calls
+    (``self._is_operator(...)``), and staying out of ``orelse``
+    keeps the scan linear in chain length instead of re-walking
+    every later branch for each kind (wave 67; mapping verified
+    identical on the live chain).
+    """
+    from collections import deque
+
+    queue: deque[ast.AST] = deque(stmt.body)
+    while queue:
+        node = queue.popleft()
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Attribute) \
+                    and isinstance(func.value, ast.Name) \
+                    and func.value.id == "self":
+                return func.attr
+            if isinstance(func, ast.Name):
+                return func.id
+        queue.extend(ast.iter_child_nodes(node))
     return None
 
 

@@ -135,6 +135,12 @@ func (b *bridge) handleCommand(cc *clientConn, req request) {
 		b.cmdEdit(ctx, cc, id, req)
 	case "send_media":
 		b.cmdSendMedia(ctx, cc, id, req)
+	case "send_list":
+		b.cmdSendList(ctx, cc, id, req)
+	case "send_buttons":
+		b.cmdSendButtons(ctx, cc, id, req)
+	case "send_flow":
+		b.cmdSendFlow(ctx, cc, id, req)
 	case "typing":
 		b.cmdTyping(ctx, cc, id, req)
 	case "history":
@@ -1463,6 +1469,319 @@ func buildListMessagePage(body string, flat []waButton,
 		}},
 		ContextInfo: quote,
 	}}
+}
+
+
+// ── authored interactive verbs (wave 68) ─────────────────────────
+// send_list / send_buttons / send_flow existed only Python-side:
+// neither bridge implemented them, so authored list/CTA/flow
+// sends died "unknown cmd" live while fake-bridge tests passed.
+// whatsmeow's GenerateWABinary adds the <biz> node beside
+// interactive/list messages (see bridgeBuildInfo), so these
+// ride the same SendMessage path as keyboard sends. A refused
+// list/buttons send degrades to text lines naming
+// buttons_form=text (that send's route failure, the cmdSend
+// precedent); a refused flow fails verbatim — no text lookalike.
+
+type authoredRow struct{ id, title, description string }
+type authoredSection struct {
+	title string
+	rows  []authoredRow
+}
+type authoredButton struct {
+	id, title, kind, url, phone, code string
+}
+
+func mapStr(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
+}
+
+func parseAuthoredSections(req request) []authoredSection {
+	raw, _ := req["sections"].([]any)
+	var sections []authoredSection
+	for _, secAny := range raw {
+		sec, _ := secAny.(map[string]any)
+		if sec == nil {
+			continue
+		}
+		out := authoredSection{title: mapStr(sec, "title")}
+		rows, _ := sec["rows"].([]any)
+		for _, rowAny := range rows {
+			row, _ := rowAny.(map[string]any)
+			if row == nil {
+				continue
+			}
+			out.rows = append(out.rows, authoredRow{
+				id:          mapStr(row, "id"),
+				title:       mapStr(row, "title"),
+				description: mapStr(row, "description"),
+			})
+		}
+		sections = append(sections, out)
+	}
+	return sections
+}
+
+func parseAuthoredButtons(req request) []authoredButton {
+	raw, _ := req["buttons"].([]any)
+	var buttons []authoredButton
+	for _, btnAny := range raw {
+		btn, _ := btnAny.(map[string]any)
+		if btn == nil {
+			continue
+		}
+		buttons = append(buttons, authoredButton{
+			id: mapStr(btn, "id"), title: mapStr(btn, "title"),
+			kind: mapStr(btn, "kind"), url: mapStr(btn, "url"),
+			phone: mapStr(btn, "phone"), code: mapStr(btn, "code"),
+		})
+	}
+	return buttons
+}
+
+func truncateRunes(text string, max int) string {
+	if runes := []rune(text); len(runes) > max {
+		return string(runes[:max])
+	}
+	return text
+}
+
+// buildAuthoredListMessage carries the authored sections whole
+// (titles + row descriptions), unlike the keyboard list form's
+// single synthetic section.
+func buildAuthoredListMessage(body, buttonText string,
+	sections []authoredSection) *waE2E.Message {
+	if buttonText == "" {
+		buttonText = "Choose"
+	}
+	out := make([]*waE2E.ListMessage_Section, 0, len(sections))
+	for _, sec := range sections {
+		rows := make([]*waE2E.ListMessage_Row, 0, len(sec.rows))
+		for _, row := range sec.rows {
+			rows = append(rows, &waE2E.ListMessage_Row{
+				RowID:       proto.String(row.id),
+				Title:       proto.String(truncateRunes(row.title, 24)),
+				Description: proto.String(truncateRunes(row.description, 72)),
+			})
+		}
+		out = append(out, &waE2E.ListMessage_Section{
+			Title: proto.String(truncateRunes(sec.title, 24)),
+			Rows:  rows,
+		})
+	}
+	return &waE2E.Message{ListMessage: &waE2E.ListMessage{
+		Description: proto.String(body),
+		ButtonText:  proto.String(truncateRunes(buttonText, 20)),
+		ListType:    waE2E.ListMessage_SINGLE_SELECT.Enum(),
+		Sections:    out,
+	}}
+}
+
+type flowButton struct {
+	name   string
+	params map[string]any
+}
+
+// buildNativeFlowMessage is interactiveMessage generalised past
+// quick_reply: CTA and flow buttons ride the same NativeFlow set.
+func buildNativeFlowMessage(body string,
+	buttons []flowButton) *waE2E.Message {
+	flowButtons := make(
+		[]*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton,
+		0, len(buttons))
+	for _, btn := range buttons {
+		params, _ := json.Marshal(btn.params)
+		flowButtons = append(flowButtons,
+			&waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+				Name:             proto.String(btn.name),
+				ButtonParamsJSON: proto.String(string(params)),
+			})
+	}
+	return &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
+		Body: &waE2E.InteractiveMessage_Body{
+			Text: proto.String(body)},
+		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+				Buttons:        flowButtons,
+				MessageVersion: proto.Int32(3),
+			},
+		},
+	}}
+}
+
+func authoredButtonsFlow(buttons []authoredButton) []flowButton {
+	flow := make([]flowButton, 0, len(buttons))
+	for _, btn := range buttons {
+		label := truncateRunes(btn.title, 25)
+		switch btn.kind {
+		case "url":
+			flow = append(flow, flowButton{"cta_url", map[string]any{
+				"display_text": label, "url": btn.url,
+				"merchant_url": btn.url}})
+		case "call":
+			flow = append(flow, flowButton{"cta_call", map[string]any{
+				"display_text": label, "phone_number": btn.phone}})
+		case "copy_code":
+			flow = append(flow, flowButton{"cta_copy", map[string]any{
+				"display_text": label, "copy_code": btn.code}})
+		default:
+			flow = append(flow, flowButton{"quick_reply",
+				map[string]any{
+					"display_text": label, "id": btn.id}})
+		}
+	}
+	return flow
+}
+
+func authoredButtonLines(buttons []authoredButton) string {
+	parts := make([]string, 0, len(buttons))
+	for _, btn := range buttons {
+		switch btn.kind {
+		case "url":
+			parts = append(parts, "• "+btn.title+" — "+btn.url)
+		case "call":
+			parts = append(parts, "• "+btn.title+" — "+btn.phone)
+		case "copy_code":
+			parts = append(parts,
+				"• "+btn.title+" — ```"+btn.code+"```")
+		default:
+			parts = append(parts, "• "+btn.title+" — ```/"+
+				strings.TrimPrefix(btn.id, "/")+"```")
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// sendAndRemember dispatches one message and records it exactly
+// like cmdSend's send closure (edit targets + forward cache).
+func (b *bridge) sendAndRemember(ctx context.Context, chat types.JID,
+	msg *waE2E.Message, text string) (types.MessageID, error) {
+	resp, err := b.cli.SendMessage(ctx, chat, msg)
+	if err != nil {
+		return "", err
+	}
+	rec := &remembered{
+		incoming: false, text: text,
+		id: resp.ID, chatJID: chat, tsMs: time.Now().UnixMilli(),
+	}
+	if b.cli.Store != nil && b.cli.Store.ID != nil {
+		rec.senderJID = b.cli.Store.ID.ToNonAD()
+	}
+	b.remember(chat, rec)
+	b.cacheMessage(string(resp.ID), msg, rec.senderJID)
+	return resp.ID, nil
+}
+
+func (b *bridge) cmdSendList(ctx context.Context,
+	cc *clientConn, id string, req request) {
+	chat, err := parseJID(req.str("chat"))
+	if err != nil {
+		b.fail(cc, id, err)
+		return
+	}
+	body := req.str("body")
+	sections := parseAuthoredSections(req)
+	total := 0
+	for _, sec := range sections {
+		total += len(sec.rows)
+	}
+	if strings.TrimSpace(body) == "" || total == 0 || total > 10 {
+		b.reply(cc, id, map[string]any{"ok": false, "error": "send_list needs body and 1..10 rows"})
+		return
+	}
+	mid, serr := b.sendAndRemember(ctx, chat,
+		buildAuthoredListMessage(body, req.str("button_text"),
+			sections), body)
+	if serr != nil {
+		var flat []waButton
+		for _, sec := range sections {
+			for _, row := range sec.rows {
+				flat = append(flat, waButton{row.title, row.id})
+			}
+		}
+		tmid, terr := b.sendAndRemember(ctx, chat,
+			b.textMessage(body+"\n"+buttonLines(flat), nil), body)
+		if terr != nil {
+			b.fail(cc, id, terr)
+			return
+		}
+		b.reply(cc, id, buttonsReply(
+			[]string{string(tmid)}, "text", 1))
+		return
+	}
+	b.reply(cc, id, buttonsReply([]string{string(mid)}, "list", 1))
+}
+
+func (b *bridge) cmdSendButtons(ctx context.Context,
+	cc *clientConn, id string, req request) {
+	chat, err := parseJID(req.str("chat"))
+	if err != nil {
+		b.fail(cc, id, err)
+		return
+	}
+	body := req.str("body")
+	buttons := parseAuthoredButtons(req)
+	if strings.TrimSpace(body) == "" || len(buttons) == 0 {
+		b.reply(cc, id, map[string]any{"ok": false, "error": "send_buttons needs body and buttons"})
+		return
+	}
+	mid, serr := b.sendAndRemember(ctx, chat,
+		buildNativeFlowMessage(body, authoredButtonsFlow(buttons)),
+		body)
+	if serr != nil {
+		tmid, terr := b.sendAndRemember(ctx, chat,
+			b.textMessage(body+"\n"+authoredButtonLines(buttons),
+				nil), body)
+		if terr != nil {
+			b.fail(cc, id, terr)
+			return
+		}
+		b.reply(cc, id, buttonsReply(
+			[]string{string(tmid)}, "text", 1))
+		return
+	}
+	b.reply(cc, id, buttonsReply(
+		[]string{string(mid)}, "interactive", 1))
+}
+
+func (b *bridge) cmdSendFlow(ctx context.Context,
+	cc *clientConn, id string, req request) {
+	chat, err := parseJID(req.str("chat"))
+	if err != nil {
+		b.fail(cc, id, err)
+		return
+	}
+	if strings.TrimSpace(req.str("flow_id")) == "" ||
+		strings.TrimSpace(req.str("flow_token")) == "" {
+		b.reply(cc, id, map[string]any{"ok": false, "error": "send_flow needs flow_id and flow_token"})
+		return
+	}
+	body := req.str("body")
+	if body == "" {
+		body = "Open the form"
+	}
+	cta := truncateRunes(req.str("cta"), 20)
+	if cta == "" {
+		cta = "Open"
+	}
+	msg := buildNativeFlowMessage(body, []flowButton{{"flow",
+		map[string]any{
+			"flow_message_version": "3",
+			"flow_id":              req.str("flow_id"),
+			"flow_token":           req.str("flow_token"),
+			"flow_cta":             cta,
+			"flow_action":          "navigate",
+			"flow_action_payload": map[string]any{
+				"screen": req.str("screen")},
+		}}})
+	mid, serr := b.sendAndRemember(ctx, chat, msg, body)
+	if serr != nil {
+		b.fail(cc, id, serr)
+		return
+	}
+	b.reply(cc, id, buttonsReply(
+		[]string{string(mid)}, "interactive", 1))
 }
 
 // buttonsFormName names the form a (style, keyboard) pair went out

@@ -391,9 +391,14 @@ class TestWiring:
     def test_tool_tonal_g2p_arpabet_action_names_tier(self):
         from types import SimpleNamespace
 
+        from nomorals.core.policy import CapabilitySet
         from nomorals.tools.registry import ToolRegistry
 
-        registry = ToolRegistry(SimpleNamespace())
+        # Owner-shaped context: grant resolves from
+        # context.capabilities (deny-closed otherwise —
+        # tonal_g2p carries fs.read, wave 67).
+        registry = ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all()))
         registry.register_builtins()
         outcome = registry.call("tonal_g2p", action="arpabet",
                                 word="hello")
@@ -405,9 +410,12 @@ class TestWiring:
     def test_tool_tonal_g2p_tiers_action(self):
         from types import SimpleNamespace
 
+        from nomorals.core.policy import CapabilitySet
         from nomorals.tools.registry import ToolRegistry
 
-        registry = ToolRegistry(SimpleNamespace())
+        # Owner-shaped context, as above (wave 67).
+        registry = ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all()))
         registry.register_builtins()
         outcome = registry.call("tonal_g2p", action="tiers")
         assert getattr(outcome, "ok", False), outcome

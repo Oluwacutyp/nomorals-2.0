@@ -54,6 +54,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +67,7 @@ __all__ = ["Migration", "MigrationRunner", "SchemaError", "generate_down"]
 _log = get_logger(__name__)
 
 
+@lru_cache(maxsize=None)
 def _fn_fingerprint(fn: Callable[..., Any]) -> str:
     """AST-normalized fingerprint of a migration function's behavior.
 

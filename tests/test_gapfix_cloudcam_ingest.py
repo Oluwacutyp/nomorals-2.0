@@ -69,6 +69,7 @@ from nomorals.media.mocap.wire import (
     encode_data_length,
     encode_frame,
 )
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 
@@ -764,7 +765,11 @@ class WiringTest(unittest.TestCase):
         _drop_all_sessions()
 
     def _registry(self):
-        registry = ToolRegistry(SimpleNamespace())
+        # Owner-shaped context: grant resolves from
+        # context.capabilities (deny-closed otherwise — mocap
+        # carries fs.write, wave 67).
+        registry = ToolRegistry(SimpleNamespace(
+            capabilities=CapabilitySet.all()))
         registry.register_builtins()
         return registry
 

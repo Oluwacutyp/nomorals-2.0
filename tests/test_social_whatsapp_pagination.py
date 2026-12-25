@@ -297,9 +297,16 @@ class AdapterPaginationTests(unittest.TestCase):
                 _wa_chat(), "pick", buttons=_keyboard(3)).ok)
             self.assertEqual(calls[-1].get("buttons_page_size"), 3)
 
-    def test_list_unacked_flips_to_text_at_threshold(self) -> None:
+    def test_list_unacked_swaps_to_native_never_text(self) -> None:
+        # Wave 68: unacked list sends swap the STARTING form
+        # to native quick_reply at the threshold — never to
+        # learned text (no tap != route failure; that verdict
+        # was the live /help plain-list bug). A pinned list
+        # preference is the owner's instruction and is never
+        # swapped by evidence.
         adapter, calls = _wa_adapter(self._tmp.name)
-        adapter.set_buttons_form_preference("list")
+        adapter._buttons_form_pref = "list"
+        adapter._buttons_form_pinned = False
         with mock.patch.dict(os.environ, {
                 "NM_WA_LIST_UNVERIFIED_THRESHOLD": "3"}):
             for _ in range(2):
@@ -310,68 +317,64 @@ class AdapterPaginationTests(unittest.TestCase):
             self.assertEqual(adapter._buttons_unacked_list, 2)
             self.assertTrue(adapter.send(
                 _wa_chat(), "menu", buttons=_keyboard(2)).ok)
-        # Third unacked list send: the ladder reaches text,
-        # ledgered, and later sends request the text form.
-        self.assertEqual(adapter._buttons_form_pref, "text")
-        self.assertEqual(
-            adapter.buttons_form_state()["preference"], "text")
+        self.assertEqual(adapter._buttons_form_pref, "")
         self.assertTrue(any(
             getattr(f, "site", "") ==
             "whatsapp.WhatsAppAdapter.send.buttons"
             ".list_unverified"
             for f in failures.recent_failures(5000)))
+        # Next send attempts native, not text.
         self.assertTrue(adapter.send(
             _wa_chat(), "menu", buttons=_keyboard(2)).ok)
-        self.assertEqual(calls[-1].get("buttons_style"), "text")
-        # A text report on a text request is the form working:
-        # it must NOT flip back to list (the old degradation
-        # reading) however often it repeats.
-        for _ in range(3):
-            self.assertTrue(adapter.send(
-                _wa_chat(), "menu", buttons=_keyboard(44)).ok)
-            self.assertEqual(calls[-1].get("buttons_style"),
-                             "text")
-        self.assertEqual(adapter._buttons_form_pref, "text")
+        self.assertNotEqual(calls[-1].get("buttons_style"), "text")
+        # Pinned list is honoured past the threshold.
+        adapter.set_buttons_form_preference("list")
+        with mock.patch.dict(os.environ, {
+                "NM_WA_LIST_UNVERIFIED_THRESHOLD": "2"}):
+            for _ in range(3):
+                self.assertTrue(adapter.send(
+                    _wa_chat(), "menu",
+                    buttons=_keyboard(2)).ok)
+        self.assertEqual(adapter._buttons_form_pref, "list")
+        self.assertTrue(adapter._buttons_form_pinned)
 
     def test_default_list_threshold_is_ten(self) -> None:
         adapter, _calls = _wa_adapter(self._tmp.name)
-        adapter.set_buttons_form_preference("list")
+        adapter._buttons_form_pref = "list"
+        adapter._buttons_form_pinned = False
         for _ in range(9):
             self.assertTrue(adapter.send(
                 _wa_chat(), "menu", buttons=_keyboard(2)).ok)
         self.assertEqual(adapter._buttons_form_pref, "list")
         self.assertTrue(adapter.send(
             _wa_chat(), "menu", buttons=_keyboard(2)).ok)
-        self.assertEqual(adapter._buttons_form_pref, "text")
+        # Wave 68: swaps to native, never learned text.
+        self.assertEqual(adapter._buttons_form_pref, "")
 
-    def test_list_degrading_to_text_counts_toward_threshold(
+    def test_list_degrading_to_text_swaps_to_native(
             self) -> None:
-        # This pins the LIST evidence loop, so navigation is
-        # off here: with it on, a wide keyboard pages native
-        # and never degrades from list at all.
+        # Wave 68: an ACTUAL list degradation is that send's
+        # text fallback; the next send starts from native.
+        # It never learns text, however often it repeats.
         patcher = mock.patch.dict(
             os.environ, {"NM_WA_BUTTON_NAV": "off"})
         patcher.start()
         self.addCleanup(patcher.stop)
-        # A wide keyboard asked for list; the bridge degraded
-        # it to text outright. One degradation pins list (the
-        # old contract) and counts against the list form;
-        # repeated degradations reach the threshold and flip
-        # on to text.
+
         def responder(cmd):
             return {"ok": True, "message_id": "M1",
                     "buttons_form": "text"}
 
-        adapter, _calls = _wa_adapter(self._tmp.name, responder)
-        with mock.patch.dict(os.environ, {
-                "NM_WA_LIST_UNVERIFIED_THRESHOLD": "2"}):
-            self.assertTrue(adapter.send(
-                _wa_chat(), "shop", buttons=_keyboard(44)).ok)
-            self.assertEqual(adapter._buttons_form_pref, "list")
-            self.assertEqual(adapter._buttons_unacked_list, 1)
-            self.assertTrue(adapter.send(
-                _wa_chat(), "shop", buttons=_keyboard(44)).ok)
-        self.assertEqual(adapter._buttons_form_pref, "text")
+        adapter, calls = _wa_adapter(self._tmp.name, responder)
+        self.assertTrue(adapter.send(
+            _wa_chat(), "shop", buttons=_keyboard(44)).ok)
+        self.assertEqual(adapter._buttons_form_pref, "")
+        # Next wide send attempts a tappable form again
+        # (list by width with nav off), not text.
+        self.assertTrue(adapter.send(
+            _wa_chat(), "shop", buttons=_keyboard(44)).ok)
+        self.assertEqual(calls[-1].get("buttons_style"), "list")
+        self.assertNotEqual(adapter._buttons_form_pref, "text")
 
     def test_tap_resets_both_counters(self) -> None:
         # This pins the evidence counters for the list shape,

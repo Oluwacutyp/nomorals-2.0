@@ -1487,8 +1487,21 @@ class Database:
         the surrounding transaction intact so the caller can roll the whole thing
         back. Returns the number of statements executed.
         """
+        statements = split_sql(script)
+        if not self.readonly:
+            # One job for the whole script, applied statement by
+            # statement on the writer's connection inside whatever
+            # transaction is open — same atomicity and ordering as
+            # execute() per statement, without a queue round-trip
+            # (enqueue + wait + lock churn) per statement.  A fresh
+            # migrate() is ~850 statements across 97 migrations;
+            # per-statement jobs made every fresh database (startup,
+            # every test setUp) pay that churn (wave 67).
+            self._check_txn_generation()
+            job = self._enqueue_job("statements", "", statements)
+            return int(self._wait_job(job, what="statement batch"))
         count = 0
-        for statement in split_sql(script):
+        for statement in statements:
             self.execute(statement)
             count += 1
         return count
@@ -3260,6 +3273,26 @@ class _WriteAgents:
                 db._safe(job.sql)
             elif job.kind == "script":
                 conn.executescript(job.sql)
+            elif job.kind == "statements":
+                # execute_statements batch: same per-statement
+                # semantics (lock retry, cursor finalize) as the
+                # stmt arm below, one queue round-trip per script.
+                started = time.perf_counter()
+                count = 0
+                for statement in job.params:
+                    cur = db._with_lock_retry(
+                        lambda s=statement: conn.execute(s))
+                    if cur.description is not None:
+                        cur.fetchall()
+                    cur.close()
+                    count += 1
+                    if statement.lstrip()[:6].upper() in {
+                            "INSERT", "UPDATE", "DELETE", "REPLAC"}:
+                        db._bump_stat("writes")
+                job.result = count
+                elapsed = time.perf_counter() - started
+                db._bump_stat("queries", count)
+                db._bump_stat("query_seconds", elapsed)
             else:  # stmt / executemany
                 started = time.perf_counter()
                 in_txn = conn.in_transaction

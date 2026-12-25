@@ -310,7 +310,7 @@ def test_total_recall_attributes_other_chats_under_silent(tmp_path):
             self.memory_settings = SimpleNamespace(
                 total_recall_provenance_mode="silent")
 
-        def recall(self, query, limit=10, origin=""):
+        def recall(self, query, limit=10, origin="", scope=""):
             return SimpleNamespace(records=[
                 _Rec("same-chat note", origin="chat:telegram:1"),
                 _Rec("other-chat note", origin="chat:telegram:2"),

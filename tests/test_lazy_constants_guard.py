@@ -705,46 +705,78 @@ def _served_names(path: Path) -> set[str]:
     return names
 
 
+def _getattr_facts(path: Path, raw: bytes):
+    """[served names, class fallbacks] for one __getattr__ file.
+
+    Cached per file via core.source_index (wave 68).  The media
+    package's served set also depends on standalone.py and the
+    directory listing, so it is stored empty here and computed
+    live by the scan — never served stale from this cache.
+    """
+    text = raw.decode("utf-8", errors="replace")
+    if "__getattr__" not in text:
+        return None
+    tree = ast.parse(text)
+    served: set[str] = set()
+    fallbacks: set[str] = set()
+    has_module_getattr = False
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "__getattr__":
+            has_module_getattr = True
+            if path != PKG / "media" / "__init__.py":
+                served |= _served_names(path)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            for child in node.body:
+                if isinstance(child, ast.FunctionDef) \
+                        and child.name == "__getattr__":
+                    fallbacks.add(node.name)
+    if not served and not fallbacks and \
+            path != PKG / "media" / "__init__.py":
+        # A module-level __getattr__ serving no literal names
+        # still counts as a site only through its served names;
+        # with none, it contributes nothing (old behaviour).
+        return None
+    return [sorted(served), sorted(fallbacks),
+            has_module_getattr]
+
+
 def _scan_getattr_sites() -> tuple[set[tuple[str, str]], set[tuple[str, str]],
                                    set[tuple[str, str]]]:
     """Live scan of every ``__getattr__`` in ``nomorals/``.
 
     Returns (lazy-constant (module, name) pairs, lazy-import (module,
     name) pairs, class-fallback (module, class) pairs). Only files
-    whose text mentions ``__getattr__`` are parsed.
+    whose text mentions ``__getattr__`` are parsed — per-file
+    facts cached via core.source_index, so a warm scan stats
+    instead of re-reading the package (wave 68).
     """
+    import re
+
+    from nomorals.core.source_index import cached_file_facts, python_files
+
+    facts = cached_file_facts(
+        "lazy-getattr-sites", REPO_ROOT, python_files(PKG),
+        prefilter=re.compile(rb"__getattr__"), extract=_getattr_facts)
     constants: set[tuple[str, str]] = set()
     imports: set[tuple[str, str]] = set()
     fallbacks: set[tuple[str, str]] = set()
-    for path in sorted(PKG.rglob("*.py")):
-        text = path.read_text(errors="replace")
-        if "__getattr__" not in text:
-            continue
-        tree = ast.parse(text)
-        rel = str(path.relative_to(REPO_ROOT))
-        for node in tree.body:
-            if isinstance(node, ast.FunctionDef) and node.name == "__getattr__":
-                for name in _served_names(path):
-                    pair = (rel, name)
-                    if rel in LAZY_CONSTANTS:
-                        constants.add(pair)
-                    elif rel in LAZY_IMPORTS:
-                        imports.add(pair)
-                    else:
-                        # A module-level __getattr__ in a module the pin
-                        # does not know: record it under its own module
-                        # so the inventory test fails on it.
-                        imports.add(pair)
-            elif isinstance(node, ast.ClassDef):
-                pass  # handled by the walk below (nested classes count)
-        # Class-level fallbacks live at any depth (e.g. a class defined
-        # inside a factory function) -- walk the whole tree for them.
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef):
-                for child in node.body:
-                    if isinstance(child, ast.FunctionDef) \
-                            and child.name == "__getattr__":
-                        fallbacks.add((rel, node.name))
+    for rel, (served, classes, has_getattr) in facts.items():
+        if rel == "nomorals/media/__init__.py" and has_getattr:
+            served = sorted(_served_names(PKG / "media" / "__init__.py"))
+        for name in served:
+            pair = (rel, name)
+            if rel in LAZY_CONSTANTS:
+                constants.add(pair)
+            elif rel in LAZY_IMPORTS:
+                imports.add(pair)
+            else:
+                # A module-level __getattr__ in a module the pin
+                # does not know: record it under its own module
+                # so the inventory test fails on it.
+                imports.add(pair)
+        for cls in classes:
+            fallbacks.add((rel, cls))
     return constants, imports, fallbacks
 
 
@@ -778,21 +810,32 @@ def _dotted_prefixes() -> set[str]:
 def _candidate_files() -> list[Path]:
     """Files that could contain a freezing site (text pre-filter, so
     the AST pass stays fast): they mention ``setattr`` or ``__dict__``
-    or a lazy-constant name or a lazy-module import path."""
+    or a lazy-constant name or a lazy-module import path.
+
+    The needle set is hashed into the cache namespace and the
+    per-file verdict cached via core.source_index (wave 68):
+    re-reading tests+package to substring-search ~200 needles
+    was the other half of this file's recorded 106 s.
+    """
+    import hashlib
+    import re
+
+    from nomorals.core.source_index import cached_file_facts, python_files
+
     const_names = {n for names in LAZY_CONSTANTS.values() for n in names}
-    prefixes = _dotted_prefixes()
-    out: list[Path] = []
-    for base in (TESTS_DIR, PKG):
-        for path in sorted(base.rglob("*.py")):
-            text = path.read_text(errors="replace")
-            if (
-                "setattr" in text
-                or "__dict__" in text
-                or any(name in text for name in const_names)
-                or any(prefix in text for prefix in prefixes)
-            ):
-                out.append(path)
-    return out
+    needles = sorted({"setattr", "__dict__"} | const_names
+                     | _dotted_prefixes())
+    digest = hashlib.sha256(
+        "\0".join(needles).encode()).hexdigest()[:12]
+    paths = python_files(TESTS_DIR) + python_files(PKG)
+    facts = cached_file_facts(
+        f"lazy-freeze-candidates-{digest}", REPO_ROOT, paths,
+        prefilter=re.compile(
+            rb"(?:" + b"|".join(re.escape(n.encode()) for n in needles)
+            + rb")"),
+        extract=lambda _p, raw: True)
+    return [p for p in paths
+            if p.relative_to(REPO_ROOT).as_posix() in facts]
 
 
 def _alias_map(tree: ast.Module) -> dict[str, str]:
@@ -836,6 +879,97 @@ def _resolve_target(node: ast.AST, aliases: dict[str, str]) -> tuple[str, list[s
     return (aliases[root], parts[1:])
 
 
+def _freezing_facts(_path: Path, raw: bytes):
+    """Potential freezing sites in one file, unfiltered:
+    [[lineno, mechanism, module, attr-or-None], ...], or
+    {"syntax": True}.  Filtering against LAZY_DOTTED happens in
+    the scan, live, so pin edits never serve stale verdicts;
+    the AST walk itself is cached per file (wave 68: parsing
+    every candidate file per run was ~100 s of setup)."""
+    hits: list = []
+
+    def check(_path, lineno, mechanism, mod_dotted, attr):
+        hits.append([lineno, mechanism, mod_dotted, attr])
+
+    try:
+        tree = ast.parse(raw.decode("utf-8", errors="replace"))
+    except SyntaxError:
+        return {"syntax": True}
+    aliases = _alias_map(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            is_mp_setattr = False
+            if isinstance(func, ast.Attribute) and func.attr == "setattr":
+                val = func.value
+                if isinstance(val, ast.Name) and val.id in ("monkeypatch", "mp"):
+                    is_mp_setattr = True
+                elif isinstance(val, ast.Call):
+                    inner = val.func
+                    if (isinstance(inner, ast.Attribute)
+                            and inner.attr == "MonkeyPatch") or (
+                            isinstance(inner, ast.Name)
+                            and inner.id == "MonkeyPatch"):
+                        is_mp_setattr = True
+            is_bare_setattr = isinstance(func, ast.Name) and func.id == "setattr"
+            if not (is_mp_setattr or is_bare_setattr):
+                continue
+            mechanism = "monkeypatch.setattr" if is_mp_setattr else "setattr"
+            args = node.args
+            if not args:
+                continue
+            first = args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                dotted = first.value
+                if "." in dotted:
+                    mod, _, attr = dotted.rpartition(".")
+                    check(_path, node.lineno, mechanism + " (string form)", mod, attr)
+                continue
+            res = _resolve_target(first, aliases)
+            if res is None:
+                continue
+            mod_dotted, rest = res
+            attr: str | None = None
+            known = False
+            if len(args) >= 2 and isinstance(args[1], ast.Constant) \
+                    and isinstance(args[1].value, str):
+                attr, known = args[1].value, True
+            elif rest:
+                if len(rest) > 1:
+                    continue
+                attr, known = rest[-1], True
+            if not known:
+                check(_path, node.lineno, mechanism, mod_dotted, None)
+            else:
+                check(_path, node.lineno, mechanism, mod_dotted, attr)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for tgt in targets:
+                if isinstance(tgt, ast.Attribute):
+                    res = _resolve_target(tgt.value, aliases)
+                    if res is None:
+                        continue
+                    mod_dotted, rest = res
+                    if rest:
+                        continue
+                    check(_path, node.lineno, "plain assignment",
+                          mod_dotted, tgt.attr)
+                elif isinstance(tgt, ast.Subscript):
+                    val = tgt.value
+                    if isinstance(val, ast.Attribute) and val.attr == "__dict__":
+                        res = _resolve_target(val.value, aliases)
+                        if res is None:
+                            continue
+                        mod_dotted, rest = res
+                        if rest:
+                            continue
+                        sl = tgt.slice
+                        attr = sl.value if isinstance(sl, ast.Constant) else None
+                        check(_path, node.lineno, "__dict__ subscript assignment",
+                              mod_dotted, attr)
+    return hits or None
+
+
 def _scan_freezing_sites() -> list[str]:
     """Every freezing patch site on a lazy name, as ``file:line`` notes.
 
@@ -845,101 +979,33 @@ def _scan_freezing_sites() -> list[str]:
     subscript assignment. ``mock.patch`` / ``mock.patch.object`` /
     ``mocker.patch`` are safe and never flagged.
     """
+    from nomorals.core.source_index import cached_file_facts
+
+    facts = cached_file_facts(
+        "lazy-freezing-sites", REPO_ROOT, _candidate_files(),
+        prefilter=None, extract=_freezing_facts)
     hits: list[str] = []
-
-    def check(path: Path, lineno: int, mechanism: str,
-              mod_dotted: str, attr: str | None) -> None:
-        if mod_dotted not in LAZY_DOTTED:
-            return
-        if attr is None:
+    for rel, sites in facts.items():
+        path = REPO_ROOT / rel
+        if isinstance(sites, dict):
             hits.append(
-                f"{path}:{lineno}: {mechanism} on lazy module {mod_dotted} "
-                "with UNRESOLVABLE attribute (variable name -- prove it "
-                "safe or convert to mock.patch.object)")
-        elif attr in LAZY_DOTTED[mod_dotted]:
-            hits.append(
-                f"{path}:{lineno}: {mechanism} FREEZES "
-                f"{mod_dotted}.{attr} -- use mock.patch.object")
-
-    for path in _candidate_files():
-        try:
-            tree = ast.parse(path.read_text(errors="replace"))
-        except SyntaxError:
-            hits.append(f"{path}: SYNTAX ERROR (unparsable -- inspect by hand)")
+                f"{path}: SYNTAX ERROR (unparsable -- inspect by hand)")
             continue
-        aliases = _alias_map(tree)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                func = node.func
-                is_mp_setattr = False
-                if isinstance(func, ast.Attribute) and func.attr == "setattr":
-                    val = func.value
-                    if isinstance(val, ast.Name) and val.id in ("monkeypatch", "mp"):
-                        is_mp_setattr = True
-                    elif isinstance(val, ast.Call):
-                        inner = val.func
-                        if (isinstance(inner, ast.Attribute)
-                                and inner.attr == "MonkeyPatch") or (
-                                isinstance(inner, ast.Name)
-                                and inner.id == "MonkeyPatch"):
-                            is_mp_setattr = True
-                is_bare_setattr = isinstance(func, ast.Name) and func.id == "setattr"
-                if not (is_mp_setattr or is_bare_setattr):
-                    continue
-                mechanism = "monkeypatch.setattr" if is_mp_setattr else "setattr"
-                args = node.args
-                if not args:
-                    continue
-                first = args[0]
-                if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                    dotted = first.value
-                    if "." in dotted:
-                        mod, _, attr = dotted.rpartition(".")
-                        check(path, node.lineno, mechanism + " (string form)", mod, attr)
-                    continue
-                res = _resolve_target(first, aliases)
-                if res is None:
-                    continue
-                mod_dotted, rest = res
-                attr: str | None = None
-                known = False
-                if len(args) >= 2 and isinstance(args[1], ast.Constant) \
-                        and isinstance(args[1].value, str):
-                    attr, known = args[1].value, True
-                elif rest:
-                    if len(rest) > 1:
-                        continue
-                    attr, known = rest[-1], True
-                if not known:
-                    check(path, node.lineno, mechanism, mod_dotted, None)
-                else:
-                    check(path, node.lineno, mechanism, mod_dotted, attr)
-            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                for tgt in targets:
-                    if isinstance(tgt, ast.Attribute):
-                        res = _resolve_target(tgt.value, aliases)
-                        if res is None:
-                            continue
-                        mod_dotted, rest = res
-                        if rest:
-                            continue
-                        check(path, node.lineno, "plain assignment",
-                              mod_dotted, tgt.attr)
-                    elif isinstance(tgt, ast.Subscript):
-                        val = tgt.value
-                        if isinstance(val, ast.Attribute) and val.attr == "__dict__":
-                            res = _resolve_target(val.value, aliases)
-                            if res is None:
-                                continue
-                            mod_dotted, rest = res
-                            if rest:
-                                continue
-                            sl = tgt.slice
-                            attr = sl.value if isinstance(sl, ast.Constant) else None
-                            check(path, node.lineno, "__dict__ subscript assignment",
-                                  mod_dotted, attr)
+        for lineno, mechanism, mod_dotted, attr in sites:
+            if mod_dotted not in LAZY_DOTTED:
+                continue
+            if attr is None:
+                hits.append(
+                    f"{path}:{lineno}: {mechanism} on lazy module "
+                    f"{mod_dotted} with UNRESOLVABLE attribute "
+                    "(variable name -- prove it safe or convert to "
+                    "mock.patch.object)")
+            elif attr in LAZY_DOTTED[mod_dotted]:
+                hits.append(
+                    f"{path}:{lineno}: {mechanism} FREEZES "
+                    f"{mod_dotted}.{attr} -- use mock.patch.object")
     return sorted(hits)
+
 
 # ---------------------------------------------------------------------------
 # Fresh-interpreter worker (run as: python test_lazy_constants_guard.py

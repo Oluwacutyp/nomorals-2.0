@@ -2342,12 +2342,20 @@ def iter_modules(*, include_untracked: bool = False) -> list[Path]:
         include_untracked = False
     tracked = _tracked_files()
     if tracked is None:
-        return sorted(p for p in PACKAGE_ROOT.rglob("*.py"))
+        from nomorals.core.source_index import python_files
+
+        return python_files(PACKAGE_ROOT)
     if not include_untracked:
         return tracked
-    seen = {p.resolve() for p in tracked}
-    extra = [p for p in sorted(PACKAGE_ROOT.rglob("*.py"))
-             if p.resolve() not in seen]
+    # String-set difference over a pruned walk (wave 68): the old
+    # shape resolve()d every tracked and walked path (~8,000
+    # realpath calls) on every scan.
+    from nomorals.core.source_index import python_files
+
+    repo_root = PACKAGE_ROOT.parent
+    seen = {p.relative_to(repo_root).as_posix() for p in tracked}
+    extra = [p for p in python_files(PACKAGE_ROOT)
+             if p.relative_to(repo_root).as_posix() not in seen]
     return tracked + extra
 
 
@@ -2530,6 +2538,9 @@ def _module_facts(path: Path) -> _ModuleFacts:
     """
     st = path.stat()
     key = (str(path), st.st_mtime_ns, st.st_size)
+    error = _FACTS_ERRORS.get(key)
+    if error is not None:
+        _raise_facts_error(error)
     facts = _FACTS_CACHE.get(key)
     if facts is None:
         tree = ast.parse(path.read_text(encoding="utf-8"),
@@ -2545,6 +2556,87 @@ def _module_facts(path: Path) -> _ModuleFacts:
     return facts
 
 
+#: Parse failures from the bulk prefetch, keyed like _FACTS_CACHE.
+#: _module_facts re-raises them with the original exception type,
+#: so callers catching SyntaxError/UnicodeDecodeError around the
+#: parse keep working whether facts came from disk or a parse.
+_FACTS_ERRORS: dict[tuple[str, int, int], list] = {}
+
+
+def _raise_facts_error(error: list) -> None:
+    kind, message, filename, lineno, offset, text = error
+    if kind == "SyntaxError":
+        raise SyntaxError(message, (filename, lineno, offset, text))
+    raise UnicodeDecodeError("utf-8", b"", 0, 1, message)
+
+
+def _ensure_facts(paths: list[Path]) -> None:
+    """Bulk-load layering facts for ``paths`` via core.source_index.
+
+    Wave 68: the in-process cache (slice 143) still paid a full
+    package parse in every process — every suite chunk and every
+    self-update health gate.  Facts are small and JSON-able, so
+    they now also live in the shared on-disk source index,
+    revalidated per file by stat/content hash; this fills
+    _FACTS_CACHE from there and _module_facts serves identity-
+    stable records exactly as before.
+    """
+    missing: list[tuple[Path, tuple[str, int, int]]] = []
+    for path in paths:
+        st = path.stat()
+        key = (str(path), st.st_mtime_ns, st.st_size)
+        if key not in _FACTS_CACHE and key not in _FACTS_ERRORS:
+            missing.append((path, key))
+    if not missing:
+        return
+    import re
+
+    from nomorals.core.source_index import cached_file_facts
+
+    def extract(path: Path, raw: bytes):
+        try:
+            tree = ast.parse(raw.decode("utf-8"), filename=str(path))
+        except SyntaxError as exc:
+            return {"error": ["SyntaxError", exc.msg or str(exc),
+                              exc.filename, exc.lineno, exc.offset,
+                              exc.text]}
+        except UnicodeDecodeError as exc:
+            return {"error": ["UnicodeDecodeError", str(exc),
+                              None, None, None, None]}
+        module_parts = tuple(
+            path.relative_to(PACKAGE_ROOT).with_suffix("").parts)
+        return {
+            "imports": [list(pair) for pair in
+                        imported_nomorals(tree, module_parts)],
+            "dynamic": sorted(_dynamic_import_targets(tree)),
+            "all": (list(declared) if (declared := _declared_all(tree))
+                    is not None else None),
+        }
+
+    repo_root = PACKAGE_ROOT.parent
+    facts = cached_file_facts(
+        "layering-module-facts", repo_root,
+        [path for path, _key in missing],
+        prefilter=re.compile(rb"import|__all__"), extract=extract)
+    for path, key in missing:
+        rel = path.relative_to(repo_root).as_posix()
+        found = facts.get(rel)
+        if found is None:
+            # Prefilter negative: no import, no __all__ — the
+            # empty record a parse would have produced.
+            _FACTS_CACHE[key] = _ModuleFacts((), frozenset(), None)
+        elif "error" in found:
+            _FACTS_ERRORS[key] = found["error"]
+        else:
+            _FACTS_CACHE[key] = _ModuleFacts(
+                imports=tuple((target, lineno)
+                              for target, lineno in found["imports"]),
+                dynamic=frozenset(found["dynamic"]),
+                all_names=(tuple(found["all"])
+                           if found["all"] is not None else None),
+            )
+
+
 def _static_importers(dotted: str) -> list[str]:
     """Dotted names of modules that statically import ``dotted``.
 
@@ -2555,7 +2647,9 @@ def _static_importers(dotted: str) -> list[str]:
     module itself skipped), same answer.
     """
     found: list[str] = []
-    for path in iter_modules(include_untracked=True):
+    paths = iter_modules(include_untracked=True)
+    _ensure_facts(paths)
+    for path in paths:
         rel = path.relative_to(PACKAGE_ROOT)
         module_parts = tuple(rel.with_suffix("").parts)
         odotted = "nomorals." + ".".join(module_parts)
@@ -2573,7 +2667,9 @@ def scan_missing_imports() -> set[tuple[str, str]]:
     raises ``ValueError`` for them; this collects them so the test
     below can ratchet them (new ones fail, stale ones fail)."""
     found: set[tuple[str, str]] = set()
-    for path in iter_modules(include_untracked=True):
+    paths = iter_modules(include_untracked=True)
+    _ensure_facts(paths)
+    for path in paths:
         rel = path.relative_to(PACKAGE_ROOT)
         module_parts = tuple(rel.with_suffix("").parts)
         importer = "nomorals." + ".".join(module_parts)
@@ -2600,7 +2696,9 @@ def scan_dynamic_imports() -> set[tuple[str, str]]:
     loading tool/provider modules by dotted name is their job.
     """
     found: set[tuple[str, str]] = set()
-    for path in iter_modules():
+    paths = iter_modules()
+    _ensure_facts(paths)
+    for path in paths:
         rel = str(path.relative_to(PACKAGE_ROOT.parent))
         if rel in DYNAMIC_IMPORT_LOADERS:
             continue
@@ -2637,7 +2735,9 @@ def scan_layering(*, include_untracked: bool = True
     known_lines: list[str] = []
     seen_pairs: set[tuple[str, str]] = set()
     scanned: set[str] = set()
-    for path in iter_modules(include_untracked=include_untracked):
+    paths = iter_modules(include_untracked=include_untracked)
+    _ensure_facts(paths)
+    for path in paths:
         rel = path.relative_to(PACKAGE_ROOT)
         own_layer = module_layer(rel)
         module_parts = tuple(rel.with_suffix("").parts)
@@ -2669,6 +2769,7 @@ def scan_layering(*, include_untracked: bool = True
 class TestLayering(unittest.TestCase):
     def test_every_module_parses(self) -> None:
         modules = iter_modules()
+        _ensure_facts(modules)
         self.assertGreater(len(modules), 10, "package appears to be missing modules")
         for path in modules:
             with self.subTest(module=str(path.relative_to(PACKAGE_ROOT))):
@@ -5502,15 +5603,17 @@ class TestLayering(unittest.TestCase):
 
     def test_public_api_is_declared(self) -> None:
         """Every module that defines __all__ must actually export those names."""
-        for path in iter_modules():
-            source = path.read_text(encoding="utf-8")
+        paths = iter_modules()
+        _ensure_facts(paths)
+        for path in paths:
             # Slice 143: the __all__ declaration comes from the
-            # shared per-file facts (same extraction as below used
-            # to do inline); the source text itself is still read
-            # here, for the substring check.
+            # shared per-file facts; wave 68 reads the source text
+            # only for modules that declare one (the substring
+            # check below), not for all ~4,000 files.
             declared = _module_facts(path).all_names
             if declared is None:
                 continue
+            source = path.read_text(encoding="utf-8")
             with self.subTest(module=path.name):
                 for name in declared:
                     self.assertIn(

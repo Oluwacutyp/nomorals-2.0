@@ -1906,7 +1906,11 @@ from .provisioning_registry import purge_entry as _purge_entry
 from .provisioning_registry import verify_entry as _verify_entry
 
 EXTRA_IDS: tuple[str, ...] = tuple(e.id for e in _EXTRA_ENTRIES)
-ALL_IDS: tuple[str, ...] = BACKENDS + EXTRA_IDS
+# One id, one row: a registry entry that re-registers a legacy
+# backend (rembg did) must not double-count in plan/install-all or
+# render twice. Legacy BACKENDS win — they carry the richer
+# detector/installer — and first occurrence wins within each list.
+ALL_IDS: tuple[str, ...] = tuple(dict.fromkeys(BACKENDS + EXTRA_IDS))
 #: Opt-in entries: skipped by install-all (bare /models, provision
 #: with no names, the "all" keyword) and excluded from plan totals.
 #: Installable only by explicit name. See ProvisionEntry.opt_in.

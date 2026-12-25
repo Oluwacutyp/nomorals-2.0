@@ -212,7 +212,21 @@ class CommitmentService:
             from ..planning.commitment_sync import sync_ledger_to_graph
             from ..planning.graph import WorldGraph
 
-            return sync_ledger_to_graph(self._ledger, WorldGraph())
+            # Anchor at THIS service's home (the DecisionService
+            # pattern): a bare WorldGraph() resolves through the
+            # process-global NM_HOME, so commitments recorded
+            # under one home projected into another home's graph
+            # and the runtime's per-home _world_graph() read 0
+            # nodes (wave67). Ledger path derives the home when
+            # the service was built from a path/ledger alone:
+            # <home>/data/commitments.json -> <home>.
+            home = self.home
+            if home is None and getattr(self._ledger, "path", None):
+                home = Path(self._ledger.path).resolve().parents[1]
+            graph = (WorldGraph(
+                str(Path(home) / "planning" / "world_graph.db"))
+                if home is not None else WorldGraph())
+            return sync_ledger_to_graph(self._ledger, graph)
         except Exception as exc:  # noqa: BLE001 — projection, never fatal
             import logging
 

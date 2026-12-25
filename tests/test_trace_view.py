@@ -23,6 +23,7 @@ from typing import Any
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.storage.db import Database
 from nomorals.tools import trace_view
 from nomorals.tools.trace_view import (
@@ -386,7 +387,11 @@ class TraceRegistryTests(unittest.TestCase):
         from nomorals.tools.registry import ToolRegistry
 
         self.reg = ToolRegistry()
-        self.reg.context = SimpleNamespace(db=self.db)
+        # Owner-shaped context: grant resolves from
+        # context.capabilities (deny-closed otherwise — trace
+        # tools need db.read/model.call, wave 67).
+        self.reg.context = SimpleNamespace(
+            db=self.db, capabilities=CapabilitySet.all())
         trace_view.register(self.reg)
 
     def tearDown(self) -> None:
@@ -418,7 +423,10 @@ class TraceRegistryTests(unittest.TestCase):
         from nomorals.tools.registry import ToolRegistry
 
         reg = ToolRegistry()
-        reg.context = SimpleNamespace(db=None)
+        # Owner grant present, so the refusal below is the
+        # missing database itself, not a capability denial.
+        reg.context = SimpleNamespace(
+            db=None, capabilities=CapabilitySet.all())
         trace_view.register(reg)
         out = reg.call("trace_list")
         self.assertFalse(out.ok)

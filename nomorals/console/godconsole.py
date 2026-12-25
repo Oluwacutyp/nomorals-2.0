@@ -61,26 +61,23 @@ except ImportError:  # pragma: no cover - non-Windows
     msvcrt = None  # type: ignore[assignment]
 
 from .palette import (
-    paint, CYAN, YELLOW, BRIGHT_CYAN, DIM, GREEN, MAGENTA, BOLD, WHITE,
-    supports_color, truncate_visible,
+    paint, DIM, BOLD, STEALTH_AMBER, STEALTH_CYAN, STEALTH_TEXT,
+    supports_color, truncate_visible, visible_width,
 )
 from .widgets import _ScreenGuard, _ALT_SCREEN_ON, _ALT_SCREEN_OFF, _HIDE_CURSOR, _SHOW_CURSOR
 
-# Palette aliases for the cyber-stealth theme
-AMBER = YELLOW
-ICY = BRIGHT_CYAN
+# Cyber-stealth palette (Gemini spec): truecolor, stdlib ANSI only.
+# These aliases ARE the stealth codes — the old YELLOW/BRIGHT_CYAN
+# aliases claimed the palette without ever emitting it.
+AMBER = STEALTH_AMBER
+ICY = STEALTH_TEXT
+STEALTH = STEALTH_CYAN
 
 
 # ── ninja ASCII art ──
 
 NINJA_MARK = "﹝◉﹞"
 
-BANNER = [
-    "    ╔═══════════════════════════════════════╗",
-    "    ║  ⬢ DEVON · no-morals 2.0             ║",
-    "    ║  universal agent os                   ║",
-    "    ╚═══════════════════════════════════════╝",
-]
 
 
 class InputLine:
@@ -318,7 +315,7 @@ class InputLine:
         # Cursor: split body at the cursor and draw a block.
         before = body[: self.cursor]
         after = body[self.cursor:]
-        line = prompt + before + paint("█", CYAN, color=color) + after
+        line = prompt + before + paint("█", STEALTH_CYAN, color=color) + after
         rows = [truncate_visible(line, width)]
         if len(self.popup) > 1:
             cands = "  ".join(self.popup[1:6])
@@ -326,7 +323,7 @@ class InputLine:
             rows.append(
                 truncate_visible(
                     paint("  ↳ ", DIM, color=color)
-                    + paint(cands + more, CYAN, color=color),
+                    + paint(cands + more, STEALTH_CYAN, color=color),
                     width,
                 )
             )
@@ -372,7 +369,7 @@ class EventBuffer:
         self._max_pending = int(max_pending)
         self._pending: deque[str] = deque()
         self._owner_pending: deque[str] = deque()
-        self._events: list[str] = []
+        self._events: list[tuple[str, bool]] = []  # (text, owner)
         self._lock = threading.Lock()
         self._pushed = 0
         self._dropped = 0
@@ -394,9 +391,17 @@ class EventBuffer:
 
     def drain(self) -> list[str]:
         """Called from UI thread. Owner events first, then background."""
+        return [text for text, _owner in self.drain_tagged()]
+
+    def drain_tagged(self) -> list[tuple[str, bool]]:
+        """Like drain(), keeping the owner flag per retained event.
+
+        The muted-logs pane needs it: background events stay muted
+        by default, owner events break the mute.
+        """
         with self._lock:
-            owner_new = list(self._owner_pending)
-            bg_new = list(self._pending)
+            owner_new = [(e, True) for e in self._owner_pending]
+            bg_new = [(e, False) for e in self._pending]
             self._owner_pending.clear()
             self._pending.clear()
             if bg_new or owner_new:
@@ -432,7 +437,7 @@ class GodConsole:
     HEADER_H = 3
     EVENT_H = 6
     INPUT_H = 2
-    STATUS_H = 2
+    STATUS_H = 3  # separator + two hint rows (every key named, none truncated)
 
     def __init__(
         self,
@@ -447,7 +452,7 @@ class GodConsole:
         command_workers: int | None = None,
     ):
         self._snapshot = snapshot or (lambda: {})
-        self._on_command = on_command or (lambda cmd: f"echo: {cmd}")
+        self._on_command = on_command or (lambda cmd: "no command handler wired — type 'help' in a wired console")
         self._events = event_buffer or EventBuffer()
         self._input = InputLine(
             completer=completer,
@@ -460,6 +465,7 @@ class GodConsole:
         self._height = 24
         self._output_lines: list[str] = []
         self._show_output = False  # command output takes the main pane
+        self._logs_muted = True  # Grok spec: logs muted by default ([l] toggles)
         self._color = supports_color()
         # Command lanes: a typed command NEVER runs synchronously on
         # the UI thread behind the slowest command (the serial
@@ -674,63 +680,91 @@ class GodConsole:
         """
         return truncate_visible(s, width)
 
-    def _render_header(self, w: int) -> list[str]:
-        snap = self._snapshot()
-        uptime = snap.get("uptime_s", 0)
+    def _render_header(self, w: int, snap: dict[str, Any] | None = None) -> list[str]:
+        """The ONE status block: mark, uptime, msgs, brain. Stealth."""
+        snap = snap if isinstance(snap, dict) else {}
+        c = self.color if hasattr(self, "color") else self._color
+        uptime = snap.get("uptime_s", 0) or 0
         mins = int(uptime // 60)
-        brain = snap.get("llm", {}).get("active", "—")
-        msgs = snap.get("traffic", {}).get("messages", 0)
-
-        left = f"  {paint(NINJA_MARK, CYAN)} {paint('DEVON', BOLD)} {paint('· live', DIM)}"
-        right = f"{paint('⏱', DIM)} {mins}m  {paint('📨', DIM)} {msgs}  {paint('🧠', DIM)} {brain}  "
-        # Pad to width
-        left_len = 18  # approx visible
-        right_len = len(f"⏱ {mins}m  📨 {msgs}  🧠 {brain}  ")
-        pad = max(1, w - left_len - right_len)
-        lines = [
-            left + " " * pad + right,
-            paint("  universal agent os · no-morals 2.0", DIM),
-            paint("─" * w, DIM),
+        brain = (snap.get("llm") or {}).get("active", "—")
+        msgs = (snap.get("traffic") or {}).get("messages", 0)
+        left = (f"  {paint(NINJA_MARK, STEALTH_CYAN, color=c)} "
+                f"{paint('DEVON', STEALTH_CYAN + BOLD, color=c)} "
+                f"{paint('· live', DIM, color=c)}")
+        right = paint(f"⏱ {mins}m  📨 {msgs}  🧠 {brain}  ",
+                      STEALTH_TEXT, color=c)
+        pad = max(1, w - visible_width(left) - visible_width(right))
+        return [
+            truncate_visible(left + " " * pad + right, w),
+            truncate_visible(
+                paint("  universal agent os · no-morals 2.0",
+                      STEALTH_TEXT, color=c), w),
+            paint("─" * w, STEALTH_CYAN, color=c),
         ]
-        return lines
 
-    def _render_main(self, w: int, h: int) -> list[str]:
+    def _render_main(self, w: int, h: int,
+                     snap: dict[str, Any] | None = None) -> list[str]:
         from .dashboard import render_view
-        from .palette import truncate_visible
 
         if self._show_output and self._output_lines:
-            # Command output owns the main pane (latest lines, scrollable
-            # region in spirit: newest at the bottom).
             tail = self._output_lines[-h:]
             result = [truncate_visible(ln, w) for ln in tail]
         else:
-            snap = self._snapshot()
+            if snap is None:
+                try:
+                    snap = self._snapshot() or {}
+                except Exception as e:
+                    record_failure('godconsole.GodConsole._render_main#snap', e)
+                    snap = {}
             try:
-                content = render_view(snap, self._view, bare=True, color=self._color)
+                content = render_view(snap, self._view, bare=True,
+                                      color=self._color)
             except Exception as e:
                 record_failure('godconsole.GodConsole._render_main', e)
                 content = "view unavailable"
-            lines = content.split("\n")
-            result = [truncate_visible(ln, w) for ln in lines[:h]]
+            result = [truncate_visible(ln, w)
+                      for ln in content.split("\n")[:h]]
         while len(result) < h:
             result.append("")
         return result
 
     def _render_events(self, w: int) -> list[str]:
-        events = self._events.drain()
-        lines = [paint("─" * w, DIM)]
-        for evt in events[-5:]:  # last 5 events
-            ts = time.strftime("%H:%M")
-            line = f"  {paint('›', AMBER)} {paint(ts, DIM)} {evt[:w-12]}"
-            lines.append(line)
+        """Fixed event region. Logs muted by default (Grok spec):
+        background events collapse to one muted count line, owner
+        events always show, [l] unmutes the full feed."""
+        c = self._color
+        tagged = self._events.drain_tagged()
+        lines = [paint("─" * w, STEALTH_CYAN, color=c)]
+        ts = time.strftime("%H:%M")
+        if self._logs_muted:
+            owner = [t for t, is_owner in tagged if is_owner]
+            muted = len(tagged) - len(owner)
+            for evt in owner[-3:]:
+                lines.append(truncate_visible(
+                    f"  {paint('›', STEALTH_AMBER, color=c)} "
+                    f"{paint(ts, DIM, color=c)} "
+                    f"{paint(evt, STEALTH_TEXT, color=c)}", w))
+            lines.append(truncate_visible(
+                paint(f"  logs muted · {muted} background event(s) · "
+                      "[l] show", DIM, color=c), w))
+        else:
+            for evt, is_owner in tagged[-5:]:
+                mark = STEALTH_AMBER if is_owner else STEALTH_CYAN
+                lines.append(truncate_visible(
+                    f"  {paint('›', mark, color=c)} "
+                    f"{paint(ts, DIM, color=c)} "
+                    f"{paint(evt, STEALTH_TEXT, color=c)}", w))
+            if not tagged:
+                lines.append(paint("  (quiet — [l] mute)", DIM, color=c))
         while len(lines) < self.EVENT_H:
             lines.append("")
         return lines[:self.EVENT_H]
 
     def _render_input(self, w: int) -> list[str]:
-        rows = [paint("─" * w, DIM)]
+        rows = [paint("─" * w, STEALTH_CYAN, color=self._color)]
         rows.extend(
-            self._input.render(paint("  ❯ ", CYAN), color=self._color, width=w)
+            self._input.render(paint("  ❯ ", STEALTH_CYAN, color=self._color),
+                               color=self._color, width=w)
         )
         return rows
 
@@ -739,14 +773,21 @@ class GodConsole:
         return 1 + len(self._input.render("", color=False, width=w))
 
     def _render_status(self, w: int) -> list[str]:
-        hints = (
-            f"  {paint('[1]', CYAN)}status {paint('[2]', CYAN)}games "
-            f"{paint('[3]', CYAN)}jobs {paint('[4]', CYAN)}brain "
-            f"{paint('[5]', CYAN)}adapters {paint('[6]', CYAN)}health "
-            f"{paint('[d]', CYAN)}debug {paint('[q]', CYAN)}quit "
-            f"{paint('↑↓ history · tab complete', DIM)}"
-        )
-        return [paint("─" * w, DIM), hints[:w]]
+        c = self._color
+        keys = [("1", "status"), ("2", "games"), ("3", "jobs"),
+                ("4", "brain"), ("5", "adapters"), ("6", "health"),
+                ("d", "debug"), ("l", "logs"), ("q", "quit")]
+        def row(pairs):
+            return truncate_visible("  " + " ".join(
+                f"{paint(f'[{k}]', STEALTH_CYAN, color=c)}"
+                f"{paint(label, STEALTH_TEXT, color=c)}"
+                for k, label in pairs), w)
+        second = row(keys[5:])
+        if w >= 70:
+            second = truncate_visible(
+                second + paint("  ↑↓ history · tab complete", DIM, color=c), w)
+        return [paint("─" * w, STEALTH_CYAN, color=c),
+                row(keys[:5]), second]
 
     def _render_frame(self) -> str:
         self._poll_command_results()
@@ -755,9 +796,16 @@ class GodConsole:
         main_h = h - self.HEADER_H - self.EVENT_H - input_h - self.STATUS_H
         main_h = max(5, main_h)
 
+        try:
+            snap = self._snapshot() or {}
+        except Exception as e:
+            record_failure('godconsole.GodConsole._render_frame', e)
+            snap = {}
+        if not isinstance(snap, dict):
+            snap = {}
         lines = []
-        lines.extend(self._render_header(w))
-        lines.extend(self._render_main(w, main_h))
+        lines.extend(self._render_header(w, snap))
+        lines.extend(self._render_main(w, main_h, snap))
         lines.extend(self._render_events(w))
         input_rows = self._render_input(w)
         lines.extend(input_rows)
@@ -774,7 +822,7 @@ class GodConsole:
             out += line + "\x1b[K\n"  # clear to end of line
         # Position cursor at the input row, after the prompt + cursor offset.
         input_row = self.HEADER_H + main_h + self.EVENT_H + 1
-        cursor_col = 6 + self._input.cursor  # "  ❯ " = 4 cells + block + cursor
+        cursor_col = 4 + visible_width(self._input.buf[:self._input.cursor])
         out += f"\x1b[{input_row + 1};{cursor_col + 1}H"
         return out
 
@@ -880,6 +928,9 @@ class GodConsole:
             # Esc on empty input quits; on non-empty input cancels the line.
             if not self._input.buf:
                 return False
+        if key == "l" and not self._input.buf:
+            self._logs_muted = not self._logs_muted
+            return True
         if key in ("1", "2", "3", "4", "5", "6", "d") and not self._input.buf:
             # Bare view keys only when the input line is empty (typing
             # "1" as a command must not switch views).
@@ -986,7 +1037,6 @@ __all__ = [
     'AMBER',
     'ICY',
     'NINJA_MARK',
-    'BANNER',
     'InputLine',
     'EventBuffer',
     'GodConsole',

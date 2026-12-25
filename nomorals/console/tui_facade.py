@@ -139,7 +139,7 @@ class TUIFacade:
         handler = getattr(self.godconsole, "_on_command", None)
         if handler is not None:
             return handler(stripped)
-        return f"echo: {stripped}"
+        return "no command handler wired — type 'help' in a wired console"
 
     def run(self) -> str:
         """Run the fullscreen console (GodConsole passthrough)."""

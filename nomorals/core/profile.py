@@ -115,10 +115,51 @@ def detect_cloud() -> str:
 
 
 def cpu_count() -> int:
+    """Usable CPUs: affinity mask and cgroup quota, not host size.
+
+    ``os.cpu_count()`` reports the host; a container limited to
+    1.5 CPUs on a 4-core host sized every pool/preset for 4 and
+    thrashed (wave 67).  Sizing adapts to the quota actually
+    granted; capability never changes with profile.
+    """
     try:
-        return int(os.cpu_count() or 2)
+        count = int(os.cpu_count() or 2)
     except (TypeError, ValueError):
-        return 2
+        count = 2
+    try:
+        count = min(count, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        pass
+    quota = _cgroup_cpu_quota()
+    if quota is not None:
+        import math
+
+        count = min(count, max(1, math.ceil(quota)))
+    return max(1, count)
+
+
+def _cgroup_cpu_quota() -> float | None:
+    """CPU quota in cores from cgroup v2/v1, or None when unlimited."""
+    try:
+        with open("/sys/fs/cgroup/cpu.max", encoding="ascii") as fh:
+            parts = fh.read().split()
+        if len(parts) == 2 and parts[0] != "max":
+            return int(parts[0]) / int(parts[1])
+        return None
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
+    try:
+        with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+                  encoding="ascii") as fh:
+            quota = int(fh.read())
+        with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us",
+                  encoding="ascii") as fh:
+            period = int(fh.read())
+        if quota > 0 and period > 0:
+            return quota / period
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def memory_mb() -> int:

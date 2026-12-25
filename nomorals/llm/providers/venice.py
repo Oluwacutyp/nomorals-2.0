@@ -150,11 +150,12 @@ class VeniceProvider(OpenAICompatProvider):
             raise ProviderError(_NO_KEY_MESSAGE,
                                 details={"http_status": 401})
 
-    def health_detail(self) -> tuple[bool, str]:
+    def health_detail(self, *, timeout: float | None = None
+                      ) -> tuple[bool, str]:
         """Liveness probe — plain no-key answer instead of a 401 probe."""
         if not self.api_key:
             return False, _NO_KEY_MESSAGE
-        return super().health_detail()
+        return super().health_detail(timeout=timeout)
 
     def chat(
         self,

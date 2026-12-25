@@ -70,22 +70,30 @@ def test_list_validation_and_ack_learning_fallback():
     out = svc.send_list("t1", CHAT, spec)
     assert out["ok"] and out["form_sent"] == "list"
     assert out["rendering_proven"] is False
-    # unacked sends accumulate per tenant; third flips fallback
+    # Wave 68: unacked sends accumulate per tenant but NEVER
+    # suppress the authored form into text (no tap != route
+    # failure — the live /help plain-list sibling).
     svc.send_list("t1", CHAT, spec)
     svc.send_list("t1", CHAT, spec)
     out = svc.send_list("t1", CHAT, spec)
-    assert out["form_sent"] == "text_fallback"
+    assert out["form_sent"] == "list"
+    assert out["learning"]["use_text_fallback"] is False
     # another tenant is untouched
     out2 = svc.send_list("t2", CHAT, spec)
     assert out2["form_sent"] == "list"
     # a real tap proves rendering and restores the form
     svc.note_tap("t1", "list", "a")
     assert svc.send_list("t1", CHAT, spec)["form_sent"] == "list"
+    # Wave 68: the interactive payload migrates onto the
+    # bridges' real send_list verb (it used to ride plain
+    # send as an ignored key and land as bare text).
     cmd = wa_gap_bridge_cmd("wa.send_text", {
         "chat_id": CHAT, "text": "Pick",
-        "interactive": {"form": "list"}})
-    assert cmd["cmd"] == "send" and cmd["interactive"]["form"] \
-        == "list"
+        "interactive": {"form": "list", "body": "Pick",
+                        "button_text": "Open",
+                        "sections": spec["sections"]}})
+    assert cmd["cmd"] == "send_list"
+    assert cmd["sections"] == spec["sections"]
 
 
 def test_buttons_validation_cta_and_defects():

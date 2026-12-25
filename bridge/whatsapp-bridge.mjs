@@ -178,6 +178,7 @@ const bridgeBuildBlock = () => ({
   buttons_list: true,
   nav_token_filter: true,
   biz_node: true,
+  interactive_verbs: true,
   source_hash: bridgeSourceHash,
 });
 const PORT = parseInt(opt('--port', process.env.WA_BRIDGE_PORT || '8787'), 10);
@@ -1751,7 +1752,21 @@ function attachButtonsMeta(sent, form, pages, ids) {
 // v=2] (receivers drop a list without it).  Private chats also
 // carry the bot node official clients emit; groups do not.
 function bizNodesFor(chat, content) {
-  const inner = content?.protocolMessage?.editedMessage || content;
+  // Unwrap every envelope an interactive/list message can ride
+  // inside (edit, view-once, ephemeral, captioned document):
+  // the <biz> node is required beside the stanza whatever wrap
+  // carries it, and checking only the top level silently
+  // dropped it for wrapped sends (wave 68 audit).
+  let inner = content;
+  for (let depth = 0; depth < 6 && inner; depth++) {
+    const next = inner.protocolMessage?.editedMessage
+      || inner.viewOnceMessage?.message
+      || inner.viewOnceMessageV2?.message
+      || inner.ephemeralMessage?.message
+      || inner.documentWithCaptionMessage?.message;
+    if (!next) break;
+    inner = next;
+  }
   let biz = null;
   if (inner?.interactiveMessage) {
     biz = { tag: 'biz', attrs: {}, content: [{
@@ -1935,6 +1950,132 @@ function buildListMessage(body, flat, title) {
       })),
     }],
   });
+}
+
+
+// ── authored interactive verbs (wave 68) ─────────────────────────
+// send_list / send_buttons / send_flow existed only Python-side:
+// neither bridge implemented them, so authored list/CTA/flow
+// sends died "unknown cmd" live. These builders carry the
+// authored shapes whole (sections + descriptions, CTA kinds,
+// flow params) through relayContent, so the <biz> node rides
+// exactly like a keyboard send. A refused list/buttons relay
+// degrades to text lines naming buttons_form=text (that send's
+// route failure); a refused flow throws — no text lookalike.
+function buildNativeFlow(body, flowButtons) {
+  const IM = proto.Message.InteractiveMessage;
+  return IM.create({
+    body: IM.Body.create({ text: body || '' }),
+    nativeFlowMessage: IM.NativeFlowMessage.create({
+      buttons: flowButtons.map(([name, params]) =>
+        IM.NativeFlowMessage.NativeFlowButton.create({
+          name, buttonParamsJson: JSON.stringify(params),
+        })),
+      messageVersion: 3,
+    }),
+  });
+}
+
+function authoredButtonLines(buttons) {
+  return (buttons || []).map((b) => {
+    if (b.kind === 'url') return `• ${b.title} — ${b.url}`;
+    if (b.kind === 'call') return `• ${b.title} — ${b.phone}`;
+    if (b.kind === 'copy_code') {
+      return `• ${b.title} — \`\`\`${b.code}\`\`\``;
+    }
+    return `• ${b.title} — \`\`\`/${String(b.id).replace(/^\//, '')}\`\`\``;
+  }).join('\n');
+}
+
+async function cmdSendList(req) {
+  const sections = Array.isArray(req.sections) ? req.sections : [];
+  const rows = sections.flatMap((sec) => sec?.rows || []);
+  if (!req.chat || !String(req.body || '').trim()
+      || !rows.length || rows.length > 10) {
+    throw new Error('send_list needs chat, body and 1..10 rows');
+  }
+  const LM = proto.Message.ListMessage;
+  const listMessage = LM.create({
+    title: String(req.title || ''),
+    description: String(req.body || ''),
+    buttonText: String(req.button_text || 'Choose').slice(0, 20),
+    listType: LM.ListType.SINGLE_SELECT,
+    sections: sections.map((sec) => ({
+      title: String(sec?.title || '').slice(0, 24),
+      rows: (sec?.rows || []).map((row) => ({
+        rowId: String(row.id),
+        title: [...String(row.title)].slice(0, 24).join(''),
+        description: String(row.description || '').slice(0, 72),
+      })),
+    })),
+  });
+  try {
+    const sent = await relayContent(req.chat, { listMessage }, {});
+    return attachButtonsMeta(sent, 'list', 1, [sent?.key?.id || '']);
+  } catch {
+    const lines = rows.map((row) =>
+      `• ${row.title} — \`\`\`/${String(row.id).replace(/^\//, '')}\`\`\``)
+      .join('\n');
+    const sent = await wa.sendMessage(
+      req.chat, { text: `${req.body}\n${lines}` });
+    return attachButtonsMeta(sent, 'text', 1, [sent?.key?.id || '']);
+  }
+}
+
+async function cmdSendButtons(req) {
+  const buttons = Array.isArray(req.buttons) ? req.buttons : [];
+  if (!req.chat || !String(req.body || '').trim() || !buttons.length) {
+    throw new Error('send_buttons needs chat, body and buttons');
+  }
+  const flow = buttons.map((b) => {
+    const label = [...String(b.title)].slice(0, 25).join('');
+    if (b.kind === 'url') {
+      return ['cta_url', { display_text: label, url: String(b.url),
+        merchant_url: String(b.url) }];
+    }
+    if (b.kind === 'call') {
+      return ['cta_call', { display_text: label,
+        phone_number: String(b.phone) }];
+    }
+    if (b.kind === 'copy_code') {
+      return ['cta_copy', { display_text: label,
+        copy_code: String(b.code) }];
+    }
+    return ['quick_reply', { display_text: label, id: String(b.id) }];
+  });
+  try {
+    const sent = await relayContent(req.chat, {
+      interactiveMessage: buildNativeFlow(req.body, flow),
+    }, {});
+    return attachButtonsMeta(
+      sent, 'interactive', 1, [sent?.key?.id || '']);
+  } catch {
+    const sent = await wa.sendMessage(req.chat, {
+      text: `${req.body}\n${authoredButtonLines(buttons)}`,
+    });
+    return attachButtonsMeta(sent, 'text', 1, [sent?.key?.id || '']);
+  }
+}
+
+async function cmdSendFlow(req) {
+  if (!req.chat || !String(req.flow_id || '').trim()
+      || !String(req.flow_token || '').trim()) {
+    throw new Error('send_flow needs chat, flow_id and flow_token');
+  }
+  const sent = await relayContent(req.chat, {
+    interactiveMessage: buildNativeFlow(req.body || 'Open the form', [
+      ['flow', {
+        flow_message_version: '3',
+        flow_id: String(req.flow_id),
+        flow_token: String(req.flow_token),
+        flow_cta: String(req.cta || 'Open').slice(0, 20),
+        flow_action: 'navigate',
+        flow_action_payload: { screen: String(req.screen || '') },
+      }],
+    ]),
+  }, {});
+  return attachButtonsMeta(
+    sent, 'interactive', 1, [sent?.key?.id || '']);
 }
 
 async function cmdSend(req) {
@@ -2294,8 +2435,15 @@ async function handleCommand(sock, req) {
         }
         return reply(sock, id, out);
       }
-      case 'send_media': {
-        const sent = await cmdSendMedia(req);
+      case 'send_media':
+      case 'send_list':
+      case 'send_buttons':
+      case 'send_flow': {
+        const sent = cmd === 'send_media'
+          ? await cmdSendMedia(req)
+          : cmd === 'send_list' ? await cmdSendList(req)
+          : cmd === 'send_buttons' ? await cmdSendButtons(req)
+          : await cmdSendFlow(req);
         const out = { ok: true, message_id: sent?.key?.id || '' };
         if (sent?.buttonsForm) {
           out.buttons_form = sent.buttonsForm;

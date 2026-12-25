@@ -222,6 +222,16 @@ def test_wan_retries_with_last_image(tmp_path, monkeypatch):
                                 "argument: last_image")
             return [clip]
 
+    # The fake client is the leg; the availability gate must not
+    # refuse before it on a box without gradio_client installed.
+    monkeypatch.setattr(realism, "space_client_available",
+                        lambda: True)
+    import sys
+    import types as _types
+
+    fake_gradio = _types.ModuleType("gradio_client")
+    fake_gradio.handle_file = lambda path: path
+    monkeypatch.setitem(sys.modules, "gradio_client", fake_gradio)
     monkeypatch.setattr(realism, "_client",
                         lambda space, token: _FakeClient())
     out = realism.wan_i2v_space(face, "a person speaking")
@@ -273,6 +283,8 @@ def test_kaggle_fallback_renders_when_spaces_refuse(
                 "lipsync_backend": "latentsync-kaggle",
                 "note": "full-frame realistic render on a Kaggle GPU"}
 
+    monkeypatch.setattr(realism, "space_client_available",
+                        lambda: True)
     monkeypatch.setattr(realism, "wan_i2v_space", refuse)
     monkeypatch.setattr(kaggle_gpu, "kaggle_available", lambda: True)
     monkeypatch.setattr(kaggle_gpu, "render_kaggle", fake_kaggle)
@@ -300,6 +312,8 @@ def test_kaggle_unavailable_keeps_spaces_reason(
         raise realism.RealismUnavailable(
             "no free Wan 2.2 Space rendered the motion clip")
 
+    monkeypatch.setattr(realism, "space_client_available",
+                        lambda: True)
     monkeypatch.setattr(realism, "wan_i2v_space", refuse)
     monkeypatch.setattr(kaggle_gpu, "kaggle_available", lambda: False)
     monkeypatch.setattr(cc, "lip_sync", _stub_lip_sync(tmp_path))
@@ -363,7 +377,8 @@ def test_tool_realism_passthrough(tmp_path, monkeypatch):
     seen = {}
 
     class _Reg:
-        def register(self, name, description="", capability=None):
+        def register(self, name, description="", capability=None,
+                     **kwargs):
             def deco(fn):
                 seen[name] = fn
                 return fn

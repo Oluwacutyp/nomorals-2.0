@@ -776,15 +776,16 @@ def test_deleted_dead_constants_are_gone():
     # not resurrections of the deleted travel.refresh / cad.solver
     # copies, whose module attributes are still asserted gone
     # above. Any other file using a deleted name still fails.
-    word = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
-    survivors: list[str] = []
-    for path in repo.rglob("*.py"):
-        if "__pycache__" in path.parts:
-            continue
-        names = set(word.findall(path.read_text(errors="ignore")))
-        for module, name in DELETED_DEAD:
-            if name in names:
-                survivors.append(f"{name} in {path.relative_to(repo)}")
+    # Cached word presence (wave 68): re-reading the whole tree
+    # to word-grep 102 names was this file's recorded 187 s.
+    from nomorals.core.source_index import (
+        cached_word_presence, python_files)
+
+    presence = cached_word_presence(
+        "caps29-deleted", repo, python_files(repo),
+        [name for _module, name in DELETED_DEAD])
+    survivors = [f"{name} in {rel}"
+                 for rel, names in presence.items() for name in names]
     assert sorted(survivors) == [
         "DAILY_STREAK_CAP in community/group_economy.py",
         "MAX_ROWS in designux/wave47_emission.py",
@@ -832,6 +833,37 @@ def _num_value(node):
     return None
 
 
+def _cap_candidates(_path, raw):
+    """Cap-pattern numeric constants with zero own-file loads."""
+    try:
+        tree = ast.parse(raw.decode("utf-8", errors="ignore"))
+    except (SyntaxError, ValueError):
+        return None
+    loads: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            loads[node.id] += 1
+    names = []
+    for node in tree.body:
+        targets: list[str] = []
+        value = None
+        if isinstance(node, ast.Assign):
+            targets = [t.id for t in node.targets
+                       if isinstance(t, ast.Name)]
+            value = _num_value(node.value)
+        elif isinstance(node, ast.AnnAssign) and isinstance(
+                node.target, ast.Name):
+            targets = [node.target.id]
+            value = (_num_value(node.value)
+                     if node.value is not None else None)
+        for name in targets:
+            if value is None or not _CAP_NAME.search(name):
+                continue
+            if loads.get(name, 0) == 0:
+                names.append(name)
+    return names or None
+
+
 def _truly_unused_dead_constants() -> set[tuple[str, str]]:
     """Re-run the dead-constant classifier (legacy_classify3.py)
     over nomorals/: a module-level (``tree.body``) numeric
@@ -840,55 +872,39 @@ def _truly_unused_dead_constants() -> set[tuple[str, str]]:
     Tests/docs are excluded from the word index — a test-only or
     doc-only reference does not make a constant live, which is
     exactly how the 114 were classified before this slice deleted
-    102 of them. Returns (module, name) pairs."""
+    102 of them. Returns (module, name) pairs.
+
+    Two cached phases (wave 68) instead of re-reading, word-
+    indexing and re-parsing the whole tree per run: candidate
+    constants per file, then word presence of just those names.
+    """
+    from nomorals.core.source_index import (
+        cached_file_facts, cached_word_presence, python_files)
+
     repo = Path(__file__).resolve().parent.parent / "nomorals"
-    files = [p for p in repo.rglob("*.py") if "__pycache__" not in p.parts]
-    # Word index: file -> set of words.
-    word_re = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
-    words: dict[Path, set[str]] = {}
-    for path in files:
-        try:
-            words[path] = set(word_re.findall(path.read_text(errors="ignore")))
-        except OSError:
-            words[path] = set()
+    files = python_files(repo)
+    candidates = cached_file_facts(
+        "caps29-candidates", repo, files,
+        prefilter=re.compile(
+            rb"MAX|LIMIT|CAP|TIMEOUT|TTL|MIN"),
+        extract=_cap_candidates)
+    names = {name for found in candidates.values() for name in found}
+    presence = cached_word_presence(
+        "caps29-candidates", repo, files, names)
     dead: set[tuple[str, str]] = set()
-    for path in files:
-        try:
-            tree = ast.parse(path.read_text(errors="ignore"))
-        except (SyntaxError, ValueError):
-            continue
-        parts = list(path.relative_to(repo).with_suffix("").parts)
-        if parts[-1] == "__init__":
+    for rel, found in candidates.items():
+        parts = list(Path(rel).with_suffix("").parts)
+        if parts and parts[-1] == "__init__":
             parts = parts[:-1]
         module = "nomorals." + ".".join(parts)
-        loads: Counter[str] = Counter()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                loads[node.id] += 1
-        for node in tree.body:
-            targets: list[str] = []
-            value = None
-            if isinstance(node, ast.Assign):
-                targets = [t.id for t in node.targets
-                           if isinstance(t, ast.Name)]
-                value = _num_value(node.value)
-            elif isinstance(node, ast.AnnAssign) and isinstance(
-                    node.target, ast.Name):
-                targets = [node.target.id]
-                value = (_num_value(node.value)
-                         if node.value is not None else None)
-            for name in targets:
-                if value is None or not _CAP_NAME.search(name):
-                    continue
-                if loads.get(name, 0) > 0:
-                    continue
-                # Word mentions in any other nomorals/ file? A real
-                # user (import or attribute use) is always a word
-                # mention, so this subsumes the import analysis.
-                mentioned = any(
-                    name in words[other] for other in files if other != path)
-                if mentioned:
-                    continue
+        for name in found:
+            # Word mentions in any other nomorals/ file? A real
+            # user (import or attribute use) is always a word
+            # mention, so this subsumes the import analysis.
+            mentioned = any(
+                name in present
+                for other, present in presence.items() if other != rel)
+            if not mentioned:
                 dead.add((module, name))
     return dead
 

@@ -685,3 +685,62 @@ func TestTextOfTapRouting(t *testing.T) {
 		t.Fatalf("nav tap = %q, want /wa_page abc123 2", got)
 	}
 }
+
+// Wave 68: authored interactive verbs (send_list/send_buttons/
+// send_flow) — the builders carry sections/descriptions and CTA
+// kinds whole; before this the verbs were unknown to the bridge.
+func TestAuthoredListMessageShape(t *testing.T) {
+	msg := buildAuthoredListMessage("Pick", "Open",
+		[]authoredSection{
+			{title: "Food", rows: []authoredRow{
+				{id: "pizza", title: "Pizza", description: "Hot"},
+				{id: "sushi", title: "Sushi"},
+			}},
+			{title: "Drink", rows: []authoredRow{
+				{id: "tea", title: "Tea"},
+			}},
+		})
+	lm := msg.GetListMessage()
+	if lm == nil || lm.GetButtonText() != "Open" ||
+		lm.GetDescription() != "Pick" ||
+		len(lm.GetSections()) != 2 ||
+		lm.GetSections()[0].GetTitle() != "Food" ||
+		lm.GetSections()[0].GetRows()[0].GetRowID() != "pizza" ||
+		lm.GetSections()[0].GetRows()[0].GetDescription() != "Hot" {
+		t.Fatalf("authored list wrong: %+v", lm)
+	}
+}
+
+func TestAuthoredButtonsFlowShape(t *testing.T) {
+	buttons := []authoredButton{
+		{id: "yes", title: "Yes", kind: "quick_reply"},
+		{id: "site", title: "Site", kind: "url",
+			url: "https://example.com"},
+		{id: "call", title: "Call", kind: "call",
+			phone: "+2348011111111"},
+		{id: "copy", title: "Copy", kind: "copy_code",
+			code: "ABC123"},
+	}
+	msg := buildNativeFlowMessage("Choose",
+		authoredButtonsFlow(buttons))
+	nf := msg.GetInteractiveMessage().GetNativeFlowMessage()
+	if nf == nil || len(nf.GetButtons()) != 4 {
+		t.Fatalf("native flow wrong: %+v", nf)
+	}
+	want := []string{"quick_reply", "cta_url", "cta_call", "cta_copy"}
+	for i, name := range want {
+		if nf.GetButtons()[i].GetName() != name {
+			t.Fatalf("button %d name = %q, want %q",
+				i, nf.GetButtons()[i].GetName(), name)
+		}
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(
+		nf.GetButtons()[1].GetButtonParamsJSON()), &params); err != nil ||
+		params["url"] != "https://example.com" {
+		t.Fatalf("cta_url params wrong: %v %v", params, err)
+	}
+	if lines := authoredButtonLines(buttons); lines == "" {
+		t.Fatal("degrade lines empty")
+	}
+}

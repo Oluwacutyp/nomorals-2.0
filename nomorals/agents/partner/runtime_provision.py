@@ -1247,8 +1247,10 @@ class RuntimeProvisionMixin:
                 account_id=account,
                 note="owner pinned the account's button form")
             return (f"🔘 button form pinned to {pref} — sends on "
-                    f"this account use it until evidence (a "
-                    f"degraded send) or another pin changes it.")
+                    f"this account use it until another pin "
+                    f"changes it (wave 68: evidence never "
+                    f"rewrites an owner pin, and unacked sends "
+                    f"never learn text).")
         requested = words[0] if words and words[0] in (
             "list", "quick") else ""
         if requested:

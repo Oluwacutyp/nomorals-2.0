@@ -112,6 +112,30 @@ def parse_time(value: str | float | int) -> float:
         f"could not parse timestamp {value!r}; use seconds, 'MM:SS', or 'HH:MM:SS'")
 
 
+def _encode_preset() -> str:
+    """libx264 preset sized to the host profile (wave 67).
+
+    Capability is identical on every profile; only encode sizing
+    adapts — a small VPS must not pay workstation preset costs, and
+    no path may fall through to ffmpeg's default ``medium`` by
+    omitting the preset (burn_subtitles did).
+    """
+    try:
+        from ..core.profile import detect_profile
+
+        kind = detect_profile().kind
+    except Exception:  # noqa: BLE001 - profile is a sizing hint
+        kind = "pc"
+    return {
+        "workstation": "medium",
+        "pc": "veryfast",
+        "vps": "veryfast",
+        "mobile": "ultrafast",
+        "termux": "ultrafast",
+        "embedded": "ultrafast",
+    }.get(kind, "veryfast")
+
+
 def _bounded(timeout: float | None, ceiling: float) -> float | None:
     """min(timeout, ceiling) where None/0 = unlimited (no bound)."""
     from .limits import ffmpeg_timeout_s
@@ -378,7 +402,7 @@ def trim(src: str | os.PathLike[str],
         args = ["-ss", str(s)]
         if e is not None:
             args += ["-to", str(e)]
-        args += ["-i", str(p), "-c:v", "libx264", "-preset", "fast",
+        args += ["-i", str(p), "-c:v", "libx264", "-preset", _encode_preset(),
                  "-crf", "20", "-c:a", "aac", str(out)]
         run_ffmpeg(args, timeout=timeout, progress_cb=progress_cb,
                    duration=clip_len or None)
@@ -421,7 +445,7 @@ def speed(src: str | os.PathLike[str],
     atempo = ",".join(atempo_chain)
     vf = f"setpts=PTS/{factor}"
     args = ["-i", str(p), "-vf", vf, "-af", atempo,
-            "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+            "-c:v", "libx264", "-preset", _encode_preset(), "-crf", "20",
             "-c:a", "aac", str(out)]
     run_ffmpeg(args, timeout=timeout, progress_cb=progress_cb,
                duration=duration / factor if duration else None)
@@ -465,7 +489,7 @@ def fade(src: str | os.PathLike[str],
         args += ["-vf", ",".join(vf_parts)]
     if af_parts:
         args += ["-af", ",".join(af_parts)]
-    args += ["-c:v", "libx264", "-preset", "fast", "-crf", "20",
+    args += ["-c:v", "libx264", "-preset", _encode_preset(), "-crf", "20",
              "-c:a", "aac", str(out)]
     run_ffmpeg(args, timeout=timeout, progress_cb=progress_cb,
                duration=duration or None)
@@ -513,7 +537,7 @@ def overlay_text(src: str | os.PathLike[str],
         e = end if end is not None else 999999
         dt += f":enable='between(t,{s},{e})'"
     args = ["-i", str(p), "-vf", dt,
-            "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+            "-c:v", "libx264", "-preset", _encode_preset(), "-crf", "20",
             "-c:a", "copy", str(out)]
     run_ffmpeg(args, timeout=timeout, progress_cb=progress_cb,
                duration=duration or None)
@@ -641,7 +665,7 @@ def transition(a: str | os.PathLike[str],
             audio_map = ["-an"]
     args = (["-i", str(pa), "-i", str(pb), "-filter_complex", fc,
              "-map", "[vout]"] + audio_map +
-            ["-c:v", "libx264", "-preset", "fast", "-crf", "20",
+            ["-c:v", "libx264", "-preset", _encode_preset(), "-crf", "20",
              "-c:a", "aac", str(out)])
     run_ffmpeg(args, timeout=timeout, progress_cb=progress_cb,
                duration=out_dur or None)
@@ -691,7 +715,7 @@ def effect(src: str | os.PathLike[str],
                suffix or f"fx-{preset}", ext)
     info = video_probe(p)
     run_ffmpeg(["-i", str(p), "-vf", vf,
-                "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+                "-c:v", "libx264", "-preset", _encode_preset(), "-crf", "20",
                 "-c:a", "copy", str(out)],
                timeout=timeout, progress_cb=progress_cb,
                duration=info.get("duration"))
@@ -711,8 +735,12 @@ def loudnorm(src: str | os.PathLike[str], *,
 
     Single-pass ``loudnorm`` to integrated ``target_i`` LUFS — the same
     per-clip normalization pro pipelines run *before* mixing, so dialogue
-    from different sources lands at the same perceived volume. Video is
-    re-encoded (CRF 18); audio becomes 48 kHz AAC.
+    from different sources lands at the same perceived volume. The
+    video stream is copied untouched (loudness is an audio property;
+    re-encoding the picture only burned CPU and a generation of
+    quality — wave 67), falling back to a CRF-18 re-encode when the
+    source codec cannot live in the output container. Audio becomes
+    48 kHz AAC.
     """
     p = Path(src)
     if not p.exists():
@@ -721,12 +749,20 @@ def loudnorm(src: str | os.PathLike[str], *,
     out = _out(p, Path(out_dir) if out_dir else None, suffix, ext)
     info = video_probe(p)
     af = (f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}")
-    run_ffmpeg(["-i", str(p), "-af", af,
-                "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-                "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
-                str(out)],
-               timeout=timeout, progress_cb=progress_cb,
-               duration=info.get("duration"))
+    try:
+        run_ffmpeg(["-i", str(p), "-af", af,
+                    "-c:v", "copy",
+                    "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
+                    str(out)],
+                   timeout=timeout, progress_cb=progress_cb,
+                   duration=info.get("duration"))
+    except MediaEditError:
+        run_ffmpeg(["-i", str(p), "-af", af,
+                    "-c:v", "libx264", "-preset", _encode_preset(), "-crf", "18",
+                    "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
+                    str(out)],
+                   timeout=timeout, progress_cb=progress_cb,
+                   duration=info.get("duration"))
     return {"input": str(p), "output": str(out), "filter": af,
             "target_lufs": target_i, "bytes": out.stat().st_size}
 
@@ -781,7 +817,7 @@ def watermark(src: str | os.PathLike[str],
     run_ffmpeg(["-i", str(p), "-i", str(logo_p),
                 "-filter_complex", logo_chain,
                 "-map", "[v]", "-map", "0:a?",
-                "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+                "-c:v", "libx264", "-preset", _encode_preset(), "-crf", "20",
                 "-c:a", "copy", str(out)],
                timeout=timeout, progress_cb=progress_cb,
                duration=info.get("duration"))
@@ -815,7 +851,7 @@ def rotate_video(src: str | os.PathLike[str], angle: float, *,
     out = _out(p, Path(out_dir) if out_dir else None, suffix, ext)
     info = video_probe(p)
     run_ffmpeg(["-i", str(p), "-vf", vf,
-                "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+                "-c:v", "libx264", "-preset", _encode_preset(), "-crf", "18",
                 "-c:a", "copy", str(out)],
                timeout=timeout, progress_cb=progress_cb,
                duration=info.get("duration"))
@@ -843,7 +879,7 @@ def flip_video(src: str | os.PathLike[str], *,
     out = _out(p, Path(out_dir) if out_dir else None, suffix, ext)
     info = video_probe(p)
     run_ffmpeg(["-i", str(p), "-vf", vf,
-                "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+                "-c:v", "libx264", "-preset", _encode_preset(), "-crf", "18",
                 "-c:a", "copy", str(out)],
                timeout=timeout, progress_cb=progress_cb,
                duration=info.get("duration"))
@@ -1098,7 +1134,7 @@ def concat_normalized(sources: list[str | os.PathLike[str]], *,
             af = (f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11,"
                   f"aformat=sample_rates=48000:channel_layouts=stereo")
             run_ffmpeg(["-i", str(p), "-vf", vf, "-af", af,
-                        "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+                        "-c:v", "libx264", "-preset", _encode_preset(), "-crf", "20",
                         "-c:a", "aac", "-ar", "48000", tmp],
                        timeout=timeout)
             normed.append(tmp)
@@ -1302,6 +1338,8 @@ def burn_subtitles(src: str | os.PathLike[str],
     info = video_probe(p)
     run = run_ffmpeg(["-i", str(p), "-vf",
                       f"subtitles={_escape_filter_path(sub)}",
+                      "-c:v", "libx264", "-preset", _encode_preset(),
+                      "-crf", "20",
                       "-c:a", "copy", str(out)],
                      timeout=timeout, progress_cb=progress_cb,
                      duration=info.get("duration"))

@@ -241,7 +241,7 @@ class SweepEngine:
         return {
             "sweep_id": sweep_id,
             "trigger": trigger,
-            "started_at": started,
+            "started_at": started_at,
             "finished_at": record.get("finished_at") or time.time(),
             "status": record.get("status") or "complete",
             "beats": per_beat,

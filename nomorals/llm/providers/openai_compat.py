@@ -312,7 +312,8 @@ class OpenAICompatProvider(LLMProvider):
     def health(self) -> bool:
         return self.health_detail()[0]
 
-    def health_detail(self) -> tuple[bool, str]:
+    def health_detail(self, *, timeout: float | None = None
+                      ) -> tuple[bool, str]:
         """Liveness probe plus the failure reason.
 
         ``GET {base_url}/models`` is the cheap check; on a non-OK status
@@ -321,7 +322,11 @@ class OpenAICompatProvider(LLMProvider):
         owner *why* the provider is dead instead of a bare \"failed\".
         """
         try:
-            response = self.http.get(f"{self.base_url}/models", timeout=min(10.0, self.timeout))
+            budget = min(10.0, self.timeout)
+            if timeout is not None:
+                budget = min(budget, max(0.1, float(timeout)))
+            response = self.http.get(f"{self.base_url}/models",
+                                     timeout=budget)
         except Exception as exc:  # noqa: BLE001 - liveness probe
             return False, str(exc) or exc.__class__.__name__
         if getattr(response, "ok", False):

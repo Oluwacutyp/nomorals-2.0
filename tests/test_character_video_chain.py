@@ -191,7 +191,8 @@ def test_tool_registered():
     seen = {}
 
     class _Reg:
-        def register(self, name, description="", capability=None):
+        def register(self, name, description="", capability=None,
+                     **kwargs):
             def deco(fn):
                 seen[name] = fn
                 return fn

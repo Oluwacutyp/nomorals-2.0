@@ -123,16 +123,20 @@ def test_send_control_reply_unpacks_actionable():
         msg, actionable("<b>hi</b>", [[("Go", "go")]]))
     sent = gw.sent[-1]
     # The unpack contract stands; the always-present stamp (owner
-    # law 2026-11-05) rides under the body.
+    # law 2026-11-05) rides under the body, and a GROUP control
+    # reply tags its addressee (tagging-general, owner
+    # 2026-12-02: the room sees who the answer is for).
     assert sent["text"] == (
-        "<b>hi</b>\n\n<i>𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁</i>")
+        "@boss <b>hi</b>\n\n"
+        "<i>𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁</i>")
     assert sent["buttons"] == [[("Go", "go")]]
     assert sent["parse_mode"] == "HTML"
     rt._send_control_reply(msg, "plain reply")
     sent = gw.sent[-1]
     # A plain unadorned reply takes the stamp's lightest form.
     assert sent["text"] == (
-        "plain reply\n<i>𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁</i>")
+        "@boss plain reply\n"
+        "<i>𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁</i>")
     assert sent["buttons"] is None
     # HTML because the stamp's italic rides — the transports render
     # it down per platform (Telegram entity, WhatsApp _…_).
@@ -150,15 +154,28 @@ def test_drop_button_carries_this_drops_amount(tmp_path):
     assert "🎁 Claim 25 sparks" in labels
 
 
-def test_shop_buttons_only_for_what_the_member_can_afford(tmp_path):
+def test_shop_buttons_cover_the_whole_shelf(tmp_path):
+    # Every buyable item gets a buy button, affordable or not:
+    # the tap on an unaffordable item answers "not enough
+    # sparks" with the earn buttons — actionable, never a dead
+    # tap, and nobody types an item id to reach a listed item.
+    # The display still marks what the balance cannot cover.
     rt, surface = _rig(tmp_path)
     _fund(surface, "u1", 35)  # affords nickname_change (20), shout (30)
     out = rt._control_gshop("", _msg(sender_id="u1", sender="U One"))
     datas = {data for _label, data in _flat_buttons(out)}
     assert "gshop buy nickname_change" in datas
     assert "gshop buy shout_out" in datas
-    assert "gshop buy pinned_message" not in datas  # costs 60
+    assert "gshop buy pinned_message" in datas  # costs 60
     assert "not yet" in out.text  # the display says so too
+    # Tapping the unaffordable button: honest shortfall + earn
+    # actions, and no sparks move.
+    tap = rt._control_gshop(
+        "buy pinned_message", _msg(sender_id="u1", sender="U One"))
+    assert "not enough sparks" in tap.text
+    tap_datas = {data for _label, data in _flat_buttons(tap)}
+    assert {"mine", "work"} <= tap_datas
+    assert surface.economy.balance(KEY, "u1") == 35
 
 
 def test_settings_buttons_reflect_current_state(tmp_path):

@@ -96,7 +96,10 @@ def test_whatsapp_lifecycles_fake_bridge():
     assert a.send_quick_reply(
         chat, "hi", body="Hello {name}",
         variables={"name": "Steph"})["ok"]
-    assert calls[-1][1]["rendered_body"] == "Hello Steph"
+    # Wave 68: quick_reply_send was unknown to both bridges;
+    # the rendered body rides the real send verb.
+    assert calls[-1][0] == "send"
+    assert calls[-1][1]["text"] == "Hello Steph"
     assert not a.send_quick_reply(
         chat, "hi", body="Hello {name}")["ok"]
     assert a.delete_quick_reply("hi")["ok"]
@@ -133,13 +136,14 @@ def test_whatsapp_lifecycles_fake_bridge():
     assert order["total_minor"] == 1000
     assert a.update_order_status("o1", "shipped")["ok"]
     assert not a.update_order_status("o1", "teleported")["ok"]
-    # flows: cloud only, bridges refuse by name
+    # flows: authored route named; wave 68 send_flow verb on
+    # both bridges (was flow_message_send, unknown live)
     assert not a.send_flow(
         chat, flow_id="f1", flow_token="t1",
         route="baileys")["ok"]
     out = a.send_flow(chat, flow_id="f1", flow_token="t1",
                       screen="WELCOME")
-    assert out["ok"]
+    assert out["ok"] and calls[-1][0] == "send_flow"
     params = out["cloud_payload"]["interactive"]["action"][
         "parameters"]
     assert params["flow_id"] == "f1"

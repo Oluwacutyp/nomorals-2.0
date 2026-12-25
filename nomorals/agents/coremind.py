@@ -276,6 +276,16 @@ GAME_ALIASES: dict[str, str] = {
     "unscramble": "anagram",
     "cryptogram": "cryptogram",
     "cryptoquote": "cryptogram",
+    # wave67: guesssong / clicker / uno joined the engine after
+    # the F2 alias sweep — every engine game stays NL-startable
+    # in the owner's DM (test_games_f2 pins the coverage).
+    "guess the song": "guesssong",
+    "guess song": "guesssong",
+    "name that tune": "guesssong",
+    "guesssong": "guesssong",
+    "idle clicker": "clicker",
+    "clicker": "clicker",
+    "uno": "uno",
 }
 
 #: names the /<name> chat commands can start (``arena`` is already taken
@@ -292,6 +302,8 @@ COMMAND_STARTABLE = [
     "gomoku", "reversi", "checkers",
     # puzzles (gamesbooks-1.0)
     "sudoku", "anagram", "cryptogram",
+    # wave67 engine additions
+    "guesssong", "clicker", "uno",
 ]
 
 
