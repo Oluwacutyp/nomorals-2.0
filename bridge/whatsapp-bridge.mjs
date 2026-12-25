@@ -1672,6 +1672,23 @@ function buttonOverflow(req) {
   return req?.buttons_overflow === 'text' ? 'text' : 'paginate';
 }
 
+// The buttons_overflow === 'text' shape for either form: the
+// first page (pageSize buttons) stays tappable and the rest
+// fold into the body/description as "• label — /cmd" lines, so
+// the send is exactly one page — the shape the Python planner
+// (plan_pages) journals for text overflow, list included.
+// Exported for the fake-leg tests.
+export function splitTextOverflow(body, flat, pageSize) {
+  const size = Math.max(1, pageSize || 1);
+  const page = flat.slice(0, size);
+  const rest = flat.slice(size);
+  let text = body || '';
+  if (rest.length) {
+    text += (text ? '\n' : '') + buttonLines(rest);
+  }
+  return { page, body: text };
+}
+
 function chunkButtons(flat, size) {
   const pages = [];
   const step = Math.max(1, size || 1);
@@ -1785,6 +1802,16 @@ async function sendButtonPages(chat, {
     };
   }
   const form = style === 'list' ? 'list' : 'interactive';
+  if (form === 'list' && overflow === 'text') {
+    const split = splitTextOverflow(body || '', flat, pageSize);
+    const sent = await relayContent(chat, {
+      listMessage: buildListMessage(
+        split.body, split.page, pageTitle(1, 1)),
+    }, opts);
+    return {
+      first: sent, ids: [sent?.key?.id || ''], pages: 1, form,
+    };
+  }
   if (form === 'interactive' && overflow === 'text') {
     const sent = await relayContent(chat, {
       interactiveMessage: buildInteractive(
@@ -2819,20 +2846,24 @@ async function handleCommand(sock, req) {
             }
             // An edit replaces ONE message: page one rides the
             // edit, further pages follow as new messages — the
-            // same pagination a fresh send gets. Native
-            // overflow === 'text' folds into the edited body.
+            // same pagination a fresh send gets. Overflow
+            // === 'text' (either form, list included) keeps
+            // page one tappable and folds the rest into the
+            // edited body/description, one page reported.
             const overflow = buttonOverflow(req);
             const pageSize = buttonPageSize(
               style === 'list' ? 'list' : 'native', req);
-            const chunks = (style === 'interactive'
-              && overflow === 'text')
+            const chunks = overflow === 'text'
               ? [flat.slice(0, pageSize)]
               : chunkButtons(flat, pageSize);
             const pages = chunks.length;
             const inner = style === 'list'
               ? {
                 listMessage: buildListMessage(
-                  text, chunks[0], pageTitle(1, pages)),
+                  overflow === 'text'
+                    ? splitTextOverflow(text, flat, pageSize).body
+                    : text,
+                  chunks[0], pageTitle(1, pages)),
               }
               : {
                 interactiveMessage: buildInteractive(

@@ -11,13 +11,13 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-76 working tree
-- **Test files:** 2,976 (`tests/test_*.py`)
-- **Test functions:** 60,298 test functions (`def test_` in
+- **Test files:** 2,977 (`tests/test_*.py`)
+- **Test functions:** 60,303 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,816,573 non-blank, non-comment lines across 7,068 files (1,889,470 lines in `nomorals/` across 4,049 files)
+- **Python in repo :** 2,816,648 non-blank, non-comment lines across 7,069 files (1,889,488 lines in `nomorals/` across 4,049 files)
 - **Tool census:** 1187 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1187 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -213,7 +213,12 @@ requires fresh-or-gap for the current build) (deploy handshake closed wave 64; c
 duration-shaped time.time() sites tree-wide 420 -> 182 (wave 65)
 -> **0 (wave 66)**, wall-unshaped 1,063 -> 530 ratcheted — mostly
 SQL tuple params with no provable column; remaining gap is those
-530 unshaped sites, not proven).
+530 unshaped sites, not proven). Wave 87 re-measure (base
+`9abec157`): 1 duration_anchor had crept back
+(`social/chat/whatsapp.py` `_wait_nav_idle` deadline on
+`time.time()`) — migrated to `time.monotonic()`, back to **0**;
+census 8,572 sites — 3,699 monotonic, 4,153 wall-timestamp,
+190 wall-datetime, 530 wall-unshaped.
 
 Docs compaction wave 62: `docs/*.md` 536 files/6.80 MB -> 111/1.049 MB;
 `docs/` 50.96 MB -> 1.354 MB (benchmark videos deleted, history keeps).
@@ -296,5 +301,5 @@ executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 60,298 test functions / 2,976 test files; commands 1016
+Census 60,303 test functions / 2,977 test files; commands 1016
 (566 public), parity missing 0.

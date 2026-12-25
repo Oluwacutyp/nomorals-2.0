@@ -1098,6 +1098,14 @@ class WhatsAppAdapter(ChatAdapter):
         ambiguous. The fall-through, when the lane finds no
         session/page, is delivered from the lane too."""
         self._track_inbound(message)
+        _meta = getattr(message, "meta", None) or {}
+        if isinstance(_meta, dict) and _meta.get("stale_replay"):
+            # Wave 87 (striker F1): a replayed tap/plain word is
+            # observed, never executed — nav must not render past
+            # the stale stamp. Fall through to handler, which
+            # owns stale-turn policy.
+            super()._deliver(handler, message)
+            return
         try:
             if self._handle_page_nav(message, handler):
                 return
@@ -2034,7 +2042,7 @@ class WhatsAppAdapter(ChatAdapter):
     def _wait_nav_idle(self, timeout: float = 5.0) -> bool:
         """Wait until queued nav renders finish (tests, shutdown
         drain). True when idle within ``timeout``."""
-        deadline = time.time() + max(0.0, float(timeout))
+        deadline = time.monotonic() + max(0.0, float(timeout))
         while True:
             lock = getattr(self, "_nav_futures_lock", None)
             if lock is None:
@@ -2047,7 +2055,7 @@ class WhatsAppAdapter(ChatAdapter):
             futures = [f for f in snapshot if not f.done()]
             if not futures:
                 return True
-            remaining = deadline - time.time()
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
             for future in futures:
@@ -2120,7 +2128,7 @@ class WhatsAppAdapter(ChatAdapter):
                                   or session.get("created") or 0)
                 except (TypeError, ValueError):
                     stamp = 0.0
-                if not stamp or now - stamp > window:
+                if not stamp or stamp > now or now - stamp > window:
                     continue
                 if best is None or stamp > best[0]:
                     best = (stamp, str(key), session)
@@ -2950,7 +2958,13 @@ class WhatsAppAdapter(ChatAdapter):
         # equals the DM's digits never claims its echo.  The
         # self-chat's phone/LID forms are one scope, like the
         # redelivery dedupe.
-        normalized = " ".join(str(text or "").split())
+        # Wave 87 (striker F2): bridge-degraded echo appends
+        # "• label — /cmd" lines to body; strip that trailing
+        # block on both note and check so degraded echo matches.
+        _lines = str(text or "").splitlines()
+        while _lines and _lines[-1].strip().startswith("•"):
+            _lines.pop()
+        normalized = " ".join("\n".join(_lines).split())
         digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
         scope = _canonical_jid(chat_id)
         if scope and self._is_own_jid(chat_id):
@@ -3000,8 +3014,17 @@ class WhatsAppAdapter(ChatAdapter):
         plain text and content-marked, so no loop forms."""
         if self._was_sent_by_me(message_id, chat_id):
             return True
-        if not chat_id or not str(text or "").strip():
+        if not chat_id:
             return False
+        if not str(text or "").strip():
+            # Wave 87: empty-text interactive/list echo — owner
+            # cannot send empty, so a recent own button send in
+            # this chat claims it.
+            key = self._own_send_mark_key(chat_id, "\x00buttons")
+            with self._own_send_marks_lock:
+                ts = self._own_send_marks.get(key)
+            return ts is not None and \
+                (time.time() - ts) <= self._OWN_SEND_MARK_WINDOW_S
         if _is_command_text(text):
             return False
         key = self._own_send_mark_key(chat_id, text)
@@ -3483,6 +3506,11 @@ class WhatsAppAdapter(ChatAdapter):
             # forwarded message — each echoes back as an
             # own_message, and an unmarked echo is a fresh owner
             # turn she answers (the reply loop, generalized).
+            if (cmd or {}).get("buttons"):
+                self._note_own_send(
+                    str((cmd or {}).get("chat")
+                        or (cmd or {}).get("dest") or ""),
+                    "\x00buttons")
             self._note_own_send(
                 str((cmd or {}).get("chat")
                     or (cmd or {}).get("dest") or ""),

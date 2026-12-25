@@ -511,6 +511,71 @@ func TestSplitNativeSizeHonoursConfiguredPage(t *testing.T) {
 	}
 }
 
+// Striker F3: list form + buttons_overflow == "text" must honour
+// text overflow like native does — first page (pageSize rows)
+// tappable, the rest as "• label — /cmd" description lines,
+// exactly one page reported — instead of paginating every page
+// while the Python planner/journal plan one page + text lines.
+// sendPaginatedButtons is the send AND media-follow-up path;
+// the edit path shares splitTextOverflow.
+func TestListTextOverflowSendsOnePageWithTextLines(t *testing.T) {
+	var flat []waButton
+	for _, n := range []string{"1", "2", "3", "4", "5", "6",
+		"7", "8", "9", "10", "11", "12"} {
+		flat = append(flat, waButton{n, "cmd" + n})
+	}
+	for _, tc := range []struct {
+		pageSize int
+		rows     int
+		desc     string
+	}{
+		{listPageMax, 10,
+			"pick\n• 11 — ```/cmd11```\n• 12 — ```/cmd12```"},
+		{4, 4, "pick\n• 5 — ```/cmd5```\n• 6 — ```/cmd6```" +
+			"\n• 7 — ```/cmd7```\n• 8 — ```/cmd8```" +
+			"\n• 9 — ```/cmd9```\n• 10 — ```/cmd10```" +
+			"\n• 11 — ```/cmd11```\n• 12 — ```/cmd12```"},
+	} {
+		var sent []*waE2E.Message
+		send := func(msg *waE2E.Message) (types.MessageID, error) {
+			sent = append(sent, msg)
+			return types.MessageID("M1"), nil
+		}
+		ids, pages, form, err := (&bridge{}).sendPaginatedButtons(
+			send, "pick", flat, "list", "text", tc.pageSize, nil)
+		if err != nil || form != "list" || pages != 1 ||
+			len(ids) != 1 || len(sent) != 1 {
+			t.Fatalf("pageSize %d: ids=%v pages=%d form=%q "+
+				"sent=%d err=%v, want one list page",
+				tc.pageSize, ids, pages, form, len(sent), err)
+		}
+		lm := sent[0].GetListMessage()
+		if lm == nil || lm.GetTitle() != "Actions 1/1" ||
+			lm.GetDescription() != tc.desc ||
+			len(lm.GetSections()) != 1 ||
+			len(lm.GetSections()[0].GetRows()) != tc.rows {
+			t.Fatalf("pageSize %d: list = %+v, want %d rows, "+
+				"Actions 1/1, desc %q",
+				tc.pageSize, lm, tc.rows, tc.desc)
+		}
+		if got := lm.GetSections()[0].GetRows()[0].GetRowID(); got != "cmd1" {
+			t.Fatalf("first row id = %q, want cmd1", got)
+		}
+	}
+	// Paginate mode still spreads the same keyboard over pages.
+	var sent []*waE2E.Message
+	send := func(msg *waE2E.Message) (types.MessageID, error) {
+		sent = append(sent, msg)
+		return types.MessageID("M"), nil
+	}
+	_, pages, _, err := (&bridge{}).sendPaginatedButtons(
+		send, "pick", flat, "list", "paginate", listPageMax, nil)
+	if err != nil || pages != 2 || len(sent) != 2 {
+		t.Fatalf("paginate: pages=%d sent=%d err=%v, want 2/2",
+			pages, len(sent), err)
+	}
+}
+
 // The list form on media (2026-12-10): a ListMessage cannot head
 // media, so a buttons_style == "list" media send must take the
 // follow-up ListMessage path — the interactive header is never

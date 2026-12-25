@@ -1372,6 +1372,25 @@ func buttonsReply(ids []string, form string, pages int) map[string]any {
 		"buttons_form": form, "buttons_pages": pages}
 }
 
+// splitTextOverflow is the buttons_overflow == "text" shape for
+// either form: the first page (size buttons) stays tappable and
+// the rest fold into the body/description as text lines, so the
+// send is exactly one page — the shape the Python planner
+// (plan_pages) journals for text overflow, list included.
+func splitTextOverflow(flat []waButton, body string,
+	size int) ([]waButton, string) {
+	if size <= 0 {
+		size = 1
+	}
+	if len(flat) <= size {
+		return flat, body
+	}
+	if body != "" {
+		body += "\n"
+	}
+	return flat[:size], body + buttonLines(flat[size:])
+}
+
 // splitNative caps the native button set at three (the quick_reply
 // ceiling current clients render) and folds the overflow into the
 // body as text lines — the buttons_overflow == "text" shape.
@@ -1385,13 +1404,7 @@ func splitNativeSize(flat []waButton, body string,
 	if size <= 0 || size > nativePageMax {
 		size = nativePageMax
 	}
-	if len(flat) <= size {
-		return flat, body
-	}
-	if body != "" {
-		body += "\n"
-	}
-	return flat[:size], body + buttonLines(flat[size:])
+	return splitTextOverflow(flat, body, size)
 }
 
 // ── the <biz> node beside interactive/list sends (wave 76) ──────
@@ -1978,9 +1991,10 @@ func mediaTakesTextForm(style string, flat []waButton) bool {
 // ceiling: list pages of at most listPageMax rows, native
 // pages of at most nativePageMax buttons, body on page one
 // and "continued i/n" after, titles "Actions i/n". In
-// buttons_overflow == "text" mode the native form keeps the
-// old shape (first page tappable, overflow as body lines);
-// buttons_style == "text" sends the whole keyboard as lines.
+// buttons_overflow == "text" mode either form keeps the old
+// shape (first page tappable, overflow as body/description
+// lines, one page reported); buttons_style == "text" sends
+// the whole keyboard as lines.
 //
 // It returns every message id sent, the planned page count and
 // the form that went out. An error with NO ids means nothing
@@ -2008,6 +2022,15 @@ func (b *bridge) sendPaginatedButtons(
 		return []string{string(mid)}, 1, "text", nil
 	}
 	if style == "list" {
+		if overflow == "text" {
+			rows, desc := splitTextOverflow(flat, body, pageSize)
+			mid, serr := send(buildListMessagePage(
+				desc, rows, pageTitle(1, 1), quote))
+			if serr != nil {
+				return nil, 1, "list", serr
+			}
+			return []string{string(mid)}, 1, "list", nil
+		}
 		chunks := chunkButtons(flat, pageSize)
 		pages = len(chunks)
 		for i, chunk := range chunks {
@@ -2271,9 +2294,11 @@ func (b *bridge) cmdEdit(ctx context.Context, cc *clientConn, id string, req req
 		// An edit replaces ONE message, so page one rides the
 		// edit and any further pages follow as new messages —
 		// the same pagination a fresh send gets, never one
-		// over-cap replacement. Text style (and native
-		// overflow == "text") folds everything into the
-		// edited body as before.
+		// over-cap replacement. Text style folds everything
+		// into the edited body; overflow == "text" (either
+		// form, list included) keeps page one tappable and
+		// folds the rest into the edited body/description,
+		// one page reported.
 		form := "native"
 		if style == "list" {
 			form = "list"
@@ -2281,7 +2306,7 @@ func (b *bridge) cmdEdit(ctx context.Context, cc *clientConn, id string, req req
 		pageSize := buttonPageSize(form, req)
 		var chunks [][]waButton
 		if len(flat) > 0 && style != "text" &&
-			!(style != "list" && overflow == "text") {
+			overflow != "text" {
 			chunks = chunkButtons(flat, pageSize)
 		}
 		pages := len(chunks)
@@ -2301,6 +2326,10 @@ func (b *bridge) cmdEdit(ctx context.Context, cc *clientConn, id string, req req
 			full += buttonLines(flat)
 			content = &waE2E.Message{
 				Conversation: proto.String(full)}
+		case style == "list" && overflow == "text":
+			rows, desc := splitTextOverflow(flat, text, pageSize)
+			content = buildListMessagePage(
+				desc, rows, pageTitle(1, 1), nil)
 		case style == "list":
 			content = buildListMessagePage(
 				text, chunks[0], pageTitle(1, pages), nil)

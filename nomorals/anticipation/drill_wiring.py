@@ -137,8 +137,8 @@ GUARD_CLAIMS: dict[str, GuardClaim] = {c.mechanism: c for c in [
        "(scheduling departments zero duration-shaped wall sites)",
        "core",
        "inventory complete and classified (core/clock.py "
-       "clock_inventory, wave 66: 8,537 sites — 3,686 monotonic, "
-       "4,134 wall-timestamp, 187 wall-datetime, 0 "
+       "clock_inventory, wave 87: 8,572 sites — 3,699 monotonic, "
+       "4,153 wall-timestamp, 190 wall-datetime, 0 "
        "duration-shaped tree-wide and 530 wall-unshaped); "
        "duration/deadline/elapsed sites migrated to monotonic "
        "or proven epoch-shaped (persisted started_at/expiry/"
