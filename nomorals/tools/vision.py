@@ -1235,6 +1235,7 @@ def register(registry: Any) -> None:
 
     @registry.register(
         "vision_describe",
+        needs_brain=True,
         description=(
             "Describe an image using a vision model. One source: path= "
             "(workspace-relative), url=, or reference= (inbox:<id> / "
@@ -1250,6 +1251,7 @@ def register(registry: Any) -> None:
 
     @registry.register(
         "vision_read_text",
+        needs_brain=True,
         description=(
             "Transcribe text from an image (OCR-style). Native-first: uses "
             "Devon's own tesseract OCR when available (deterministic, "
@@ -1268,6 +1270,7 @@ def register(registry: Any) -> None:
 
     @registry.register(
         "vision_locate",
+        needs_brain=True,
         description=(
             "Locate a UI element or object ('the submit button') in an image. "
             "Give template_path= with the EXACT icon/button image for "
@@ -1289,6 +1292,7 @@ def register(registry: Any) -> None:
 
     @registry.register(
         "vision_compare",
+        needs_brain=True,
         description=(
             "Spot the difference between two images (before/after, 'did the "
             "deploy change the UI'). Devon's own pixel diff always runs "
@@ -1352,6 +1356,7 @@ def register(registry: Any) -> None:
 
     @registry.register(
         "vision_extract",
+        needs_brain=True,
         description=(
             "Structured, chat-ready image extraction: returns a summary, the "
             "key visible text, and a list of notable elements (not a raw OCR "
@@ -1371,6 +1376,7 @@ def register(registry: Any) -> None:
 
     @registry.register(
         "vision_screen",
+        needs_brain=True,
         description=(
             "Screen-reader analysis of a screenshot or image: a vision "
             "description of the layout, UI elements and their states, "
@@ -1388,6 +1394,7 @@ def register(registry: Any) -> None:
 
     @registry.register(
         "vision_screenshot",
+        needs_brain=True,
         description=(
             "PRIVILEGED: capture the local display where Devon runs. Requires "
             "settings.partner.vision.allow_screenshot=true AND confirm=True "
@@ -1445,6 +1452,7 @@ def register(registry: Any) -> None:
 
     @registry.register(
         "vision_document",
+        needs_brain=True,
         description=(
             "First step of picture-to-document: extract the text from a "
             "picture and CORRECT it (spelling, grammar, OCR errors fixed "

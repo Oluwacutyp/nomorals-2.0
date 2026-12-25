@@ -3244,6 +3244,14 @@ class ToolRegistry:
             self._needs_brain_cache_path = Path(needs_brain_cache)
             self._needs_brain_cache_disabled = False
         self._tools: dict[str, ToolSpec] = {}
+        # Braindispatch ratchet: provenance of each needs-brain flag.
+        # Derivation and the disk cache both store their verdict on
+        # spec.needs_brain, which made a derived flag indistinguishable
+        # from an author-declared one — the declared/derived split
+        # (the ratchet's whole point) was unmeasurable after first
+        # read. name -> (source, evidence); source is 'derived' or
+        # 'cached'. A flag with no entry was declared at registration.
+        self._needs_brain_provenance: dict[str, tuple[str, str]] = {}
         self._ledger = IncidentsLedger()
         self.calls: list[dict[str, Any]] = []
         self._call_limit = 2000
@@ -3607,12 +3615,59 @@ class ToolRegistry:
             return False
         deriving.add(name)
         try:
-            flag, _evidence, deferred = derive_tool_needs_brain(spec, self)
+            flag, evidence, deferred = derive_tool_needs_brain(spec, self)
         finally:
             deriving.discard(name)
         if not deferred:
             spec.needs_brain = flag
+            self._needs_brain_provenance[name] = ("derived", evidence)
         return flag
+
+    def needs_brain_provenance(self, name: str) -> tuple[str, str]:
+        """Where *name*'s needs-brain flag came from: (source, evidence).
+
+        Source is ``declared`` (author stated it at registration),
+        ``derived`` (the §4 walker decided, evidence is its chain),
+        ``cached`` (a fingerprint-matched disk cache supplied a
+        previously derived verdict), or ``undeclared`` (never declared
+        and not yet derived — honest unknown, not False).
+        """
+        spec = self._tools.get(name)
+        if spec is None:
+            return ("undeclared", "no such tool")
+        entry = self._needs_brain_provenance.get(name)
+        if entry is not None:
+            return entry
+        if spec.needs_brain is not None:
+            return ("declared", "declared at registration")
+        return ("undeclared", "never declared, not yet derived")
+
+    def needs_brain_split(self) -> dict[str, int]:
+        """Declared/derived/undeclared counts over the live registry.
+
+        The braindispatch ratchet reads this: declared-True may only
+        grow by authors stating the flag, derived-True may only
+        shrink as declarations replace derivation, and the total
+        needs-brain census never rises on derivation alone. Cached
+        verdicts count as derived — the cache only ever stores
+        derived flags (see derive_all_needs_brain).
+        """
+        split = {"declared_true": 0, "declared_false": 0,
+                 "derived_true": 0, "derived_false": 0,
+                 "undeclared": 0}
+        for name, spec in self._tools.items():
+            source, _evidence = self.needs_brain_provenance(name)
+            if source == "undeclared":
+                split["undeclared"] += 1
+            elif source == "declared":
+                key = "declared_true" if spec.needs_brain \
+                    else "declared_false"
+                split[key] += 1
+            else:
+                key = "derived_true" if spec.needs_brain \
+                    else "derived_false"
+                split[key] += 1
+        return split
 
     def _apply_needs_brain_cache(self) -> dict[str, bool]:
         """Apply stored needs-brain flags when the source-tree fingerprint matches.
@@ -3656,6 +3711,8 @@ class ToolRegistry:
             if getattr(fn, "__qualname__", "") != entry.get("qualname"):
                 continue
             spec.needs_brain = bool(entry.get("flag"))
+            self._needs_brain_provenance[name] = (
+                "cached", "fingerprint-matched derivation cache")
             covered[name] = spec.needs_brain
         return covered
 
@@ -3730,6 +3787,11 @@ class ToolRegistry:
                 flags: dict[str, Any] = {}
                 for name, spec in self._tools.items():
                     if spec.needs_brain is None:
+                        continue
+                    if name not in self._needs_brain_provenance:
+                        # Declared flags are read from code at every
+                        # registration; caching them would re-label an
+                        # author declaration as a derived verdict.
                         continue
                     fn = getattr(spec, "fn", None)
                     if fn is None:

@@ -143,6 +143,27 @@ TOOL_CENSUS = 1182
 #: needs-brain=False, full derivation measured live 2026-12-22).
 NEEDS_BRAIN_CENSUS = 83
 
+#: Braindispatch ratchet split (2026-12-25, measured on 8ae333f):
+#: of the 83 needs-brain tools, ZERO were author-declared True and
+#: all 83 were walker-derived; 5 tools declared False (core_config,
+#: context_engine, organs, help, tools_list) and 1175 of 1180 were
+#: undeclared. Derivation also overwrote spec.needs_brain, so the
+#: split was unmeasurable after first read — registry provenance
+#: tracking fixed that. Ratchet rules: declared-True grows only by
+#: authors stating needs_brain=True at registration (first tranche:
+#: the 8 vision tools, every one a direct router.describe_image
+#: consult); derived-True and undeclared are CEILINGS that only
+#: shrink; the 83 total never rises on derivation alone — a new
+#: needs-brain tool must arrive declared, moving declared-True and
+#: the census in the same reviewed change.
+#: Rebased onto 590a399 (census 1182): prayer_times + quran both
+#: declare needs_brain=False, so declared-False 5 -> 7 and the
+#: undeclared ceiling is unchanged (1182 - 8 - 7 = 1167).
+NEEDS_BRAIN_DECLARED_TRUE = 8
+NEEDS_BRAIN_DECLARED_FALSE = 7
+NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
+NEEDS_BRAIN_UNDECLARED_CEILING = 1167
+
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.
 #: 781 after feat/phone-osint added /phone (2026-12-16).
@@ -191,6 +212,10 @@ TOTAL_TABLE_CENSUS = 156
 __all__ = [
     "TOOL_CENSUS",
     "NEEDS_BRAIN_CENSUS",
+    "NEEDS_BRAIN_DECLARED_TRUE",
+    "NEEDS_BRAIN_DECLARED_FALSE",
+    "NEEDS_BRAIN_DERIVED_TRUE_CEILING",
+    "NEEDS_BRAIN_UNDECLARED_CEILING",
     "CONTROL_COMMAND_CENSUS",
     "PUBLIC_COMMAND_CENSUS",
     "SCHEMA_VERSION",
