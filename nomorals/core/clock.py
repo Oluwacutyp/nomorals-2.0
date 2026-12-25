@@ -299,7 +299,7 @@ _EPOCH_KEY = _re.compile(
     r"^(?:\w*_at(?:_s|_ms|_unix)?|\w*_ts|last_\w+|first_\w+|"
     r"timestamp|at|ts|at_s|round_started|started|finished|"
     r"added|since|created\w*|expires\w*|expiry|due\w*|"
-    r"scheduled\w*|fire_at|mtime|epoch\w*)$")
+    r"scheduled\w*|fire_at|mtime|epoch\w*|day0)$")
 _SQL_WRITE = _re.compile(r"\b(?:INSERT|UPDATE|REPLACE)\b", _re.I)
 _SQL_READ = _re.compile(r"\b(?:SELECT|DELETE)\b", _re.I)
 _SQL_EPOCH_COL = _re.compile(
@@ -356,6 +356,12 @@ def _epoch_name(node: _ast.AST) -> bool:
                 and isinstance(node.args[0], _ast.Constant) \
                 and isinstance(node.args[0].value, str):
             return bool(_EPOCH_KEY.match(node.args[0].value))
+        # getattr(message, "ts", 0) — stored epoch attribute
+        if isinstance(func, _ast.Name) and func.id == "getattr" \
+                and len(node.args) >= 2 \
+                and isinstance(node.args[1], _ast.Constant) \
+                and isinstance(node.args[1].value, str):
+            return bool(_EPOCH_KEY.match(node.args[1].value))
         if node.args:
             return _epoch_name(node.args[0])
     if isinstance(node, _ast.BoolOp):
@@ -442,6 +448,23 @@ def _ast_wall_proven_lines(source: str) -> dict[int, int]:
                             for n in _ast.walk(fn)):
                         ok = True
                         break
+                # datetime.fromtimestamp(time.time(), tz=...) —
+                # rendering/scheduling an epoch instant; wall.
+                if isinstance(func, _ast.Attribute) \
+                        and func.attr == "fromtimestamp":
+                    ok = True
+                    break
+                # self._set_meta("last_ingest", str(time.time()))
+                # — persisted under an epoch-named meta key.
+                if isinstance(func, _ast.Attribute) \
+                        and func.attr in ("_set_meta", "set_meta") \
+                        and len(anc.args) >= 2 \
+                        and _contains(anc.args[1], node) \
+                        and isinstance(anc.args[0], _ast.Constant) \
+                        and isinstance(anc.args[0].value, str) \
+                        and _EPOCH_KEY.match(anc.args[0].value):
+                    ok = True
+                    break
                 # epoch keyword: f(now=time.time(), created_at=...)
                 for kw in anc.keywords:
                     if kw.arg and _EPOCH_KEY.match(kw.arg) \
@@ -464,6 +487,37 @@ def _ast_wall_proven_lines(source: str) -> dict[int, int]:
                 targets = (anc.targets if isinstance(anc, _ast.Assign)
                            else [anc.target])
                 if any(_epoch_name(t) for t in targets):
+                    ok = True
+                    break
+                # (s.setdefault("last_accrue", {}))[key] = wall
+                if any(isinstance(t, _ast.Subscript)
+                       and _epoch_name(t.value) for t in targets):
+                    ok = True
+                    break
+                # params = [state, time.time()] beside an
+                # epoch-column clause ("updated_at = ?") in fn.
+                if any(isinstance(t, _ast.Name)
+                       and t.id in ("params", "args")
+                       for t in targets):
+                    fn = next(
+                        (a for a in ancestors(anc)
+                         if isinstance(a, (_ast.FunctionDef,
+                                           _ast.AsyncFunctionDef))),
+                        None)
+                    if fn is not None and any(
+                            isinstance(n, _ast.Constant)
+                            and isinstance(n.value, str)
+                            and _SQL_EPOCH_COL.search(n.value)
+                            for n in _ast.walk(fn)):
+                        ok = True
+                        break
+            elif isinstance(anc, _ast.IfExp):
+                # created if created is not None else time.time()
+                # — wall stands in for the stored epoch.
+                other = (anc.body if _contains(anc.orelse, node)
+                         else anc.orelse)
+                if not _contains(other, node) \
+                        and _epoch_name(other):
                     ok = True
                     break
             elif isinstance(anc, _ast.BoolOp):

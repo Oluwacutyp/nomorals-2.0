@@ -145,11 +145,11 @@ GUARD_CLAIMS: dict[str, GuardClaim] = {c.mechanism: c for c in [
        "core",
        "inventory complete and classified (core/clock.py "
        "clock_inventory, wave 88: 8,572 sites — 3,699 monotonic, "
-       "4,579 wall-timestamp, 190 wall-datetime, 0 "
-       "duration-shaped tree-wide and 104 wall-unshaped); "
+       "4,602 wall-timestamp, 190 wall-datetime, 0 "
+       "duration-shaped tree-wide and 81 wall-unshaped); "
        "duration/deadline/elapsed sites migrated to monotonic "
        "or proven epoch-shaped (persisted started_at/expiry/"
-       "mtime comparisons stay wall), but 104 wall-unshaped "
+       "mtime comparisons stay wall), but 81 wall-unshaped "
        "reads (function-argument now values and in-process "
        "cache stamps the tree cannot prove) remain unproven — "
        "ratcheted, not proven"),
