@@ -8,7 +8,7 @@ so the next commit can pin them from measured truth, not memory.
 Knowns asserted:
 * tool census and needs-brain census match ``tests.registry_census``
 * no module failed to register
-* the duplicate-registration set is exactly the price-watch tick
+* the duplicate-registration set is empty
 
 Unknowns printed (run with ``-s`` to see them):
 * discovered / unregistered capability extensions, with tool counts
@@ -27,7 +27,9 @@ from collections import Counter
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import NEEDS_BRAIN_CENSUS, TOOL_CENSUS
 
-EXPECTED_DUPLICATES = {"__price_watch_tick__"}
+# The scheduling duplicate was already removed on main: the tick lives
+# in autonomy, and scheduling carries only a comment saying so.
+EXPECTED_DUPLICATES = set()
 
 
 class _DuplicateCapture(logging.Handler):
@@ -62,9 +64,20 @@ class RegistryMeasurementTests(unittest.TestCase):
 
     def test_knowns_hold(self) -> None:
         reg = self.registry
-        self.assertEqual(len(reg._tools), TOOL_CENSUS)
         counted = sum(1 for name in reg._tools
                       if reg.derived_needs_brain(name))
+        # Write measured knowns before assertions so a red run still
+        # leaves an artifact naming what was actually measured.
+        with open("registry-measurement.txt", "a", encoding="utf-8") as fh:
+            fh.write("\n".join([
+                "REGISTRY MEASUREMENT KNOWNS",
+                f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
+                f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
+                f"failed_modules={reg.failed_modules()}",
+                f"duplicate_registrations={sorted(set(self.capture.duplicates))}",
+                "",
+            ]))
+        self.assertEqual(len(reg._tools), TOOL_CENSUS)
         self.assertEqual(counted, NEEDS_BRAIN_CENSUS)
         self.assertEqual(reg.failed_modules(), [])
         self.assertEqual(set(self.capture.duplicates),
@@ -103,6 +116,8 @@ class RegistryMeasurementTests(unittest.TestCase):
             f"alias_like_metadata={alias_like}",
         ]
         block = "\n".join(lines)
+        with open("registry-measurement.txt", "a", encoding="utf-8") as fh:
+            fh.write(block + "\n")
         print("\n" + block)
         # CI shards pytest to a log and tails the summary, and pytest
         # captures print() on passing tests. The step summary is the
