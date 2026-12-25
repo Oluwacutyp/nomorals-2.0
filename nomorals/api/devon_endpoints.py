@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/commerce-builder", "devon_commerce_builder"),
+    ("POST", "/v1/devon/commerce-builder", "devon_commerce_builder"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -527,6 +529,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/commerce-builder": "Wave-4 commerce builder status/catalog/product/cart/checkout_plan/receipt/verify_receipt/builder (?action=catalog&q=ankara; catalog/cart as JSON query params; plans only, no real money)",
+    "POST /v1/devon/commerce-builder": "Wave-4 commerce builder (JSON {action, catalog, cart, receipt, shop_name, payment_rungs, provided_fields, discount_bps, tax_bps, shipping_minor, limit, offset}; no charge/order/deploy)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2358,6 +2362,55 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_commerce_builder(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import commerce_builder as cb_tool
+
+        params: dict = dict(request.query)
+        if request.handler.command == "POST":
+            params.update(request.json())
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("discount_bps", 0), ("tax_bps", 0),
+                              ("shipping_minor", 0)):
+            raw = params.get(name, default)
+            try:
+                numbers[name] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}") from None
+        out = cb_tool.commerce_builder(
+            action=str(params.get("action") or "status").strip(),
+            query=str(params.get("q") or params.get("query")
+                      or "").strip(),
+            catalog_json=params.get("catalog")
+            or params.get("catalog_json") or "",
+            cart_json=params.get("cart")
+            or params.get("cart_json") or "",
+            product_id=str(params.get("product_id") or "").strip(),
+            category=str(params.get("category") or "").strip(),
+            shop_name=str(params.get("shop_name")
+                          or "Devon shop").strip(),
+            payment_rungs=str(params.get("payment_rungs")
+                              or "").strip(),
+            provided_fields=str(params.get("provided_fields")
+                                or "").strip(),
+            receipt_json=params.get("receipt")
+            or params.get("receipt_json") or "",
+            discount_bps=numbers["discount_bps"],
+            tax_bps=numbers["tax_bps"],
+            shipping_minor=numbers["shipping_minor"],
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403}.get(str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "commerce_builder_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "commerce builder failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:
