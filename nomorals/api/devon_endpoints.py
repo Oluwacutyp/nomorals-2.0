@@ -471,6 +471,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/vectorcraft", "devon_vectorcraft"),
     ("GET", "/v1/devon/designcraft", "devon_designcraft"),
     ("POST", "/v1/devon/designcraft", "devon_designcraft"),
+    ("GET", "/v1/devon/craftfonts", "devon_craftfonts"),
+    ("POST", "/v1/devon/craftfonts", "devon_craftfonts"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -614,6 +616,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/vectorcraft": "VectorCraft create/add/style/transform/group/boolean/render + reads (JSON {action, path, output, title, kind, op, node, nodes, a, b, text, d, fill, stroke, name, x, y, width, height, r, dx, dy, rotate, scale, stroke_width, opacity, limit, offset}; writes POST-only, paths confined to the workspace)",
     "GET /v1/devon/designcraft": "DesignCraft status/home/actions/kinds/axes/inspect/pages/items/layers/swatches/stories/parity/attribution paged (?action=items&path=page.designcraft&limit=5&offset=5; workspace-confined .designcraft reads)",
     "POST /v1/devon/designcraft": "DesignCraft create/add/style/move/resize/group/layout/render/guides + reads (JSON {action, path, output, page, kind, node, nodes, name, title, text, fill, stroke, axis, x, y, width, height, opacity, position, scale, limit, offset}; writes POST-only, paths confined to the workspace)",
+    "GET /v1/devon/craftfonts": "CraftFonts status/home/actions/tables/scripts/catalog/families/faces/for_script/installed/check/load/health/parity/attribution paged (?action=for_script&script=Jpan&limit=5&offset=5; workspace-confined checkout reads)",
+    "POST /v1/devon/craftfonts": "CraftFonts install/bundle/render/preview + reads (JSON {action, path, output, script, family, table, text, style, size, weight, max_width, allowlist, limit, offset}; writes POST-only, paths confined to the workspace)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -5715,6 +5719,65 @@ class DevonEndpoints:
                                 or "designcraft_failed"),
                             str(out.get("error")
                                 or "designcraft failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_craftfonts(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 167: composed craftfonts query; GET reads only,
+        # writes POST-only, workspace-confined.
+        from nomorals.tools.craftfonts import craftfonts_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "tables", "scripts",
+                 "catalog", "families", "faces", "for_script",
+                 "installed", "check", "load", "health", "parity",
+                 "attribution")
+        writes = ("install", "bundle", "render", "preview")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown craftfonts action {action!r}")
+        nums = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("size", 0), ("weight", 0),
+                               ("max_width", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                nums[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        text = {}
+        for name_ in ("path", "output", "script", "family",
+                      "table", "text", "style"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            text[name_] = raw or ""
+        if not text["style"]:
+            text["style"] = "regular"
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = craftfonts_query(
+            action=action, home=home,
+            allowlist=src.get("allowlist") if is_post else None,
+            **text, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "craftfonts_failed"),
+                            str(out.get("error")
+                                or "craftfonts failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
