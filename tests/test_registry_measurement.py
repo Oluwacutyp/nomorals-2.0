@@ -94,8 +94,12 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # from the measured 1186-name list (run 51821261828 on
 # f214d89, artifact 17862791323; base list re-hashes to
 # fa26ce54...) plus that one name, 1187 names.
+# Wave-1 partial parity adds exactly format_studio +
+# surface_utilities: hash recomputed from the measured
+# 1187-name list (artifact 17862992350; base list re-hashes
+# to d5a0fe20...) plus those two names, 1189 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "d5a0fe2013d172904d83777d23ad1a78734e4025d7d71c1a055178ab5e412173")
+    "15cf7d73c7d8d5f99b67f7af1f80044076bce812f7d7337bb82cfc895b08086a")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 
