@@ -128,6 +128,8 @@ from .button_pagination import (
     list_unverified_threshold_from_env,
     parse_nav_data,
     parse_plain_nav,
+    parse_plain_page_word,
+    plain_nav_window_s_from_env,
     plan_pages,
     scrub_nav_tokens,
     strip_nav_buttons,
@@ -286,6 +288,40 @@ _GUARD_SEND_CMDS = frozenset({
 _MEDIA_KEYBOARD_BODY = "👇"
 
 
+def _canonical_jid(jid: Any, kind: str = "") -> str:
+    """One chat identity across its honest addressing forms
+    (wave 81 breaker A): bare phone, ``@c.us``,
+    ``@s.whatsapp.net`` and device suffixes (``:12``) are the
+    SAME DM, so every per-chat key (page session, nav lane,
+    tap proof, echo/redelivery scope, unconfirmed guard,
+    outbox dedupe) canonicalises through here.  Namespaces
+    never merge: ``@g.us`` / ``@newsletter`` / ``@broadcast``
+    / ``@lid`` keep their domain, so a group or LID whose user
+    part equals a DM's phone digits is a different chat, and
+    a LID user part is never read as a phone number.  A bare
+    id takes its namespace from ``kind`` (group/channel),
+    defaulting to the phone DM form ``_jid`` mints."""
+    raw = str(jid or "").strip()
+    if not raw:
+        return ""
+    if "@" in raw:
+        local, _, domain = raw.partition("@")
+        domain = domain.strip().lower()
+    else:
+        local = raw
+        claimed = str(kind or "").strip().lower()
+        domain = ("g.us" if claimed == str(ChatKind.GROUP)
+                  else "newsletter"
+                  if claimed == str(ChatKind.CHANNEL)
+                  else "s.whatsapp.net")
+    user = local.split(":", 1)[0].strip().lstrip("+")
+    if domain in ("c.us", "s.whatsapp.net"):
+        domain = "s.whatsapp.net"
+    if not user or not domain:
+        return raw.lower()
+    return f"{user}@{domain}"
+
+
 class Outbox:
     """Persistent send queue for bridge outages.
 
@@ -380,6 +416,13 @@ class Outbox:
                 sort_keys=True, separators=(",", ":"))
         payload = {k: v for k, v in (entry or {}).items()
                    if k not in cls._DEDUPE_IGNORE}
+        if payload.get("chat_id"):
+            # Same chat, alias addressing form = same queued
+            # send; same digits in another namespace (group /
+            # LID) stays a different row (breaker A).
+            payload["chat_id"] = _canonical_jid(
+                payload["chat_id"],
+                str(payload.get("chat_kind") or ""))
         return json.dumps(payload, sort_keys=True,
                           separators=(",", ":"), default=str)
 
@@ -899,7 +942,7 @@ class WhatsAppAdapter(ChatAdapter):
         #: tell her echoes apart from the owner typing on his phone.
         #: Bounded by count and age — an id is only meaningful while
         #: its echo could still plausibly arrive.
-        self._sent_ids: dict[str, float] = {}
+        self._sent_ids: dict[tuple[str, str], float] = {}
         self._sent_ids_lock = threading.Lock()
         #: Content marks for Devon's own sends, recorded at DISPATCH
         #: (before the bridge ack): (chat user part, text hash) →
@@ -1004,7 +1047,7 @@ class WhatsAppAdapter(ChatAdapter):
         #: command. Bounded; a typed command that happens to
         #: match a recent data false-positives, which only
         #: resets the unverified count — never a send.
-        self._sent_button_data: dict[str, float] = {}
+        self._sent_button_data: dict[tuple[str, str], float] = {}
         #: Re-entrancy guard for the table/diff → PNG render (see
         #: :meth:`_send_rendered_image`): the media send's keyboard
         #: follow-up re-enters :meth:`send` with the caption as its
@@ -1058,6 +1101,8 @@ class WhatsAppAdapter(ChatAdapter):
         try:
             if self._handle_page_nav(message, handler):
                 return
+            if self._handle_plain_page_word(message, handler):
+                return
         except Exception as exc:  # noqa: BLE001 - nav never breaks intake
             record_failure(
                 "whatsapp.WhatsAppAdapter._deliver.page_nav", exc)
@@ -1070,9 +1115,10 @@ class WhatsAppAdapter(ChatAdapter):
         clears the was-a-command flag so a stale origin never
         lends buttons to an unrelated reply. Never raises."""
         try:
-            chat_id = str(
-                getattr(getattr(message, "chat", None), "chat_id", "")
-                or "")
+            chat_ref = getattr(message, "chat", None)
+            chat_id = _canonical_jid(
+                getattr(chat_ref, "chat_id", ""),
+                str(getattr(chat_ref, "kind", "") or ""))
             if not chat_id:
                 return
             sender = str(getattr(message, "sender_id", "")
@@ -1100,7 +1146,11 @@ class WhatsAppAdapter(ChatAdapter):
             # happens to match a recent data false-positives
             # here; that only resets the count, never a send.
             tap_text = text[1:] if text.startswith("/") else text
-            if tap_text and tap_text in self._sent_button_data:
+            # Tap proof is per chat: callback data replayed in
+            # another chat proves nothing about this account's
+            # form rendering there (breaker A).
+            if tap_text and (chat_id, tap_text) \
+                    in self._sent_button_data:
                 self.note_button_tap()
             if len(self._last_command) > 256:
                 self._last_command.pop(
@@ -1138,8 +1188,10 @@ class WhatsAppAdapter(ChatAdapter):
 
             if origin_command:
                 fresh_origin = origin_command
-            elif self._last_inbound_was_command.get(chat.chat_id):
-                fresh_origin = self._last_command.get(chat.chat_id, "")
+            elif self._last_inbound_was_command.get(
+                    _canonical_jid(chat.chat_id, chat.kind)):
+                fresh_origin = self._last_command.get(
+                    _canonical_jid(chat.chat_id, chat.kind), "")
             else:
                 fresh_origin = ""
             return (personal_buttons_for(text, fresh_origin)
@@ -1190,7 +1242,8 @@ class WhatsAppAdapter(ChatAdapter):
             record_failure("whatsapp.WhatsAppAdapter.note_button_tap",
                            exc)
 
-    def _record_sent_button_data(self, buttons: Any) -> None:
+    def _record_sent_button_data(self, buttons: Any,
+                                 chat: Any = None) -> None:
         """Remember the callback datas of a button-carrying send
         just dispatched, so an inbound turn carrying one is
         recognisable as a tap (see :meth:`_track_inbound`).
@@ -1205,7 +1258,10 @@ class WhatsAppAdapter(ChatAdapter):
                     except (IndexError, TypeError):
                         continue
                     if data:
-                        self._sent_button_data[data] = now
+                        scope = _canonical_jid(
+                            getattr(chat, "chat_id", ""),
+                            str(getattr(chat, "kind", "") or ""))
+                        self._sent_button_data[(scope, data)] = now
             if len(self._sent_button_data) > 256:
                 stale = sorted(self._sent_button_data.items(),
                                key=lambda kv: kv[1])
@@ -1684,19 +1740,24 @@ class WhatsAppAdapter(ChatAdapter):
         try:
             with self._button_pages_guard():
                 sessions = self._load_button_pages_locked()
+                # 64-bit key (breaker A): the token is the only
+                # handle a tap carries, and a colliding mint
+                # must never overwrite another chat's session —
+                # it fails open (caller sends the old way).
                 key = ""
-                for _ in range(8):
-                    candidate = secrets.token_hex(6)
+                for _ in range(16):
+                    candidate = secrets.token_hex(8)
                     if candidate not in sessions:
                         key = candidate
                         break
                 if not key:
-                    key = secrets.token_hex(8)
+                    return ""
                 title = ""
                 for line in str(text or "").splitlines():
                     if line.strip():
                         title = line.strip()[:80]
                         break
+                now = time.time()
                 sessions[key] = {
                     "chat_id": self._jid(chat),
                     # Wave 82 nav isolation: the member whose turn
@@ -1707,9 +1768,9 @@ class WhatsAppAdapter(ChatAdapter):
                     # sessions likewise stay walkable.
                     "owner_sender": str(
                         (getattr(self, "_last_sender", None)
-                         or {}).get(str(chat.chat_id or ""), "")),
+                         or {}).get(_canonical_jid(
+                             chat.chat_id, chat.kind), "")),
                     "current_page": 1,
-                    "updated": time.time(),
                     "title": title,
                     "body": str(text or ""),
                     "buttons": [[str(label), str(data)]
@@ -1718,7 +1779,15 @@ class WhatsAppAdapter(ChatAdapter):
                     "form": str(form or "list"),
                     "page_size": clamp_page_size(
                         form, button_page_size_from_env()),
-                    "created": time.time(),
+                    "created": now,
+                    # Where the walk currently stands and when
+                    # it last moved — a typed plain word
+                    # ("next") carries no session key, so it
+                    # resolves against the freshest session in
+                    # the chat and moves from THIS page
+                    # (wave 81 breaker slice B).
+                    "page": 1,
+                    "updated": now,
                 }
                 cap = self._button_page_session_cap()
                 if cap and len(sessions) > cap:
@@ -1726,7 +1795,21 @@ class WhatsAppAdapter(ChatAdapter):
                         sessions.items(),
                         key=lambda kv: float(
                             (kv[1] or {}).get("created") or 0))
-                    for old_key, _ in ordered[:len(sessions) - cap]:
+                    excess = len(sessions) - cap
+                    mine = _canonical_jid(
+                        sessions[key].get("chat_id"))
+                    # Evict this chat's own oldest menus first:
+                    # one chat opening menus must not evict
+                    # another chat's only walkable page while it
+                    # still holds older ones of its own.
+                    candidates = [
+                        k for k, v in ordered if k != key
+                        and _canonical_jid(
+                            (v or {}).get("chat_id")) == mine]
+                    candidates += [
+                        k for k, _v in ordered
+                        if k != key and k not in candidates]
+                    for old_key in candidates[:excess]:
                         sessions.pop(old_key, None)
                 if not self._save_button_pages(sessions):
                     return ""
@@ -1738,8 +1821,8 @@ class WhatsAppAdapter(ChatAdapter):
             return ""
 
     def _send_button_page(self, chat: ChatRef, key: str,
-                          page: int, *,
-                          sender_id: str = "") -> bool:
+                          page: int, *, sender_id: str = "",
+                          sender_alt: str = "") -> bool:
         """Render page ``page`` of a stored session into the chat:
         the screen's own body on page 1, its title plus the
         ``continued i/n`` line after, and that page's buttons
@@ -1757,16 +1840,34 @@ class WhatsAppAdapter(ChatAdapter):
                 session = sessions.get(key)
                 if not isinstance(session, dict):
                     return False
-                if str(session.get("chat_id") or "") != self._jid(chat):
+                session_chat = _canonical_jid(
+                    session.get("chat_id"))
+                if session_chat != _canonical_jid(
+                        self._jid(chat), chat.kind):
                     return False
                 owner = str(session.get("owner_sender") or "")
-                if owner and sender_id and \
-                        _jid_user_part(owner) != \
-                        _jid_user_part(sender_id):
-                    # Another member's menu (wave 82): not theirs
-                    # to walk — fall through as an unknown turn,
-                    # never render the owner's screen for them.
+                if owner and sender_id and not \
+                        self._is_own_jid(sender_id) and \
+                        _canonical_jid(owner) not in \
+                        {_canonical_jid(one) for one in
+                         (sender_id, sender_alt) if one}:
+                    # Another member's menu (wave 82, canonical
+                    # identity breaker A): not theirs to walk.
                     return False
+                # DM sender binding (breaker A): a frame
+                # addressed to this chat but sent by a third
+                # party is not this chat's tap.  The peer (any
+                # alias form), the owner, and the legacy
+                # no-sender shape tap; group menus stay public
+                # to the room that received them.
+                if sender_id and session_chat.endswith(
+                        ("@s.whatsapp.net", "@lid")):
+                    senders = [sender_id, sender_alt]
+                    if not any(
+                            _canonical_jid(one) == session_chat
+                            or self._is_own_jid(one)
+                            for one in senders if one):
+                        return False
                 ttl = self._button_page_ttl_s()
                 try:
                     created = float(session.get("created") or 0)
@@ -1810,38 +1911,42 @@ class WhatsAppAdapter(ChatAdapter):
                 output_kind="wa_page_nav",
                 buttons_form=("list" if form == "list"
                               else "quick"))
-            if result.ok or getattr(result, "queued", False) \
-                    or getattr(result, "delivery_unknown", False):
-                # The page dispatched (landed, queued for its one
-                # delivery, or unconfirmed): it IS the session's
-                # current page now, so a plain-word "next"/"back"
-                # continues from here (wave 82).
+            consumed = bool(
+                result.ok
+                or getattr(result, "queued", False)
+                or getattr(result, "delivery_unknown", False))
+            if consumed:
+                # Stamp where the walk stands, so a typed plain
+                # word moves from the page actually on screen —
+                # never a stale page 1 after taps walked ahead.
                 try:
                     with self._button_pages_guard():
-                        sessions = self._load_button_pages_locked()
-                        live = sessions.get(key)
-                        if isinstance(live, dict):
-                            live["current_page"] = page
-                            live["updated"] = time.time()
-                            if sender_id and not live.get(
+                        sessions = \
+                            self._load_button_pages_locked()
+                        current = sessions.get(key)
+                        if isinstance(current, dict):
+                            current["page"] = page
+                            current["current_page"] = page
+                            current["updated"] = time.time()
+                            if sender_id and not current.get(
                                     "owner_sender"):
-                                live["owner_sender"] = sender_id
+                                current["owner_sender"] = sender_id
                             self._save_button_pages(sessions)
                 except Exception as exc:  # noqa: BLE001
                     record_failure(
                         "whatsapp.WhatsAppAdapter"
-                        "._send_button_page.state", exc)
+                        "._send_button_page.stamp", exc)
             if result.ok:
                 # The nav tap was a walk, not a command — it must
                 # not lend its text as the origin of the next
                 # derived keyboard (the stale-origin guard).
-                chat_id = str(getattr(chat, "chat_id", "") or "")
+                chat_id = _canonical_jid(
+                    getattr(chat, "chat_id", ""),
+                    str(getattr(chat, "kind", "") or ""))
                 self._last_command.pop(chat_id, None)
                 self._last_inbound_was_command[chat_id] = False
                 return True
-            return bool(getattr(result, "queued", False)
-                        or getattr(result, "delivery_unknown",
-                                   False))
+            return consumed
         except Exception as exc:  # noqa: BLE001 - nav never breaks intake
             record_failure(
                 "whatsapp.WhatsAppAdapter._send_button_page", exc)
@@ -1894,7 +1999,8 @@ class WhatsAppAdapter(ChatAdapter):
         try:
             future = self._nav_lane().submit(
                 job, priority=0,
-                key=f"wa-nav:{self._jid(chat)}")
+                key="wa-nav:" + _canonical_jid(
+                    self._jid(chat), chat.kind))
         except Exception as exc:  # noqa: BLE001 - lane fallback below
             record_failure(
                 "whatsapp.WhatsAppAdapter._submit_nav", exc)
@@ -1967,7 +2073,9 @@ class WhatsAppAdapter(ChatAdapter):
 
     def _resolve_plain_nav(
             self, chat: ChatRef, sender_id: str,
-            plain: tuple[str, int]) -> tuple[str, int] | None:
+            plain: tuple[str, int], *,
+            sender_alt: str = "",
+            from_owner: bool = False) -> tuple[str, int] | None:
         """``(key, page)`` a plain-word move targets, or None.
 
         The freshest session in this chat that this sender may
@@ -1981,24 +2089,38 @@ class WhatsAppAdapter(ChatAdapter):
             with self._button_pages_guard():
                 sessions = self._load_button_pages_locked()
             now = time.time()
+            # Union window: env kill switch (breaker) capped by
+            # the stricter 30-minute wave-82 window.
+            window = min(plain_nav_window_s_from_env(),
+                         self._PLAIN_NAV_WINDOW_S)
+            if window <= 0:
+                return None
+            chat_scope = _canonical_jid(
+                self._jid(chat), getattr(chat, "kind", ""))
+            senders = {_canonical_jid(one) for one in
+                       (sender_id, sender_alt) if one}
             best: tuple[float, str, dict[str, Any]] | None = None
             for key, session in sessions.items():
                 if not isinstance(session, dict):
                     continue
-                if str(session.get("chat_id") or "") != \
-                        self._jid(chat):
+                if _canonical_jid(session.get("chat_id")) != \
+                        chat_scope:
                     continue
                 owner = str(session.get("owner_sender") or "")
                 if owner:
-                    if not sender_id or _jid_user_part(owner) != \
-                            _jid_user_part(sender_id):
+                    if not from_owner and \
+                            _canonical_jid(owner) not in senders:
                         continue
-                elif str(getattr(chat, "kind", "") or "") == \
-                        str(ChatKind.GROUP):
+                elif chat_scope.endswith(
+                        ("@g.us", "@newsletter")) \
+                        and not from_owner:
                     continue
-                stamp = float(session.get("updated")
-                              or session.get("created") or 0)
-                if stamp and now - stamp > self._PLAIN_NAV_WINDOW_S:
+                try:
+                    stamp = float(session.get("updated")
+                                  or session.get("created") or 0)
+                except (TypeError, ValueError):
+                    stamp = 0.0
+                if not stamp or now - stamp > window:
                     continue
                 if best is None or stamp > best[0]:
                     best = (stamp, str(key), session)
@@ -2015,7 +2137,8 @@ class WhatsAppAdapter(ChatAdapter):
                 page_size=page_size or None,
                 overflow="paginate", nav=True, nav_key=key)
             try:
-                current = int(session.get("current_page") or 1)
+                current = int(session.get("current_page")
+                              or session.get("page") or 1)
             except (TypeError, ValueError):
                 current = 1
             move, absolute = plain
@@ -2061,21 +2184,61 @@ class WhatsAppAdapter(ChatAdapter):
                 # session TTL). No live session, or the move
                 # leaves the page range: not navigation, the
                 # turn is conversation and falls through.
+                # Slash form is the command route's (breaker);
+                # parse_plain_nav tolerates it as a parser, the
+                # handler must not hijack commands.
+                if text.strip().startswith("/"):
+                    return False
                 plain = parse_plain_nav(text)
                 if plain is None:
                     return False
+                _meta0 = getattr(message, "meta", None) or {}
                 resolved = self._resolve_plain_nav(
-                    chat, sender_id, plain)
+                    chat, sender_id, plain,
+                    sender_alt=str(_meta0.get("sender_alt_id")
+                                   or "") if isinstance(
+                                       _meta0, dict) else "",
+                    from_owner=bool(isinstance(_meta0, dict)
+                                    and _meta0.get("from_owner")))
                 if resolved is None:
                     return False
                 parsed = resolved
+                plain_move = plain
             key, page = parsed
+            if parsed is not None and \
+                    parse_nav_data(text) is None:
+                pass  # plain_move set above
+            else:
+                plain_move = None
+
+            sender_id = str(
+                getattr(message, "sender_id", "") or "")
+            meta = getattr(message, "meta", None) or {}
+            sender_alt = str(
+                meta.get("sender_alt_id") or "") \
+                if isinstance(meta, dict) else ""
 
             def _job() -> None:
                 try:
+                    target = page
+                    if plain_move is not None and \
+                            plain_move[0] in ("next", "back"):
+                        # Lane-time re-resolve (breaker rapid
+                        # double-next): move from where the
+                        # previous word landed, not intake page.
+                        again = self._resolve_plain_nav(
+                            chat, sender_id, plain_move,
+                            sender_alt=sender_alt,
+                            from_owner=bool(
+                                isinstance(meta, dict)
+                                and meta.get("from_owner")))
+                        if again is None or again[0] != key:
+                            raise LookupError(key)
+                        target = again[1]
                     if self._send_button_page(
-                            chat, key, page,
-                            sender_id=sender_id):
+                            chat, key, target,
+                            sender_id=sender_id,
+                            sender_alt=sender_alt):
                         return
                 except Exception as exc:  # noqa: BLE001
                     record_failure(
@@ -2088,6 +2251,142 @@ class WhatsAppAdapter(ChatAdapter):
         except Exception as exc:  # noqa: BLE001 - nav never breaks intake
             record_failure(
                 "whatsapp.WhatsAppAdapter._handle_page_nav", exc)
+            return False
+
+    def _handle_plain_page_word(self, message: Any,
+                                handler: Any = None) -> bool:
+        """Consume a typed plain-word page move ("next", "back",
+        "prev", "page 2" — no slash) against the freshest page
+        session in this chat (wave 81 breaker slice B: plain
+        words used to fall through to the brain and the page
+        never moved).
+
+        The guards are the feature — a bare word carries no
+        session key, so it moves a page ONLY when every one
+        holds, and otherwise the turn is honest chat for the
+        handler: the whole message is the word (a sentence
+        containing "next" never parses; a bare number is the
+        pick mechanism's, a slash form the command route's);
+        a session exists in THIS chat and was touched inside
+        the plain-word window (a stale menu must not hijack
+        tomorrow's "next" — its tap still works for the full
+        session TTL); and in a group/channel the word is the
+        owner's (another member's "next" is conversation, not
+        navigation — a DM's sole peer is the menu's audience,
+        same as their tap). Boundaries clamp and re-render the
+        current page: feedback, never a wrap or a deadlock.
+        The render rides the nav lane like a tap; if it finds
+        no session/page after all, the turn falls through to
+        ``handler`` from the lane, never silently swallowed."""
+        try:
+            parsed = parse_plain_page_word(
+                getattr(message, "text", ""))
+            if parsed is None:
+                return False
+            chat = getattr(message, "chat", None)
+            if chat is None:
+                return False
+            # Namespace from the JID, not the claimed kind
+            # (breaker A): a group JID labelled "dm" still
+            # needs the owner's word.
+            chat_scope = _canonical_jid(
+                self._jid(chat), getattr(chat, "kind", ""))
+            if chat_scope.endswith(("@g.us", "@newsletter")):
+                meta = getattr(message, "meta", None)
+                if not (isinstance(meta, dict)
+                        and meta.get("from_owner")):
+                    return False
+            window = plain_nav_window_s_from_env()
+            if window <= 0:
+                return False
+            jid = chat_scope
+            now = time.time()
+            best_key = ""
+            best: dict[str, Any] | None = None
+            best_stamp = 0.0
+            with self._button_pages_guard():
+                sessions = self._load_button_pages_locked()
+            for key, session in sessions.items():
+                if not isinstance(session, dict):
+                    continue
+                if _canonical_jid(session.get("chat_id")) != jid:
+                    continue
+                try:
+                    stamp = float(session.get("updated")
+                                  or session.get("created")
+                                  or 0)
+                except (TypeError, ValueError):
+                    stamp = 0.0
+                if not stamp or now - stamp > window:
+                    continue
+                if stamp >= best_stamp:
+                    best_key, best, best_stamp = \
+                        key, session, stamp
+            if best is None:
+                return False
+            move, wanted = parsed
+
+            def _job() -> None:
+                try:
+                    # Resolve the target HERE, on the lane, from
+                    # the session as it stands when this word's
+                    # turn comes: two rapid "next"s queue FIFO,
+                    # and the second must move from where the
+                    # first landed — an intake-time read renders
+                    # the same page twice (stale-page deadlock).
+                    with self._button_pages_guard():
+                        session = \
+                            self._load_button_pages_locked() \
+                            .get(best_key)
+                    if not isinstance(session, dict) or \
+                            _canonical_jid(
+                                session.get("chat_id")) != jid:
+                        raise LookupError(best_key)
+                    form = str(session.get("form") or "list")
+                    try:
+                        page_size = int(
+                            session.get("page_size") or 0)
+                    except (TypeError, ValueError):
+                        page_size = 0
+                    pages = plan_pages(
+                        session.get("buttons") or [], form,
+                        page_size=page_size or None,
+                        overflow="paginate", nav=True,
+                        nav_key=best_key)
+                    if not pages:
+                        raise LookupError(best_key)
+                    try:
+                        current = int(session.get("page") or 1)
+                    except (TypeError, ValueError):
+                        current = 1
+                    current = min(max(1, current), len(pages))
+                    if move == "next":
+                        target = current + 1
+                    elif move == "back":
+                        target = current - 1
+                    else:
+                        target = int(wanted or current)
+                    target = min(max(1, target), len(pages))
+                    if self._send_button_page(
+                            chat, best_key, target,
+                            sender_id=str(getattr(
+                                message, "sender_id", "")
+                                or "")):
+                        return
+                except LookupError:
+                    pass  # session vanished: honest fall-through
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "whatsapp.WhatsAppAdapter"
+                        "._handle_plain_page_word.job", exc)
+                if handler is not None:
+                    ChatAdapter._deliver(self, handler, message)
+
+            return self._submit_nav(chat, _job)
+        except Exception as exc:  # noqa: BLE001 - nav never breaks intake
+            record_failure(
+                "whatsapp.WhatsAppAdapter._handle_plain_page_word",
+                exc)
             return False
 
     # ── the keyboard form policy (one seam) ─────────────────────
@@ -2579,14 +2878,26 @@ class WhatsAppAdapter(ChatAdapter):
                     self._receipts.pop(key, None)
 
     # ── own-send echoes + the self-chat ─────────────────────────────
-    def _note_sent_id(self, message_id: str) -> None:
-        """Remember a bridge-assigned id this adapter just sent."""
+    def _sent_id_scope(self, chat_id: str) -> str:
+        scope = _canonical_jid(chat_id)
+        if scope and self._is_own_jid(chat_id):
+            return "self-chat"
+        return scope
+
+    def _note_sent_id(self, message_id: str,
+                      chat_id: str = "") -> None:
+        """Remember a bridge-assigned id this adapter just sent,
+        scoped to its chat (breaker A): stanza ids are only
+        unique inside a chat, so a colliding id in another
+        chat is not this send echoing.  An unscoped note (no
+        chat known) keeps the legacy any-chat claim."""
         message_id = str(message_id or "")
         if not message_id:
             return
         now = time.time()
         with self._sent_ids_lock:
-            self._sent_ids[message_id] = now
+            self._sent_ids[(self._sent_id_scope(chat_id),
+                            message_id)] = now
             if len(self._sent_ids) > 512:
                 stale = [k for k, ts in self._sent_ids.items()
                          if now - ts > 600.0]
@@ -2597,37 +2908,54 @@ class WhatsAppAdapter(ChatAdapter):
                                  key=lambda k: self._sent_ids[k])
                     self._sent_ids.pop(oldest, None)
 
-    def _note_sent_ids(self, response: Any) -> None:
+    def _note_sent_ids(self, response: Any,
+                       chat_id: str = "") -> None:
         """Remember every id a send reply carries: ``message_id``
         (the first page, the compat key) plus ``message_ids``
         (all pages of a paginated keyboard), so every page's
         own-echo is recognised, not just the first."""
         if not isinstance(response, dict):
             return
-        self._note_sent_id(str(response.get("message_id") or ""))
+        self._note_sent_id(
+            str(response.get("message_id") or ""), chat_id)
         ids = response.get("message_ids")
         if isinstance(ids, (list, tuple)):
             for mid in ids:
-                self._note_sent_id(str(mid or ""))
+                self._note_sent_id(str(mid or ""), chat_id)
 
-    def _was_sent_by_me(self, message_id: str) -> bool:
+    def _was_sent_by_me(self, message_id: str,
+                        chat_id: str = "") -> bool:
         """True when *message_id* is one of this adapter's own sends
-        echoing back through the bridge's own_message feed."""
+        echoing back through the bridge's own_message feed —
+        in the same chat it was sent to (or unscoped, the
+        legacy shape)."""
         message_id = str(message_id or "")
         if not message_id:
             return False
+        scopes = {self._sent_id_scope(chat_id), ""}
         with self._sent_ids_lock:
-            ts = self._sent_ids.get(message_id)
-        return ts is not None and (time.time() - ts) <= 600.0
+            stamps = [self._sent_ids.get((scope, message_id))
+                      for scope in scopes]
+        return any(ts is not None
+                   and (time.time() - ts) <= 600.0
+                   for ts in stamps)
 
     #: How long a dispatch-time content mark can claim an echo.
     _OWN_SEND_MARK_WINDOW_S = 180.0
 
-    @staticmethod
-    def _own_send_mark_key(chat_id: str, text: str) -> tuple[str, str]:
+    def _own_send_mark_key(self, chat_id: str,
+                           text: str) -> tuple[str, str]:
+        # Canonical chat scope (breaker A): alias forms of one
+        # DM share the mark, but a group/LID whose user part
+        # equals the DM's digits never claims its echo.  The
+        # self-chat's phone/LID forms are one scope, like the
+        # redelivery dedupe.
         normalized = " ".join(str(text or "").split())
         digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-        return (_jid_user_part(chat_id), digest)
+        scope = _canonical_jid(chat_id)
+        if scope and self._is_own_jid(chat_id):
+            scope = "self-chat"
+        return (scope, digest)
 
     def _note_own_send(self, chat_id: str, text: str) -> None:
         """Mark one outbound send's content at dispatch time, so its
@@ -2670,7 +2998,7 @@ class WhatsAppAdapter(ChatAdapter):
         echo with no acked id is therefore treated as the owner's,
         which can at worst re-dispatch once; Devon's reply to it is
         plain text and content-marked, so no loop forms."""
-        if self._was_sent_by_me(message_id):
+        if self._was_sent_by_me(message_id, chat_id):
             return True
         if not chat_id or not str(text or "").strip():
             return False
@@ -2820,8 +3148,15 @@ class WhatsAppAdapter(ChatAdapter):
         if jid.endswith(("@s.whatsapp.net", "@c.us")):
             return bool(self.user_jid) and \
                 user == _jid_user_part(self.user_jid)
-        return user in {_jid_user_part(self.user_jid),
-                        _jid_user_part(self.user_lid)} - {""}
+        if "@" in jid:
+            # Group/channel/broadcast/other namespaces: a user
+            # part equal to the owner's number proves nothing
+            # (breaker A — 234…@g.us is not the owner).
+            return False
+        # Bare id = phone form (see _jid): judge it against the
+        # phone JID only, never the LID user part.
+        return bool(self.user_jid) and \
+            user == _jid_user_part(self.user_jid)
 
     def _learn_own_identity(self, *jids: str) -> None:
         """Learn the account's own identities from a proven-own
@@ -2881,18 +3216,17 @@ class WhatsAppAdapter(ChatAdapter):
         if self._is_own_jid(chat_id):
             return True
         if proven_own:
-            chat_user = _jid_user_part(chat_id)
-            for sender in (sender_id, sender_alt):
-                sender = str(sender or "").strip()
-                if not sender or _jid_user_part(sender) != chat_user:
-                    continue
-                # Same user part in a compatible domain: phone
-                # forms (@c.us/@s.whatsapp.net) pair with each
-                # other, @lid pairs only with @lid.
-                chat_lid = chat_id.endswith("@lid")
-                sender_lid = sender.endswith("@lid")
-                if chat_lid == sender_lid:
-                    return True
+            # Canonical equality in a DM namespace: phone forms
+            # pair with each other, @lid only with @lid, and a
+            # broadcast/other-domain chat is never the self-chat
+            # however its user part lines up (breaker A).
+            chat_scope = _canonical_jid(chat_id, kind)
+            if chat_scope.endswith(("@s.whatsapp.net", "@lid")):
+                for sender in (sender_id, sender_alt):
+                    sender = str(sender or "").strip()
+                    if sender and _canonical_jid(sender) \
+                            == chat_scope:
+                        return True
         return False
 
     # ── outbox ───────────────────────────────────────────────────────────
@@ -3161,7 +3495,10 @@ class WhatsAppAdapter(ChatAdapter):
             # Acked ids from ANY send verb are own-reply proof
             # (send_poll/send_location used to return their id to
             # the caller without ever registering it here).
-            self._note_sent_ids(response)
+            self._note_sent_ids(
+                response,
+                str((cmd or {}).get("chat")
+                    or (cmd or {}).get("dest") or ""))
             return response
         return self._send_cmd_raw(cmd, timeout=timeout)
 
@@ -3314,7 +3651,7 @@ class WhatsAppAdapter(ChatAdapter):
         seen = getattr(self, "_seen_inbound", None)
         if seen is None:
             seen = self._seen_inbound = OrderedDict()
-        scope = _jid_user_part(chat_id)
+        scope = _canonical_jid(chat_id)
         if scope and self._is_own_jid(chat_id):
             scope = "self-chat"
         key = f"{scope}\x00{message_id}" if scope else message_id
@@ -4269,7 +4606,7 @@ class WhatsAppAdapter(ChatAdapter):
         # whatever path composed this body.
         text = scrub_nav_tokens(text)
         jid = self._jid(chat)
-        key = (jid, text)
+        key = (_canonical_jid(jid, chat.kind), text)
         prior = self._unconfirmed_at(key)
         if prior is not None and fresh:
             self._clear_unconfirmed(key)
@@ -4405,12 +4742,12 @@ class WhatsAppAdapter(ChatAdapter):
                     # that is page 1's buttons (items + Next),
                     # not the whole keyboard: a tap for a page
                     # that never went out is not a tap.
-                    self._record_sent_button_data(send_buttons)
+                    self._record_sent_button_data(send_buttons, chat)
                 # The bridge's reply id is OUR request id — the real
                 # WhatsApp message id rides in ``message_id`` (it is
                 # the key space delivery receipts use; the request id
                 # matched nothing and made receipts unresolvable).
-                self._note_sent_ids(response)
+                self._note_sent_ids(response, self._jid(chat))
                 return SendResult(
                     ok=True, platform=self.name,
                     message_id=str(response.get("message_id") or ""),
@@ -4987,7 +5324,7 @@ class WhatsAppAdapter(ChatAdapter):
         # media dispatch whose ack was lost is never re-dispatched.
         # History cannot reconcile media, so a guarded repeat is
         # simply held unconfirmed.
-        media_key = (self._jid(chat),
+        media_key = (_canonical_jid(self._jid(chat), chat.kind),
                      "\x00media\x00" + path + "\x00"
                      + (audio_path + "\x00" if audio_path else "")
                      + caption)
@@ -5053,8 +5390,8 @@ class WhatsAppAdapter(ChatAdapter):
                     requested_form=self._buttons_requested_form(
                         buttons, override=buttons_form,
                         reprobe=reprobe))
-                self._record_sent_button_data(buttons)
-            self._note_sent_ids(response)
+                self._record_sent_button_data(buttons, chat)
+            self._note_sent_ids(response, self._jid(chat))
             if ride_along:
                 # The media is confirmed out; only now does the
                 # keyboard follow (an unconfirmed dispatch must
@@ -5469,8 +5806,8 @@ class WhatsAppAdapter(ChatAdapter):
                             chat, buttons,
                             origin_command=origin_command
                             or None)))
-            self._note_sent_ids(verdict)
-            self._record_sent_button_data(buttons)
+            self._note_sent_ids(verdict, self._jid(chat))
+            self._record_sent_button_data(buttons, chat)
             self._journal_buttons(
                 direction="edit", chat=chat, buttons=buttons,
                 declared=not derived, derived=derived,
@@ -6229,7 +6566,7 @@ class WhatsAppAdapter(ChatAdapter):
             verdict.setdefault("buttons_form", form)
             self._note_buttons_form(
                 form, self._jid(chat), requested_form=requested)
-            self._record_sent_button_data(keyboard)
+            self._record_sent_button_data(keyboard, chat)
             self._journal_buttons(
                 direction="send", chat=chat, buttons=keyboard,
                 declared=True, derived=False,

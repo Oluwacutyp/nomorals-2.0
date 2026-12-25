@@ -81,7 +81,7 @@ commands (566 public, all 1016 listed) in
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Per-module pins (`MODULE_PINS`, 181 entries) place individual modules
+Per-module pins (`MODULE_PINS`, 182 entries) place individual modules
 at their true layer when the package is too coarse a unit (e.g.
 `nomorals.agency.sourcehealth` at L3, `nomorals.agency.wiring` at L5).
 Grandfathered upward imports (`KNOWN_VIOLATIONS`, 71 pairs) each carry

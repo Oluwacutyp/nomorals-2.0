@@ -53,10 +53,28 @@ from typing import Any, Callable
 from ...core.ids import new_id
 from ...core.logging_setup import get_logger
 from ...storage.queue import WorkQueue
-from .send_retry import classify_send_error
+from .send_retry import (
+    DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS,
+    classify_send_error,
+    classify_send_outcome,
+)
 from .failures import record_failure
 
-__all__ = ["Outbox", "parse_since", "OUTBOX_TOPIC_PREFIX"]
+__all__ = ["Outbox", "parse_since", "OUTBOX_TOPIC_PREFIX",
+           "STUCK_STATES"]
+
+#: Handed-off states that are neither delivered nor failed
+#: (wave 81 breaker slice C). A row here is terminal for this
+#: outbox — never retried (duplicate), never failed over (copy),
+#: never silently dropped: receipts name it with age+reason, it
+#: escalates to the owner after
+#: DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS via
+#: escalate_stale_delivery_unknown, and only
+#: resolve_delivery_unknown (landed / proven not landed) moves it.
+STUCK_STATES = ("delivery_unknown", "queued",
+                "delivery_unknown_escalated", "queued_escalated")
+_ESCALATED_FOR = {"delivery_unknown": "delivery_unknown_escalated",
+                  "queued": "queued_escalated"}
 
 _log = get_logger(__name__)
 
@@ -311,36 +329,52 @@ class Outbox:
         )
         return job_id
 
-    def job_result(self, job_id: str) -> dict[str, Any] | None:
-        """Terminal outcome for ``job_id`` (None when not terminal)."""
+    def job_result(self, job_id: str, *,
+                   now: float | None = None) -> dict[str, Any] | None:
+        """Terminal outcome for ``job_id`` (None when not terminal).
+
+        A handed-off unknown/queued row reports its named state
+        with age/reason/escalation deadline — never ``ok`` and
+        never a clean failure."""
         job = self.queue.get(job_id)
         if job is None:
             return None
+        moment = time.time() if now is None else float(now)
         if job.status == "done":
             row = self.db.query_one(
-                f"SELECT result, error FROM {self.queue.TABLE} WHERE id = ?",
+                f"SELECT * FROM {self.queue.TABLE} WHERE id = ?",
                 (job_id,),
             )
             stored = _parse_json((row or {}).get("result"))
-            if stored.get("delivery_unknown") or stored.get("queued"):
-                # A handed-off row (wave 81) is terminal for this
-                # outbox but was never a confirmed delivery.
+            state = str(stored.get("state") or "")
+            if (stored.get("delivery_unknown")
+                    or stored.get("queued")
+                    or state in STUCK_STATES
+                    or state == "failed_terminal"):
+                receipt = self._row_receipt(dict(row or {}), moment)
                 return {"ok": False,
-                        "message_id": str(
-                            stored.get("message_id") or ""),
+                        "state": receipt["state"],
+                        "message_id": receipt["message_id"],
                         "attempts": job.attempts,
-                        "error": str(stored.get("error") or ""),
-                        "delivery_unknown": bool(
-                            stored.get("delivery_unknown")),
-                        "queued": bool(stored.get("queued"))}
-            return {"ok": True, "message_id": str(stored.get("message_id") or ""),
+                        "error": receipt["error"],
+                        "reason": receipt["reason"],
+                        "delivery_unknown": receipt["delivery_unknown"],
+                        "queued": receipt["queued"],
+                        "unknown_since": receipt["unknown_since"],
+                        "age_s": receipt["age_s"],
+                        "escalate_at": receipt["escalate_at"],
+                        "escalated": receipt["escalated"],
+                        "escalation_due": receipt["escalation_due"]}
+            return {"ok": True, "state": "sent",
+                    "message_id": str(stored.get("message_id") or ""),
                     "attempts": job.attempts, "error": ""}
         if job.status == "dead":
             row = self.db.query_one(
                 f"SELECT error FROM {self.queue.TABLE} WHERE id = ?",
                 (job_id,),
             )
-            return {"ok": False, "message_id": "",
+            return {"ok": False, "state": "failed_terminal",
+                    "message_id": "",
                     "attempts": job.attempts,
                     "error": str((row or {}).get("error") or "")}
         return None
@@ -460,8 +494,12 @@ class Outbox:
                                  "attempts": job.attempts,
                                  "message_id": message_id, "error": ""})
                 continue
+            _outcome = classify_send_outcome(result) \
+                if result is not None else \
+                classify_send_outcome(error)
             if getattr(result, "delivery_unknown", False) or \
-                    getattr(result, "queued", False):
+                    getattr(result, "queued", False) or \
+                    _outcome in ("delivery_unknown", "queued"):
                 # Wave 81 exactly-once handoff: the adapter has
                 # taken ownership — queued in its own durable
                 # outbox for one delivery, or dispatched with a
@@ -469,33 +507,49 @@ class Outbox:
                 # neither retry (a duplicate) nor fail terminal
                 # (a failover copy): complete it as handed off
                 # and carry the flags to the caller.
-                state = ("queued" if getattr(result, "queued",
-                                             False)
-                         else "delivery_unknown")
+                # Flags win; a flag-stripped named error string
+                # parks the same way (never failed_terminal).
+                queued = bool(
+                    (getattr(result, "queued", False)
+                     or _outcome == "queued")
+                    and not (getattr(result, "delivery_unknown",
+                                     False)
+                             or _outcome == "delivery_unknown"))
+                state = "queued" if queued else "delivery_unknown"
+                unknown_since = moment
+                escalate_at = (unknown_since
+                               + DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS)
                 try:
                     self.queue.complete(
                         job.id,
                         result={"message_id": message_id,
                                 "state": state,
-                                "delivery_unknown": bool(getattr(
-                                    result, "delivery_unknown",
-                                    False)),
-                                "queued": bool(getattr(
-                                    result, "queued", False)),
-                                "error": error},
-lease_token=job.lease_token)
+                                "delivery_unknown": not queued,
+                                "queued": queued,
+                                "error": error or state,
+                                "reason": error or state,
+                                "unknown_since": unknown_since,
+                                "escalate_at": escalate_at},
+                        lease_token=job.lease_token)
                 except Exception as exc:  # noqa: BLE001
                     _log.warning(
                         "outbox: handoff complete failed for %s: %s",
                         job.id, exc)
+                _log.warning(
+                    "outbox: %s for %s (%s) — escalates to owner "
+                    "at +%.0fs if unresolved, never blind-resent",
+                    state, topic, (error or state)[:120],
+                    DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS)
                 outcomes.append({
                     "job_id": job.id, "ok": False, "state": state,
                     "attempts": job.attempts,
                     "message_id": message_id, "error": error,
-                    "delivery_unknown": bool(getattr(
-                        result, "delivery_unknown", False)),
-                    "queued": bool(getattr(result, "queued",
-                                           False))})
+                    "reason": error or state,
+                    "delivery_unknown": not queued,
+                    "queued": queued,
+                    "unknown_since": unknown_since,
+                    "escalate_at": escalate_at,
+                    "escalated": False})
                 continue
             kind = classify_send_error(error or "unknown")
             if kind == "terminal":
@@ -616,6 +670,78 @@ lease_token=job.lease_token)
         return results
 
     # ── receipts (G4) ──────────────────────────────────────────────────
+    def _row_receipt(self, row: dict[str, Any],
+                     moment: float) -> dict[str, Any]:
+        """One receipt dict. A handed-off unknown/queued row names
+        its real state (never "sent") with age, reason and its
+        escalation deadline; legacy rows without those fields
+        derive them from ``updated_at``."""
+        payload = _parse_json(row.get("payload"))
+        stored = _parse_json(row.get("result"))
+        status = str(row.get("status") or "")
+        stored_state = str(stored.get("state") or "")
+        if status == "dead":
+            error = str(row.get("error") or "")
+            state = ("failed_terminal"
+                     if classify_send_error(error) == "terminal"
+                     else "failed_transient")
+        elif stored_state in STUCK_STATES or (
+                status == "done" and (stored.get("delivery_unknown")
+                                      or stored.get("queued"))):
+            state = stored_state if stored_state in STUCK_STATES else (
+                "queued" if stored.get("queued")
+                and not stored.get("delivery_unknown")
+                else "delivery_unknown")
+            error = str(stored.get("error") or row.get("error") or "")
+        elif stored_state in ("sent", "failed_terminal"):
+            state = stored_state
+            error = str(stored.get("error") or row.get("error") or "")
+        else:
+            state = _STATE_MAP.get(status, status or "unknown")
+            error = str(row.get("error") or stored.get("error") or "")
+        stuck = state in STUCK_STATES
+        updated = float(row.get("updated_at") or 0)
+        unknown_since = float(stored.get("unknown_since") or 0) or (
+            updated if stuck else 0.0)
+        escalate_at = float(stored.get("escalate_at") or 0) or (
+            unknown_since + DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS
+            if stuck else 0.0)
+        escalated = state in _ESCALATED_FOR.values()
+        return {
+            "id": str(row.get("id") or ""),
+            "platform": str(payload.get("platform") or ""),
+            "chat_key": str(payload.get("chat_key") or ""),
+            "state": state,
+            "attempts": int(row.get("attempts") or 0),
+            "message_id": str(stored.get("message_id") or ""),
+            "error": error,
+            "reason": str(stored.get("reason") or error),
+            "delivery_unknown": bool(
+                stored.get("delivery_unknown")
+                or state.startswith("delivery_unknown")),
+            "queued": bool(stored.get("queued")
+                           or state.startswith("queued")),
+            "unknown_since": unknown_since,
+            "age_s": (max(0.0, moment - unknown_since)
+                      if unknown_since else 0.0),
+            "escalate_at": escalate_at,
+            "escalated": escalated,
+            "escalation_due": bool(
+                stuck and not escalated and escalate_at
+                and moment >= escalate_at),
+            "created_at": float(row.get("created_at") or 0),
+            "updated_at": updated,
+            "sent_at": updated,
+            "durable_kind": str(payload.get("durable_kind") or ""),
+            "system_notification": bool(
+                payload.get("system_notification")),
+            "notification_event_id": str(
+                payload.get("notification_event_id") or ""),
+            "notification_class": str(
+                payload.get("notification_class") or ""),
+            "text_preview": (str(payload.get("text") or "")[:120]),
+        }
+
     def receipts(
         self,
         *,
@@ -623,13 +749,15 @@ lease_token=job.lease_token)
         platform: str = "",
         since: float = 0.0,
         limit: int = 200,
+        now: float | None = None,
     ) -> list[dict[str, Any]]:
         """Delivery receipts, newest first.
 
         ``chat_key`` matches a full ``platform:chat_id`` key exactly, or a
         bare chat id (matched against the stored chat id). ``since`` is a
-        unix timestamp; rows older than it are excluded.
-        """
+        unix timestamp; rows older than it are excluded. Unknown/
+        queued rows name that state with age+reason (slice C)."""
+        moment = time.time() if now is None else float(now)
         try:
             rows = self.db.query(
                 f"SELECT * FROM {self.queue.TABLE} "
@@ -658,34 +786,127 @@ lease_token=job.lease_token)
             created = float(row.get("created_at") or 0)
             if since and created < since:
                 continue
-            status = str(row.get("status") or "")
-            if status == "dead":
-                error = str(row.get("error") or "")
-                state = ("failed_terminal"
-                         if classify_send_error(error) == "terminal"
-                         else "failed_transient")
-            else:
-                state = _STATE_MAP.get(status, status or "unknown")
-            stored = _parse_json(row.get("result"))
-            out.append({
-                "id": str(row.get("id") or ""),
-                "platform": row_platform,
-                "chat_key": row_chat_key,
-                "state": state,
-                "attempts": int(row.get("attempts") or 0),
-                "message_id": str(stored.get("message_id") or ""),
-                "error": str(row.get("error") or ""),
-                "created_at": created,
-                "sent_at": float(row.get("updated_at") or 0),
-                "durable_kind": str(payload.get("durable_kind") or ""),
-                "system_notification": bool(
-                    payload.get("system_notification")),
-                "notification_event_id": str(
-                    payload.get("notification_event_id") or ""),
-                "notification_class": str(
-                    payload.get("notification_class") or ""),
-                "text_preview": (str(payload.get("text") or "")[:120]),
-            })
+            out.append(self._row_receipt(row, moment))
             if len(out) >= max(1, int(limit)):
                 break
         return out
+
+    # ── stuck unknown/queued: escalation + resolution (slice C) ───────
+    def _stuck_rows(self) -> list[dict[str, Any]]:
+        try:
+            return self.db.query(
+                f"SELECT * FROM {self.queue.TABLE} "
+                "WHERE topic LIKE ? AND status = 'done' "
+                "ORDER BY updated_at",
+                (f"{OUTBOX_TOPIC_PREFIX}:%",))
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("outbox: stuck scan failed: %s", exc)
+            return []
+
+    def stuck_deliveries(
+        self, *, now: float | None = None, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Unknown/queued/escalated receipts with age + reason —
+        the owner-facing stuck list. Read-only, oldest first.
+        Survives restart: it reads the durable rows, not memory."""
+        moment = time.time() if now is None else float(now)
+        out = [r for r in (self._row_receipt(row, moment)
+                           for row in self._stuck_rows())
+               if r["state"] in STUCK_STATES]
+        return out[:max(1, int(limit))]
+
+    def escalate_stale_delivery_unknown(
+        self, *, now: float | None = None, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Escalate every due unknown/queued row to its named
+        ``*_escalated`` state and return the newly escalated
+        receipts — the notify-the-owner-once list. A second
+        sweep (or a restarted worker's sweep) returns [] for
+        rows already escalated; expiry never resends or drops."""
+        moment = time.time() if now is None else float(now)
+        out: list[dict[str, Any]] = []
+        for row in self._stuck_rows():
+            if len(out) >= max(1, int(limit)):
+                break
+            receipt = self._row_receipt(row, moment)
+            if not receipt["escalation_due"]:
+                continue
+            stored = _parse_json(row.get("result"))
+            stored.update({
+                "state": _ESCALATED_FOR[receipt["state"]],
+                "unknown_since": receipt["unknown_since"],
+                "escalate_at": receipt["escalate_at"],
+                "escalated_at": moment,
+                "reason": receipt["reason"],
+            })
+            try:
+                # CAS on the exact stored result we read: a racing
+                # sweep/resolution wins once, never twice.
+                cur = self.db.execute(
+                    f"UPDATE {self.queue.TABLE} SET result = ? "
+                    "WHERE id = ? AND result = ?",
+                    (json.dumps(stored), str(row.get("id") or ""),
+                     row.get("result")))
+                if not int(getattr(cur, "rowcount", 0) or 0):
+                    continue
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("outbox: escalation write failed for "
+                             "%s: %s", row.get("id"), exc)
+                continue
+            escalated = self._row_receipt(
+                {**row, "result": json.dumps(stored)}, moment)
+            out.append(escalated)
+            _log.warning(
+                "outbox: ESCALATED %s for %s (%.0fs unknown): %s "
+                "— owner resolution needed, not resent",
+                escalated["state"], escalated["chat_key"],
+                escalated["age_s"], escalated["reason"][:120])
+        return out
+
+    def resolve_delivery_unknown(
+        self, job_id: str, *, delivered: bool,
+        message_id: str = "", now: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Owner/reconciler verdict for a stuck row.
+
+        ``delivered=True`` -> ``sent``; ``delivered=False``
+        (proven not landed) -> ``failed_terminal`` with the
+        original reason preserved. No automatic resend either
+        way: a producer that still wants the message submits a
+        new logical send. Returns the receipt, or None when the
+        row is not stuck."""
+        moment = time.time() if now is None else float(now)
+        row = self.db.query_one(
+            f"SELECT * FROM {self.queue.TABLE} WHERE id = ?",
+            (job_id,))
+        if row is None:
+            return None
+        receipt = self._row_receipt(dict(row), moment)
+        if receipt["state"] not in STUCK_STATES:
+            return None
+        stored = _parse_json(row.get("result"))
+        stored.update({
+            "state": "sent" if delivered else "failed_terminal",
+            "delivery_unknown": False,
+            "queued": False,
+            "message_id": str(message_id or
+                              stored.get("message_id") or ""),
+            "error": "" if delivered else receipt["error"],
+            "reason": receipt["reason"],
+            "resolved_at": moment,
+            "resolution": ("owner_confirmed_delivered" if delivered
+                           else "owner_confirmed_not_delivered"),
+        })
+        try:
+            cur = self.db.execute(
+                f"UPDATE {self.queue.TABLE} SET result = ? "
+                "WHERE id = ? AND result = ?",
+                (json.dumps(stored), job_id, row.get("result")))
+            if not int(getattr(cur, "rowcount", 0) or 0):
+                return None
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("outbox: resolve write failed for %s: %s",
+                         job_id, exc)
+            return None
+        return self._row_receipt(
+            {**dict(row), "result": json.dumps(stored)}, moment)

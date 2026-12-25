@@ -348,22 +348,37 @@ def test_skipped_group_does_not_consume_failover():
 
 def test_delivery_unknown_withholds_failover():
     """Timeout-after-possible-delivery is NOT an actual failure:
-    no failover copy; the claim stays in flight until lease expiry
-    (the reconciliation bound), and a stale claimant's token can
-    never overwrite the takeover winner."""
+    no failover copy. Wave 81 breaker slice C supersedes the old
+    lease-expiry takeover (a blind resend of a maybe-live send):
+    the row parks in the named delivery_unknown state, escalates
+    to the owner after the bounded wait, and only an explicit
+    not-delivered resolution opens exactly one failover."""
     ledger = NotificationLedger(None)
     legs = Legs(unknown={"telegram-personal"})
     result = _deliver(ledger, legs, DM_SURFACES)
     assert not result.delivered and result.suppressed
     assert result.error == "delivery_unknown"
+    assert result.state == "delivery_unknown"
     assert legs.calls == ["telegram-personal"]
     retry = _deliver(ledger, legs, DM_SURFACES, now=NOW + 30)
     assert retry.suppressed and legs.calls == ["telegram-personal"]
-    # lease expiry: exactly one takeover may re-deliver
+    # Lease expiry is not reconciliation: no takeover resend.
     legs.unknown.clear()
     takeover = _deliver(ledger, legs, DM_SURFACES, now=NOW + 121)
-    assert takeover.delivered and len(legs.calls) == 2
-    replay = _deliver(ledger, legs, DM_SURFACES, now=NOW + 122)
+    assert not takeover.delivered and takeover.suppressed
+    assert legs.calls == ["telegram-personal"]
+    # Expiry escalates to the owner exactly once, still no resend.
+    escalated = ledger.escalate_stale_delivery_unknown(now=NOW + 301)
+    assert [e["state"] for e in escalated] == [
+        "delivery_unknown_escalated"]
+    assert ledger.escalate_stale_delivery_unknown(now=NOW + 302) == []
+    # Owner confirms it never landed: one informed failover.
+    assert ledger.resolve_delivery_unknown(
+        PERSON, "id:claim-2026-12-24:ada", delivered=False,
+        now=NOW + 303) == "failed"
+    failover = _deliver(ledger, legs, DM_SURFACES, now=NOW + 304)
+    assert failover.delivered and len(legs.calls) == 2
+    replay = _deliver(ledger, legs, DM_SURFACES, now=NOW + 305)
     assert replay.suppressed and len(legs.calls) == 2
 
 

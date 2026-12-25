@@ -109,6 +109,9 @@ __all__ = [
     "nav_data",
     "parse_nav_data",
     "parse_plain_nav",
+    "parse_plain_page_word",
+    "ENV_PLAIN_NAV_MINUTES",
+    "plain_nav_window_s_from_env",
     "is_nav_data",
     "strip_nav_buttons",
     "scrub_nav_tokens",
@@ -348,6 +351,68 @@ def parse_plain_nav(text: Any) -> tuple[str, int] | None:
         page = int(match.group(1))
         return ("page", page) if page >= 1 else None
     return None
+
+
+#: How long after a page session was last touched a typed plain
+#: word ("next") may still move it (minutes). A tap carries its
+#: session key and stays honoured for the session TTL; a bare
+#: word carries nothing, so its window is short — past it the
+#: word is honest chat again, never a hijack. 0 disables
+#: plain-word navigation outright.
+ENV_PLAIN_NAV_MINUTES = "NM_WA_BUTTON_PLAIN_NAV_MINUTES"
+DEFAULT_PLAIN_NAV_MINUTES = 60.0
+
+_PLAIN_WORD_NEXT = frozenset({"next", "next page"})
+_PLAIN_WORD_BACK = frozenset(
+    {"back", "prev", "previous", "prev page", "previous page"})
+_PLAIN_WORD_PAGE_RE = re.compile(r"^page\s+(\d+)$")
+
+
+def parse_plain_page_word(
+        text: Any) -> tuple[str, int | None] | None:
+    """``("next"|"back", None)`` / ``("page", n)`` when the
+    WHOLE message is a plain-word page move, else None.
+
+    Exact-match only, by design (wave 81 breaker slice B): a
+    sentence containing "next" is honest chat, a bare number
+    is the button-pick mechanism's (convtxt picks resolve
+    downstream — consuming it here would hijack them), and a
+    slash form belongs to the command route. Case, surrounding
+    space, the nav labels' own ``›``/``‹`` and one trailing
+    ``.!`` are tolerated — that is how the word arrives typed
+    under the menu it moves."""
+    if text is None:
+        return None
+    raw = str(text).strip().lower()
+    raw = raw.strip("›‹").strip()
+    if raw.endswith((".", "!")):
+        raw = raw[:-1].strip()
+    if raw in _PLAIN_WORD_NEXT:
+        return ("next", None)
+    if raw in _PLAIN_WORD_BACK:
+        return ("back", None)
+    match = _PLAIN_WORD_PAGE_RE.match(raw)
+    if match is not None:
+        page = int(match.group(1))
+        return ("page", page) if page >= 1 else None
+    return None
+
+
+def plain_nav_window_s_from_env(
+        env: Mapping[str, str] | None = None) -> float:
+    """Seconds a typed plain word may move a page session
+    after its last touch: NM_WA_BUTTON_PLAIN_NAV_MINUTES
+    (default 60, 0/negative disables plain-word navigation,
+    garbage keeps the default)."""
+    raw = str(_env(env).get(ENV_PLAIN_NAV_MINUTES)
+              or "").strip()
+    if not raw:
+        return DEFAULT_PLAIN_NAV_MINUTES * 60.0
+    try:
+        minutes = float(raw)
+    except ValueError:
+        return DEFAULT_PLAIN_NAV_MINUTES * 60.0
+    return minutes * 60.0 if minutes > 0 else 0.0
 
 
 def is_nav_data(data: Any) -> bool:

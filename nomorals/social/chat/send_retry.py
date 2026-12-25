@@ -51,15 +51,82 @@ from .failures import record_failure
 __all__ = [
     "classify_send_error",
     "classify_error",
+    "classify_send_outcome",
+    "is_delivery_unknown_error",
+    "is_queued_error",
     "send_with_retry",
     "get_retry_budget",
     "reset_retry_budgets",
     "DEFAULT_TRANSIENT_ATTEMPTS",
     "DEFAULT_UNKNOWN_ATTEMPTS",
+    "DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS",
 ]
 
 DEFAULT_TRANSIENT_ATTEMPTS = 5
 DEFAULT_UNKNOWN_ATTEMPTS = 3  # 1 attempt + 2 retries
+
+#: How long a ``delivery_unknown`` / ``queued`` outcome may sit
+#: unnamed before it escalates to the owner (wave 81 breaker
+#: slice C). Bounded by the shortest downstream fuse: the
+#: WhatsApp bridge-down outbox drops queued rows past its 300s
+#: TTL and the unconfirmed-send guard window is 600s — escalate
+#: at 300s, while the row/guard still exist to reconcile
+#: against, never after they have silently aged out. Expiry
+#: escalates; it never frees a blind resend and never drops
+#: the record.
+DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS = 300.0
+
+#: Named exactly-once outcomes, string form. A caller that lost
+#: the result flags (string-only lane, stored error) must still
+#: recognise these as unknown/queued — filing them as a clean
+#: terminal failure invites the duplicate resend they exist to
+#: prevent. ``classify_send_error`` keeps returning "terminal"
+#: for them (retry-stop semantics); ``classify_send_outcome``
+#: is the honest named state.
+_DELIVERY_UNKNOWN_PATTERNS: tuple[str, ...] = (
+    "bridge ack unconfirmed",
+    "delivery_unknown",
+    "delivery unknown",
+)
+_QUEUED_PATTERNS: tuple[str, ...] = (
+    "queued for delivery on reconnect",
+)
+
+
+def is_delivery_unknown_error(error: Any) -> bool:
+    """True when ``error`` names a dispatched-but-unconfirmed send."""
+    text = str(getattr(error, "error", error) or "").lower()
+    return any(p in text for p in _DELIVERY_UNKNOWN_PATTERNS)
+
+
+def is_queued_error(error: Any) -> bool:
+    """True when ``error`` names a send queued for one delivery."""
+    text = str(getattr(error, "error", error) or "").lower()
+    return any(p in text for p in _QUEUED_PATTERNS)
+
+
+def classify_send_outcome(result: Any) -> str:
+    """Named outcome for a send result / error / exception.
+
+    ``delivered`` | ``delivery_unknown`` | ``queued`` |
+    ``failed_terminal`` | ``failed_transient`` |
+    ``failed_unknown``. Flags win over error text; the named
+    error strings are honoured when flags were stripped, so an
+    ack-lost send is never misfiled as a clean failure."""
+    if getattr(result, "ok", False):
+        return "delivered"
+    if getattr(result, "delivery_unknown", False):
+        return "delivery_unknown"
+    if getattr(result, "queued", False):
+        return "queued"
+    error = getattr(result, "error", result)
+    if is_delivery_unknown_error(error):
+        return "delivery_unknown"
+    if is_queued_error(error):
+        return "queued"
+    kind = classify_send_error(
+        error if isinstance(error, (str, BaseException)) else None)
+    return f"failed_{kind}"
 
 #: Substring patterns (lowercased error text). Terminal is checked FIRST:
 #: a permanent error must never be retried even if it also mentions a
@@ -214,8 +281,19 @@ def send_with_retry(
                 queued=bool(getattr(exc, "queued", False)),
             )
         if not isinstance(result, SendResult):
-            result = SendResult(ok=False, platform=platform,
-                                error=f"send returned {type(result).__name__}")
+            # Duck-typed results keep their verdict: stripping an
+            # ack-lost/queued flag here turned a maybe-live send
+            # into a retryable generic failure — a duplicate.
+            result = SendResult(
+                ok=bool(getattr(result, "ok", False)),
+                platform=platform,
+                message_id=str(getattr(result, "message_id", "")
+                               or ""),
+                error=str(getattr(result, "error", "") or
+                          f"send returned {type(result).__name__}"),
+                delivery_unknown=bool(getattr(
+                    result, "delivery_unknown", False)),
+                queued=bool(getattr(result, "queued", False)))
         if result.ok:
             return result, attempts
         if getattr(result, "delivery_unknown", False) or \

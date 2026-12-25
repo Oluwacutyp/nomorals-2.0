@@ -2277,10 +2277,43 @@ class ChatGateway:
             return self._outbox_executor
 
     @staticmethod
+    def _wa_canonical_jid(chat_id: str, kind: str = "") -> str:
+        """WhatsApp chat identity for lane keying (wave 81
+        breaker A; mirrors whatsapp._canonical_jid — duplicated
+        here so the gateway never imports an adapter): bare
+        phone / @c.us / @s.whatsapp.net / device suffix are one
+        DM lane; @g.us / @newsletter / @lid namespaces never
+        merge with it or each other."""
+        raw = str(chat_id or "").strip()
+        if not raw:
+            return ""
+        if "@" in raw:
+            local, _, domain = raw.partition("@")
+            domain = domain.strip().lower()
+        else:
+            local = raw
+            claimed = str(kind or "").strip().lower()
+            domain = ("g.us" if claimed == str(ChatKind.GROUP)
+                      else "newsletter"
+                      if claimed == str(ChatKind.CHANNEL)
+                      else "s.whatsapp.net")
+        user = local.split(":", 1)[0].strip().lstrip("+")
+        if domain in ("c.us", "s.whatsapp.net"):
+            domain = "s.whatsapp.net"
+        if not user or not domain:
+            return raw.lower()
+        return f"{user}@{domain}"
+
+    @staticmethod
     def _send_lane_key(chat: ChatRef) -> str:
         platform = str(getattr(chat, "platform", "") or "")
         chat_id = str(getattr(chat, "chat_id", "") or "")
         kind = str(getattr(chat, "kind", "") or "")
+        if platform == "whatsapp" and chat_id:
+            thread = str(getattr(chat, "thread_id", "") or "")
+            base = "whatsapp:" + ChatGateway._wa_canonical_jid(
+                chat_id, kind)
+            return f"{base}:{thread}" if thread else base
         if platform in ("telegram", "telegram-bot",
                         "telegram-personal") \
                 and kind in ("group", "channel") \
@@ -2305,6 +2338,18 @@ class ChatGateway:
         # Owner's own chats ride the reserved lane by default.
         if str(getattr(chat, "key", "") or "") in self.owner_chats:
             return 0
+        if str(getattr(chat, "platform", "") or "") == "whatsapp":
+            # Alias addressing forms of the owner's WA chat are
+            # still the owner lane; another namespace with the
+            # same digits is not (breaker A).
+            mine = self._send_lane_key(chat)
+            for owner_key in self.owner_chats:
+                platform, _, rest = str(owner_key).partition(":")
+                if platform != "whatsapp" or not rest:
+                    continue
+                if "whatsapp:" + self._wa_canonical_jid(rest) \
+                        == mine:
+                    return 0
         return 10
 
     def _submit_outbox_lane(self, chat: ChatRef, deliver: Callable,
@@ -2906,20 +2951,18 @@ class ChatGateway:
                 # Wave 81/82: not a clean failure. The dispatch
                 # may already be live (unknown) or sits in the
                 # adapter's durable outbox for its one delivery
-                # (queued) — marking it failed opens the one
-                # failover and the person gets a second copy.
-                # Mark it UNKNOWN with a reconciliation deadline:
-                # failover withheld until expiry/evidence, and
-                # the claim lease can no longer let a takeover
-                # duplicate it after 120s.
-                _ledger.mark_unknown(
+                # (queued) — leave the claim IN FLIGHT; marking
+                # it failed opens the one failover and the
+                # person gets a second copy. Park it named
+                # (breaker): expiry escalates, never lease-
+                # takeover blind resend.
+                _ledger.mark_delivery_unknown(
                     _notif_claim,
                     error=str(result.error or ""),
-                    kind=("queued" if getattr(result, "queued",
-                                              False)
-                          and not getattr(
-                              result, "delivery_unknown", False)
-                          else "delivery_unknown"))
+                    queued=bool(getattr(result, "queued", False)
+                                and not getattr(
+                                    result, "delivery_unknown",
+                                    False)))
                 _log.info(
                     "gateway.send: %s for %s — claim unknown, "
                     "no failover until reconciliation",
