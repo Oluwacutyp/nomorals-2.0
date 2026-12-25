@@ -257,14 +257,22 @@ class SoftwareSceneRenderer:
     name = RENDERER_NAME
 
     def capabilities(self) -> RendererCapabilities:
+        # The declaration must use the registry's vocabulary:
+        # node/mesh kinds by their SceneNode/Mesh kind names and
+        # animated props by bare prop name (scene_requirements
+        # strips the track scope). Omitting node_kinds/mesh_kinds
+        # (or scoping the props) makes capability_gaps refuse
+        # every real scene at resolve time even though
+        # render_frames handles it.
         return RendererCapabilities(
             surfaces=("scene3d",),
+            node_kinds=("group", "mesh", "light"),
+            mesh_kinds=("primitive",),
             primitives=tuple(sorted(_PRIMITIVE_MAP)),
             material_kinds=("flat", "lambert", "phong"),
             light_kinds=("ambient", "directional", "point"),
-            animated_props=("nodes/position", "nodes/rotation",
-                            "nodes/scale", "cameras/position",
-                            "cameras/fov", "materials/color"),
+            animated_props=("position", "rotation", "scale",
+                            "intensity", "fov", "color"),
             deterministic=True,
             notes=("pure-Python rasterizer: no GPU, no Blender, no "
                    "network; explicit meshes and spot lights are "

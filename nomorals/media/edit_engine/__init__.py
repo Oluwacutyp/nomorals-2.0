@@ -336,7 +336,7 @@ __all__ = [
     "BlenderRenderer", "register_blender_renderer",
     # the headless software rung (no GPU, no Blender, no network)
     "SoftwareSceneRenderer", "register_software_renderer",
-    "scene3d_to_motion_spec",
+    "scene3d_to_motion_spec", "ensure_renderers_registered",
     "RENDERER_BOOTSTRAP_ISSUES",
     # private-but-stable (tests + compat shims)
     "_effect_filter",
@@ -348,28 +348,62 @@ __all__ = [
 # is recorded here, never fatal, never silent (the formats
 # bootstrap_issues discipline).
 RENDERER_BOOTSTRAP_ISSUES: list[str] = []
-try:
-    from .render3d_rust import RustSceneRenderer, register_rust_renderer
+_BOOTSTRAP_ISSUES_SEEN: set[str] = set()
 
-    register_rust_renderer()
-except Exception as _rung_exc:  # noqa: BLE001 — recorded, not raised
-    RENDERER_BOOTSTRAP_ISSUES.append(f"render3d_rust: {_rung_exc}")
-try:
-    from .render3d_blender import BlenderRenderer, register_blender_renderer
 
-    register_blender_renderer()
-except Exception as _rung_exc:  # noqa: BLE001 — recorded, not raised
-    RENDERER_BOOTSTRAP_ISSUES.append(f"render3d_blender: {_rung_exc}")
-try:
-    from .render3d_software import (
-        SoftwareSceneRenderer,
-        register_software_renderer,
-        scene3d_to_motion_spec,
-    )
+def _record_bootstrap_issue(rung: str, exc: Exception) -> None:
+    issue = f"{rung}: {exc}"
+    if issue not in _BOOTSTRAP_ISSUES_SEEN:
+        _BOOTSTRAP_ISSUES_SEEN.add(issue)
+        RENDERER_BOOTSTRAP_ISSUES.append(issue)
 
-    register_software_renderer()
-except Exception as _rung_exc:  # noqa: BLE001 — recorded, not raised
-    RENDERER_BOOTSTRAP_ISSUES.append(f"render3d_software: {_rung_exc}")
+
+def ensure_renderers_registered() -> list[str]:
+    """(Re)register the bootstrap rungs; returns registered names.
+
+    Registration is idempotent per rung, so this is safe to call
+    before every render — and necessary: ``reset_renderers()``
+    (test support, embedder resets) drops the bootstrap rungs,
+    and import-time registration alone never brings them back in
+    a long-lived process. A rung that fails to import is recorded
+    in :data:`RENDERER_BOOTSTRAP_ISSUES` once, never fatal.
+    """
+    global RustSceneRenderer, register_rust_renderer
+    global BlenderRenderer, register_blender_renderer
+    global SoftwareSceneRenderer, register_software_renderer
+    global scene3d_to_motion_spec
+    try:
+        from .render3d_rust import (
+            RustSceneRenderer,
+            register_rust_renderer,
+        )
+
+        register_rust_renderer()
+    except Exception as exc:  # noqa: BLE001 — recorded, not raised
+        _record_bootstrap_issue("render3d_rust", exc)
+    try:
+        from .render3d_blender import (
+            BlenderRenderer,
+            register_blender_renderer,
+        )
+
+        register_blender_renderer()
+    except Exception as exc:  # noqa: BLE001 — recorded, not raised
+        _record_bootstrap_issue("render3d_blender", exc)
+    try:
+        from .render3d_software import (
+            SoftwareSceneRenderer,
+            register_software_renderer,
+            scene3d_to_motion_spec,
+        )
+
+        register_software_renderer()
+    except Exception as exc:  # noqa: BLE001 — recorded, not raised
+        _record_bootstrap_issue("render3d_software", exc)
+    return registered_renderers()
+
+
+ensure_renderers_registered()
 
 # Universal learner plug-in (slice B): importing the video organ
 # registers "video" with the learner — interests + verify + implement

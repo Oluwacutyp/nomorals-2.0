@@ -253,6 +253,23 @@ LAZY_IMPORTS: dict[str, frozenset[str]] = {
         "department_health", "docs_drift", "docs_qa", "health_many",
         "public_route_audit", "register_department_routes", "render_markdown_docs",
     }),
+    # Pre-rename hidden-compat aliases (waves 49/50): served via each
+    # module's _LEGACY_NAMES __getattr__ so delivered buttons/state and
+    # old imports keep resolving; never advertised under these names.
+    "nomorals/arena/empire.py": frozenset({
+        "SeptorchError", "SeptorchWorld", "audit_septorch",
+        "septorch_integrator_bundle",
+    }),
+    "nomorals/arena/life_sim.py": frozenset({
+        "LAGOS_LIFE_INTENTS", "LagosLife", "lagos_canonical_account",
+    }),
+    "nomorals/arena/rich_list.py": frozenset({
+        "FORBES_ACTIONS", "ForbesError", "audit_forbes",
+        "build_forbes_packet", "deliver_forbes_packet", "forbes_caption",
+        "forbes_integrator_bundle", "forbes_menu", "forbes_menu_payloads",
+        "forbes_parity_cells", "handle_forbes_button", "parse_forbes_reply",
+        "render_forbes_svg",
+    }),
     "nomorals/characters/__init__.py": frozenset({
         "CharactersPipeline", "cast_batch", "characters_department_health", "run_characters_department",
     }),

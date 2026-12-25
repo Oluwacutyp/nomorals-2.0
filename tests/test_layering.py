@@ -2170,6 +2170,7 @@ KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("nomorals/sources/__init__.py", ".{...}"),  # wave-12 lazy PEP-562 corporation exports
     ("nomorals/device_takeover/__init__.py", ".{...}"),  # wave-44 lazy PEP-562 exports, same package
     ("nomorals/storage/department.py", "nomorals.storage.{...}"),
+    ("nomorals/storage/vectors.py", "nomorals.native"),  # wave-71 sys.modules-honouring optional native load
     ("nomorals/skills/department.py", "nomorals.skills.{...}"),  # wave-10 specialist probe
     ("nomorals/builders/department.py", "nomorals.builders.{...}"),
     ("nomorals/ta/department.py", "nomorals.ta.{...}"),

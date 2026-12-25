@@ -13020,14 +13020,18 @@ class PartnerRuntime(
                 # linear page walk at the first section, editing the
                 # menu message — never a fresh catalog wall.
                 return menu_session_render(
-                    platform=platform, public_only=public_only)
+                    platform=platform, public_only=public_only,
+                    caption_bound=self._live_session_registry(
+                    ).is_media(chat_key, "menu"))
             return menu_session_render(
                 platform=platform, public_only=public_only,
                 home=True, continuation=tapped,
                 media=self._menu_head_media(platform))
         return menu_session_render(
             topic, page, platform=platform, public_only=public_only,
-            continuation=True)
+            continuation=True,
+            caption_bound=self._live_session_registry(
+            ).is_media(chat_key, "menu"))
 
     def _menu_head_media(self, platform: str):  # type: ignore[no-untyped-def]
         """The menu home's picture head (owner, 2026-11-07:
@@ -14507,6 +14511,20 @@ class PartnerRuntime(
 
             limits = for_platform(message.chat.platform)
             if limits is None or not limits.supports_text_edit:
+                return None
+            if media and limits.max_caption \
+                    and len(text) > limits.max_caption:
+                # A caption edit over the surface cap is refused
+                # by the platform every time; report the refusal
+                # here (fresh-send fallback) instead of burning
+                # the adapter call on a doomed edit.
+                record_failure(
+                    "runtime.PartnerRuntime._try_session_edit."
+                    "caption_over_cap",
+                    RuntimeError(
+                        f"session {session!r}: caption "
+                        f"{len(text)} chars over cap "
+                        f"{limits.max_caption}"))
                 return None
             registry = self._live_session_registry()
             target = edit_target(registry, message, session,

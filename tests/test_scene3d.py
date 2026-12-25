@@ -61,6 +61,12 @@ def _clean_registry():
     reset_renderers()
     yield
     reset_renderers()
+    # Restore the shipped bootstrap state this fixture destroyed:
+    # import-time registration never re-runs, so without this every
+    # later test in the process sees an empty registry.
+    from nomorals.media.edit_engine import ensure_renderers_registered
+
+    ensure_renderers_registered()
 
 
 def sample_scene() -> Scene3D:

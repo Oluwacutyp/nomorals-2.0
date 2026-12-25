@@ -348,7 +348,14 @@ class RepoIndex:
                     continue
                 if src:
                     jobs.append((rel, src))
-        for rel, purpose, top, methods, dotted in _pmap(_parse_job, jobs):
+        # Largest-first scheduling for the pool; results are applied
+        # back in discovery order so collision winners (a module and
+        # its package __init__) stay exactly who they were.
+        order = {rel: i for i, (rel, _src) in enumerate(jobs)}
+        jobs.sort(key=lambda job: -len(job[1]))
+        results = _pmap(_parse_job, jobs)
+        results.sort(key=lambda result: order[result[0]])
+        for rel, purpose, top, methods, dotted in results:
             entry = self._files[rel]
             entry.purpose = purpose
             entry.symbols = top
@@ -368,14 +375,23 @@ class RepoIndex:
 
         Deterministic: directories and files are visited in sorted order.
         """
+        root_str = str(self.root)
+        prefix = root_str if root_str.endswith(os.sep) \
+            else root_str + os.sep
         for dirpath, dirnames, filenames in os.walk(self.root):
             dirnames[:] = sorted(
                 d for d in dirnames
                 if d not in SKIP_DIRS and not d.startswith(".")
             )
+            # Relative dir by prefix slice: Path.relative_to per file
+            # is measurable on a multi-thousand-file tree.
+            rel_dir = dirpath[len(prefix):] \
+                if dirpath.startswith(prefix) else ""
+            if os.sep != "/":
+                rel_dir = rel_dir.replace(os.sep, "/")
             for fname in sorted(filenames):
-                abs_path = Path(dirpath) / fname
-                yield abs_path.relative_to(self.root).as_posix(), abs_path
+                rel = f"{rel_dir}/{fname}" if rel_dir else fname
+                yield rel, Path(dirpath) / fname
 
     def _parse_and_store(self, rel: str, abs_path: Path) -> None:
         """Parse one file and (re)store its index entries."""
@@ -663,6 +679,13 @@ def _pmap(func: Any, jobs: list[Any]) -> list[Any]:
     The pool is bounded (never more than 4 workers) and any failure —
     sandbox restrictions, spawn errors, anything — falls back to the
     serial path rather than breaking the index build.
+
+    ``chunksize=1``: parse cost tracks source size, which varies by
+    orders of magnitude, and callers hand jobs largest-first — a
+    multi-job chunk would pin several of the biggest files to one
+    worker while the rest idle. One job per task lets the pool
+    balance dynamically; the per-task IPC is noise next to an AST
+    parse.
     """
     if len(jobs) <= _PARALLEL_THRESHOLD:
         return [func(job) for job in jobs]
@@ -671,7 +694,7 @@ def _pmap(func: Any, jobs: list[Any]) -> list[Any]:
         workers = min(4, os.cpu_count() or 2)
         with concurrent.futures.ProcessPoolExecutor(
                 max_workers=workers) as pool:
-            return list(pool.map(func, jobs, chunksize=8))
+            return list(pool.map(func, jobs, chunksize=1))
     except Exception as exc:  # noqa: BLE001 — pool unavailable: go serial
         _log.debug("parallel parse unavailable (%s); using serial", exc)
         return [func(job) for job in jobs]
@@ -819,6 +842,95 @@ def _build_tree(files: list[str], root_name: str) -> tuple[dict[str, Any], bool]
     return tree, capped
 
 
+def _walk_rels(root_path: Path) -> list[str]:
+    """Every file under ``root_path`` as a sorted POSIX rel path.
+
+    Skips ``SKIP_DIRS`` and dot-directories at any depth (the same
+    set the ``os.walk`` version skipped; symlinked directories are
+    neither descended nor counted, matching ``os.walk``). Built on
+    ``os.scandir`` with rel strings carried down the stack — no
+    per-file ``Path`` construction or ``relative_to``.
+    """
+    rels: list[str] = []
+    stack: list[tuple[str, str]] = [(str(root_path), "")]
+    while stack:
+        dirpath, rel_dir = stack.pop()
+        try:
+            with os.scandir(dirpath) as entries:
+                found = list(entries)
+        except OSError:
+            continue
+        for entry in found:
+            rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name not in SKIP_DIRS \
+                            and not entry.name.startswith("."):
+                        stack.append((entry.path, rel))
+                elif entry.is_symlink() and entry.is_dir():
+                    continue  # symlinked dir: os.walk never counted it
+                else:
+                    rels.append(rel)
+            except OSError:
+                rels.append(rel)
+    rels.sort()
+    return rels
+
+
+def _select_shown(all_rels: list[str], max_files: int) -> list[str]:
+    """The ``max_files`` files a truncated map shows.
+
+    Alphabetical-first-N is a biased sample: on a tree whose early
+    packages hold the giant modules it shows one corner of the repo
+    and pays full AST cost for its biggest files. Instead each
+    top-level group (root files form one group) is represented in
+    proportion to its size — every group gets at least one slot
+    when the bound allows, the rest is largest-remainder
+    proportional allocation, alphabetical within a group. The map
+    stays a map of the whole repo, and its parse cost tracks the
+    bound instead of the alphabet.
+    """
+    if max_files <= 0:
+        return []
+    if len(all_rels) <= max_files:
+        return list(all_rels)
+    groups: dict[str, list[str]] = {}
+    for rel in all_rels:
+        top = rel.split("/", 1)[0] if "/" in rel else ""
+        groups.setdefault(top, []).append(rel)
+    if len(groups) >= max_files:
+        ranked = sorted(groups,
+                        key=lambda g: (-len(groups[g]), g))[:max_files]
+        return sorted(groups[g][0] for g in ranked)
+    alloc = {g: 1 for g in groups}
+    remaining = max_files - len(groups)
+    raw = {g: remaining * len(groups[g]) / len(all_rels)
+           for g in groups}
+    for g in groups:
+        extra = min(len(groups[g]) - 1, int(raw[g]))
+        alloc[g] += extra
+        remaining -= extra
+    # Largest fractional remainders first; repeat until the bound
+    # is spent or every group is shown in full.
+    order = sorted(groups,
+                   key=lambda g: (-(raw[g] - int(raw[g])),
+                                  -len(groups[g]), g))
+    while remaining > 0:
+        progressed = False
+        for g in order:
+            if remaining <= 0:
+                break
+            if alloc[g] < len(groups[g]):
+                alloc[g] += 1
+                remaining -= 1
+                progressed = True
+        if not progressed:
+            break
+    shown = [rel for g in groups for rel in groups[g][:alloc[g]]]
+    shown.sort()
+    return shown
+
+
 def build_repo_map(root: str | Path, *, max_files: int = 400) -> RepoMap:
     """Build a bounded structural map of the repo at ``root``.
 
@@ -828,7 +940,9 @@ def build_repo_map(root: str | Path, *, max_files: int = 400) -> RepoMap:
     - per-module symbol index: top-level functions/classes with line
       numbers, extracted with ``ast`` (no regex guessing)
     - total file / symbol counts; ``truncated=True`` when the file list
-      was cut at ``max_files`` or the tree was capped
+      was cut at ``max_files`` or the tree was capped. The shown set
+      is a proportional sample across top-level groups (see
+      :func:`_select_shown`), not the alphabetical head of the tree.
 
     Runs on repos of a few hundred files in well under 5 seconds.
     """
@@ -840,18 +954,9 @@ def build_repo_map(root: str | Path, *, max_files: int = 400) -> RepoMap:
     # ONLY the shown files.  Building the full AST index (every
     # file in the tree) to render a max_files map made the map
     # cost scale with the whole repo, not the bound.
-    all_rels = []
-    for dirpath, dirnames, filenames in os.walk(root_path):
-        dirnames[:] = sorted(
-            d for d in dirnames
-            if d not in SKIP_DIRS and not d.startswith("."))
-        for fname in sorted(filenames):
-            all_rels.append(
-                (Path(dirpath) / fname).relative_to(
-                    root_path).as_posix())
-    all_rels.sort()
+    all_rels = _walk_rels(root_path)
     total_files = len(all_rels)
-    shown = all_rels[:max_files]
+    shown = _select_shown(all_rels, max_files)
     truncated = total_files > max_files
     entries: dict[str, FileEntry] = {}
     jobs = []
@@ -872,6 +977,9 @@ def build_repo_map(root: str | Path, *, max_files: int = 400) -> RepoMap:
                 src = ""
             if src:
                 jobs.append((rel, src))
+    # Largest-first so the pool balances (see _pmap); results are
+    # keyed by rel, so application order does not matter here.
+    jobs.sort(key=lambda job: -len(job[1]))
     for rel, purpose, top, _methods, _dotted in _pmap(
             _parse_job, jobs):
         entries[rel].purpose = purpose
