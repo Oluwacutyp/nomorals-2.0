@@ -387,7 +387,7 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/qr": "QR make/payload/types/status (JSON {action, kind, fields, limit, offset}; kinds text/url/wifi/vcard/email/sms/tel/geo; no action = legacy PNG from text; generated locally)",
     "POST /v1/devon/qr/decode": "Decode QR codes in an image, paged count/total/has_more",
     "POST /v1/devon/removebg": "Remove an image background (rembg when installed)",
-    "POST /v1/devon/sticker": "Photo → 512×512 WebP sticker",
+    "POST /v1/devon/sticker": "Sticker make/text/palettes/status, paged (JSON {action, text, emoji, bg, fg, fit, size, limit, offset}; no action = legacy photo → 512×512 WebP; Pillow + SVG spec local)",
     "POST /v1/devon/meme": "Make a meme from your photo (top | bottom text)",
     "POST /v1/devon/currency/convert": "Currency convert/rate/table/currencies/status, paged (JSON {action, amount, from, to, base, limit, offset}; no action = legacy convert; open.er-api chain)",
     "GET /v1/devon/weather": "Weather now/forecast/hourly/alerts/places/compare/usa/status (?place=Lagos | ?action=hourly&place=Lagos&hours=12 | ?action=compare&places=Lagos,Accra | ?action=places&q=Cambridge | ?action=alerts&place=Miami; open-meteo → wttr.in → met.no, NWS alerts)",
@@ -1283,6 +1283,44 @@ class DevonEndpoints:
         return self._media_response(dest)
 
     def h_devon_sticker(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json() if request.raw[:1] in (b"{",) else {}
+        action = str(body.get("action") or "").strip()
+        if action:
+            # Wave-103 query composition on the existing route
+            # (zero census); no action keeps the legacy shape.
+            # text/palettes/status need no image upload.
+            from nomorals.tools.sticker import sticker_query
+
+            image = None
+            if action.lower() == "make":
+                image, _src = self._input_image(request)
+            out = sticker_query(
+                action, image=image,
+                text=str(body.get("text") or ""),
+                emoji=str(body.get("emoji") or ""),
+                bg=str(body.get("bg") or ""),
+                fg=str(body.get("fg") or ""),
+                fit=str(body.get("fit") or "contain"),
+                size=body.get("size", 512),
+                limit=body.get("limit", 20),
+                offset=body.get("offset", 0))
+            if not out.get("ok"):
+                if out.get("error_kind") == "unavailable":
+                    raise Unavailable(
+                        "sticker_unavailable",
+                        str(out.get("error") or "")[:400],
+                        "install Pillow (pip install Pillow) — "
+                        "sticker making is local, no key, "
+                        "no network") from None
+                raise HttpError(
+                    400, "bad_input",
+                    str(out.get("error") or "bad sticker query")[:400])
+            if action.lower() == "make":
+                dest = self.jobs.media_dir / \
+                    f"sticker_{secrets.token_hex(8)}.webp"
+                dest.write_bytes(bytes(out.pop("webp")))
+                return self._media_response(dest)
+            return 200, "application/json", _json_bytes(out)
         _data, src = self._input_image(request)
         try:
             from nomorals.social.chat.media_convert import image_to_sticker
