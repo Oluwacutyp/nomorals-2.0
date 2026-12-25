@@ -11,13 +11,13 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-67 working tree
-- **Test files:** 2,942 (`tests/test_*.py`)
-- **Test functions:** 59,799 test functions (`def test_` in
+- **Test files:** 2,943 (`tests/test_*.py`)
+- **Test functions:** 59,814 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,794,060 non-blank, non-comment lines across 7,027 files (1,877,223 lines in `nomorals/` across 4,042 files)
+- **Python in repo :** 2,794,282 non-blank, non-comment lines across 7,028 files (1,877,277 lines in `nomorals/` across 4,042 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -197,7 +197,7 @@ low-disk watcher, sparse/shallow route — `/storage disk`. Repo audit:
 tracked 384.7 MB, `.git` pack 742 MB (bridge binary churn in history;
 history rewrite is an owner decision, not done).
 
-Census 59,799 test functions / 2,942 test files; commands 1015
+Census 59,814 test functions / 2,943 test files; commands 1015
 (566 public), parity missing 0. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed (RDP disk verdict/
 cleanup/sparse, drill tick, WA/TG surfaces).

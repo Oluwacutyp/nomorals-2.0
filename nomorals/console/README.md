@@ -45,3 +45,15 @@ dashboard, commands, discovery, godconsole, cockpit, alerts, widgets).
   and backpressure (`NM_CONSOLE_WORKERS`, 0 = unlimited).
   Capability never shrinks with terminal size — narrower lanes,
   same console.
+
+- **Console rebuild (owner specs)**: GodConsole now emits the real
+  cyber-stealth truecolor palette (cyan #00F0FF borders, amber
+  #FFB000 warnings/owner events, icy #A3B8CC text, ﹝◉﹞ mark),
+  one snapshot + one status block per frame, every line
+  width-truncated by visible width, logs muted by default
+  (`[l]` toggles, owner events break the mute), two hint rows so
+  no key label truncates. Fake controls removed: unknown console
+  commands and unwired handlers say so honestly instead of
+  "(sent to Devon)"/echo. GodScreen Esc clears an active feed
+  filter before quitting. Per-control audit:
+  `tests/test_console_rebuild_audit.py`.

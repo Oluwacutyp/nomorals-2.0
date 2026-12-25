@@ -1459,6 +1459,13 @@ class GodScreen:
 
     def _handle_nav_key(self, key: str) -> bool:
         """Top-level watch-mode keys. False = quit requested."""
+        if key == "esc" and self._feed_filter:
+            # Esc clears an active feed filter first (help overlay
+            # promises it); a second Esc quits.
+            self._feed_filter = ""
+            self._feed_offset = 0
+            self._notice = "feed filter cleared"
+            return not self._stop
         if key in ("q", "esc", "\x03"):
             return False
         if key in WATCH_VIEW_KEYS:
@@ -1834,8 +1841,7 @@ class GodScreen:
         def _t(line: str) -> str:
             return truncate_visible(line, width)
 
-        spin = _SPINNER[self._frame % len(_SPINNER)]
-        self._frame += 1
+        self._frame += 1  # frame counter (no decorative spinner)
         uptime = _fmt_uptime(float(snap.get("uptime_s", 0) or 0))
 
         # ── row 0: header ──
