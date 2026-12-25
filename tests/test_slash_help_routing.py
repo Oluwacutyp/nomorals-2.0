@@ -115,12 +115,22 @@ def _owner_msg(platform: str, text: str) -> ChatMessage:
 
 
 def _menu_total(reply: str) -> int:
-    """The menu's "total commands: <circled digits>" as an int."""
-    circled = {"⓪": "0",
-               **{chr(0x2776 + i): str(i + 1) for i in range(9)}}
-    match = re.search(r"total commands: ([⓪❶❷❸❹❺❻❼❽❾]+)", reply)
+    """The menu's "total commands: <styled digits>" as an int.
+
+    Decoded through the design system's own inverse
+    (:func:`design.plain`), never a hand-copied digit table: the
+    help surface renders negative-circled digits, whose zero is
+    ⓿ (U+24FF), not circled ⓪ — the hand table silently truncated
+    the total at the first zero once the catalog crossed 1,000
+    commands (1015 read back as 1; wave 70).
+    """
+    from nomorals.social.chat.design import plain
+
+    match = re.search(r"total commands: (\S+)", reply)
     assert match, f"no total in menu reply: {reply[:200]!r}"
-    return int("".join(circled[ch] for ch in match.group(1)))
+    digits = plain(match.group(1))
+    assert digits.isdigit(), f"undecodable menu total: {match.group(1)!r}"
+    return int(digits)
 
 
 class BareOwnerIdTest(unittest.TestCase):

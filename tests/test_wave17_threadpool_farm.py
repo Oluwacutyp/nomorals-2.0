@@ -363,7 +363,9 @@ def test_partner_runtime_idle_wiring(tmp_path, monkeypatch):
         "anticipation_simulate", "anticipation_foresight_eval",
         "anticipation_curriculum_refresh",
         "anticipation_premortem_cache",
-        "tech_radar_producers", "tech_radar_assumption_audit"]
+        "anticipation_drill_guards",
+        "tech_radar_producers", "tech_radar_assumption_audit",
+        "evolution_loop_cycle"]
     assert runtime.context.extras["idle_registry"] is runtime._idle_registry
     deadline = time.monotonic() + 10
     jobs = {}

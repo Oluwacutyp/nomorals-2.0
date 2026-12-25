@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import math
 import os
+
+import pytest
 import struct
 import wave
 
@@ -136,6 +138,9 @@ def test_scene_narration_teardown_parts():
 # -- synthesis + layout: real speech, timed, no bleed --------------------------
 
 def test_synthesize_lays_segments_on_timeline(tmp_path):
+    # Real piper synthesis: without piper-tts the ladder falls to
+    # the network hf-endpoint leg — not this test's subject.
+    pytest.importorskip("piper", reason="piper-tts not installed")
     """Real piper speech, laid out so segment 2 starts after segment 1
     ends — the layout, not a tone, proves the timing."""
     from nomorals.media.videogen.narration import (
@@ -180,6 +185,9 @@ def test_synthesize_missing_tts_reports_honestly(tmp_path, monkeypatch):
 # -- end to end: the MP4 has a voice -------------------------------------------
 
 def test_render_code_scene_narrates_by_default(tmp_path):
+    # Real piper synthesis: without piper-tts the ladder falls to
+    # the network hf-endpoint leg — not this test's subject.
+    pytest.importorskip("piper", reason="piper-tts not installed")
     out = tmp_path / "route.mp4"
     rec = render_code_scene(DIAGRAM, out, duration=5.0, size=SIZE)
     narr = rec["narration"]
@@ -224,6 +232,9 @@ def test_render_code_scene_missing_tts_is_honest(tmp_path, monkeypatch):
 
 
 def test_render_format_speaks(tmp_path):
+    # Real piper synthesis: without piper-tts the ladder falls to
+    # the network hf-endpoint leg — not this test's subject.
+    pytest.importorskip("piper", reason="piper-tts not installed")
     res = render_format("headline", headline="Gold hits record high",
                         lines="spot up two percent",
                         duration_s=5.0, size=SIZE,
@@ -234,6 +245,9 @@ def test_render_format_speaks(tmp_path):
 
 
 def test_generate_code_threads_narration(tmp_path):
+    # Real piper synthesis: without piper-tts the ladder falls to
+    # the network hf-endpoint leg — not this test's subject.
+    pytest.importorskip("piper", reason="piper-tts not installed")
     spoken = generate("", backend="code", scene=DIAGRAM, duration_s=5.0,
                       size=SIZE, out=str(tmp_path / "gen.mp4"))
     assert spoken.meta["narration"]["status"] == "spoken"
@@ -245,6 +259,9 @@ def test_generate_code_threads_narration(tmp_path):
 
 
 def test_narration_stretches_duration_to_fit_speech(tmp_path):
+    # Real piper synthesis: without piper-tts the ladder falls to
+    # the network hf-endpoint leg — not this test's subject.
+    pytest.importorskip("piper", reason="piper-tts not installed")
     """A short video with long narration grows to fit the voice instead
     of clipping it."""
     out = tmp_path / "long.mp4"

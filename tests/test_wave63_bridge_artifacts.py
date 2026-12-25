@@ -153,7 +153,10 @@ def test_no_artifact_no_build_setup_card(tmp_path):
     assert not report.ok and report.action == "setup-card"
     card = report.card
     assert "FALLBACK" in card["state"]
-    assert "fetch" in card["one_command"]
+    # Wave 64: one plain word for the owner, no host command to
+    # paste (the producer fetch route stays in card["release"]).
+    assert "update" in card["one_word"]
+    assert "fetch" not in card["one_word"]
     assert "no longer" in card["note"]
     assert "FALLBACK" in report.render()
 
@@ -296,10 +299,15 @@ def test_pairing_resolve_provisions_once(tmp_path, monkeypatch):
 
 
 def test_pairing_missing_message_names_fetch_not_repull():
+    # Wave 64 superseded the fetch-script wording: the owner is
+    # never handed a host command — one word ('update' / /pair
+    # again) and Devon re-provisions herself.  The not-a-repull
+    # honesty and the attempt receipts stay pinned.
     from nomorals.social.pairing import _binary_missing_message
     msg = _binary_missing_message("/x/bridge/bin/whatsapp-bridge.exe",
                                   ["fetch failed (404)"])
-    assert "fetch.bat" in msg or "fetch.sh" in msg
+    assert "fetch.bat" not in msg and "fetch.sh" not in msg
+    assert "/pair again" in msg
     assert "re-pulling will not" in msg
     assert "404" in msg
 

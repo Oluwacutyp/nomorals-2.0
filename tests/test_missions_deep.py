@@ -196,6 +196,10 @@ class DegradedModeTests(unittest.TestCase):
         mission = _mission_with_plan(
             self.store, [_step("a"), _step("b")])
         mission.metadata["replan_policy"] = "off"
+        # Sequential driver: same-level independent steps otherwise
+        # run in parallel (max_parallel default 2) and b legitimately
+        # completes before a's failure lands.
+        mission.metadata["max_parallel"] = 1
         self.store.save(mission)
         runner = _ok_runner(self.ctx, self.store, fail_on={"a"})
         result = runner.run(mission, reflect=False)

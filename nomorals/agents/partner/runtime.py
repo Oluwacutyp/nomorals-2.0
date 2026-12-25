@@ -2293,12 +2293,18 @@ class PartnerRuntime(
             return True
         # The games-only pass set: the game hub, every direct game
         # command (from the registry, never a pasted list), plus /arena
-        # and /play (the owner's games-adjacent commands — /arena stays
-        # owner-only via caller_may_run, /play is public).
+        # and /play.  The tail MUST ride along: /arena's scope is
+        # judged by verb (living-world/PvP verbs public-first, bare
+        # /arena and content verbs personal), so a tail-less
+        # caller_may_run read every /arena invocation as the bare
+        # owner page and dropped the public living world from
+        # games-only chats (wave 70, hidden behind the meta-suite
+        # timeout).  Policy itself is unchanged — this passes the
+        # invocation the policy already judges elsewhere.
         games_only_pass = (
             frozenset({"game", "arena", "play"}) | frozenset(GAME_COMMANDS))
         if command.kind in games_only_pass and caller_may_run(
-                command.kind, is_operator):
+                command.kind, is_operator, command.tail):
             return True
         return False
 

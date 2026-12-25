@@ -56,15 +56,15 @@ commands (566 public, all 1015 listed) in
 │                  travel · triage · triggers · visuals · wisdom · workspace  │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ L4  CAPABILITIES anime · archives · arena · audio · audiosticker · birthdays│
-│                  · browser · builders_proxy · careers · characters ·        │
-│                  commerce · community · computer · craftlibs · datasci ·    │
-│                  designux · documents · execbox · exporter · finance · goals│
-│                  · hardware · learn · legal · maps · marketing · media ·    │
-│                  media_edit · music · music_sources · offline ·             │
-│                  platform_gaps · plugins · property · recruitment · research│
-│                  · richmsg · scheduler · skills · social · sources ·        │
-│                  stickers · studio · themes · tools · vision · voice · web ·│
-│                  webgames · wiki                                            │
+│                  · browser · browser_fleet · builders_proxy · careers       │
+│                  · characters · commerce · community · computer · craftlibs │
+│                  · datasci · designux · device_takeover · documents         │
+│                  · execbox · exporter · finance · goals · hardware · learn  │
+│                  · legal · maps · marketing · media · media_edit · music    │
+│                  · music_sources · offline · platform_gaps · plugins        │
+│                  · property · recruitment · research · richmsg · scheduler  │
+│                  · skills · social · sources · stickers · studio · themes   │
+│                  · tools · vision · voice · web · webgames · wiki           │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ L3  COGNITION    cognition · godtier · i18n · llm · matching · memory ·     │
 │                  planning · retrieval · security · ta · training ·          │

@@ -2256,6 +2256,27 @@ _residue(
     ("theme_state", "theme_history", "theme_attempts"),
     "theme state/history/attempt ledger at <home>/themes/themes.db.")
 
+# ── wave 70: drill wiring + doctor ledger inspection, classified ──
+_register(_S(
+    name="anticipation-drill-wiring", verdict="ephemeral",
+    kind="none", modules=("anticipation/drill_wiring.py",),
+    reason=(
+        "not a store: the drill harness's _FakeDB is a sqlite3 "
+        ":memory: adapter with the Database shape, so probes run "
+        "against throwaway in-memory stores. No durable state "
+        "exists to federate."),
+))
+_register(_S(
+    name="doctor-sparks-ledger", verdict="reader", kind="none",
+    modules=("cmdline/commands/doctor.py",),
+    reason=(
+        "its only raw connect opens the notification ledger "
+        "read-only (mode=ro) for doctor inspection — inspection "
+        "never creates or migrates anything. The ledger itself "
+        "is the notification-ledger residue entry; this module "
+        "owns no durable state."),
+))
+
 def sidecar_status() -> dict[str, Any]:
     """JSON-able federation summary for status surfaces.
 

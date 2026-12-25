@@ -127,7 +127,7 @@ def _binary_missing_message(binary: str | Path,
         "self-contained file, provisioned from the pinned "
         "release artifact or built from source — it no longer "
         "ships inside the git repo, so re-pulling will not "
-        f"restore it.{tried} Say 'update' (or tap Pair again) "
+        f"restore it.{tried} Say 'update' (or run /pair again) "
         "and Devon re-provisions the bridge herself — no host "
         "commands for you. Telegram pairing does not need the "
         "bridge and still works.")
@@ -139,7 +139,7 @@ def _binary_probe_failed_message(binary: str | Path,
         "WhatsApp pairing is unavailable on this machine: the "
         f"bridge program exists but does not run here "
         f"({detail}) — {binary}. It is one self-contained file; "
-        "if it was damaged, say 'update' (or tap Pair again) "
+        "if it was damaged, say 'update' (or run /pair again) "
         "and Devon replaces it with the verified release "
         "artifact herself. Telegram pairing "
         "does not need the bridge and still works.")

@@ -77,6 +77,18 @@ alphabetically biased. This runner is the canonical local campaign tool:
   ``--only-chunks slug,...`` runs a named slice (unknown slug is
   misuse, exit 3); unselected unfinished chunks record ``not-run``
   and the verdict stays honestly INCOMPLETE.
+* **Extended-campaign identity (wave-70).** A frozen plan's stored
+  weights/chunk weights are its identity: resume never recomputes
+  them from today's def counts (a file gaining defs, or a measured
+  extension weight, used to make finished chunks mismatch their
+  summaries and re-run every resume — live: shard0-chunk021 /
+  shard4-chunk012).  Summaries record their exact file list, so
+  resume/bisect reuse requires the same files, not a coincidental
+  count+weight match after a reshuffle.  Frozen plans are validated
+  exactly-once (chunk files == planned files, slugs unique) and
+  ``complete`` requires chunk coverage, not only file coverage.
+  JSON records are written atomically, so a ``--plan-only`` preview
+  beside a running campaign never reads a torn summary/plan.
 * **Runner preflight (wave-39).** The chosen ``--python`` must
   import pytest before any chunk launches; a python without it
   (the system python3 beside the sandbox venv) is runner misuse
@@ -109,6 +121,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
@@ -129,6 +142,16 @@ _NORM_SUBS = [
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _write_json_atomic(path: Path, data: object) -> None:
+    """Write JSON via tmp+replace: a concurrent preview/resume
+    beside a running campaign reads the old record or the new
+    one, never a torn half-write it would treat as unfinished."""
+    tmp = path.with_name(
+        f".{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
+    tmp.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 #: Explicit weight override for meta-suites whose real cost is the
@@ -411,6 +434,7 @@ def extension_chunks(existing: list[ChunkPlan], shards: int,
     named in a stdout line and belonged to a hypothetical future
     campaign that a resumed ``--out`` would never become.
     """
+    gained = sorted(set(gained))
     if not gained:
         return []
     next_index = [
@@ -490,6 +514,12 @@ def build_env(out: Path, shard: int, python: Path,
         # the host; nested pools/ffmpeg read NM_CPU_BUDGET via
         # core.profile.cpu_count instead of oversubscribing.
         "NM_CPU_BUDGET": str(max(1, cpu_budget)),
+        # Wave 70: no live provisioning from a campaign lane —
+        # runtime.start() otherwise spawns the font-pack stocker,
+        # retrying a github.com fetch from every fresh test home.
+        # That is real traffic plus a competing retry thread;
+        # font stocking has its own fake-leg suites.
+        "NM_FONT_AUTOSTOCK": "0",
         # Deliberately absent: every credential/token and
         # NM_RUN_INTEGRATION. A campaign must not reach real traffic.
     }
@@ -636,6 +666,10 @@ class ChunkResult:
     file_durations: dict = field(default_factory=dict)
     slow_files: list[str] = field(default_factory=list)
     subchunks: list[dict] = field(default_factory=list)
+    # Wave 70: exact files this result ran.  Resume identity is
+    # this list, not count+weight (weight drifts as files gain
+    # defs; count+weight can coincide across a reshuffle).
+    file_list: list[str] = field(default_factory=list)
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -720,9 +754,9 @@ def run_chunk(plan: Plan, chunk: ChunkPlan, out: Path, python: Path,
                     if status in ("timeout", "error")
                     and len(chunk.files) == 1
                     else []),
+        file_list=list(chunk.files),
     )
-    summary_path.write_text(json.dumps(asdict(result), indent=1) + "\n",
-                            encoding="utf-8")
+    _write_json_atomic(summary_path, asdict(result))
     return result
 
 
@@ -824,9 +858,10 @@ def _aggregate_subchunks(chunk: ChunkPlan, subs: list[ChunkResult],
                         for f, d in sorted(durations.items())},
         slow_files=sorted({f for r in subs for f in r.slow_files}),
         subchunks=[asdict(r) for r in subs],
+        file_list=list(chunk.files),
     )
-    (out / f"{chunk.slug}.summary.json").write_text(
-        json.dumps(asdict(result), indent=1) + "\n", encoding="utf-8")
+    _write_json_atomic(out / f"{chunk.slug}.summary.json",
+                       asdict(result))
     return result
 
 
@@ -911,7 +946,8 @@ def _run_bisected(plan: Plan, chunk: ChunkPlan, out: Path,
                 exit_code=None, wall_seconds=0.0, collected=None,
                 executed=0, passed=0, failed=0, errors=0, skipped=0,
                 log=str(out / f"{sub.slug}.log"),
-                junit=str(out / f"{sub.slug}.junit.xml")))
+                junit=str(out / f"{sub.slug}.junit.xml"),
+                file_list=list(files)))
             continue
         fraction = weight / chunk.weight if chunk.weight else 0.5
         subs.append(run_chunk_managed(
@@ -921,6 +957,17 @@ def _run_bisected(plan: Plan, chunk: ChunkPlan, out: Path,
             bisect_timeouts=True, depth=depth + 1,
             cpu_budget=cpu_budget))
     return _aggregate_subchunks(chunk, subs, out)
+
+
+def _leaf_wall(result: ChunkResult, file: str) -> float:
+    """Wall of the single-file leaf that named ``file`` slow."""
+    stack = list(result.subchunks or [])
+    while stack:
+        sub = stack.pop()
+        if file in (sub.get("slow_files") or []):
+            return float(sub.get("wall_seconds") or 0)
+        stack.extend(sub.get("subchunks") or [])
+    return result.wall_seconds
 
 
 def slow_file_ledger(results: list[ChunkResult],
@@ -941,8 +988,12 @@ def slow_file_ledger(results: list[ChunkResult],
                     "tests": int(d.get("tests") or 0),
                     "chunk": r.slug, "status": "slow"}
         for f in r.slow_files:
+            # The leaf's own wall, not the parent aggregate (sum
+            # of every bisected subchunk): the inflated parent
+            # wall became this file's measured weight on harvest.
             entries[f] = {
-                "file": f, "seconds": round(r.wall_seconds, 3),
+                "file": f,
+                "seconds": round(_leaf_wall(r, f), 3),
                 "tests": 0, "chunk": r.slug,
                 "status": r.status if r.status in ("timeout", "error")
                 else "timeout"}
@@ -973,10 +1024,27 @@ def recompute_summaries(plan: Plan, out: Path) -> int:
             "failing_nodes": junit["failing_nodes"],
             "file_durations": junit.get("file_durations", {}),
         })
-        summary_path.write_text(json.dumps(data, indent=1) + "\n",
-                                encoding="utf-8")
+        _write_json_atomic(summary_path, data)
         rewritten += 1
     return rewritten
+
+
+def _summary_finished(out: Path, chunk: ChunkPlan) -> bool:
+    """Recorded passed/failed with real executed counts.
+
+    For remaining-load estimation only: a finished chunk owes
+    no work even if its recorded weight drifted from today's
+    def counts (load_resumed's stricter identity governs reuse
+    of the verdict itself)."""
+    summary = out / f"{chunk.slug}.summary.json"
+    if not summary.is_file():
+        return False
+    try:
+        data = json.loads(summary.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return data.get("status") in ("passed", "failed") and \
+        bool(data.get("executed"))
 
 
 def load_resumed(out: Path, chunk: ChunkPlan) -> ChunkResult | None:
@@ -996,8 +1064,17 @@ def load_resumed(out: Path, chunk: ChunkPlan) -> ChunkResult | None:
         # Zero executed is infrastructure (wrong python, missing
         # pytest, spawn failure), never a test verdict: retry.
         return None
-    if data.get("files") != len(chunk.files) or data.get("weight") != chunk.weight:
-        return None
+    recorded = data.get("file_list")
+    if recorded:
+        # Exact-file identity: weight drift (defs gained since
+        # the chunk ran, measured extension weights) must not
+        # force a re-run, and a reshuffled chunk with the same
+        # count+weight must not inherit another chunk's verdict.
+        if sorted(recorded) != sorted(chunk.files):
+            return None
+    elif data.get("files") != len(chunk.files) or \
+            data.get("weight") != chunk.weight:
+        return None  # legacy summary: count+weight fingerprint
     known = {f for f in ChunkResult.__dataclass_fields__}
     return ChunkResult(**{k: v for k, v in data.items() if k in known})
 
@@ -1026,8 +1103,10 @@ def aggregate(plan: Plan, results: list[ChunkResult], out: Path,
     # when discovered files sit outside the plan (post-plan gains
     # not extended, --files-from subset).  That campaign is
     # INCOMPLETE with the excluded files named — never GREEN.
+    chunk_files = [f for c in plan.chunks for f in c.files]
+    chunk_coverage_complete = sorted(chunk_files) == sorted(plan.files)
     complete = (not incomplete and len(results) == len(plan.chunks)
-                and coverage["complete"])
+                and coverage["complete"] and chunk_coverage_complete)
     green = complete and totals["failed"] == 0 and totals["errors"] == 0
     classes: dict[str, dict] = {}
     for r in done:
@@ -1077,6 +1156,7 @@ def aggregate(plan: Plan, results: list[ChunkResult], out: Path,
         "post_plan_files": plan.post_plan_files,
         "extensions": plan.extensions,
         "coverage": coverage,
+        "chunk_coverage_complete": chunk_coverage_complete,
         "only_chunks": sorted(only_chunks) if only_chunks else None,
         "weight_planned": plan.total_weight,
         "chunks_planned": len(plan.chunks),
@@ -1136,12 +1216,41 @@ def resolve_resume_plan(plan: Plan, out: Path, extend_plan: bool,
     discovered = sorted(set(plan.discovered_files or plan.files)
                         | set(old.get("files", [])))
     gained = sorted(set(discovered) - set(old.get("files", [])))
-    weights = {f: file_weight(root / f) for f in old["files"]}
+    # Stored weights are the frozen identity (wave 70): never
+    # recompute from today's def counts.  A file that gained
+    # defs since its chunk ran, or an extension chunk weighed
+    # by measured seconds, otherwise mismatches its recorded
+    # summary and re-runs on every resume.  Legacy plans
+    # without a stored weight fall back to def-count.
+    stored_weights = old.get("weights") or {}
+    weights = {}
+    for f in old["files"]:
+        stored = stored_weights.get(f)
+        weights[f] = (int(stored) if isinstance(stored, (int, float))
+                      and not isinstance(stored, bool) and stored > 0
+                      else file_weight(root / f))
     frozen_chunks = [ChunkPlan(
         shard=int(c["shard"]), chunk=int(c["chunk"]),
         files=list(c["files"]),
-        weight=sum(weights.get(f, 1) for f in c["files"]))
+        weight=(int(c["weight"])
+                if isinstance(c.get("weight"), (int, float))
+                and not isinstance(c.get("weight"), bool)
+                and c["weight"] > 0
+                else sum(weights.get(f, 1) for f in c["files"])))
         for c in old["chunks"]]
+    # Exactly-once validation: coverage counts planned files,
+    # so a corrupt/hand-edited plan whose chunks duplicate or
+    # omit files could otherwise verdict GREEN over a subset.
+    chunk_files = [f for c in frozen_chunks for f in c.files]
+    slugs = [c.slug for c in frozen_chunks]
+    if sorted(chunk_files) != sorted(old["files"]) or \
+            len(set(slugs)) != len(slugs) or \
+            any(not 0 <= c.shard < plan.shards
+                for c in frozen_chunks):
+        raise SystemExit(
+            "suite_shards: --resume stored plan chunks do not "
+            "cover its files exactly once (or slugs collide / "
+            "shard out of range); use a fresh --out")
     extensions = list(old.get("extensions") or [])
     measured_files = sorted(
         set(old.get("measured_weight_files") or [])
@@ -1165,7 +1274,7 @@ def resolve_resume_plan(plan: Plan, out: Path, extend_plan: bool,
         remaining = [0] * plan.shards
         remaining_measured = set()
         for chunk in frozen_chunks:
-            if load_resumed(out, chunk) is None:
+            if not _summary_finished(out, chunk):
                 # Remaining load in measured seconds where the
                 # campaign/incoming plan has them (chunk weight
                 # identity itself stays def-count, so recorded
@@ -1202,9 +1311,7 @@ def resolve_resume_plan(plan: Plan, out: Path, extend_plan: bool,
             discovered_files=discovered,
             measured_weight_files=sorted(set(measured_files)))
         if write:
-            (out / "plan.json").write_text(
-                json.dumps(resolved.to_json(), indent=1) + "\n",
-                encoding="utf-8")
+            _write_json_atomic(out / "plan.json", resolved.to_json())
         print(f"[resume] extended plan: {len(gained)} post-plan "
               f"test file(s) appended as {len(new_chunks)} new "
               f"chunk(s) (first: {gained[0]}); frozen chunks "
@@ -1238,9 +1345,7 @@ def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
     if resume and plan_path.is_file():
         plan = resolve_resume_plan(plan, out, extend_plan)
     else:
-        plan_path.write_text(
-            json.dumps(plan.to_json(), indent=1) + "\n",
-            encoding="utf-8")
+        _write_json_atomic(plan_path, plan.to_json())
     if only_chunks is not None:
         unknown = sorted(only_chunks - {c.slug for c in plan.chunks})
         if unknown:
@@ -1283,7 +1388,8 @@ def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
                             exit_code=None, wall_seconds=0.0, collected=None,
                             executed=0, passed=0, failed=0, errors=0,
                             skipped=0, log=str(out / f"{chunk.slug}.log"),
-                            junit=str(out / f"{chunk.slug}.junit.xml")))
+                            junit=str(out / f"{chunk.slug}.junit.xml"),
+                            file_list=list(chunk.files)))
                     continue
                 print(f"[run] {chunk.slug}: {len(chunk.files)} files "
                       f"weight={chunk.weight}", flush=True)
@@ -1312,15 +1418,12 @@ def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
                          time.monotonic() - started, deadline_seconds,
                          slow_file_seconds=slow_file_seconds,
                          only_chunks=only_chunks)
-    (out / "campaign.json").write_text(
-        json.dumps(campaign, indent=1) + "\n", encoding="utf-8")
+    _write_json_atomic(out / "campaign.json", campaign)
     failures = [node | {"chunk": r.slug}
                 for r in results for node in r.failing_nodes]
-    (out / "failures.json").write_text(
-        json.dumps(failures, indent=1) + "\n", encoding="utf-8")
-    (out / "slow_files.json").write_text(
-        json.dumps(campaign["slow_files"], indent=1) + "\n",
-        encoding="utf-8")
+    _write_json_atomic(out / "failures.json", failures)
+    _write_json_atomic(out / "slow_files.json",
+                       campaign["slow_files"])
     return campaign
 
 
@@ -1379,6 +1482,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("pytest_args", nargs="*",
                     help="extra pytest args after --")
     args = ap.parse_args(argv)
+    if args.extend_plan and not args.resume:
+        print("suite_shards: --extend-plan requires --resume "
+              "(without it a fresh plan would reshuffle chunks "
+              "under recorded summaries)", file=sys.stderr)
+        return 3
 
     root = Path(args.root).expanduser().resolve()
     python = Path(args.python).expanduser()
@@ -1408,6 +1516,10 @@ def main(argv: list[str] | None = None) -> int:
                       duration_weights=duration_weights)
     out = Path(args.out).expanduser()
     if args.recompute_summaries:
+        if (out / "plan.json").is_file():
+            # Recompute the frozen/extended campaign's chunks,
+            # not a fresh plan's reshuffled slugs.
+            plan = resolve_resume_plan(plan, out, False, write=False)
         print(f"recomputed {recompute_summaries(plan, out)} summaries")
         return 0
     if args.plan_only:
@@ -1425,8 +1537,7 @@ def main(argv: list[str] | None = None) -> int:
             return 3
         else:
             target = existing
-        target.write_text(
-            json.dumps(plan.to_json(), indent=1) + "\n", encoding="utf-8")
+        _write_json_atomic(target, plan.to_json())
         summary = {k: plan.to_json()[k] for k in
                    ("file_count", "total_weight", "shard_weights",
                     "shard_files")}

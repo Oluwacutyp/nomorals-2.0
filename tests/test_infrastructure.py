@@ -133,7 +133,25 @@ class TestInfrastructureMeta(unittest.TestCase):
                     # .pyc are still read, nothing is recompiled
                     # unless stale — and then only in memory.
                     "PYTHONDONTWRITEBYTECODE": "1",
+                    # No live provisioning in a test lane: every
+                    # runtime.start() otherwise spawns the font-pack
+                    # stocker, which retries a github.com fetch from
+                    # each fresh per-test home (wave 70) — network
+                    # traffic the fake-legs contract forbids, and a
+                    # retry thread competing with the reply path.
+                    # Font stocking has its own suites.
+                    "NM_FONT_AUTOSTOCK": "0",
                 })
+                # Per-suite wall budget: 600s of suite work.  When
+                # a parent lane set NM_CPU_BUDGET, this process is
+                # one of several lanes sharing the host, so wall
+                # time runs ~2x the CPU time the budget was sized
+                # in (wave 70: chat_modes 192s and partner_runtime
+                # ~221s alone both blew 600s under 3 campaign
+                # lanes, hiding a real arena-gate failure behind
+                # the timeout).  Scale the wall, never the work.
+                suite_timeout = 1200 if os.environ.get(
+                    "NM_CPU_BUDGET") else 600
                 try:
                     proc = subprocess.run(
                         [sys.executable, "-m", "pytest",
@@ -142,12 +160,14 @@ class TestInfrastructureMeta(unittest.TestCase):
                          # Shared .pytest_cache across parallel
                          # suites is write contention for no gain.
                          "-p", "no:cacheprovider"],
-                        capture_output=True, text=True, timeout=600,
+                        capture_output=True, text=True,
+                        timeout=suite_timeout,
                         env=env)
                 except subprocess.TimeoutExpired:
                     # A timed-out suite is a named failure, not a
                     # crash that hides every other suite's result.
-                    return f"--- {name} (timeout after 600s) ---"
+                    return (f"--- {name} (timeout after "
+                            f"{suite_timeout}s) ---")
             if proc.returncode != 0:
                 tail = "\n".join(
                     proc.stdout.splitlines()[-15:]

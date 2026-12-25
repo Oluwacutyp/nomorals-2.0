@@ -658,7 +658,7 @@ def _parallel(fn, items):
         workers = min(cpu_count(), 3)
     except Exception:  # noqa: BLE001 - sizing hint only
         workers = 2
-    from concurrent.futures import ThreadPoolExecutor
+    from ...core.farm_executor import FarmThreadPoolExecutor
 
     lanes = max(1, min(workers, len(items)))
 
@@ -671,7 +671,10 @@ def _parallel(fn, items):
             _PARALLEL_LOCAL.depth = 0
             _PARALLEL_LOCAL.workers = 1
 
-    with ThreadPoolExecutor(max_workers=lanes) as pool:
+    with FarmThreadPoolExecutor(
+            max_workers=lanes,
+            thread_name_prefix="nm-videogen-qa",
+            work_kind="io") as pool:  # ffmpeg subprocess-bound
         return list(pool.map(run, items))
 
 
@@ -1498,15 +1501,43 @@ def apply_standard_tweak(spec: dict[str, Any], *, title: str,
 
 def git_history_recoverable(repo_root: str | os.PathLike[str],
                             paths: list[str]) -> dict[str, Any]:
-    """Is the full history recoverable from git alone (§4.5)?"""
-    per_path: dict[str, bool] = {}
-    for rel in paths:
-        proc = subprocess.run(
-            ["git", "-C", str(repo_root), "log", "--oneline", "-1", "--", rel],
+    """Is the full history recoverable from git alone (§4.5)?
+
+    "Not a git checkout" (an exported snapshot/tarball, git missing,
+    git timing out) is a different fact from "this path has no
+    history in the repo", and the result says which: ``repo`` is
+    False with a ``reason`` in the first case — recoverable is
+    still honestly False, never a crash and never conflated with
+    a path that simply was never committed (wave 70: the campaign
+    snapshot has no .git, and the old shape reported that as the
+    benchmark file having no history).
+    """
+    per_path: dict[str, bool] = {rel: False for rel in paths}
+    try:
+        probe = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse",
+             "--is-inside-work-tree"],
             capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"recoverable": False, "per_path": per_path,
+                "repo": False,
+                "reason": f"git unavailable: {exc.__class__.__name__}"}
+    if probe.returncode != 0 or probe.stdout.strip() != "true":
+        return {"recoverable": False, "per_path": per_path,
+                "repo": False,
+                "reason": "not a git work tree (exported snapshot?)"}
+    for rel in paths:
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(repo_root), "log", "--oneline",
+                 "-1", "--", rel],
+                capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            per_path[rel] = False
+            continue
         per_path[rel] = bool((proc.stdout or "").strip())
     return {"recoverable": all(per_path.values()),
-            "per_path": per_path}
+            "per_path": per_path, "repo": True, "reason": ""}
 
 
 # ── verdicts ──────────────────────────────────────────────────────────

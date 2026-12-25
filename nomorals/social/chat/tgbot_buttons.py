@@ -290,9 +290,12 @@ def _buttons_for_text_inner(text: str) -> Keyboard | None:
     # handle_control's confirm gate writes "⚠️ confirm: /<kind> …"; the
     # buttons deliver "/<kind> confirm" / "/<kind> cancel", which the
     # gate resolves against the pending confirmation for this chat.
-    if "⚠️ confirm: /" in t:
+    if "⚠️ confirm:" in t:
         import re as _re
-        m = _re.search(r"⚠️ confirm: /([a-z0-9_]+)", t)
+        # Delivered prompts carry the command styled
+        # (``<code>/quit</code>``) — tolerate the markup (wave 70).
+        m = _re.search(
+            r"⚠️ confirm: (?:<[^>]+>)?/([a-z0-9_]+)(?:</[^>]+>)?", t)
         if m:
             kind = m.group(1)
             return [[("❌ Cancel", f"{kind} cancel"),

@@ -498,12 +498,44 @@ def test_apply_standard_tweak_within_two_files():
     assert spec["title"] == "Old"
 
 
-def test_git_history_recoverable():
-    result = git_history_recoverable(
-        REPO, ["nomorals/music/lyric_video/benchmark.py"])
+def test_git_history_recoverable(tmp_path):
+    # Proven against a real repo built here, so the test holds in
+    # an exported snapshot with no .git (the suite campaign runs
+    # one — wave 70) as well as in a checkout.  The old shape
+    # asserted on REPO itself and read "snapshot" as "no history".
+    import subprocess
+
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    env = {**os.environ,
+           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    for argv in (["init", "-q"], ["add", "pkg/mod.py"],
+                 ["commit", "-q", "-m", "one"]):
+        subprocess.run(["git", "-C", str(repo), *argv],
+                       check=True, capture_output=True, env=env)
+    result = git_history_recoverable(repo, ["pkg/mod.py"])
+    assert result["repo"] is True
     assert result["recoverable"] is True
-    missing = git_history_recoverable(REPO, ["no-such-file-ever.py"])
+    missing = git_history_recoverable(repo, ["no-such-file-ever.py"])
+    assert missing["repo"] is True
     assert missing["recoverable"] is False
+    # Not a checkout at all: a distinct, named fact — not "the
+    # path has no history".
+    plain_dir = tmp_path / "snapshot"
+    plain_dir.mkdir()
+    snap = git_history_recoverable(plain_dir, ["pkg/mod.py"])
+    assert snap["repo"] is False
+    assert snap["recoverable"] is False
+    assert snap["reason"]
+    # And when this tree IS a checkout, its real history answers.
+    if (REPO / ".git").exists():
+        real = git_history_recoverable(
+            REPO, ["nomorals/music/lyric_video/benchmark.py"])
+        assert real["recoverable"] is True
 
 
 # ── verdicts ──────────────────────────────────────────────────────────

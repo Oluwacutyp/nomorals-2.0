@@ -938,6 +938,19 @@ BASELINE: dict[str, int] = {
     "tests/test_wave9_partner_missions.py": 1,
     "tests/test_wave9_storage_commerce_travel.py": 1,
     "tests/test_wave9_training_learn_research.py": 7,
+    # Wave 70 grandfathered (real-clock-coupled, per-site proof):
+    # goldenswing unlock rows are judged by production is_live()
+    # against the real clock; supervision journal must read fresh
+    # to the real-time watcher; login-widget auth_date is verified
+    # against real now internally; device gate grant is stamped in
+    # real time; disk-resilience ages are file mtimes vs real now.
+    # (wave35/56/63 noon anchors were converted to MIDDAY_TS.)
+    "tests/test_goldenswing_caps.py": 1,
+    "tests/test_goldenswing_live_unify.py": 3,
+    "tests/test_goldenswing_supervision.py": 1,
+    "tests/test_wave42_platform.py": 1,
+    "tests/test_wave44_device_takeover.py": 1,
+    "tests/test_wave62_disk_resilience.py": 1,
 }
 
 

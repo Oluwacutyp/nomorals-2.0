@@ -30,6 +30,27 @@ from .typography import TypographyDept
 from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 
+def _ffmpeg_thread_args(lanes: int = 1) -> list[str]:
+    """Encoder thread budget (wave 70, shard5-chunk012 leaf).
+
+    ffmpeg/x264 default to a thread per host core; under the suite
+    campaign (3 lanes on a 1.5-CPU box) the fast/node lyric renders
+    each claimed the whole host and the leaf timed out unnamed in
+    ``test_lyric_video_fast_backend``'s QA rework.  Size to the
+    usable-CPU budget (NM_CPU_BUDGET-aware via profile.cpu_count),
+    split across parallel lanes when the caller runs several —
+    same shape as videogen.comparison's QA budget (wave 69).
+    Capability is identical; only sizing adapts.
+    """
+    try:
+        from ...core.profile import cpu_count
+
+        budget = cpu_count()
+    except Exception:  # noqa: BLE001 - sizing hint only
+        budget = 2
+    return ["-threads", str(max(1, budget // max(1, lanes)))]
+
+
 def _drawtext_font() -> str:
     """A real font file for the ffmpeg fast path (repo OFL first)."""
     base = Path(__file__).resolve().parent.parent.parent / "media" / "typography" / "fonts"
@@ -172,7 +193,7 @@ class RenderingDept:
         fontsize = max(28, int(h * 0.045))
         filters = _drawtext_filters(lines, font, fontsize, w, h)
         vf = ",".join(filters)
-        cmd = [ffmpeg_path(), "-y",
+        cmd = [ffmpeg_path(), "-y", *_ffmpeg_thread_args(),
                "-f", "lavfi", "-i",
                f"color=c=0x{bg}:s={w}x{h}:r={fps}:d={duration_s:.2f}",
                "-i", audio_path,
@@ -251,7 +272,7 @@ class RenderingDept:
             out_path: str, *, duration_s: float,
             envelope: list[float] | None = None,
             beats: list[float] | None = None,
-            segment_s: float = 15.0, workers: int = 4,
+            segment_s: float = 15.0, workers: int | None = None,
             progress_cb: Callable[[int, int], None] | None = None,
             cancel_cb: Callable[[], bool] | None = None,
             deadline_s: float | None = None,
@@ -272,6 +293,16 @@ class RenderingDept:
 
         from ...media_edit.videos import ffmpeg_path
 
+        if workers is None:
+            # Crew sized to the usable-CPU budget, not a fixed 4:
+            # on a 1.5-CPU lane four segment renders (each with its
+            # own ffmpeg) thrash instead of parallelising (wave 70).
+            try:
+                from ...core.profile import cpu_count
+
+                workers = cpu_count()
+            except Exception:  # noqa: BLE001 - sizing hint only
+                workers = 2
         w, h, fps, crf = QUALITY_TIERS[job.quality]
         n_seg = max(1, math.ceil(duration_s / segment_s))
         bounds = [(i * segment_s, min(duration_s, (i + 1) * segment_s))
@@ -437,7 +468,7 @@ class RenderingDept:
              f"{duration_s:.2f}", env_path],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         assert node_proc.stdout is not None
-        cmd = [ffmpeg_path(), "-y",
+        cmd = [ffmpeg_path(), "-y", *_ffmpeg_thread_args(),
                "-f", "rawvideo", "-pix_fmt", "rgb24",
                "-s", f"{w}x{h}", "-r", str(fps), "-i", "pipe:0",
                "-i", audio_path,

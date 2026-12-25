@@ -71,8 +71,16 @@ def test_immune_quarantine_disarm_arrest_fever_drift_casefile():
     # arrest without system -> report-only refusal
     refused = control_immune("arrest proc-1", chat_key="t3")
     assert "refused" in refused and "report-only" in refused.lower()
-    ok = control_immune("arrest proc-1 system", chat_key="t3")
-    assert "arrested" in ok
+    # No kill function wired in chat: like disarm above, the reply
+    # must state the arrest was NOT performed — never "arrested".
+    unwired = control_immune("arrest proc-1 system", chat_key="t3")
+    assert "NOT performed" in unwired
+    assert "no kill function wired" in unwired
+    # With the composition caller's kill_fn injected, it performs.
+    killed = []
+    ok = control_immune("arrest proc-1 system", chat_key="t3",
+                        kill_fn=lambda pid: killed.append(pid) or True)
+    assert "arrested" in ok and killed == ["proc-1"]
     assert "fever" in control_immune("fever status", chat_key="t3").lower()
     started = control_immune("fever start looking at a spike 60", chat_key="t3")
     assert "throttled myself" in started

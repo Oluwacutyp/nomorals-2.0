@@ -282,12 +282,25 @@ class GamesOnlyGateTest(ChatmodeCommandTest):
 
     def test_arena_passes_for_non_owner(self) -> None:
         # Living-world arena is public multi-tenant (wave 28+):
-        # /arena is a game surface, so it passes games-only.
+        # a living verb (/arena menu) is a game surface, so it
+        # passes games-only for anyone.  ("status" is NOT a living
+        # verb — it is a preserved content-arena verb, personal
+        # by the wave-48 verb policy; the old form of this test
+        # asserted it public and hid behind the meta timeout.)
         self.assertTrue(
-            self.runtime._passes_games_only(_msg("/arena status")))
+            self.runtime._passes_games_only(_msg("/arena menu")))
         self.assertTrue(
             self.runtime._passes_games_only(
-                _msg("/arena status", owner=True)))
+                _msg("/arena menu", owner=True)))
+        # Verb-scoped, not blanket: bare /arena (the owner's status
+        # page) and preserved content verbs stay personal, so a
+        # non-owner drops in games-only even though living verbs pass.
+        self.assertFalse(
+            self.runtime._passes_games_only(_msg("/arena")))
+        self.assertFalse(
+            self.runtime._passes_games_only(_msg("/arena status")))
+        self.assertFalse(
+            self.runtime._passes_games_only(_msg("/arena approve")))
 
     def test_owner_control_passes(self) -> None:
         self.assertTrue(

@@ -8,7 +8,6 @@ import base64
 import hashlib
 import hmac
 import re
-import time
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -183,7 +182,8 @@ def test_mini_apps_buttons_and_init_data():
     assert fake.last().method == "answerWebAppQuery"
 
     token = "123456:test-token"
-    now = time.time()
+    from tests.frozen_clock import MIDDAY_TS
+    now = MIDDAY_TS  # verify takes now= explicitly; frozen-safe
     data = _init_data(token, {"auth_date": str(int(now)),
                               "query_id": "AAE1",
                               "user": '{"id":42}'})

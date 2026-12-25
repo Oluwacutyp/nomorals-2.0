@@ -324,7 +324,7 @@ def _runtime(tmp_path, wa=None, tgp=None, tgb=None):
     rt.gateway = gateway
     rt._pair_personal_svc = {
         "registry": registry, "personal": personal}
-    rt._housekeeping_beat = lambda: None
+    rt._housekeeping_beat = lambda **kw: None  # background= lane
     rt._group_surface_obj = surface
     rt._is_operator = (  # type: ignore[method-assign]
         lambda message: str(message.sender_id) == OWNER)

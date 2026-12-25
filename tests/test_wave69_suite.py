@@ -208,3 +208,147 @@ def test_build_env_cpu_budget_lane_share(tmp_path):
     assert env["NM_CPU_BUDGET"] == "2"
     env = ss.build_env(tmp_path, 0, Path(sys.executable), cpu_budget=0)
     assert env["NM_CPU_BUDGET"] == "1"
+
+
+# ── wave 70: extended-campaign identity audit ─────────────────────
+# Live proof that motivated these: in suite-runs-w38 the extended
+# plan covers 2947/2947 exactly once (204 chunks), but two finished
+# chunks (shard0-chunk021 weight 764->1295, shard4-chunk012
+# 617->677) mismatched their summaries because resume recomputed
+# frozen weights from today's def counts — they would re-run on
+# every resume, and remaining-load balancing counted them as owed.
+
+def test_resume_preserves_stored_weights_and_exact_identity(tmp_path):
+    ss = _ss()
+    root = _tree(tmp_path / "repo", ["test_a.py", "test_b.py"])
+    out = tmp_path / "out"
+    ss.run_campaign(ss.build_plan(root, 1, 15), out,
+                    Path(sys.executable), 1, [], chunk_timeout=60,
+                    deadline_seconds=None, resume=False)
+    summary = json.loads(
+        (out / "shard0-chunk000.summary.json").read_text())
+    assert summary["file_list"] == [
+        "tests/test_a.py", "tests/test_b.py"]
+    assert not list(out.glob(".*.tmp-*"))  # atomic writes clean up
+    # Files gain defs after the chunk ran; stored identity holds.
+    (root / "tests" / "test_a.py").write_text(
+        "def test_a():\n    assert True\n"
+        "def test_a2():\n    assert True\n"
+        "def test_a3():\n    assert True\n")
+    resolved = ss.resolve_resume_plan(
+        ss.build_plan(root, 1, 15), out, False, write=False)
+    assert resolved.weights == {
+        "tests/test_a.py": 1, "tests/test_b.py": 1}
+    assert resolved.chunks[0].weight == 2
+    resumed = ss.load_resumed(out, resolved.chunks[0])
+    assert resumed is not None and resumed.status == "passed"
+    # Same count+weight, different files: no inherited verdict.
+    impostor = ss.ChunkPlan(0, 0, ["tests/test_a.py",
+                                   "tests/test_zzz.py"], 2)
+    assert ss.load_resumed(out, impostor) is None
+
+
+def test_corrupt_frozen_plan_and_chunk_coverage_never_green(tmp_path):
+    ss = _ss()
+    root = _tree(tmp_path / "repo", ["test_a.py", "test_b.py"])
+    out = tmp_path / "out"
+    out.mkdir()
+    plan = ss.build_plan(root, 1, 15)
+    record = plan.to_json()
+    record["chunks"][0]["files"] = ["tests/test_a.py",
+                                   "tests/test_a.py"]  # dup, b omitted
+    (out / "plan.json").write_text(json.dumps(record))
+    with pytest.raises(SystemExit, match="exactly once"):
+        ss.resolve_resume_plan(plan, out, True, write=False)
+    # Aggregate gate: planned file in no chunk cannot verdict GREEN.
+    partial = ss.Plan(
+        root=str(root), shards=1, chunk_files=15,
+        files=["tests/test_a.py", "tests/test_b.py"],
+        weights={"tests/test_a.py": 1, "tests/test_b.py": 1},
+        chunks=[ss.ChunkPlan(0, 0, ["tests/test_a.py"], 1)],
+        discovered_files=["tests/test_a.py", "tests/test_b.py"])
+    result = ss.ChunkResult(
+        slug="shard0-chunk000", shard=0, chunk=0, files=1, weight=1,
+        status="passed", exit_code=0, wall_seconds=1.0, collected=1,
+        executed=1, passed=1, failed=0, errors=0, skipped=0,
+        log="", junit="", file_list=["tests/test_a.py"])
+    campaign = ss.aggregate(partial, [result], tmp_path,
+                            ss.utc_now(), 1.0, None)
+    assert campaign["chunk_coverage_complete"] is False
+    assert campaign["complete"] is False
+    assert campaign["green"] is False
+
+
+def test_extension_dedupes_and_remaining_ignores_weight_drift(tmp_path):
+    ss = _ss()
+    existing = [ss.ChunkPlan(0, 0, ["tests/test_a.py"], 1)]
+    gained = ["tests/test_g1.py", "tests/test_g0.py",
+              "tests/test_g1.py"]
+    chunks = ss.extension_chunks(
+        existing, 1, 15, gained, {f: 1 for f in set(gained)})
+    assert sorted(f for c in chunks for f in c.files) == [
+        "tests/test_g0.py", "tests/test_g1.py"]
+    # Finished-but-weight-drifted frozen chunk owes no remaining
+    # load when extension chunks are balanced.
+    root = _tree(tmp_path / "repo", ["test_a.py", "test_b.py"])
+    out = tmp_path / "out"
+    out.mkdir()
+    frozen = ss.Plan(
+        root=str(root), shards=2, chunk_files=15,
+        files=["tests/test_a.py", "tests/test_b.py"],
+        weights={"tests/test_a.py": 50, "tests/test_b.py": 50},
+        chunks=[ss.ChunkPlan(0, 0, ["tests/test_a.py"], 50),
+                ss.ChunkPlan(1, 0, ["tests/test_b.py"], 50)],
+        discovered_files=["tests/test_a.py", "tests/test_b.py"])
+    (out / "plan.json").write_text(json.dumps(frozen.to_json()))
+    (out / "shard0-chunk000.summary.json").write_text(json.dumps({
+        "status": "passed", "executed": 1, "files": 1,
+        "weight": 999}))  # drifted legacy summary
+    (root / "tests" / "test_c.py").write_text(
+        "def test_c():\n    assert True\n")
+    resolved = ss.resolve_resume_plan(
+        ss.build_plan(root, 2, 15), out, True, write=False)
+    assert resolved.extensions[-1]["remaining_loads_before"] == [0, 50]
+    assert resolved.coverage["known"] == 3
+    assert resolved.coverage["total"] == 3
+
+
+def test_slow_ledger_uses_leaf_wall_not_parent_aggregate():
+    ss = _ss()
+    parent = ss.ChunkResult(
+        slug="shard0-chunk000", shard=0, chunk=0, files=2, weight=2,
+        status="timeout", exit_code=None, wall_seconds=900.0,
+        collected=None, executed=1, passed=1, failed=0, errors=0,
+        skipped=0, log="", junit="",
+        slow_files=["tests/test_slow.py"],
+        subchunks=[{"slug": "shard0-chunk000.b0",
+                    "slow_files": ["tests/test_slow.py"],
+                    "wall_seconds": 130.0, "subchunks": []},
+                   {"slug": "shard0-chunk000.b1", "slow_files": [],
+                    "wall_seconds": 770.0, "subchunks": []}])
+    ledger = ss.slow_file_ledger([parent])
+    assert ledger[0]["file"] == "tests/test_slow.py"
+    assert ledger[0]["seconds"] == 130.0
+
+
+def test_extend_requires_resume_and_recompute_uses_frozen(
+        tmp_path, capsys):
+    ss = _ss()
+    root = _tree(tmp_path / "repo", ["test_a.py"])
+    out = tmp_path / "out"
+    argv = ["--root", str(root), "--out", str(out), "--shards", "1",
+            "--chunk-files", "15"]
+    assert ss.main(argv + ["--extend-plan", "--plan-only"]) == 3
+    ss.run_campaign(ss.build_plan(root, 1, 15), out,
+                    Path(sys.executable), 1, [], chunk_timeout=60,
+                    deadline_seconds=None, resume=False)
+    (root / "tests" / "test_b.py").write_text(
+        "def test_b():\n    assert True\n")
+    ss.run_campaign(ss.build_plan(root, 1, 15), out,
+                    Path(sys.executable), 1, [], chunk_timeout=60,
+                    deadline_seconds=None, resume=True,
+                    extend_plan=True)
+    capsys.readouterr()
+    # Frozen/extended plan has 2 chunks; a fresh plan would have 1.
+    assert ss.main(argv + ["--recompute-summaries"]) == 0
+    assert "recomputed 2 summaries" in capsys.readouterr().out

@@ -77,7 +77,10 @@ def test_gap_claims_never_counted_proven(tmp_path):
     # honest proven_with_gap example.
     proof = wiring.drill_live_one("clock_and_expiry_skew")
     assert proof["status"] == "proven_with_gap"
-    assert "time.time()" in proof["gap"]
+    # Wave 66 inventory: duration sites migrated/proven; the
+    # remaining gap is the wall-unshaped reads, ratcheted.
+    assert "wall-unshaped" in proof["gap"]
+    assert "unproven" in proof["gap"]
     audit = wiring.audit_claims()
     assert "clock_and_expiry_skew" in audit["named"]
     assert "close gap" in audit["claims"]["clock_and_expiry_skew"]["settle_by"]

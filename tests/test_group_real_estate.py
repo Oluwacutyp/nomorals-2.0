@@ -655,7 +655,8 @@ def test_handlers_property_map_balance_and_rent(tmp_path):
     assert "𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁" in out  # the stamp (§27)
     bought = _text(rt._control_buyproperty("old_town room",
                                            _msg()))
-    assert "Property bought" in bought
+    import unicodedata
+    assert "PROPERTY BOUGHT" in unicodedata.normalize("NFKC", bought)
     # rent stands a day later (facade time travel), then the
     # balance card carries the gems row — one purse (§25)
     surface.estate_collect_rent(G, "55", now=time.time()
@@ -687,7 +688,8 @@ def test_handlers_auction_buttons_and_bid(tmp_path):
     out = _text(rt._control_auctions(
         f"bid {started['auction']} 150",
         _msg(sender_id="66", sender="Bola", username="bola")))
-    assert "Bid placed" in out
+    import unicodedata
+    assert "BID PLACED" in unicodedata.normalize("NFKC", out)
 
 
 # ── Slice 75: split-cmd() spans keep the whole command ────────

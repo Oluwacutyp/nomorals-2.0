@@ -150,7 +150,7 @@ def _par_map(fn, items):
         workers = 2
     if workers <= 1:
         return [fn(item) for item in items]
-    from concurrent.futures import ThreadPoolExecutor
+    from ...core.farm_executor import FarmThreadPoolExecutor
 
     def run(item):
         _PAR_LOCAL.depth = 1
@@ -159,8 +159,10 @@ def _par_map(fn, items):
         finally:
             _PAR_LOCAL.depth = 0
 
-    with ThreadPoolExecutor(
-            max_workers=max(1, min(workers, len(items)))) as pool:
+    with FarmThreadPoolExecutor(
+            max_workers=max(1, min(workers, len(items))),
+            thread_name_prefix="nm-media-qc",
+            work_kind="io") as pool:  # ffmpeg subprocess-bound
         return list(pool.map(run, items))
 
 

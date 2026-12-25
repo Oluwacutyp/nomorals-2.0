@@ -128,7 +128,8 @@ def test_resume_bisects_timeout_chunk_instead_of_retrying_whole(
     ran_whole = []
     real_run_chunk = suite_shards.run_chunk
 
-    def spy(plan_, chunk_, out_, python, extra, timeout):
+    def spy(plan_, chunk_, out_, python, extra, timeout,
+            cpu_budget=1):  # wave-69 timeout-leaf CPU budget
         if len(chunk_.files) == len(chunk.files):
             ran_whole.append(chunk_.slug)
         if chunk_.files == ["tests/test_hung.py"]:
@@ -148,7 +149,7 @@ def test_resume_bisects_timeout_chunk_instead_of_retrying_whole(
                 executed=0, passed=0, failed=0, errors=0,
                 skipped=0, log="l", junit="j")
         return real_run_chunk(plan_, chunk_, out_, python, extra,
-                              timeout)
+                              timeout, cpu_budget)
 
     monkeypatch.setattr(suite_shards, "run_chunk", spy)
     campaign = suite_shards.run_campaign(
@@ -297,7 +298,8 @@ def test_resume_reuses_finished_subchunks(tmp_path, monkeypatch):
 
     ran = []
 
-    def spy(plan_, chunk_, out_, python, extra, timeout):
+    def spy(plan_, chunk_, out_, python, extra, timeout,
+            cpu_budget=1):  # wave-69 timeout-leaf CPU budget
         ran.append(chunk_.files)
         return suite_shards.ChunkResult(
             slug=chunk_.slug, shard=0, chunk=0,

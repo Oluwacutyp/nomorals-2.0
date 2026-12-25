@@ -302,7 +302,7 @@ class _RecordingAdapter(ChatAdapter):
         self.sent.append(text)
         return SendResult(ok=True, platform=self.name, message_id=f"m{len(self.sent)}")
 
-    def wait_started(self, timeout: float = 5.0) -> bool:
+    def wait_started(self, timeout: float = 15.0) -> bool:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             if self.started_flag:
@@ -311,7 +311,12 @@ class _RecordingAdapter(ChatAdapter):
         return False
 
 
-def _wait(predicate, timeout: float = 8.0) -> bool:
+def _wait(predicate, timeout: float = 30.0) -> bool:
+    # Liveness bound, not a speed assertion: under the suite
+    # campaign's parallel lanes on a small host, a reply that
+    # takes ~2s alone legitimately takes >8s wall (wave 70:
+    # presence/partner immediate-reply flakes).  Presence delays
+    # themselves are seeded/mocked in these rigs.
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if predicate():

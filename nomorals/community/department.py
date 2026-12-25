@@ -154,6 +154,7 @@ MODULES = (
     "growth", "insights", "liveliness", "media_tools", "meetups",
     "member_registry",
     "miniapps", "miniapps2", "mirroring", "orchestration", "parties",
+    "sparks_proof",
     "parties_quick", "party_jobs", "persona", "policy", "registry",
     "tenancy", "token_economy", "truth_matrix", "welcome_moderation",
 )
@@ -172,6 +173,7 @@ CAPABILITIES = (
     "policy_registry_isolation", "failure_ledger",
     "pipeline_lanes", "learning", "metrics_doctor_qa",
     "tenancy_principals", "roster_sync_identity",
+    "sparks_live_proof",
 )
 
 
@@ -311,8 +313,10 @@ SPECIALISTS: tuple[Specialist, ...] = (
         "Status orchestration, multi-device routing, scheduled "
         "posts and sequences dispatched per target in parallel."),
     Specialist(
-        "member-roster", ("member_registry", "companion_sync"),
-        ("membership_roster", "roster_sync_identity"),
+        "member-roster", ("member_registry", "companion_sync",
+                          "sparks_proof"),
+        ("membership_roster", "roster_sync_identity",
+         "sparks_live_proof"),
         ("platform-roster-reconcile", "bot-mtproto-primary",
          "companion-fallback-consent"),
         "nomorals.community.member_registry.MemberRegistry",

@@ -25,7 +25,6 @@ from __future__ import annotations
 import multiprocessing as mp
 import re
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -654,7 +653,7 @@ def test_pending_queue_redacts_phone_at_rest():
 
 # ── 8. no userbot bulk DM: Start-bot pending queue ──────────────────
 
-TICK_NOW = time.time() - (time.time() % 86400) + 12 * 3600
+from tests.frozen_clock import MIDDAY_TS as TICK_NOW  # noon anchor; every consumer takes now=
 
 
 def _member(name, **extra):
