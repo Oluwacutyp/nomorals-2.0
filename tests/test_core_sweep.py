@@ -488,7 +488,11 @@ class TestOwner:
 
     def test_v1_still_verifies(self):
         import nomorals.core.owner as o
-        seal = o.make_seal_v1("another-long-test-passphrase-456")
+        # Legacy migration tooling only: make_seal_v1 refuses by
+        # default; allow_legacy mints the v1 seal whose verify path
+        # this test pins.
+        seal = o.make_seal_v1("another-long-test-passphrase-456",
+                              allow_legacy=True)
         old = o.PASSPHRASE_SEAL
         o.PASSPHRASE_SEAL = seal
         try:

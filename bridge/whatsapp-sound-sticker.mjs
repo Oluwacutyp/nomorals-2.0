@@ -1,21 +1,22 @@
 // whatsapp-sound-sticker.mjs — sound stickers on the Baileys rung.
 //
-// The pinned Baileys 6.7.24 WAProto has NO field 26 on
-// StickerMessage (its StickerMessage ends at field 22,
-// accessibilityLabel — see WAProto/WAProto.proto in the
-// published 6.7.24 package), so a plain assignment of
-// audioMessage would be dropped by the static protobuf
-// encoder. This module patches the generated StickerMessage
-// encode/decode at bridge startup so field 26 (the nested
-// AudioMessage — the transport pinned from @aunucore/baileys
+// Baileys 7.3.0's proto (the protococktail package) carries
+// StickerMessage.audioMessage NATIVELY at field 26 — the nested
+// AudioMessage, the transport pinned from @aunucore/baileys
 // 2.7.0, where the audio travels as a second media upload,
-// not bytes inside the WebP) survives the wire both ways.
+// not bytes inside the WebP. installStickerAudioPatch probes
+// that native support by encode/decode round-trip and, when it
+// is live, installs NOTHING (patching on top would emit field
+// 26 twice).
 //
-// The patch is wire-level and minimal: encode appends the field
-// after the known fields; decode wire-scans the raw bytes for
-// it. Nothing else about the generated types moves, and the
-// patch installs exactly once (guarded by a marker on the
-// type). Unpatching is not needed — the bridge process is
+// Older protos (pinned 6.7.24: StickerMessage ended at field
+// 22, accessibilityLabel) dropped a plain audioMessage
+// assignment in the static encoder, so the fallback below
+// patches encode/decode at bridge startup: encode appends the
+// field after the known fields; decode wire-scans the raw
+// bytes for it. Nothing else about the generated types moves,
+// and the patch installs exactly once (guarded by a marker on
+// the type). Unpatching is not needed — the bridge process is
 // single-purpose.
 
 import fs from 'node:fs';
@@ -75,11 +76,35 @@ function scanForField26(buf, start, end) {
   return null;
 }
 
-// Install the field-26 patch on Baileys' StickerMessage type.
-// Returns true when the patch is live (or was already), false
-// when the type is not what this was written against — the
-// bridge then refuses sound sends instead of emitting a
-// silent sticker in their place.
+// True when the proto carries StickerMessage.audioMessage
+// (field 26) natively: an encode/decode round-trip keeps the
+// nested audio. Probed, never version-stringed.
+export function stickerAudioNative(proto) {
+  const StickerMessage = proto?.Message?.StickerMessage;
+  if (!StickerMessage
+    || typeof StickerMessage.encode !== 'function'
+    || typeof StickerMessage.decode !== 'function') return false;
+  if (StickerMessage.__soundStickerNative) return true;
+  try {
+    const probe = StickerMessage.create({
+      audioMessage: { url: 'sound-sticker-probe' },
+    });
+    const bytes = StickerMessage.encode(probe).finish();
+    const back = StickerMessage.decode(bytes);
+    if (back?.audioMessage?.url === 'sound-sticker-probe') {
+      StickerMessage.__soundStickerNative = true;
+      return true;
+    }
+  } catch { /* not native — the wire patch below decides */ }
+  return false;
+}
+
+// Make field 26 live on Baileys' StickerMessage type: native
+// support (7.3.0) needs no patch; older protos get the wire
+// patch. Returns true when sound stickers can ride (native or
+// patched), false when the type is not what this was written
+// against — the bridge then refuses sound sends instead of
+// emitting a silent sticker in their place.
 export function installStickerAudioPatch(proto) {
   const StickerMessage = proto?.Message?.StickerMessage;
   const AudioMessage = proto?.Message?.AudioMessage;
@@ -87,6 +112,7 @@ export function installStickerAudioPatch(proto) {
     || typeof StickerMessage.encode !== 'function'
     || typeof StickerMessage.decode !== 'function') return false;
   if (StickerMessage.__soundStickerPatched) return true;
+  if (stickerAudioNative(proto)) return true;
   const origEncode = StickerMessage.encode;
   const origDecode = StickerMessage.decode;
   StickerMessage.encode = function (message, writer) {

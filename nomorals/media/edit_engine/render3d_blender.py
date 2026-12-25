@@ -217,10 +217,23 @@ class BlenderLocator:
                  | None = None) -> None:
         self.tools_dir = Path(tools_dir) if tools_dir is not None \
             else _default_tools_dir()
+        self._environ_explicit = environ is not None
         self.environ = dict(os.environ if environ is None else environ)
         self._downloader = downloader or _download
         self._runner = runner or subprocess.run
         self._found: tuple[Path, str] | None = None
+
+    def _refresh_environ(self) -> None:
+        # A default locator lives for the process; env switches set
+        # after import (NM_OFFLINE, NM_BLENDER_NO_PROVISION, ...)
+        # must still govern its probes. An explicitly injected
+        # mapping (tests) is authoritative as given.
+        if not self._environ_explicit:
+            self.environ = dict(os.environ)
+
+    def _offline(self) -> bool:
+        return (self.environ.get("NM_OFFLINE") or "").strip().lower() \
+            in ("1", "true", "yes", "on")
 
     # -- finding -----------------------------------------------------
     def find(self) -> Path | None:
@@ -335,8 +348,32 @@ class BlenderLocator:
                       "blender binary was found under "
                       f"{self.tools_dir}")
 
+    def present_probe(self) -> RendererProbe:
+        """Available right now, without provisioning: a binary is
+        found and answers --version. Never downloads — that is the
+        full probe's one provisioning route, walked only when no
+        present rung can serve."""
+        self._refresh_environ()
+        binary = self.find()
+        if binary is not None:
+            version = self.version(binary)
+            if version:
+                return RendererProbe(True, f"{version} at {binary}")
+            return RendererProbe(
+                False, f"blender binary at {binary} did not answer "
+                       f"--version")
+        if self.environ.get("NM_BLENDER_BIN", "").strip():
+            return RendererProbe(
+                False, f"NM_BLENDER_BIN="
+                       f"{self.environ['NM_BLENDER_BIN']!r} does not "
+                       f"name a runnable blender binary")
+        return RendererProbe(
+            False, f"no blender binary present (PATH / "
+                   f"{self.tools_dir})")
+
     # -- the probe ------------------------------------------------------
     def probe(self) -> RendererProbe:
+        self._refresh_environ()
         binary = self.find()
         if binary is not None:
             version = self.version(binary)
@@ -356,6 +393,11 @@ class BlenderLocator:
                 False, "no blender binary found (PATH / "
                        f"{self.tools_dir}) and provisioning is "
                        f"disabled (NM_BLENDER_NO_PROVISION=1)")
+        if self._offline():
+            return RendererProbe(
+                False, "no blender binary found (PATH / "
+                       f"{self.tools_dir}) and NM_OFFLINE is set — "
+                       f"provisioning download not attempted")
         marker = None if self.environ.get(
             "NM_BLENDER_REPROVISION") == "1" else self._read_marker()
         if marker is not None and marker.get("status") == "failed":
@@ -794,6 +836,9 @@ class BlenderRenderer:
                   + "; "
                   + "; ".join(f"{k}: {v['note']}"
                               for k, v in sorted(LIGHT_MAP.items())))
+
+    def present_probe(self) -> RendererProbe:
+        return self._locator.present_probe()
 
     def probe(self) -> RendererProbe:
         return self._locator.probe()

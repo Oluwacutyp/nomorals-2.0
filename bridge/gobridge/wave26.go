@@ -499,7 +499,7 @@ func (b *bridge) cmdStickerReact(ctx context.Context,
 			"ok": false, "error": err.Error()})
 		return
 	}
-	resp, err := b.cli.SendMessage(ctx, chat, msg, b.wave26Extra(req))
+	resp, err := b.sendMessage(ctx, chat, msg, b.wave26Extra(req))
 	if err != nil {
 		b.fail(cc, id, err)
 		return
@@ -531,7 +531,7 @@ func (b *bridge) cmdChatTheme(ctx context.Context,
 			"ok": false, "error": err.Error()})
 		return
 	}
-	resp, err := b.cli.SendMessage(ctx, chat, msg, b.wave26Extra(req))
+	resp, err := b.sendMessage(ctx, chat, msg, b.wave26Extra(req))
 	if err != nil {
 		b.fail(cc, id, err)
 		return
@@ -566,7 +566,7 @@ func (b *bridge) cmdRichMsg(ctx context.Context,
 			"ok": false, "error": err.Error()})
 		return
 	}
-	resp, err := b.cli.SendMessage(ctx, chat, msg, b.wave26Extra(req))
+	resp, err := b.sendMessage(ctx, chat, msg, b.wave26Extra(req))
 	if err != nil {
 		b.fail(cc, id, err)
 		return

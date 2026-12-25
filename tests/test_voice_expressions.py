@@ -453,17 +453,74 @@ class FetchRegistryTest(unittest.TestCase):
         from nomorals.voice.fetch import MODEL_REGISTRY, fetch_model
         for name in ("orpheus", "dia", "qwen3-tts"):
             self.assertIn(name, MODEL_REGISTRY)
+        # Corrected id (provisioning registry + docs/PROVISIONING.md):
+        # orpheus-3b-0.1-ft is the same repo under its old name; the
+        # runtime default is orpheus-tts-0.1-finetune-prod.
         self.assertEqual(
             MODEL_REGISTRY["orpheus"]["hf_repo"],
-            "canopylabs/orpheus-3b-0.1-ft")
+            "canopylabs/orpheus-tts-0.1-finetune-prod")
         self.assertEqual(
             MODEL_REGISTRY["dia"]["hf_repo"], "nari-labs/Dia-1.6B-0626")
 
     def test_empty_repo_raises_helpful_error(self):
-        from nomorals.voice.fetch import fetch_model
+        # A registry entry with no verified repo (diffsinger: banks
+        # come from their creators) refuses before any download.
+        # (qwen3-tts used to be that entry; it now aliases the real
+        # Qwen repo, so fetching it would hit the network.)
+        from nomorals.voice.fetch import MODEL_REGISTRY, fetch_model
+        self.assertEqual(MODEL_REGISTRY["diffsinger"]["hf_repo"], "")
         with self.assertRaises(ValueError) as ctx:
-            fetch_model("qwen3-tts")
+            fetch_model("diffsinger")
         self.assertIn("--repo", str(ctx.exception))
+
+    def test_download_failure_wrapped_helpfully(self):
+        # Fake leg: a transport failure (SSL etc.) surfaces as a
+        # RuntimeError naming the repo and the --repo route out,
+        # never the raw error.
+        from nomorals.voice.fetch import fetch_model
+        stub = types.ModuleType("huggingface_hub")
+
+        def boom(**_kw):
+            raise OSError("SSL: WRONG_VERSION_NUMBER")
+
+        stub.snapshot_download = boom
+        old = sys.modules.get("huggingface_hub")
+        sys.modules["huggingface_hub"] = stub
+        try:
+            with self.assertRaises(RuntimeError) as ctx:
+                fetch_model("orpheus", dest="/tmp/nm-voice-fetch-test")
+        finally:
+            if old is None:
+                sys.modules.pop("huggingface_hub", None)
+            else:
+                sys.modules["huggingface_hub"] = old
+        self.assertIn("canopylabs/orpheus-tts-0.1-finetune-prod",
+                      str(ctx.exception))
+        self.assertIn("--repo", str(ctx.exception))
+
+    def test_offline_fetch_attempts_no_download(self):
+        from nomorals.voice.fetch import fetch_model
+        stub = types.ModuleType("huggingface_hub")
+        calls = []
+        stub.snapshot_download = lambda **kw: calls.append(kw)
+        old_mod = sys.modules.get("huggingface_hub")
+        old_env = os.environ.get("NM_OFFLINE")
+        sys.modules["huggingface_hub"] = stub
+        os.environ["NM_OFFLINE"] = "1"
+        try:
+            with self.assertRaises(RuntimeError) as ctx:
+                fetch_model("orpheus", dest="/tmp/nm-voice-fetch-test")
+        finally:
+            if old_mod is None:
+                sys.modules.pop("huggingface_hub", None)
+            else:
+                sys.modules["huggingface_hub"] = old_mod
+            if old_env is None:
+                os.environ.pop("NM_OFFLINE", None)
+            else:
+                os.environ["NM_OFFLINE"] = old_env
+        self.assertEqual(calls, [])
+        self.assertIn("offline", str(ctx.exception))
 
     def test_unknown_model(self):
         from nomorals.voice.fetch import fetch_model

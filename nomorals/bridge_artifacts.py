@@ -278,6 +278,18 @@ class ArtifactReport:
                 "steps": list(self.steps), "card": dict(self.card)}
 
 
+def _bridge_pins_dict(root: Path) -> dict[str, Any]:
+    """Wave 76: the single-source pins registry, for repin/check.
+    Lazy import (the rebuild module imports this one lazily too);
+    an unreadable registry reads as {} and is named by callers,
+    never invented."""
+    try:
+        from .social.chat.whatsapp_bridge_rebuild import bridge_pins
+        return bridge_pins(root).to_dict()
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def setup_card(bridge: str, repo: Path, manifest: Mapping[str, Any],
                reason: str) -> dict[str, Any]:
     """The labelled fallback when no artifact and no build landed.
@@ -303,6 +315,15 @@ def setup_card(bridge: str, repo: Path, manifest: Mapping[str, Any],
             "(docs/BRIDGE_RELEASE_ARTIFACTS.md)"),
         "note": ("bridge binaries are no longer committed to git; "
                  "re-pulling the repo will not restore them"),
+        # Wave 76: currency is part of provisioning — the same
+        # plain word checks pins vs installed/running/latest,
+        # moves pins, rebuilds and npm-ci's, then gives a restart
+        # verdict.  No commands for the owner to paste.
+        "currency": ("say 'update' and Devon also checks bridge "
+                     "currency (Baileys/whatsmeow/sqlite pins vs "
+                     "installed, running and latest), updates the "
+                     "pins herself with rollback, rebuilds, and "
+                     "reports the restart verdict in plain words"),
     }
     if manifest.get("stale_pin"):
         card["stale_pin"] = (
@@ -409,6 +430,19 @@ def ensure_artifact(bridge: str, repo: Path | None = None, *,
                 "present binary does not match the release pin "
                 "(locally rebuilt or older) — kept as-is; the "
                 "rebuild pipeline owns staleness verdicts")
+        # Wave 76: a release pinned against an older whatsmeow
+        # than go.mod now pins is a stale artifact even when its
+        # sha256 matches — name it here; 'update' rebuilds.
+        if bridge == "whatsapp":
+            recorded = (manifest.get("bridge_pins") or {}).get(
+                "whatsmeow")
+            current_pin = _bridge_pins_dict(root).get("whatsmeow")
+            if recorded and current_pin and recorded != current_pin:
+                steps.append(
+                    f"release pinned against whatsmeow {recorded}, "
+                    f"bridge/gobridge/go.mod now pins "
+                    f"{current_pin} — stale artifact; say 'update' "
+                    "and Devon rebuilds against the current pin")
         return ArtifactReport(bridge, filename, str(target), True,
                               "found", "already in bridge/bin/",
                               steps)
@@ -530,6 +564,11 @@ def repin(repo: Path | None = None, *, tag: str,
         "stale_pin": False,
         "sources_hash_at_pin": {
             b: _source_hash(root, b) for b in ARTIFACTS},
+        # Wave 76: which dependency pins these binaries were built
+        # against (single-source registry), so a later pin move
+        # makes the artifact detectably stale instead of silently
+        # old.
+        "bridge_pins": _bridge_pins_dict(root),
         "artifacts": artifacts,
     }
     target = root / MANIFEST_REL
@@ -674,6 +713,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "url": artifact_url(manifest, name),
                 "release_status": manifest.get("status", "unknown"),
                 "owner_stop": owner_stopped(),
+                "bridge_pins_at_release":
+                    manifest.get("bridge_pins") or {},
+                "bridge_pins_current": _bridge_pins_dict(root),
             })
         print(json.dumps(rows, indent=2, sort_keys=True)
               if args.json else "\n".join(

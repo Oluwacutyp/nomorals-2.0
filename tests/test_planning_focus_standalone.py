@@ -145,8 +145,11 @@ def test_commitments_extract_only_explicit_promises(csvc):
 
 
 def test_commitments_household_honest_when_unmerged(csvc, monkeypatch):
-    # On main the #15 household layer is not merged: unified view
-    # reports it and household verbs refuse in words.
+    # The #15 household layer has since merged on main, so simulate
+    # its absence (None in sys.modules makes the lazy import raise,
+    # exactly as on the unmerged branch): unified view reports it
+    # and household verbs refuse in words.
+    monkeypatch.setitem(sys.modules, "nomorals.household.service", None)
     assert csvc.household_available() is False
     rows, ok = csvc.unified_open()
     assert ok is False

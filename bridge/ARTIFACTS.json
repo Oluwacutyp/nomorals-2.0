@@ -18,25 +18,34 @@
       "arch": "amd64",
       "bridge": "whatsapp",
       "platform": "linux",
-      "sha256": "fb54f6ea3f7ac9169c99b92aa1ef31fd00aa38b8b901e761d39e372f363c47cf",
-      "size": 27827771
+      "sha256": "5c157dd45fe7ad720f0296a1c73a3764f6708fa361bf817d00cab1ebe41d451d",
+      "size": 28550453
     },
     "whatsapp-bridge.exe": {
       "arch": "amd64",
       "bridge": "whatsapp",
       "platform": "windows",
-      "sha256": "e9c9fa1ac74cca108092a288df8deb8bfaee5650cb80946787ff1aefe6827e3f",
-      "size": 27980800
+      "sha256": "9a6055a18a1ed3663a3af997cebf5096d43bf770db352680f1372479a92baf08",
+      "size": 28759552
     }
   },
-  "notes": "Wave 63: pins for the last git-committed bridge binaries, so the first GitHub Release can carry exactly these bytes and owner hosts fetch-verify them. The WhatsApp pair is STALE (built 2026-11-23, commit 99fb54ce, no wave-49 source stamp) - prefer rebuild + repin before publishing; publish these only as a labelled continuity release. Binaries are no longer tracked in git; see docs/BRIDGE_RELEASE_ARTIFACTS.md.",
+  "bridge_pins": {
+    "baileys": "7.3.0",
+    "baileys_exact": true,
+    "baileys_spec": "7.3.0",
+    "go_version": "1.27.3",
+    "node_floor": 20,
+    "problems": [],
+    "sqlite": "v1.64.0",
+    "whatsmeow": "v0.0.0-20261222190848-64f7de68a738"
+  },
   "repo": "Oluwacutyp/nomorals-2.0",
   "schema": 1,
   "sources_hash_at_pin": {
     "desktop": "69a9e30c3fce0b932172803c421e34018391dd7361f59a1ab0391bf90f4d25f9",
-    "whatsapp": "03dbe691003dbef2e76fa49a10614be568de4b7dca1a071b37ff9b8857e320eb"
+    "whatsapp": "45060db595500129e77cdacd528d3c7f64e18506a20cdeda8b844088cdea360c"
   },
-  "stale_pin": true,
+  "stale_pin": false,
   "status": "unpublished",
-  "tag": "bridge-2026.12.24.1"
+  "tag": "bridge-2026.12.25.1"
 }

@@ -177,6 +177,10 @@ def _provision_toolchain(record: dict[str, Any]) -> str | None:
     if os.environ.get("NM_RENDER3D_NO_PROVISION") == "1":
         return ("cargo is absent and self-provisioning is disabled "
                 "(NM_RENDER3D_NO_PROVISION=1)")
+    if (os.environ.get("NM_OFFLINE") or "").strip().lower() in (
+            "1", "true", "yes", "on"):
+        return ("cargo is absent and NM_OFFLINE is set — rustup "
+                "download not attempted")
     tools = tools_root()
     script = tools / "render3d" / "rustup-init.sh"
     try:
@@ -362,6 +366,17 @@ class RustSceneRenderer:
                    "pinned stored-block PNG encoder — same state, "
                    "same bytes. Max canvas is a declared memory "
                    "bound (f64 framebuffers), not a scene limit."))
+
+    def present_probe(self) -> RendererProbe:
+        """Available right now, without provisioning: the installed
+        binary exists and runs. Never builds or downloads — that is
+        the full probe's ladder, walked only when no present rung
+        can serve."""
+        dest = binary_path()
+        if dest.exists() and _binary_runs(dest) is not None:
+            return RendererProbe(True, "")
+        return RendererProbe(
+            False, f"rust3d binary not present at {dest}")
 
     def probe(self) -> RendererProbe:
         record = ensure_binary()

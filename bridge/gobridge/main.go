@@ -48,6 +48,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -81,11 +82,34 @@ func sessionStoreDSN(dbPath string) string {
 // Build identity, surfaced by --version (the supervisor's probe).
 const (
 	bridgeVersion  = "gobridge/1.0.0"
-	whatsmeowPin   = "v0.0.0-20261102152715-54038813c47f"
 	reconnectFile  = "reconnect-state.json"
 	reconnectReset = 15 * time.Minute
 	sessionDBName  = "whatsmeow.db"
 )
+
+// whatsmeowVersion is the whatsmeow module version actually
+// linked into this binary, read from the build info the Go
+// toolchain embeds — go.mod is the single source, so the
+// handshake can never again report a pin the binary does not
+// contain (the old whatsmeowPin const had to be hand-synced
+// on every bump and silently went stale).  "unknown" only
+// for a binary built without module info.
+func whatsmeowVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	for _, dep := range info.Deps {
+		if dep.Path == "go.mau.fi/whatsmeow" {
+			if dep.Replace != nil &&
+				dep.Replace.Version != "" {
+				return dep.Replace.Version
+			}
+			return dep.Version
+		}
+	}
+	return "unknown"
+}
 
 // Build stamps, set at build time via -ldflags
 // (-X main.bridgeCommit=<short hash> -X main.bridgeBuilt=<RFC3339 UTC>).
@@ -123,20 +147,22 @@ var bridgeCapabilities = []string{
 // bridgeBuildInfo is the build block the status payload carries.
 func bridgeBuildInfo() map[string]any {
 	return map[string]any{
-		"program":        bridgeVersion,
-		"commit":         bridgeCommit,
-		"built":          bridgeBuilt,
+		"program":          bridgeVersion,
+		"commit":           bridgeCommit,
+		"built":            bridgeBuilt,
 		"unwrap_inbound":   true,
 		"buttons_native":   true,
 		"buttons_list":     true,
 		"nav_token_filter": true,
-		// whatsmeow's GenerateWABinary adds the <biz> node
-		// WhatsApp requires beside interactive/list messages;
-		// the Node bridge adds it explicitly (relayContent).
-		"biz_node":    true,
+		// This bridge adds the <biz> node WhatsApp requires
+		// beside interactive/list messages itself
+		// (bizNodesFor via sendVia, the Node bridge's
+		// bizNodesFor shape) — whatsmeow adds none for
+		// interactive/native_flow sends.
+		"biz_node":          true,
 		"interactive_verbs": true,
-		"source_hash": bridgeSourceHash,
-		"whatsmeow":   whatsmeowPin,
+		"source_hash":       bridgeSourceHash,
+		"whatsmeow":         whatsmeowVersion(),
 	}
 }
 
@@ -145,7 +171,7 @@ func bridgeBuildInfo() map[string]any {
 func versionString() string {
 	return fmt.Sprintf("devon-whatsapp-bridge %s (commit %s, built %s, source %s, caps %s, whatsmeow %s)",
 		bridgeVersion, bridgeCommit, bridgeBuilt, bridgeSourceHash,
-		strings.Join(bridgeCapabilities, "+"), whatsmeowPin)
+		strings.Join(bridgeCapabilities, "+"), whatsmeowVersion())
 }
 
 // logf writes one supervisor-visible log line to stdout in the

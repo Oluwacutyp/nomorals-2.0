@@ -87,17 +87,18 @@
  * restart does not reset the attempt ladder.
  * Alternatively set WA_PAIRING_CODE=1 + WA_PAIRING_NUMBER=<int'l digits,
  * no +> for an 8-char code you type into the phone instead of scanning.
- * Pairing codes are SERVER-CONFIRMED before they are printed (see
- * requestPairingCodeConfirmed below): a code you see is a code
- * WhatsApp accepted at stage 1; a refusal prints as a refusal
- * instead of a code that never existed server-side.
+ * Pairing codes are SERVER-CONFIRMED before they are printed
+ * (Baileys 7.3.0's requestPairingCode awaits the companion_hello
+ * IQ result): a code you see is a code WhatsApp accepted at
+ * stage 1; a refusal prints as a refusal instead of a code that
+ * never existed server-side.
  */
 
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  createDecipheriv, createHash, createHmac, randomBytes,
+  createDecipheriv, createHash, createHmac,
 } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import qrcode from 'qrcode-terminal';
@@ -113,11 +114,7 @@ import makeWASocket, {
   prepareWAMessageMedia,
   proto,
   jidNormalizedUser,
-  aesEncryptCTR,
-  bytesToCrockford,
-  derivePairingCodeKey,
-  getPlatformId,
-  jidEncode,
+  getBizNodeForMessage,
 } from '@whiskeysockets/baileys';
 import registerGroupCommands from './whatsapp-groups.mjs';
 import registerGroupAdminCommands from './whatsapp-groups-admin.mjs';
@@ -127,16 +124,17 @@ import {
   buildSoundStickerMessage,
 } from './whatsapp-sound-sticker.mjs';
 
-// Sound stickers need StickerMessage field 26, which the pinned
-// Baileys 6.7.24 proto does not have — the patch (see
-// whatsapp-sound-sticker.mjs) teaches the generated type to
-// carry it. Installed once at startup, before the socket
-// decodes anything; when it does not install, sound sends refuse
-// rather than going out silent (the send path checks the flag).
+// Sound stickers need StickerMessage field 26 (audioMessage),
+// which Baileys 7.3.0's proto carries natively —
+// installStickerAudioPatch (whatsapp-sound-sticker.mjs) probes
+// that and only wire-patches older protos. Run once at startup,
+// before the socket decodes anything; when field 26 is not
+// live, sound sends refuse rather than going out silent (the
+// send path checks the flag).
 const stickerAudioPatchLive = installStickerAudioPatch(proto);
 if (!stickerAudioPatchLive) {
   console.log(new Date().toISOString(), '[bridge]',
-    'sound stickers: StickerMessage field-26 patch did not install — sound sends will refuse');
+    'sound stickers: StickerMessage field 26 is not live — sound sends will refuse');
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -169,7 +167,31 @@ const bridgeSourceHash = (() => {
     return digest.digest('hex');
   } catch { return 'unknown'; }
 })();
-const bridgeBuildBlock = () => ({
+// Wave 76 handshake currency: the Baileys version ACTUALLY
+// installed beside this script (its package.json, read once at
+// startup — never the pin alone, so a stale node_modules reads
+// as what it is), falling back to the pin in our package.json,
+// and the Node runtime version.  The supervisor can therefore
+// prove which library the running bridge carries.
+const baileysVersion = (() => {
+  for (const rel of [
+    ['node_modules', '@whiskeysockets', 'baileys', 'package.json'],
+    ['package.json'],
+  ]) {
+    try {
+      const pkg = JSON.parse(
+        fs.readFileSync(path.join(here, ...rel), 'utf8'));
+      // Installed package: its own version.  Our package.json:
+      // the pin (its version field is the bridge's, not Baileys').
+      const v = rel[0] === 'node_modules'
+        ? pkg.version
+        : pkg.dependencies?.['@whiskeysockets/baileys'];
+      if (v) return String(v);
+    } catch { /* try the next source */ }
+  }
+  return 'unknown';
+})();
+export const bridgeBuildBlock = () => ({
   program: BRIDGE_PROGRAM,
   commit: 'script',
   built: 'script',
@@ -180,6 +202,8 @@ const bridgeBuildBlock = () => ({
   biz_node: true,
   interactive_verbs: true,
   source_hash: bridgeSourceHash,
+  baileys_version: baileysVersion,
+  node_version: process.version,
 });
 const PORT = parseInt(opt('--port', process.env.WA_BRIDGE_PORT || '8787'), 10);
 const CREDS_DIR = path.resolve(here, opt('--creds', process.env.WA_CREDS_DIR || './.creds'));
@@ -195,9 +219,9 @@ const log = (...a) => console.log(new Date().toISOString(), '[bridge]', ...a);
 
 // ── RECONNECT POLICY ────────────────────────────────────────────────────────
 // Reason-classified, data-driven (strategy table — not if/else spaghetti).
-// Mined from Baileys 6.7.24's actual enum:
-//   bridge/node_modules/@whiskeysockets/baileys/lib/Types/index.d.ts (line 25)
-//   bridge/node_modules/@whiskeysockets/baileys/lib/Types/index.js  (lines 14-24)
+// Mined from Baileys' actual enum (re-verified against 7.3.0:
+// same codes, no additions — 401/403/408/411/428/440/500/503/515):
+//   bridge/node_modules/@whiskeysockets/baileys/lib/Types/index.js
 //   connection.update payload: lib/Socket/socket.js lines 252-262 —
 //     { connection, lastDisconnect: { error: Boom, date }, qr, ... }
 //     where error?.output?.statusCode is the DisconnectReason code.
@@ -616,7 +640,7 @@ function notePollCreation(chat, id, creation, secret) {
 const optionHashHex = (name) => createHash('sha256')
   .update(String(name)).digest('hex');
 
-// decryptPollVoteMirror — Baileys 6.7.24 does NOT decrypt
+// decryptPollVoteMirror — Baileys 7.3.0 does NOT decrypt
 // poll votes inside messages.upsert (its decryptPollVote util
 // exists for apps to call themselves), so the bridge mirrors
 // its exact construction: an HMAC chain over
@@ -1126,105 +1150,30 @@ async function downloadInbound(m) {
 }
 
 // ── server-confirmed pairing codes ───────────────────────────────────
-// Baileys' requestPairingCode() is a phantom-code machine (upstream
-// issue #2737; verified 2026-11-04 against the newest published
-// builds — 6.7.24 legacy and 7.0.0-rc14 both still do this, and
-// master has no fix): lib/Socket/socket.js builds the code locally,
-// fires the companion_hello IQ with sendNode — write-only, it
-// resolves when the frame is WRITTEN, not when the server answers —
-// and returns the code immediately.  A server refusal (the issue's
-// captured 400 bad-request) lands afterwards, observed by nobody:
-// the owner is handed a code WhatsApp never registered and the
-// phone answers "Couldn't link device".
+// Baileys' requestPairingCode() used to be a phantom-code
+// machine (upstream issue #2737, through 6.7.24 legacy and
+// 7.0.0-rc14): it built the code locally, fired the
+// companion_hello IQ write-only, and returned immediately — a
+// server refusal landed afterwards, observed by nobody, and
+// the owner was handed a code WhatsApp never registered.
 //
-// So this bridge sends stage 1 itself: the node below is
-// byte-identical to the one 6.7.24's requestPairingCode builds
-// (same children, same order, same creds mutations — pairingCode
-// + me set and persisted BEFORE the send, exactly as the library
-// does), but it goes through sock.query(), which awaits the
-// server's IQ result and throws on an error IQ
-// (assertNodeErrorFree).  The returned promise therefore resolves
-// ONLY with a code the server accepted at stage 1, and rejects
-// with the server's own refusal text otherwise — the caller
-// prints/broadcasts the code strictly after that resolution, so
-// a refused request can never produce a displayable code.
-// Stage 2 needs nothing from stage 1's response: when the phone
-// enters the code, the server pushes the link_code_companion_reg
-// notification that messages-recv.js completes from creds alone
-// (pairingCode + pairingEphemeralKeyPair + signedIdentityKey) —
-// all set here exactly as the library sets them.
-// The platform triple is Baileys' own default for a socket
-// created without a browser override (Browsers.ubuntu('Chrome'))
-// — the same values 6.7.24's requestPairingCode reads out of its
-// config for companion_platform_id / companion_platform_display.
-const PAIRING_BROWSER = ['Ubuntu', 'Chrome', '22.04.4'];
-
-async function requestPairingCodeConfirmed(sock, state, saveCreds,
-                                           phoneNumber) {
-  const { creds } = state;
-  const pairingCode = bytesToCrockford(randomBytes(5));
-  creds.pairingCode = pairingCode;
-  creds.me = {
-    id: jidEncode(phoneNumber, 's.whatsapp.net'),
-    name: '~',
-  };
-  await saveCreds();
-  // generatePairingKey, mirrored from 6.7.24: the code-derived
-  // key wraps our pairing ephemeral public key, salt‖iv‖cipher.
-  const salt = randomBytes(32);
-  const randomIv = randomBytes(16);
-  const key = await derivePairingCodeKey(pairingCode, salt);
-  const ciphered = aesEncryptCTR(
-    creds.pairingEphemeralKeyPair.public, key, randomIv);
-  const wrappedEphemeralPub = Buffer.concat([salt, randomIv, ciphered]);
-  await sock.query({
-    tag: 'iq',
-    attrs: {
-      to: 's.whatsapp.net',
-      type: 'set',
-      xmlns: 'md',
-    },
-    content: [
-      {
-        tag: 'link_code_companion_reg',
-        attrs: {
-          jid: creds.me.id,
-          stage: 'companion_hello',
-          should_show_push_notification: 'true',
-        },
-        content: [
-          {
-            tag: 'link_code_pairing_wrapped_companion_ephemeral_pub',
-            attrs: {},
-            content: wrappedEphemeralPub,
-          },
-          {
-            tag: 'companion_server_auth_key_pub',
-            attrs: {},
-            content: creds.noiseKey.public,
-          },
-          {
-            tag: 'companion_platform_id',
-            attrs: {},
-            content: getPlatformId(PAIRING_BROWSER[1]),
-          },
-          {
-            tag: 'companion_platform_display',
-            attrs: {},
-            content: `${PAIRING_BROWSER[1]} (${PAIRING_BROWSER[0]})`,
-          },
-          {
-            tag: 'link_code_pairing_nonce',
-            attrs: {},
-            content: '0',
-          },
-        ],
-      },
-    ],
-  });
-  return pairingCode;
-}
-
+// Baileys 7.3.0 fixed that upstream (lib/Socket/socket.js
+// requestPairingCode + sendCompanionHello): the companion_hello
+// goes through query(), which awaits the server's IQ result
+// and throws on an error IQ; on refusal the previous
+// creds.me/pairingCode are restored and re-emitted, so an
+// unregistered identity is never persisted as a login.  The
+// bridge therefore calls wa.requestPairingCode() directly —
+// the returned promise resolves ONLY with a code the server
+// accepted at stage 1, and the caller prints/broadcasts it
+// strictly after that resolution.  Platform fields are
+// sanitized upstream (getPairingCodePlatform: custom browser
+// names fall back to Chrome / a known OS, which WhatsApp
+// requires — a custom display name earns bad-request), and
+// the pairing nonce is the single zero byte WA Web sends.
+// Stage 2 is unchanged: when the phone enters the code, the
+// server pushes link_code_companion_reg and messages-recv
+// completes it from creds alone.
 // ── WhatsApp connection ──────────────────────────────────────────────────────
 let wa = null;
 // Wave-26 department verbs (sticker_react/chat_theme/richmsg):
@@ -1240,9 +1189,15 @@ let meLid = ''; // the account's own LID (<lid>@lid) when it has one
 async function connect() {
   const { state, saveCreds } = await useMultiFileAuthState(CREDS_DIR);
   const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+  // useMultiFileAuthState is deprecated upstream in favour of
+  // useSqliteAuthState, but remains supported and is what the
+  // existing .creds/ sessions are stored as — migrating the
+  // auth store is a session-format change, not a version bump,
+  // so the file store stays until that migration is its own
+  // wave.  QR codes ride connection.update (printQRInTerminal
+  // is deprecated and gone from the defaults in 7.3.0).
   wa = makeWASocket({
     auth: state,
-    printQRInTerminal: false,
     ...(version ? { version } : {}),
   });
   wa.ev.on('creds.update', saveCreds);
@@ -1255,10 +1210,10 @@ async function connect() {
   // socket session: these flags live in this connect() closure, so a
   // reconnect (new socket) re-arms exactly one request, and 'open'
   // or 'close' clears them — never a second request while a code
-  // is outstanding on this socket.  And the one request is the
-  // server-confirmed one above, never Baileys' phantom-returning
-  // requestPairingCode: nothing is printed until WhatsApp has
-  // accepted the code at stage 1.
+  // is outstanding on this socket.  And the one request is
+  // Baileys 7.3.0's server-confirmed requestPairingCode (see
+  // above): nothing is printed until WhatsApp has accepted the
+  // code at stage 1.
   let pairingCodeRequested = false;
   let pairingCodeIssued = false;
 
@@ -1269,8 +1224,7 @@ async function connect() {
         // Pairing-code login: an 8-char code the owner types into the phone.
         if (!pairingCodeRequested) {
           pairingCodeRequested = true;
-          requestPairingCodeConfirmed(wa, state, saveCreds,
-                                      PAIRING_NUMBER).then(
+          wa.requestPairingCode(PAIRING_NUMBER).then(
             (code) => {
               pairingCodeIssued = true;
               log(`PAIRING CODE for +${PAIRING_NUMBER}: ${code} (type into WhatsApp > Linked Devices)`);
@@ -1742,16 +1696,23 @@ function attachButtonsMeta(sent, form, pages, ids) {
 }
 
 // The <biz> binary node WhatsApp requires BESIDE an interactive /
-// list message (wave 49): receivers show no buttons without it —
-// the protobuf alone is not enough, and pinned Baileys 6.7.24's
-// relay adds nothing (upstream Baileys later grew
-// getBizNodeForMessage for exactly this; whatsmeow's
-// GenerateWABinary adds its own, so the Go bridge needs none).
+// list message: receivers show no buttons without it — the
+// protobuf alone is not enough.  Baileys 7.3.0 grew
+// getBizNodeForMessage for exactly this and its sendMessage
+// adds the node itself, but this bridge relays raw content
+// (relayMessage adds nothing), so the node is built here from
+// upstream's own helper — one definition of the shape, ours
+// only adds the envelope unwrap upstream misses (an edit's
+// protocolMessage.editedMessage) and the private-chat bot node
+// official clients emit (groups do not carry it).
 // Interactive: biz > interactive[type=native_flow v=1] >
-// native_flow[v=9 name=mixed]; list: biz > list[type=single_select
-// v=2] (receivers drop a list without it).  Private chats also
-// carry the bot node official clients emit; groups do not.
-function bizNodesFor(chat, content) {
+// native_flow[v=9 name=mixed]; list: biz > list[type=product_list
+// v=2] — 7.3.0's correction: receivers drop a list without the
+// node, and the server does not deliver one sent with the old
+// type=single_select (it can answer error 405).  A raw
+// buttonsMessage is never built here (7.3.0 refuses to send
+// one at all); buttons ride interactiveMessage/native_flow.
+export function bizNodesFor(chat, content) {
   // Unwrap every envelope an interactive/list message can ride
   // inside (edit, view-once, ephemeral, captioned document):
   // the <biz> node is required beside the stanza whatever wrap
@@ -1768,16 +1729,19 @@ function bizNodesFor(chat, content) {
     inner = next;
   }
   let biz = null;
-  if (inner?.interactiveMessage) {
+  try {
+    biz = getBizNodeForMessage(inner) || null;
+  } catch { biz = null; }
+  if (!biz && inner?.interactiveMessage) {
     biz = { tag: 'biz', attrs: {}, content: [{
       tag: 'interactive',
       attrs: { type: 'native_flow', v: '1' },
       content: [{ tag: 'native_flow',
                   attrs: { v: '9', name: 'mixed' } }],
     }] };
-  } else if (inner?.listMessage) {
+  } else if (!biz && inner?.listMessage) {
     biz = { tag: 'biz', attrs: {}, content: [{
-      tag: 'list', attrs: { type: 'single_select', v: '2' },
+      tag: 'list', attrs: { type: 'product_list', v: '2' },
     }] };
   }
   if (!biz) return [];
@@ -1901,7 +1865,7 @@ async function sendListFollowups(chat, body, flat, req) {
 // overflowButtons ride the body as text lines (the
 // buttons_overflow === 'text' shape); a page wider than three
 // likewise folds its excess into lines rather than dropping it.
-function buildInteractive(body, flat, headerMedia, overflowButtons) {
+export function buildInteractive(body, flat, headerMedia, overflowButtons) {
   const IM = proto.Message.InteractiveMessage;
   const native = flat.slice(0, 3);
   const overflow = [...(overflowButtons || []), ...flat.slice(3)];
@@ -1935,7 +1899,7 @@ function buildInteractive(body, flat, headerMedia, overflowButtons) {
 // row titles truncated at 24 chars (the client's row title
 // budget), the body text as the list description, the page's
 // "Actions i/n" title on the message and its section.
-function buildListMessage(body, flat, title) {
+export function buildListMessage(body, flat, title) {
   const LM = proto.Message.ListMessage;
   const heading = title || pageTitle(1, 1);
   return LM.create({
@@ -1962,7 +1926,7 @@ function buildListMessage(body, flat, title) {
 // exactly like a keyboard send. A refused list/buttons relay
 // degrades to text lines naming buttons_form=text (that send's
 // route failure); a refused flow throws — no text lookalike.
-function buildNativeFlow(body, flowButtons) {
+export function buildNativeFlow(body, flowButtons) {
   const IM = proto.Message.InteractiveMessage;
   return IM.create({
     body: IM.Body.create({ text: body || '' }),
@@ -2231,7 +2195,7 @@ async function cmdSendMedia(req) {
   const audioPath = String(audio_path || '').trim();
   if (audioPath) {
     if (!stickerAudioPatchLive) {
-      throw new Error('sound stickers are unavailable on this bridge — the StickerMessage field-26 patch did not install');
+      throw new Error('sound stickers are unavailable on this bridge — StickerMessage field 26 (audioMessage) is not live in this Baileys proto');
     }
     if (media_kind !== 'sticker') {
       throw new Error('sound audio only rides on a sticker');
@@ -2611,11 +2575,12 @@ async function handleCommand(sock, req) {
         // status-view ship left out). The shape is the one
         // the owner shared (generateWAMessageFromContent +
         // the V2 envelope, relayed to the group JID):
-        // canonical Baileys has NO group-status verb —
+        // canonical Baileys has NO group-status send verb —
         // sendMessage with a groupStatusMessage content falls
         // through to media preparation and throws (verified
-        // live against the pinned 6.7.24) — so the envelope
-        // is built by hand here. The V2 field is a
+        // live against the old 6.7.24 pin) — so the envelope
+        // is built by hand here.  7.3.0's proto carries the
+        // V2 field natively, so probe (1) now passes. The V2 field is a
         // FutureProofMessage{ message } (WAProto field 103,
         // the same wrapper viewOnceMessageV2 uses), and the
         // audience IS the group: relayMessage fetches the
@@ -2626,18 +2591,16 @@ async function handleCommand(sock, req) {
         // Two runtime probes gate the send — probed, never
         // version-stringed, because a future Baileys that
         // carries the field must just work:
-        // (1) the FIELD probe: pinned 6.7.24's WAProto has
+        // (1) the FIELD probe: the old 6.7.24 proto had
         // groupStatusMessage (V1, field 96) and
         // groupStatusMentionMessage (92) but NO
         // groupStatusMessageV2 (103) — an envelope built
-        // against it encodes to ZERO bytes, a silent fake
-        // send (verified live: a V2 probe encodes 0 bytes,
-        // a V1 probe 8). No field, no post — the refusal
-        // names the Go engine (which posts text group
-        // statuses today) and the Baileys upgrade that
-        // would carry the field.
-        // (2) the UNWRAP probe, media only: 6.7.24's
-        // message typing does not look inside the envelope,
+        // against it encoded to ZERO bytes, a silent fake
+        // send. 7.3.0 carries the field; the probe stays so
+        // a proto without it still refuses in words instead
+        // of fake-sending.
+        // (2) the UNWRAP probe, media only: older message
+        // typing did not look inside the envelope,
         // so a media group status would go out as a
         // text-typed stanza with no mediatype and be
         // silently dropped. Media is refused unless the
@@ -3566,12 +3529,19 @@ const server = net.createServer((sock) => {
   sock.on('error', drop);
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  log(`listening on 127.0.0.1:${PORT}; creds=${CREDS_DIR}; media=${MEDIA_DIR}`);
-  loadReconnectState();
-  setInterval(heartbeat, HEARTBEAT_MS);
-  safeConnect();
-});
-
-process.on('SIGINT', () => process.exit(0));
-process.on('SIGTERM', () => process.exit(0));
+// Run only as the main script: importing this module (the
+// fake-leg tests construct payloads through its builders)
+// must not open the TCP listener or a WhatsApp socket.
+const isMainScript = process.argv[1]
+  && path.resolve(process.argv[1])
+    === fileURLToPath(import.meta.url);
+if (isMainScript) {
+  server.listen(PORT, '127.0.0.1', () => {
+    log(`listening on 127.0.0.1:${PORT}; creds=${CREDS_DIR}; media=${MEDIA_DIR}`);
+    loadReconnectState();
+    setInterval(heartbeat, HEARTBEAT_MS);
+    safeConnect();
+  });
+  process.on('SIGINT', () => process.exit(0));
+  process.on('SIGTERM', () => process.exit(0));
+}

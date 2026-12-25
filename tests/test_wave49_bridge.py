@@ -279,7 +279,9 @@ class SourceShapeTests(unittest.TestCase):
         for needle in ("bizNodesFor", "additionalNodes",
                        "type: 'native_flow', v: '1'",
                        "attrs: { v: '9', name: 'mixed' }",
-                       "type: 'single_select', v: '2'",
+                       # wave 76 / Baileys 7.3.0: single_select
+                       # lists are not delivered (can 405)
+                       "type: 'product_list', v: '2'",
                        "biz_bot: '1'"):
             self.assertIn(needle, self.node)
 

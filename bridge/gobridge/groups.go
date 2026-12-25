@@ -747,7 +747,7 @@ func (b *bridge) handleGroupAdminCommand(ctx context.Context, cc *clientConn, id
 			return true
 		}
 		sender := b.cachedSender(mid)
-		_, err = b.cli.SendMessage(ctx, chat,
+		_, err = b.sendMessage(ctx, chat,
 			b.cli.BuildRevoke(chat, sender, types.MessageID(mid)))
 		if err != nil {
 			fail(err)
@@ -782,7 +782,7 @@ func (b *bridge) handleGroupAdminCommand(ctx context.Context, cc *clientConn, id
 			Type:              pinType.Enum(),
 			SenderTimestampMS: proto.Int64(time.Now().UnixMilli()),
 		}}
-		if _, err := b.cli.SendMessage(ctx, jid, msg); err != nil {
+		if _, err := b.sendMessage(ctx, jid, msg); err != nil {
 			fail(err)
 			return true
 		}
@@ -1133,7 +1133,7 @@ func (b *bridge) handleGroupAdminCommand(ctx context.Context, cc *clientConn, id
 		if mid := strings.TrimSpace(req.str("message_id")); mid != "" {
 			extra.ID = types.MessageID(mid)
 		}
-		resp, err := b.cli.SendMessage(ctx, jid, msg, extra)
+		resp, err := b.sendMessage(ctx, jid, msg, extra)
 		if err != nil {
 			fail(err)
 			return true

@@ -8,9 +8,27 @@ learned default, and never with a `wa_page` token in the text.
 
 ## Before tapping (bridge currency)
 
-1. Update Devon on the host that runs the WhatsApp bridge, then
-   restart Devon/the bridge so the new bridge actually serves
-   (a rebuild swaps files; the running process must restart).
+Wave 76: bridge currency is checked, not assumed. The pins live
+in exactly two files (`bridge/package.json` for Baileys,
+`bridge/gobridge/go.mod` for whatsmeow/sqlite) and Devon compares
+pin vs installed vs running vs latest (npm + Go proxy radar).
+Saying **"update"** runs the whole leg herself: currency check,
+pin update with rollback if newer versions exist, rebuild +
+`npm ci`, and a restart verdict in plain words — no commands to
+paste. A bridge whose handshake whatsmeow differs from the
+`go.mod` pin, an installed Baileys that differs from the
+`package.json` pin, or Node below 20 all read STALE, by name.
+Scripts can ask the same question with
+`python -m nomorals.social.chat.whatsapp_bridge_rebuild --currency`
+(exit 1 when stale or a newer pin exists); `--plain-update` is
+the script form of the plain word.
+
+1. Say "update" to Devon on the host that runs the WhatsApp
+   bridge and read her verdict: "already current", "updated and
+   restarted", or "updated — one restart still needed" (a rebuild
+   swaps files; the running process must restart to serve them).
+   If she reports the bridge is not fully current, that named
+   reason is the blocker — fix that before judging buttons.
 2. In WhatsApp self-chat send `/pair buttons status` — expect the form
    state to report, and no stale-bridge warning. Then send
    `/pair buttons` itself: a 3-button probe lands in self-chat;

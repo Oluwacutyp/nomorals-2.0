@@ -358,9 +358,18 @@ class ChatUpdateController:
                     "update_report": report}
         if _tree_moved(report) is False:
             # The pull landed nothing: the tree was already current.
-            # Migrations + health checks ran (the render shows them),
-            # but bouncing the process would restart into the same
-            # code — report plainly and stay up.
+            # Bouncing would restart into the same code — unless the
+            # WhatsApp bridge was rebuilt this run (wave 76), which
+            # only serves after a restart.
+            bridge_restart = bool(_report_field(
+                report, "bridge_restart_needed", False))
+            if bridge_restart and restart:
+                return {"ok": True,
+                        "message": f"already up to date — WhatsApp "
+                                   f"bridge updated, restarting "
+                                   f"onto it now.\n{render}",
+                        "restart_requested": True, "checkpoints": [],
+                        "update_report": report}
             return {"ok": True,
                     "message": f"already up to date — nothing new to pull, "
                                f"no restart.\n{render}",

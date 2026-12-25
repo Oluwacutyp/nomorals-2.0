@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-24, wave-73 working tree
-- **Test files:** 2,948 (`tests/test_*.py`)
-- **Test functions:** 59,868 test functions (`def test_` in
+- **Date:** 2026-12-24, wave-76 working tree
+- **Test files:** 2,950 (`tests/test_*.py`)
+- **Test functions:** 59,899 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,798,191 non-blank, non-comment lines across 7,033 files (1,878,922 lines in `nomorals/` across 4,042 files)
+- **Python in repo :** 2,800,063 non-blank, non-comment lines across 7,035 files (1,880,024 lines in `nomorals/` across 4,042 files)
 - **Tool census:** 1180 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1180 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -221,7 +221,18 @@ low-disk watcher, sparse/shallow route — `/storage disk`. Repo audit:
 tracked 384.7 MB, `.git` pack 742 MB (bridge binary churn in history;
 history rewrite is an owner decision, not done).
 
-Census 59,868 test functions / 2,948 test files; commands 1015
+Wave 76 (Stephanie priority pivot: WhatsApp bridge currency):
+Baileys 6.7.24 (legacy) -> 7.3.0 exact, whatsmeow
+20261102 -> v0.0.0-20261222190848-64f7de68a738, sqlite
+v1.64.0; Go biz-node root-fix (whatsmeow adds none for
+interactive/native_flow; list product_list not single_select),
+plain-word "update" now runs bridge currency + rebuild.
+Suite slice: 16 chunks / 68 nodes audited, 10 root-fixed, all
+pass isolated (67 passed, 1 skipped); in-campaign re-run of
+those chunks paused for the pivot, resume next wave. Campaign
+totals unchanged: failed 587, errors 44 — NOT GREEN.
+
+Census 59,899 test functions / 2,950 test files; commands 1015
 (566 public), parity missing 0. Full-suite green still owed, not
 claimed; live proof with Stephanie still owed (RDP disk verdict/
 cleanup/sparse, drill tick, WA/TG surfaces).

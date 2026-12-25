@@ -678,9 +678,10 @@ func TestTextOfTapRouting(t *testing.T) {
 		t.Fatalf("list tap = %q, want /help games (one slash)", got)
 	}
 	flowTap := &waE2E.Message{InteractiveResponseMessage: &waE2E.InteractiveResponseMessage{
-		NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
-			ParamsJSON: proto.String(
-				`{"id":"wa_page abc123 2","display_text":"Next"}`)}}}
+		InteractiveResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage_{
+			NativeFlowResponseMessage: &waE2E.InteractiveResponseMessage_NativeFlowResponseMessage{
+				ParamsJSON: proto.String(
+					`{"id":"wa_page abc123 2","display_text":"Next"}`)}}}}
 	if got := textOf(flowTap); got != "/wa_page abc123 2" {
 		t.Fatalf("nav tap = %q, want /wa_page abc123 2", got)
 	}

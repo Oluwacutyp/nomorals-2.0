@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /* =============================================================================
- * call-spike.mjs — WhatsApp audio-call feasibility spike for Baileys 6.7.24
+ * call-spike.mjs — WhatsApp audio-call feasibility spike for Baileys 7.3.0
  * (WORKSTREAM 2: RESEARCH + SPIKE ONLY. NOT production integration.)
  *
  * ── Findings (verified 2026-10-09 against the installed package) ─────────────
  *
- * 1) Baileys 6.7.24 = call-SIGNALING OBSERVER only. Sources:
+ * 1) Baileys 7.3.0 = call-SIGNALING OBSERVER only (re-verified 2026-12-25). Sources:
  *    - bridge/node_modules/@whiskeysockets/baileys/lib/Socket/index.d.ts:49
  *      → the ONLY call action exposed is
  *        rejectCall: (callId: string, callFrom: string) => Promise<void>;
@@ -108,7 +108,7 @@ function verifyBaileysCallSurface() {
     log(`${passed ? 'PASS' : 'FAIL'}  ${name}`);
     if (!passed) ok = false;
   }
-  if (!ok) die('Baileys 6.7.24 surface check failed — do not proceed.');
+  if (!ok) die('Baileys 7.3.0 surface check failed — do not proceed.');
   return { indexDts, callDts };
 }
 
@@ -252,7 +252,7 @@ function main() {
 
   log('=== WhatsApp call signaling spike — DRY RUN (offline, no network, no JIDs) ===');
   try {
-    log('--- step 1: verify Baileys 6.7.24 call API surface from its own lib files ---');
+    log('--- step 1: verify Baileys 7.3.0 call API surface from its own lib files ---');
     verifyBaileysCallSurface();
     log('--- step 2: map raw <call> stanza tags through Baileys\' real parser ---');
     demoSignalingParse();
@@ -263,7 +263,7 @@ function main() {
   }
 
   log('=== VERDICT ===');
-  log('Stock Baileys 6.7.24: can OBSERVE (ev.on(\'call\')) and REJECT calls. Cannot place or answer.');
+  log('Stock Baileys 7.3.0: can OBSERVE (ev.on(\'call\')) and REJECT calls. Cannot place or answer.');
   log('Audio path: needs WhatsApp Web VoIP WASM + a relay transport. werift 0.25.0 is the');
   log('pure-JS WebRTC candidate for the transport (no native deps), but moves packets only —');
   log('Opus encode/decode comes from WA\'s WASM, and the werift+WASM pairing is UNPROVEN.');

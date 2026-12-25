@@ -31,6 +31,11 @@ whatsmeow bridges) get one complete, standalone department:
    generated up front and executed on canary/promote failure.
    Update notifications are exactly-once per
    (tenant, component, version, stage) via a claim ledger.
+   Wave 76 wired the radar's real legs (npm registry + Go module
+   proxy over an injected transport, offline-safe named errors —
+   :func:`poll_bridge_currency`), current side parsed from the
+   bridge pins registry, so a stale Baileys/whatsmeow/sqlite pin
+   is a detected fact instead of a silent drift.
 
 Everything runs over injected callables (fake transports, fake
 fetchers, fake sandbox runners in tests). Nothing here opens a
@@ -45,9 +50,13 @@ import hashlib
 import json
 import re
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Mapping, Optional
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional, Union
 
 __all__ = [
     "AuditLog", "AuditEntry",
@@ -55,8 +64,12 @@ __all__ = [
     "StatusPost", "StatusControls", "StatusAction", "StatusAutomation",
     "TokenBucket",
     "Version", "parse_version", "compare_versions",
-    "Component", "RadarSource", "DEFAULT_SOURCES", "RadarReading",
+    "Component", "RadarSource", "DEFAULT_SOURCES",
+    "BRIDGE_CURRENCY_SOURCES", "RadarReading",
     "VersionRadar", "AppVersionConfig", "VersionVerdict",
+    "RadarFetchError", "RadarTransport", "default_radar_transport",
+    "npm_latest_fetcher", "go_proxy_latest_fetcher",
+    "bridge_radar_fetcher", "poll_bridge_currency",
     "UpdateStage", "UpdatePlan", "UpdateResult", "UpdatePipeline",
     "NotificationLedger", "WALifecycle",
 ]
@@ -545,6 +558,7 @@ def compare_versions(a: str, b: str) -> int:
 class Component(Enum):
     BAILEYS = "baileys"
     WHATSMEOW = "whatsmeow"
+    SQLITE = "sqlite"          # modernc.org/sqlite (Go bridge store)
     WA_PROTO = "wa_proto"
     WA_APP = "wa_app"
 
@@ -565,6 +579,18 @@ DEFAULT_SOURCES: tuple[RadarSource, ...] = (
     RadarSource(Component.WHATSMEOW, "go:go.mau.fi/whatsmeow", "go_proxy"),
     RadarSource(Component.WA_PROTO, "proto:whatsapp-proto-schema", "proto"),
     RadarSource(Component.WA_APP, "app:whatsapp", "app_version"),
+)
+
+#: Wave 76 bridge-currency radar: exactly the dependencies the two
+#: bridges pin (``bridge/package.json`` + ``bridge/gobridge/go.mod``
+#: are the single source of the *current* side — see
+#: ``whatsapp_bridge_rebuild.bridge_pins``).  Proto/app have no
+#: public registry endpoint, so they are not polled here rather
+#: than guessed at.
+BRIDGE_CURRENCY_SOURCES: tuple[RadarSource, ...] = (
+    RadarSource(Component.BAILEYS, "npm:@whiskeysockets/baileys", "npm"),
+    RadarSource(Component.WHATSMEOW, "go:go.mau.fi/whatsmeow", "go_proxy"),
+    RadarSource(Component.SQLITE, "go:modernc.org/sqlite", "go_proxy"),
 )
 
 
@@ -627,6 +653,204 @@ class VersionRadar:
                 self.audit.append(tenant, "version.radar_error",
                                   src.component.value, {"error": str(exc)})
         return readings
+
+
+# ── Wave 76: real radar fetchers (npm registry + Go module proxy) ──
+#
+# The wave-29 radar only ever ran over injected fake fetchers — no
+# real source was wired, so "update available" could never fire in
+# production.  These fetchers are the real legs: npm's
+# ``/<pkg>/latest`` document and the Go module proxy's
+# ``/<module>/@latest`` document.  The transport is injected
+# (``transport(url, timeout) -> bytes | str | Mapping``) so tests
+# drive them with fake legs and no network; the default transport
+# is a capped, https-only urllib GET.  Every failure is a named
+# :class:`RadarFetchError` — offline is a verdict, never a crash
+# and never a guessed version.
+
+#: transport(url, timeout) -> raw body (bytes/str) or parsed Mapping.
+RadarTransport = Callable[[str, float],
+                          Union[bytes, str, Mapping[str, Any]]]
+
+_RADAR_MAX_BYTES = 2 * 1024 * 1024
+_NPM_REGISTRY = "https://registry.npmjs.org"
+_GO_PROXY = "https://proxy.golang.org"
+
+
+class RadarFetchError(Exception):
+    """A radar leg failed, with a stable machine name.
+
+    ``name`` is one of ``radar_offline:<kind>`` (DNS/connect/
+    timeout — the host is offline or the registry unreachable),
+    ``radar_http_<status>:<kind>``, ``radar_bad_payload:<kind>``
+    (answered, but not the document the registry contract promises),
+    or ``radar_no_source:<kind>`` (no public endpoint exists for
+    this kind — named, never guessed)."""
+
+    def __init__(self, name: str, detail: str = "") -> None:
+        self.name = name
+        super().__init__(f"{name}: {detail}" if detail else name)
+
+
+def default_radar_transport(url: str, timeout: float) -> bytes:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https":
+        raise RadarFetchError("radar_bad_payload:transport",
+                              f"refusing non-https radar URL {url}")
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "devon-wa-radar/1",
+                      "Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=timeout) as resp:
+        body = resp.read(_RADAR_MAX_BYTES + 1)
+    if len(body) > _RADAR_MAX_BYTES:
+        raise RadarFetchError("radar_bad_payload:transport",
+                              f"radar document over "
+                              f"{_RADAR_MAX_BYTES} bytes: {url}")
+    return body
+
+
+def _radar_document(kind: str, url: str,
+                    transport: RadarTransport,
+                    timeout: float) -> Mapping[str, Any]:
+    try:
+        raw = transport(url, timeout)
+    except RadarFetchError:
+        raise
+    except urllib.error.HTTPError as exc:
+        raise RadarFetchError(f"radar_http_{exc.code}:{kind}",
+                              f"{url} answered HTTP {exc.code}"
+                              ) from exc
+    except Exception as exc:  # noqa: BLE001 - offline is the verdict
+        raise RadarFetchError(
+            f"radar_offline:{kind}",
+            f"{url} unreachable ({type(exc).__name__}: {exc})"
+        ) from exc
+    if isinstance(raw, Mapping):
+        return raw
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) \
+            else str(raw)
+        doc = json.loads(text)
+    except Exception as exc:  # noqa: BLE001
+        raise RadarFetchError(f"radar_bad_payload:{kind}",
+                              f"{url} did not return JSON") from exc
+    if not isinstance(doc, dict):
+        raise RadarFetchError(f"radar_bad_payload:{kind}",
+                              f"{url} returned a non-object document")
+    return doc
+
+
+def _locator_name(source: RadarSource) -> str:
+    return source.locator.split(":", 1)[-1].strip()
+
+
+def npm_latest_fetcher(transport: Optional[RadarTransport] = None,
+                       *, timeout: float = 10.0,
+                       ) -> Callable[[RadarSource], Mapping[str, Any]]:
+    """Real npm leg: ``GET registry.npmjs.org/<pkg>/latest``."""
+    send = transport or default_radar_transport
+
+    def fetch(source: RadarSource) -> Mapping[str, Any]:
+        package = _locator_name(source)
+        if not package:
+            raise RadarFetchError("radar_bad_payload:npm",
+                                  "empty npm locator")
+        quoted = urllib.parse.quote(package, safe="")
+        doc = _radar_document("npm",
+                              f"{_NPM_REGISTRY}/{quoted}/latest",
+                              send, timeout)
+        version = str(doc.get("version") or "")
+        if not version:
+            raise RadarFetchError(
+                "radar_bad_payload:npm",
+                f"npm latest document for {package} has no version")
+        return {"version": version, "dist-tags": {"latest": version}}
+
+    return fetch
+
+
+def go_proxy_latest_fetcher(transport: Optional[RadarTransport] = None,
+                            *, timeout: float = 10.0,
+                            ) -> Callable[[RadarSource], Mapping[str, Any]]:
+    """Real Go leg: ``GET proxy.golang.org/<module>/@latest``.
+
+    Module paths are case-encoded per the proxy protocol (``!``
+    + lowercase for each uppercase letter); whatsmeow/sqlite are
+    already lowercase, the encoding keeps the leg honest for any
+    module the pins registry grows."""
+    send = transport or default_radar_transport
+
+    def fetch(source: RadarSource) -> Mapping[str, Any]:
+        module = _locator_name(source)
+        if not module:
+            raise RadarFetchError("radar_bad_payload:go_proxy",
+                                  "empty Go module locator")
+        encoded = "".join("!" + c.lower() if c.isupper() else c
+                          for c in module)
+        doc = _radar_document("go_proxy",
+                              f"{_GO_PROXY}/{encoded}/@latest",
+                              send, timeout)
+        version = str(doc.get("Version") or doc.get("version") or "")
+        if not version:
+            raise RadarFetchError(
+                "radar_bad_payload:go_proxy",
+                f"Go proxy @latest for {module} has no Version")
+        return {"Version": version,
+                "Time": str(doc.get("Time") or "")}
+
+    return fetch
+
+
+def bridge_radar_fetcher(transport: Optional[RadarTransport] = None,
+                         *, timeout: float = 10.0,
+                         ) -> Callable[[RadarSource], Mapping[str, Any]]:
+    """Dispatch by source kind over one injected transport.
+    Kinds with no public registry (proto schema, WA app) raise a
+    named ``radar_no_source`` — the poll records it as that
+    component's error and the rest of the radar proceeds."""
+    npm = npm_latest_fetcher(transport, timeout=timeout)
+    go = go_proxy_latest_fetcher(transport, timeout=timeout)
+
+    def fetch(source: RadarSource) -> Mapping[str, Any]:
+        if source.kind == "npm":
+            return npm(source)
+        if source.kind == "go_proxy":
+            return go(source)
+        raise RadarFetchError(
+            f"radar_no_source:{source.kind}",
+            f"no public registry endpoint for {source.locator} — "
+            "not guessed")
+
+    return fetch
+
+
+def poll_bridge_currency(repo: Optional[Union[str, Path]] = None, *,
+                         transport: Optional[RadarTransport] = None,
+                         timeout: float = 10.0,
+                         audit: Optional[AuditLog] = None,
+                         clock: Optional[Clock] = None,
+                         tenant: str = "system",
+                         ) -> list[RadarReading]:
+    """Poll the real registries against the pinned bridge deps.
+
+    Current versions come from the single-source pins registry
+    (``whatsapp_bridge_rebuild.bridge_pins`` — parsed from
+    ``bridge/package.json`` + ``bridge/gobridge/go.mod``, never a
+    hardcoded duplicate).  Offline-safe: unreachable registries
+    come back as readings carrying named ``radar_offline:*``
+    errors, with ``update_available`` False — an offline host is
+    told so, not told it is current."""
+    from .whatsapp_bridge_rebuild import bridge_pins
+    pins = bridge_pins(Path(repo) if repo is not None else None)
+    current = {Component.BAILEYS: pins.baileys,
+               Component.WHATSMEOW: pins.whatsmeow,
+               Component.SQLITE: pins.sqlite}
+    radar = VersionRadar(sources=BRIDGE_CURRENCY_SOURCES,
+                         audit=audit, clock=clock)
+    return radar.poll(current,
+                      bridge_radar_fetcher(transport,
+                                           timeout=timeout),
+                      tenant=tenant)
 
 
 class VersionVerdict(Enum):
@@ -843,6 +1067,18 @@ class WALifecycle:
         self.radar = VersionRadar(audit=self.audit, clock=clock)
         self.pipeline = UpdatePipeline(self.audit, clock)
         self.app_version = app_version or AppVersionConfig(current="")
+
+    def poll_bridge_currency(
+            self, repo: Optional[Union[str, Path]] = None, *,
+            transport: Optional[RadarTransport] = None,
+            timeout: float = 10.0,
+            tenant: str = "system") -> list[RadarReading]:
+        """Wave 76: this department's radar over the real npm / Go
+        proxy registries, current side from the pins registry.
+        Shares the department audit log."""
+        return poll_bridge_currency(
+            repo, transport=transport, timeout=timeout,
+            audit=self.audit, tenant=tenant)
 
     def sweep(self) -> dict[str, int]:
         return {"viewonce_purged": self.viewonce.sweep_expired(),

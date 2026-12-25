@@ -1313,7 +1313,13 @@ class SceneRenderer(Protocol):
     "height", ...}`` — an image sequence in the shape the existing
     pipeline already consumes (``genedit``'s ``f_%04d.png`` +
     ``-framerate`` assembly). The record may carry more; those keys
-    are the contract."""
+    are the contract.
+
+    A rung whose ``probe()`` self-provisions (downloads/builds) may
+    also implement ``present_probe()``: availability *right now*,
+    with no provisioning. Resolution prefers a rung that is
+    already present over provisioning another one, and only walks
+    the provisioning probe when no present rung can serve."""
 
     name: str
 
@@ -1466,11 +1472,19 @@ def resolve_renderer(scene: Scene3D | None = None, *,
     """Capability-checked composition: the serving rung + the
     resolution record.
 
-    Tries rungs in registration order (or the one named): a rung
-    serves when it probes available *and* its declared capabilities
-    cover the requirements. Every refusal is recorded in the raised
-    error — and, on success, in the record's ``refused`` list — so
-    a resolution is never a silent pick. With no rung registered the
+    Capabilities are checked before any probe: a rung that cannot
+    serve the surface/requirements is refused from its declaration
+    alone, so resolution never self-provisions (downloads/builds)
+    an engine that could not serve anyway. Among capable rungs, one
+    already present on the host (``present_probe()`` when the rung
+    offers it, else ``probe()``) serves before any rung is asked to
+    provision itself — offline, that degrades to the present rung
+    (the software tier) instead of attempting a download. Only when
+    no present rung can serve does resolution walk the full
+    ``probe()`` of the deferred rungs, in registration order (or
+    the one named). Every refusal is recorded in the raised error —
+    and, on success, in the record's ``refused`` list — so a
+    resolution is never a silent pick. With no rung registered the
     error is the §1.5e no-rung refusal; the legacy seams catch the
     empty-registry case and fire their own historical wording.
     """
@@ -1488,27 +1502,13 @@ def resolve_renderer(scene: Scene3D | None = None, *,
         [get_renderer(name)] if name is not None
         else list(_RENDERERS.values()))
     refused: list[dict[str, Any]] = []
-    for renderer in candidates:
-        entry: dict[str, Any] = {"renderer": renderer.name}
-        try:
-            probe = renderer.probe()
-        except Exception as exc:  # noqa: BLE001 — a rung that cannot
-            # probe is a rung that cannot serve; the reason is data.
-            entry["reason"] = f"probe raised: {exc}"
-            refused.append(entry)
-            continue
-        entry["probe"] = probe.to_dict()
-        if not probe.available:
-            entry["reason"] = probe.reason or "probe unavailable"
-            refused.append(entry)
-            continue
-        caps = renderer.capabilities()
-        gaps = capability_gaps(caps, req)
-        if gaps:
-            entry["reason"] = "; ".join(gaps)
-            entry["gaps"] = gaps
-            refused.append(entry)
-            continue
+
+    def finalize_refused() -> None:
+        refused.sort(key=lambda e: e.pop("_order", 0))
+
+    def serve(renderer: SceneRenderer, caps: RendererCapabilities,
+              probe: RendererProbe) -> tuple[SceneRenderer, dict[str, Any]]:
+        finalize_refused()
         notes: list[str] = []
         if not caps.max_width or not caps.max_height:
             notes.append("rung declares no max canvas — canvas "
@@ -1523,6 +1523,69 @@ def resolve_renderer(scene: Scene3D | None = None, *,
                   "probe": probe.to_dict(),
                   "refused": refused, "notes": notes}
         return renderer, record
+
+    # Pass 0: capabilities, from declarations alone — no probe, so
+    # no provisioning, for a rung that cannot serve.
+    capable: list[tuple[int, SceneRenderer,
+                        RendererCapabilities]] = []
+    for order, renderer in enumerate(candidates):
+        caps = renderer.capabilities()
+        gaps = capability_gaps(caps, req)
+        if gaps:
+            refused.append({"renderer": renderer.name,
+                            "reason": "; ".join(gaps),
+                            "gaps": gaps, "_order": order})
+            continue
+        capable.append((order, renderer, caps))
+
+    # Pass 1: a rung already present serves. Rungs offering
+    # present_probe() answer without provisioning; their full
+    # (provisioning) probe is deferred to pass 2.
+    deferred: list[tuple[SceneRenderer, RendererCapabilities,
+                         dict[str, Any]]] = []
+    for order, renderer, caps in capable:
+        present_probe = getattr(renderer, "present_probe", None)
+        entry: dict[str, Any] = {"renderer": renderer.name,
+                                 "_order": order}
+        try:
+            probe = (present_probe() if callable(present_probe)
+                     else renderer.probe())
+        except Exception as exc:  # noqa: BLE001 — a rung that cannot
+            # probe is a rung that cannot serve; the reason is data.
+            entry["reason"] = f"probe raised: {exc}"
+            refused.append(entry)
+            continue
+        entry["probe"] = probe.to_dict()
+        if probe.available:
+            # Deferred rungs were not provisioned: a present rung
+            # serves, and the record says so by name.
+            for _r, _c, deferred_entry in deferred:
+                deferred_entry["reason"] = (
+                    f"{deferred_entry['probe']['reason'] or 'not present'}"
+                    " — provisioning deferred, a present rung serves")
+                refused.append(deferred_entry)
+            return serve(renderer, caps, probe)
+        if callable(present_probe):
+            deferred.append((renderer, caps, entry))
+            continue
+        entry["reason"] = probe.reason or "probe unavailable"
+        refused.append(entry)
+
+    # Pass 2: nothing present can serve — now, and only now, walk
+    # the deferred rungs' full probe (self-provisioning included).
+    for renderer, caps, entry in deferred:
+        try:
+            probe = renderer.probe()
+        except Exception as exc:  # noqa: BLE001 — as pass 1
+            entry["reason"] = f"probe raised: {exc}"
+            refused.append(entry)
+            continue
+        entry["probe"] = probe.to_dict()
+        if probe.available:
+            return serve(renderer, caps, probe)
+        entry["reason"] = probe.reason or "probe unavailable"
+        refused.append(entry)
+
     if not _RENDERERS:
         raise Scene3DError(
             "no 3D renderer is registered — the §1.5e rung has no "
@@ -1530,6 +1593,7 @@ def resolve_renderer(scene: Scene3D | None = None, *,
             "2026-11-05: both rungs — the native Rust renderer and "
             "the Blender-class external driver — plug into this "
             "registry; neither has landed)")
+    finalize_refused()
     detail = "; ".join(
         f"{e['renderer']}: {e.get('reason', 'cannot serve')}"
         for e in refused)

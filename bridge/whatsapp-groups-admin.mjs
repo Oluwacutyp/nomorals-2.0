@@ -50,7 +50,7 @@
  *     {"id":"<req>","cmd":"channel_set_name","chat":"<@newsletter>","name":"..."}
  *     {"id":"<req>","cmd":"channel_set_description","chat":"<@newsletter>","description":"..."}
  *
- * Baileys surface (verified against @whiskeysockets/baileys 6.7.18):
+ * Baileys surface (verified against @whiskeysockets/baileys 7.3.0):
  *   lib/Socket/groups.js      — groupCreate, groupParticipantsUpdate,
  *                                groupUpdateSubject, groupUpdateDescription,
  *                                groupLeave, groupSettingUpdate,
@@ -384,7 +384,7 @@ export function registerGroupAdminCommands(ctx) {
       return { ok: true };
     },
 
-    // Link a subgroup into a community: the Baileys 6.7.x pattern is adding
+    // Link a subgroup into a community: the Baileys pattern is adding
     // the subgroup JID as a participant of the community with action 'add'.
     community_link_group: async (req) => {
       const community = groupJid(req.community);
@@ -602,7 +602,7 @@ export function registerGroupAdminCommands(ctx) {
       // The wall, named (channel stories build): marking a
       // channel post viewed is a "view" receipt keyed on
       // server ids — whatsmeow's NewsletterMarkViewed.  Baileys
-      // 6.7.24's newsletter socket (verified against
+      // 7.3.0's newsletter socket (verified against
       // lib/Socket/newsletter.d.ts) exposes create/update/
       // follow/react/fetch verbs and NO mark-viewed equivalent,
       // so this rung cannot move a post's view counter.  An

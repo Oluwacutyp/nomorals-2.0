@@ -79,6 +79,16 @@ func TestBuildInfoCarriesWave49Handshake(t *testing.T) {
 	if build["source_hash"] == nil || build["source_hash"] == "" {
 		t.Errorf("build.source_hash empty: %#v", build)
 	}
+	// Wave 76: the whatsmeow version comes from the linked
+	// module's build info (go.mod is the single source), so
+	// it must be a real version, never the old hand-synced
+	// pin or "unknown" in a module build.
+	if v, _ := build["whatsmeow"].(string); v == "" ||
+		v == "unknown" || !contains(versionString(), v) {
+		t.Errorf("build.whatsmeow = %v, want linked version "+
+			"also in version string %q",
+			build["whatsmeow"], versionString())
+	}
 	s := versionString()
 	for _, want := range []string{"source ", "caps ",
 		"nav_token_filter", "biz_node", "interactive_verbs"} {

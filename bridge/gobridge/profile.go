@@ -508,7 +508,7 @@ func sendPoll(ctx context.Context, cli pollClient,
 	chat types.JID, question string, options []string,
 	selectable int) (types.MessageID, *waE2E.Message, error) {
 	msg := cli.BuildPollCreation(question, options, selectable)
-	resp, err := cli.SendMessage(ctx, chat, msg)
+	resp, err := sendVia(ctx, cli, chat, msg)
 	if err != nil {
 		return "", nil, err
 	}
@@ -842,7 +842,7 @@ func buildContactMessage(name, vcard string) *waE2E.Message {
 
 func sendPin(ctx context.Context, cli pinClient,
 	chat types.JID, msg *waE2E.Message) (types.MessageID, error) {
-	resp, err := cli.SendMessage(ctx, chat, msg)
+	resp, err := sendVia(ctx, cli, chat, msg)
 	if err != nil {
 		return "", err
 	}

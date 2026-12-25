@@ -131,28 +131,36 @@ export function validateWave26Cmd(req) {
 }
 
 // ── proto capability gates ──────────────────────────────────────────
-// protobufjs generated types expose fieldsArray (camelCase names as
-// generated) and nested type constructors on proto.Message.  A field
-// the pinned proto does not carry would be silently dropped by the
-// encoder, so presence is checked BEFORE constructing anything.
+// A field the pinned proto does not carry would be silently dropped
+// by the encoder, so presence is checked BEFORE constructing
+// anything.  Baileys 7.3.0's proto (protococktail) exposes no
+// fieldsArray/fields metadata, so the gate is an encode probe: a
+// known message-typed field encodes to tag+length bytes, an unknown
+// one encodes to zero bytes.  Older protobufjs types that do carry
+// fieldsArray are read directly.
+
+function typeHasField(Type, fieldName) {
+  if (!Type || typeof Type.encode !== 'function') return false;
+  const fields = Type.fieldsArray || Object.values(Type.fields || {});
+  if (fields.length) {
+    return fields.some((f) => f && f.name === fieldName);
+  }
+  try {
+    const probe = typeof Type.create === 'function'
+      ? Type.create({ [fieldName]: {} })
+      : { [fieldName]: {} };
+    return Type.encode(probe).finish().length > 0;
+  } catch {
+    return false;
+  }
+}
 
 export function protoMessageHasField(proto, fieldName) {
-  const Message = proto?.Message;
-  if (!Message) return false;
-  const fields = Message.fieldsArray || Object.values(Message.fields || {});
-  if (fields.some((f) => f && f.name === fieldName)) return true;
-  // Nested type constructor present (e.g. Message.AssociatedChildMessage
-  // in builds that name the type after the field).
-  const typeName = fieldName.charAt(0).toUpperCase() + fieldName.slice(1);
-  return typeof Message[typeName] === 'function'
-    && fields.some((f) => f && (f.type === typeName || f.name === fieldName));
+  return typeHasField(proto?.Message, fieldName);
 }
 
 export function protoProtocolMessageHasField(proto, fieldName) {
-  const PM = proto?.Message?.ProtocolMessage;
-  if (!PM) return false;
-  const fields = PM.fieldsArray || Object.values(PM.fields || {});
-  return fields.some((f) => f && f.name === fieldName);
+  return typeHasField(proto?.Message?.ProtocolMessage, fieldName);
 }
 
 // ── content builders (pure) ─────────────────────────────────────────

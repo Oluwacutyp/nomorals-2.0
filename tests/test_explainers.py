@@ -90,8 +90,18 @@ CODE_SCENE = {
     ],
 }
 
+TRANSFORM_SCENE = {
+    "engine": "transform", "title": "Shape morph",
+    "stages": [
+        {"shape": "box", "label": "Square"},
+        {"shape": "circle", "label": "Circle"},
+        {"shape": "box", "label": "Done"},
+    ],
+}
+
 SCENES = {"diagram": DIAGRAM_SCENE, "equation": EQUATION_SCENE,
-          "chart": CHART_SCENE, "code": CODE_SCENE}
+          "chart": CHART_SCENE, "code": CODE_SCENE,
+          "transform": TRANSFORM_SCENE}
 
 GOLDENS_PATH = Path(__file__).parent / "golden" / "explainer_goldens.json"
 
@@ -162,9 +172,14 @@ def test_validation_refusals_name_the_field(design, frag):
 def test_diagram_builds_node_by_node():
     early = np.asarray(frame_image(DIAGRAM_SCENE, SIZE, 0.05, DURATION))
     late = np.asarray(frame_image(DIAGRAM_SCENE, SIZE, 2.95, DURATION))
-    # node 'out' carries palette green (#A3E635): absent early, drawn late
+    # node 'out' carries palette green (#A3E635): absent early, drawn late.
+    # Threshold recalibrated for the stocked Anton display face
+    # (gapfix180): condensed vs the old DejaVuSans-Bold, so the
+    # label-sized node box — and its green border pixel count
+    # (~219 at this size) — is smaller. 150 still proves the whole
+    # border arrived (early is 0; a half-drawn border is ~110).
     assert _close_to(early, (0xA3, 0xE6, 0x35)) < 30
-    assert _close_to(late, (0xA3, 0xE6, 0x35)) > 300
+    assert _close_to(late, (0xA3, 0xE6, 0x35)) > 150
     assert late.mean() > early.mean() + 2.0
 
 

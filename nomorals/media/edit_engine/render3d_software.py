@@ -265,7 +265,11 @@ class SoftwareSceneRenderer:
         # every real scene at resolve time even though
         # render_frames handles it.
         return RendererCapabilities(
-            surfaces=("scene3d",),
+            # format3d too: the format seam resolves a rung for the
+            # camera3d canvas and steers the spec as data — this
+            # rung renders that canvas with no download, so it is
+            # the offline serving rung when rust/blender are absent.
+            surfaces=("scene3d", "format3d"),
             node_kinds=("group", "mesh", "light"),
             mesh_kinds=("primitive",),
             primitives=tuple(sorted(_PRIMITIVE_MAP)),
@@ -287,6 +291,11 @@ class SoftwareSceneRenderer:
                 available=False,
                 reason="software3d needs Pillow (PIL not installed)")
         return RendererProbe(available=True, reason="")
+
+    def present_probe(self) -> RendererProbe:
+        """Already-present check: probing never provisions, so the
+        present probe is the probe."""
+        return self.probe()
 
     def render_frames(self, scene: Scene3D, *,
                       frames: Sequence[int],

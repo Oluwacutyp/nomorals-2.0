@@ -17,7 +17,7 @@
  *
  * Replies: {"id":"<req>","ok":true, ...} or {"id":"<req>","ok":false,"error":"..."}.
  *
- * Baileys surface used (verified against @whiskeysockets/baileys 6.7.24):
+ * Baileys surface used (verified against @whiskeysockets/baileys 7.3.0):
  *   lib/Socket/groups.js      — groupFetchAllParticipating, groupMetadata,
  *                                groupInviteCode, groupRequestParticipantsList
  *   lib/Socket/communities.js — communityMetadata (= groupMetadata shape)
@@ -177,7 +177,7 @@ export function registerGroupCommands(ctx) {
     },
 
     // Communities the account participates in, each with its linked groups.
-    // (Baileys 6.7.24: community membership shows up in the same
+    // (Baileys 7.3.0: community membership shows up in the same
     // groupFetchAllParticipating result, flagged isCommunity; linked
     // groups carry linkedParent = the community JID.)
     community_list: async () => {

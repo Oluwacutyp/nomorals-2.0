@@ -139,8 +139,10 @@ def register(registry: Any) -> None:
             "for deleted accounts and inactive members, and remove "
             "them. action=scan reports (dry run, removes nothing); "
             "action=rmdeleted kicks the deleted accounts the scan "
-            "finds; action=rminactive kicks members inactive past "
-            "the window (days= overrides this run); action=status "
+            "finds; action=rminactive dry-run scans members "
+            "inactive past the window (days= overrides this run) "
+            "and returns a confirm token — pass confirm=<token> "
+            "to kick exactly that scanned set; action=status "
             "reports the group's cleanup settings and whether the "
             "automatic pass is held. group=<name or key> names the "
             "group. Kicks, never bans; admins, the owner and "
@@ -154,6 +156,7 @@ def register(registry: Any) -> None:
         action: str = "scan",
         group: str = "",
         days: str = "",
+        confirm: str = "",
     ) -> dict[str, Any]:
         action = str(action or "scan").strip().lower()
         if action not in _ACTIONS:
@@ -187,7 +190,9 @@ def register(registry: Any) -> None:
                         return {"ok": False,
                                 "error": "days must be a number"}
                     days_txt = digits
-                text = runtime._control_rminactive(days_txt, message)
+                token = str(confirm or "").strip()
+                tail = f"confirm {token}" if token else days_txt
+                text = runtime._control_rminactive(tail, message)
         except Exception as exc:  # noqa: BLE001 - verdict
             return {"ok": False, "error": str(exc)[:300]}
         return {"ok": True, "text": str(text or "")}

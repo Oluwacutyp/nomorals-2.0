@@ -1394,6 +1394,165 @@ func splitNativeSize(flat []waButton, body string,
 	return flat[:size], body + buttonLines(flat[size:])
 }
 
+// ── the <biz> node beside interactive/list sends (wave 76) ──────
+//
+// Receivers show no buttons without a <biz> binary node beside
+// the stanza — the protobuf alone is not enough.  whatsmeow
+// (checked at v0.0.0-20261222190848-64f7de68a738, send.go
+// getButtonTypeFromMessage/getMessageContent) adds that node
+// only for ButtonsMessage and ListMessage, and for a list it
+// stamps type=<listType> ("single_select" for our lists) —
+// the shape Baileys 7.3.0's getBizNodeForMessage documents as
+// undelivered / error 405, requiring type="product_list".
+// For InteractiveMessage (the native_flow form every button
+// send here rides) whatsmeow adds NOTHING.  The old comment
+// claiming whatsmeow handled this was wrong, which is why the
+// Go bridge's buttons could arrive buttonless while the Node
+// bridge's (bizNodesFor in whatsapp-bridge.mjs) rendered.
+//
+// So this bridge builds the node itself, byte-for-byte the
+// Node bridge's shape, and attaches it via
+// SendRequestExtra.AdditionalNodes on EVERY send (sendVia /
+// bridge.sendMessage are the only SendMessage routes left):
+//
+//	interactive: biz > interactive[type=native_flow v=1] >
+//	             native_flow[v=9 name=mixed]
+//	list:        biz > list[type=product_list v=2]
+//
+// plus <bot biz_bot="1"/> outside groups, as official clients
+// emit in private chats.  A list stanza therefore carries our
+// biz node first and whatsmeow's own second; receivers read
+// the first <biz> child (GetChildByTag semantics), and ours
+// is the product_list shape they accept.  Envelopes an
+// interactive/list message can ride inside (edit, view-once,
+// ephemeral, captioned document) are unwrapped before
+// deciding, mirroring bizNodesFor — checking only the top
+// level silently dropped the node for wrapped sends.
+func unwrapForBiz(msg *waE2E.Message) *waE2E.Message {
+	for depth := 0; depth < 6 && msg != nil; depth++ {
+		var next *waE2E.Message
+		switch {
+		case msg.GetProtocolMessage().GetEditedMessage() != nil:
+			next = msg.GetProtocolMessage().GetEditedMessage()
+		case msg.GetViewOnceMessage().GetMessage() != nil:
+			next = msg.GetViewOnceMessage().GetMessage()
+		case msg.GetViewOnceMessageV2().GetMessage() != nil:
+			next = msg.GetViewOnceMessageV2().GetMessage()
+		case msg.GetViewOnceMessageV2Extension().GetMessage() != nil:
+			next = msg.GetViewOnceMessageV2Extension().GetMessage()
+		case msg.GetEphemeralMessage().GetMessage() != nil:
+			next = msg.GetEphemeralMessage().GetMessage()
+		case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
+			next = msg.GetDocumentWithCaptionMessage().GetMessage()
+		}
+		if next == nil {
+			return msg
+		}
+		msg = next
+	}
+	return msg
+}
+
+// bizNodesFor is the Go twin of whatsapp-bridge.mjs's
+// bizNodesFor: the additional stanza nodes an interactive or
+// list send must carry, nil for every other message.
+func bizNodesFor(chat types.JID, msg *waE2E.Message) []waBinary.Node {
+	inner := unwrapForBiz(msg)
+	var biz *waBinary.Node
+	switch {
+	case inner.GetInteractiveMessage() != nil:
+		biz = &waBinary.Node{
+			Tag: "biz",
+			Content: []waBinary.Node{{
+				Tag: "interactive",
+				Attrs: waBinary.Attrs{
+					"type": "native_flow", "v": "1"},
+				Content: []waBinary.Node{{
+					Tag: "native_flow",
+					Attrs: waBinary.Attrs{
+						"v": "9", "name": "mixed"},
+				}},
+			}},
+		}
+	case inner.GetListMessage() != nil:
+		biz = &waBinary.Node{
+			Tag: "biz",
+			Content: []waBinary.Node{{
+				Tag: "list",
+				Attrs: waBinary.Attrs{
+					"type": "product_list", "v": "2"},
+			}},
+		}
+	default:
+		return nil
+	}
+	nodes := []waBinary.Node{*biz}
+	if chat.Server != types.GroupServer {
+		nodes = append(nodes, waBinary.Node{
+			Tag:   "bot",
+			Attrs: waBinary.Attrs{"biz_bot": "1"},
+		})
+	}
+	return nodes
+}
+
+// messageSender is the slice of *whatsmeow.Client every send
+// rides; the poll/pin/reaction interfaces all satisfy it.
+type messageSender interface {
+	SendMessage(ctx context.Context, to types.JID,
+		message *waE2E.Message,
+		extra ...whatsmeow.SendRequestExtra,
+	) (whatsmeow.SendResponse, error)
+}
+
+// withBizNodes folds bizNodesFor into the caller's extra
+// (preserving its ID/MediaHandle/…), or mints one.  Plain
+// sends pass through untouched — no extra is invented.
+func withBizNodes(chat types.JID, msg *waE2E.Message,
+	extras []whatsmeow.SendRequestExtra,
+) []whatsmeow.SendRequestExtra {
+	nodes := bizNodesFor(chat, msg)
+	if len(nodes) == 0 {
+		return extras
+	}
+	if len(extras) == 0 {
+		extras = []whatsmeow.SendRequestExtra{{}}
+	}
+	merged := extras[0]
+	combined := make([]waBinary.Node, 0,
+		len(nodes)+len(derefNodes(merged.AdditionalNodes)))
+	combined = append(combined, nodes...)
+	combined = append(combined,
+		derefNodes(merged.AdditionalNodes)...)
+	merged.AdditionalNodes = &combined
+	return []whatsmeow.SendRequestExtra{merged}
+}
+
+func derefNodes(nodes *[]waBinary.Node) []waBinary.Node {
+	if nodes == nil {
+		return nil
+	}
+	return *nodes
+}
+
+// sendVia is the one SendMessage route: every send in this
+// package goes through it so an interactive/list payload can
+// never leave without its <biz> node, whichever verb built it.
+func sendVia(ctx context.Context, cli messageSender,
+	chat types.JID, msg *waE2E.Message,
+	extras ...whatsmeow.SendRequestExtra,
+) (whatsmeow.SendResponse, error) {
+	return cli.SendMessage(ctx, chat, msg,
+		withBizNodes(chat, msg, extras)...)
+}
+
+func (b *bridge) sendMessage(ctx context.Context,
+	chat types.JID, msg *waE2E.Message,
+	extras ...whatsmeow.SendRequestExtra,
+) (whatsmeow.SendResponse, error) {
+	return sendVia(ctx, b.cli, chat, msg, extras...)
+}
+
 // interactiveMessage builds the NativeFlow quick_reply form. A
 // header (media sends) attaches the uploaded media so the photo /
 // video / document itself carries the buttons.
@@ -1471,14 +1630,13 @@ func buildListMessagePage(body string, flat []waButton,
 	}}
 }
 
-
 // ── authored interactive verbs (wave 68) ─────────────────────────
 // send_list / send_buttons / send_flow existed only Python-side:
 // neither bridge implemented them, so authored list/CTA/flow
 // sends died "unknown cmd" live while fake-bridge tests passed.
-// whatsmeow's GenerateWABinary adds the <biz> node beside
-// interactive/list messages (see bridgeBuildInfo), so these
-// ride the same SendMessage path as keyboard sends. A refused
+// These ride the same sendVia path as keyboard sends, which
+// attaches the <biz> node receivers require (bizNodesFor —
+// whatsmeow does not add it for interactive messages). A refused
 // list/buttons send degrades to text lines naming
 // buttons_form=text (that send's route failure, the cmdSend
 // precedent); a refused flow fails verbatim — no text lookalike.
@@ -1657,7 +1815,7 @@ func authoredButtonLines(buttons []authoredButton) string {
 // like cmdSend's send closure (edit targets + forward cache).
 func (b *bridge) sendAndRemember(ctx context.Context, chat types.JID,
 	msg *waE2E.Message, text string) (types.MessageID, error) {
-	resp, err := b.cli.SendMessage(ctx, chat, msg)
+	resp, err := b.sendMessage(ctx, chat, msg)
 	if err != nil {
 		return "", err
 	}
@@ -1926,7 +2084,7 @@ func (b *bridge) cmdSend(ctx context.Context, cc *clientConn, id string, req req
 
 	flat := parseButtons(req)
 	send := func(msg *waE2E.Message) (types.MessageID, error) {
-		resp, err := b.cli.SendMessage(ctx, chat, msg)
+		resp, err := b.sendMessage(ctx, chat, msg)
 		if err != nil {
 			return "", err
 		}
@@ -2154,7 +2312,7 @@ func (b *bridge) cmdEdit(ctx context.Context, cc *clientConn, id string, req req
 				text, chunks[0], nil, nil)
 		}
 		edit := b.cli.BuildEdit(chat, types.MessageID(mid), content)
-		if _, err := b.cli.SendMessage(ctx, chat, edit); err != nil {
+		if _, err := b.sendMessage(ctx, chat, edit); err != nil {
 			b.fail(cc, id, err)
 			return
 		}
@@ -2177,10 +2335,10 @@ func (b *bridge) cmdEdit(ctx context.Context, cc *clientConn, id string, req req
 					continuedBody(i+1, pages), chunks[i],
 					nil, nil)
 			}
-			resp, err := b.cli.SendMessage(ctx, chat, page)
+			resp, err := b.sendMessage(ctx, chat, page)
 			if err != nil {
 				rest := flat[i*pageSize:]
-				if tresp, terr := b.cli.SendMessage(ctx, chat,
+				if tresp, terr := b.sendMessage(ctx, chat,
 					b.textMessage(buttonLines(rest),
 						nil)); terr == nil {
 					ids = append(ids, string(tresp.ID))
@@ -2211,7 +2369,7 @@ func (b *bridge) cmdEdit(ctx context.Context, cc *clientConn, id string, req req
 	}
 	edit := b.cli.BuildEdit(chat, types.MessageID(mid),
 		&waE2E.Message{Conversation: proto.String(text)})
-	if _, err := b.cli.SendMessage(ctx, chat, edit); err != nil {
+	if _, err := b.sendMessage(ctx, chat, edit); err != nil {
 		b.fail(cc, id, err)
 		return
 	}
@@ -2398,8 +2556,8 @@ func (b *bridge) uploadSoundAudio(ctx context.Context, chat types.JID,
 	}
 	audio := &waE2E.AudioMessage{
 		URL: proto.String(up.URL), DirectPath: proto.String(up.DirectPath),
-		MediaKey: up.MediaKey,
-		Mimetype: proto.String("audio/ogg; codecs=opus"),
+		MediaKey:   up.MediaKey,
+		Mimetype:   proto.String("audio/ogg; codecs=opus"),
 		FileSHA256: up.FileSHA256, FileEncSHA256: up.FileEncSHA256,
 		FileLength: proto.Uint64(up.FileLength),
 	}
@@ -2602,7 +2760,7 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 	// sendFollow dispatches a keyboard follow-up page and
 	// caches it like the media itself.
 	sendFollow := func(sent *waE2E.Message) (types.MessageID, error) {
-		resp, err := b.cli.SendMessage(ctx, chat, sent)
+		resp, err := b.sendMessage(ctx, chat, sent)
 		if err != nil {
 			return "", err
 		}
@@ -2656,7 +2814,7 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 				wrapped = interactiveMessage(
 					caption, chunks[0], nil, header)
 			}
-			if resp, err := b.cli.SendMessage(ctx, chat, wrapped); err == nil {
+			if resp, err := b.sendMessage(ctx, chat, wrapped); err == nil {
 				rememberMedia(wrapped, resp.ID)
 				ids := []string{string(resp.ID)}
 				// Continuation pages follow the media; a
@@ -2698,7 +2856,7 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 			case m.DocumentMessage != nil:
 				m.DocumentMessage.Caption = proto.String(full)
 			}
-			resp, err := b.cli.SendMessage(ctx, chat, msg)
+			resp, err := b.sendMessage(ctx, chat, msg)
 			if err != nil {
 				b.fail(cc, id, err)
 				return
@@ -2713,7 +2871,7 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 	if ptv {
 		out = asVideoNote(msg)
 	}
-	resp, err := b.cli.SendMessage(ctx, chat, out)
+	resp, err := b.sendMessage(ctx, chat, out)
 	if err != nil {
 		b.fail(cc, id, err)
 		return
@@ -2759,7 +2917,7 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 		// Audio (or a special form, or the text form): the
 		// media is out; its caption/actions follow as text in
 		// the same command.
-		followResp, err := b.cli.SendMessage(ctx, chat,
+		followResp, err := b.sendMessage(ctx, chat,
 			b.textMessage(follow, nil))
 		if err != nil {
 			b.fail(cc, id, err)
@@ -3087,7 +3245,7 @@ func (b *bridge) cmdStatusSend(ctx context.Context, cc *clientConn, id string, r
 			BackgroundArgb: proto.Uint32(0xFF000000),
 		}}
 	}
-	resp, err := b.cli.SendMessage(ctx, types.StatusBroadcastJID,
+	resp, err := b.sendMessage(ctx, types.StatusBroadcastJID,
 		msg)
 	if err != nil {
 		b.fail(cc, id, err)
@@ -3153,7 +3311,7 @@ func (b *bridge) cmdGroupStatusSend(ctx context.Context, cc *clientConn, id stri
 		Text:           proto.String(text),
 		BackgroundArgb: proto.Uint32(0xFF000000),
 	}}}}
-	resp, err := b.cli.SendMessage(ctx, to, msg)
+	resp, err := b.sendMessage(ctx, to, msg)
 	if err != nil {
 		b.fail(cc, id, err)
 		return
@@ -3748,7 +3906,7 @@ func sendStatusReaction(ctx context.Context, cli statusReactClient,
 	poster types.JID, msgID types.MessageID, emoji string) error {
 	msg := cli.BuildReaction(types.StatusBroadcastJID, poster,
 		msgID, emoji)
-	_, err := cli.SendMessage(ctx, poster, msg)
+	_, err := sendVia(ctx, cli, poster, msg)
 	return err
 }
 
@@ -3859,7 +4017,7 @@ func (b *bridge) cmdReact(ctx context.Context, cc *clientConn, id string, req re
 		}
 		msg := b.cli.BuildReaction(keyChat, keySender, keyID,
 			emoji)
-		if _, err := b.cli.SendMessage(ctx, keyChat, msg); err != nil {
+		if _, err := b.sendMessage(ctx, keyChat, msg); err != nil {
 			b.fail(cc, id, err)
 			return
 		}
@@ -3885,7 +4043,7 @@ func (b *bridge) cmdReact(ctx context.Context, cc *clientConn, id string, req re
 	}
 	msg := b.cli.BuildReaction(chat, sender,
 		types.MessageID(mid), emoji)
-	if _, err := b.cli.SendMessage(ctx, chat, msg); err != nil {
+	if _, err := b.sendMessage(ctx, chat, msg); err != nil {
 		b.fail(cc, id, err)
 		return
 	}
@@ -3934,7 +4092,7 @@ func (b *bridge) cmdForward(ctx context.Context, cc *clientConn, id string, req 
 		b.reply(cc, id, map[string]any{"ok": false, "error": ferr})
 		return
 	}
-	resp, err := b.cli.SendMessage(ctx, dest, msg)
+	resp, err := b.sendMessage(ctx, dest, msg)
 	if err != nil {
 		b.fail(cc, id, err)
 		return

@@ -526,6 +526,69 @@ class TestCamera3dSeam:
         assert record["renderer3d"]["renderer"] in registered_renderers()
         assert record["renderer3d"]["surface"] == "format3d"
 
+    def test_present_rung_serves_without_provisioning(self):
+        # Offline degradation, fake legs: a capable rung that is
+        # not present must not be provisioned (its full probe —
+        # download/build — never runs) when a present rung serves
+        # format3d, and a rung that cannot serve the surface is
+        # refused from its capabilities without any probe at all.
+        from nomorals.media.edit_engine.scene3d import (
+            RendererCapabilities,
+            RendererProbe,
+            get_renderer,
+            register_renderer,
+            registered_renderers,
+            unregister_renderer,
+        )
+
+        class _Rung:
+            def __init__(self, name, surfaces, present):
+                self.name = name
+                self._surfaces = surfaces
+                self._present = present
+                self.full_probes = 0
+
+            def capabilities(self):
+                return RendererCapabilities(
+                    surfaces=self._surfaces, deterministic=True)
+
+            def present_probe(self):
+                return RendererProbe(self._present,
+                                     "" if self._present
+                                     else f"{self.name} not present")
+
+            def probe(self):
+                self.full_probes += 1
+                return RendererProbe(True, "")
+
+            def render_frames(self, scene, *, frames, workdir):
+                raise AssertionError("apply does not render")
+
+        saved = {name: get_renderer(name)
+                 for name in registered_renderers()}
+        for name in saved:
+            unregister_renderer(name)
+        absent = _Rung("absent3d", ("scene3d", "format3d"), False)
+        gap = _Rung("gap3d", ("scene3d",), True)
+        present = _Rung("present3d", ("scene3d", "format3d"), True)
+        try:
+            for rung in (absent, gap, present):
+                register_renderer(rung)
+            spec = EditSpec(clips=[{"path": "a.mp4", "duration": 1.0}])
+            _spec, record = apply_format(spec, "camera3d")
+        finally:
+            for name in ("absent3d", "gap3d", "present3d"):
+                unregister_renderer(name)
+            for renderer in saved.values():
+                register_renderer(renderer)
+        assert record["renderer3d"]["renderer"] == "present3d"
+        assert absent.full_probes == 0
+        assert gap.full_probes == 0
+        refused = {e["renderer"]: e["reason"]
+                   for e in record["renderer3d"]["refused"]}
+        assert "provisioning deferred" in refused["absent3d"]
+        assert "format3d" in refused["gap3d"]
+
 
 # ---------------------------------------------------------------------------
 # Surfaces — brain tool, CLI, PARITY record

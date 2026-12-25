@@ -232,6 +232,10 @@ class UpdateReport:
     db_restore_deferred: str = ""
     #: This run's id — the exactly-once owner-report key.
     run_id: str = ""
+    #: Wave 76: the WhatsApp bridge was rebuilt/re-pinned this run
+    #: and the running bridge must restart onto it, even when the
+    #: code pull itself landed nothing.
+    bridge_restart_needed: bool = False
 
     def record(self, name: str, ok: bool, detail: str = "") -> None:
         self.steps.append({"step": name, "ok": ok, "detail": detail})
@@ -249,6 +253,7 @@ class UpdateReport:
             "quarantined": self.quarantined,
             "db_restore_deferred": self.db_restore_deferred,
             "run_id": self.run_id,
+            "bridge_restart_needed": self.bridge_restart_needed,
         }
 
     def render(self) -> str:
@@ -560,6 +565,13 @@ def default_advisory_checks(
     return checks
 
 
+def _default_bridge_updater(repo_dir: Path) -> Any:
+    """Wave 76: bring WhatsApp bridges to latest on plain update."""
+    from ..social.chat.whatsapp_bridge_rebuild import (
+        plain_word_bridge_update)
+    return plain_word_bridge_update(repo_dir)
+
+
 class UpdateManager:
     """Run a transactional update of the Devon installation."""
 
@@ -576,6 +588,7 @@ class UpdateManager:
         quiesce: QuiesceFn | None = None,
         media_cache_sweeper: Any | None = None,
         font_pruner: Any | None = None,
+        bridge_updater: Any | None = None,
     ) -> None:
         self.repo_dir = Path(repo_dir)
         self.snapshots = snapshots
@@ -611,6 +624,16 @@ class UpdateManager:
         # Sans) and the scope (pack tier only, never the core
         # subset, never an owner-local dir, never a system font).
         self._font_pruner = font_pruner
+        # Wave 76 bridge currency: plain "update" also brings the
+        # WhatsApp bridges to latest (radar pins, rebuild, npm ci).
+        # Production construction gets the real leg; injected
+        # constructions only when they pass one explicitly.
+        if bridge_updater is not None:
+            self._bridge_updater = bridge_updater
+        elif health_checks is None:
+            self._bridge_updater = _default_bridge_updater
+        else:
+            self._bridge_updater = None
         #: What the self-clear step (step 0.55) freed, in plain
         #: words — the disk preflight names it when it still has
         #: to refuse, so the refusal never claims nothing was
@@ -1259,10 +1282,16 @@ class UpdateManager:
         # date" and STOPS (the chat layer sees from_sha == to_sha and
         # does not restart either).
         if pull and new_sha and previous_sha and new_sha == previous_sha:
+            # Code is current, but the WhatsApp bridges may not be
+            # (wave 76: stale bridges were the buttons cause) —
+            # plain "update" still brings them to latest.
+            self._run_bridge_currency(report)
             report.record(
                 "up_to_date", True,
                 f"already up to date at {new_sha[:12]} — no migration, "
-                "health gate, rollback or restart needed")
+                "health gate or rollback needed"
+                + ("; bridge rebuilt, restart needed"
+                   if report.bridge_restart_needed else ""))
             report.ok = True
             report.seconds = time.monotonic() - started
             self._journal({"run_id": run_id, "event": "complete",
@@ -1335,6 +1364,7 @@ class UpdateManager:
         # proven: it informs the report, it can never change the
         # outcome (see _run_advisory).
         self._run_advisory(report, run_id=run_id)
+        self._run_bridge_currency(report)
 
         # This run just migrated and health-checked the LIVE database
         # and adopted it as the base — so a pending-restore marker an
@@ -1389,6 +1419,32 @@ class UpdateManager:
         self._append_history(report)
         _log.info("update completed cleanly")
         return report
+
+    def _run_bridge_currency(self, report: UpdateReport) -> None:
+        """Wave 76: bridge currency leg of plain-word update.
+
+        Never rolls back code: a bridge failure is named in plain
+        words with the retry ("say 'update'"), the code update
+        stands. Sets bridge_restart_needed when a rebuilt bridge
+        must be restarted onto.
+        """
+        if self._bridge_updater is None:
+            return
+        try:
+            result = self._bridge_updater(self.repo_dir)
+            ok = bool(getattr(result, "ok", False))
+            verdict = str(getattr(result, "plain_verdict", "")
+                          or getattr(result, "detail", "") or "")
+            report.bridge_restart_needed = bool(
+                getattr(result, "restart_needed", False))
+            report.record("bridge_currency", ok,
+                          verdict or "bridge currency checked")
+        except Exception as exc:  # noqa: BLE001 - named, never fatal
+            report.record(
+                "bridge_currency", False,
+                f"WhatsApp bridge update could not run "
+                f"({type(exc).__name__}: {exc}) — say 'update' "
+                "and Devon retries it herself")
 
     def _run_advisory(self, report: UpdateReport, *,
                       run_id: str = "") -> None:

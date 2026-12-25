@@ -17469,6 +17469,11 @@ class RuntimeGroupMixin:
 
         surface = self._group_surface()
         cfg = surface.cleanup_cfg(key)
+        # The scan is a read, so it still runs under the owner's
+        # standing stop (and with removals off) — but it must not
+        # offer removal buttons the act paths would refuse.
+        stopped = self._cleanup_owner_stopped()
+        removals_on = bool(cfg.get("enabled", True))
         days = int(cfg.get("inactive_days")
                    or DEFAULT_INACTIVE_DAYS)
         findings, roster = self._cleanup_scan(
@@ -17505,7 +17510,9 @@ class RuntimeGroupMixin:
             "on the upkeep cycle: "
             f"{'on' if cfg.get('auto_deleted', True) else 'off'}"
             + " (" + cmd("/gsettings cleanup auto on|off") + ")",
-        ])
+        ] + (["⚠️ telegram is under your standing stop — "
+               "removals stay held until you start it again; "
+               "this scan still reads."] if stopped else []))
         coverage = [
             f"scanned {cov['scanned']} members from "
             f"{roster['source']}",
@@ -17576,9 +17583,19 @@ class RuntimeGroupMixin:
             -(-max(len(findings["deleted"]),
                     len(findings["inactive"]),
                     len(findings["unknown"])) // per_page))
-        note = ("scan only — nothing was removed. "
-                + cmd("/rmdeleted") + " removes the deleted · " + cmd("/rminactive") + " " +
-                "removes the inactive.")
+        if stopped:
+            note = ("scan only — nothing was removed. "
+                    "telegram is under your standing stop — "
+                    "removals stay held until you start it "
+                    "again.")
+        elif not removals_on:
+            note = ("scan only — nothing was removed. "
+                    "member cleanup removals are off in this "
+                    "group.")
+        else:
+            note = ("scan only — nothing was removed. "
+                    + cmd("/rmdeleted") + " removes the deleted · " + cmd("/rminactive") + " " +
+                    "removes the inactive.")
         if total_pages > 1:
             note += (f" Page {min(page, total_pages)} of "
                      + f"{total_pages} — " + cmd("/cleanup <n>") + " for more.")
@@ -17598,10 +17615,12 @@ class RuntimeGroupMixin:
 
         _cur = min(page, total_pages)
         _rows: list = []
-        if findings["deleted"]:
-            _rows.append([("🗑️ Remove deleted", "rmdeleted")])
-        if findings["inactive"]:
-            _rows.append([("🧹 Remove inactive", "rminactive")])
+        if not stopped and removals_on:
+            if findings["deleted"]:
+                _rows.append([("🗑️ Remove deleted", "rmdeleted")])
+            if findings["inactive"]:
+                _rows.append([("🧹 Remove inactive",
+                               "rminactive")])
         _page_row = []
         if _cur > 1:
             _page_row.append(("◀ Prev", f"cleanup {_cur - 1}"))
@@ -17708,13 +17727,38 @@ class RuntimeGroupMixin:
             return "removed", ""
         return "failed", ""
 
+    @staticmethod
+    def _cleanup_stop_refusal() -> str:
+        """The one standing-stop refusal every cleanup ACT
+        returns — /rmdeleted and a confirmed /rminactive alike,
+        so no removal path can drift past the owner's stop."""
+        return ("telegram is under your standing stop — "
+                "it stays halted until you start it again; "
+                "nothing was removed.")
+
+    @staticmethod
+    def _cleanup_removals_off_reply():  # type: ignore[no-untyped-def]
+        """The one removals-off refusal every cleanup ACT
+        returns, with its recovery buttons declared."""
+        from ...social.chat.tgbot_buttons import actionable
+
+        return actionable(
+            "member cleanup removals are off in this group. "
+            "The scan still runs.",
+            [[("🧹 Turn removals back on",
+               "gsettings cleanup on")],
+             [("🔍 Run the scan", "cleanup")]],
+            session="cleanup", session_edit=True)
+
     def _cleanup_remove(self, message, *, which: str,  # type: ignore[no-untyped-def]
                         days_override: int | None = None) -> str:
-        """Shared removal engine for /rmdeleted and /rminactive:
-        fresh scan → per-target standing re-check → kick through
-        the admin seam (_mod_run journals every outcome) → the
-        ledger learns the member is out.  One member's failure
-        never aborts the rest and never reports as success."""
+        """Removal engine for /rmdeleted (/rminactive acts
+        through its registry confirm plan, sharing the act
+        gates and _cleanup_act_on): fresh scan → per-target
+        standing re-check → kick through the admin seam
+        (_mod_run journals every outcome) → the ledger learns
+        the member is out.  One member's failure never aborts
+        the rest and never reports as success."""
         key, err = self._cleanup_gate(message)
         if err:
             return err
@@ -17724,24 +17768,14 @@ class RuntimeGroupMixin:
         # command re-opens it except the owner starting the
         # platform again.
         if self._cleanup_owner_stopped():
-            return ("telegram is under your standing stop — "
-                    "it stays halted until you start it again; "
-                    "nothing was removed.")
+            return self._cleanup_stop_refusal()
         from ...social.chat.group_cleanup import (
             DEFAULT_INACTIVE_DAYS)
 
         surface = self._group_surface()
         cfg = surface.cleanup_cfg(key)
         if not cfg.get("enabled", True):
-            from ...social.chat.tgbot_buttons import actionable
-
-            return actionable(
-                "member cleanup removals are off in this group. "
-                "The scan still runs.",
-                [[("🧹 Turn removals back on",
-                   "gsettings cleanup on")],
-                 [("🔍 Run the scan", "cleanup")]],
-                session="cleanup", session_edit=True)
+            return self._cleanup_removals_off_reply()
         days = days_override or int(
             cfg.get("inactive_days") or DEFAULT_INACTIVE_DAYS)
         findings, roster = self._cleanup_scan(
@@ -18684,7 +18718,14 @@ class RuntimeGroupMixin:
         rights in THIS group (multi-tenant: Stephanie need not be
         present).  Bare /rminactive [days] only scans and renders
         coverage/candidates/unknowns with declared confirm/cancel
-        buttons; removal happens only on confirm <token>."""
+        buttons; removal happens only on confirm <token>.  The
+        scan is a read (it runs under the owner's standing stop
+        and with removals off, offering no confirm button then);
+        the confirm is the act, so it refuses under the standing
+        stop and with removals off exactly like /rmdeleted —
+        this path must never drift past those gates just because
+        it acts through the registry plan instead of
+        _cleanup_remove."""
         key, err = self._cleanup_gate(message)
         if err:
             return err
@@ -18721,13 +18762,33 @@ class RuntimeGroupMixin:
             MemberRegistry, PlatformRosterAdapter, declared_actions,
             render_rminactive)
         surface = self._group_surface()
+        cfg = surface.cleanup_cfg(key)
         if days is None:
             from ...social.chat.group_cleanup import DEFAULT_INACTIVE_DAYS
-            days = int(surface.cleanup_cfg(key).get("inactive_days")
+            days = int(cfg.get("inactive_days")
                        or DEFAULT_INACTIVE_DAYS)
         registry = getattr(self, "_member_registry", None)
         if registry is None:
             registry = self._member_registry = MemberRegistry()
+        stopped = self._cleanup_owner_stopped()
+        removals_on = bool(cfg.get("enabled", True))
+        if cancel:
+            # Cancel is a real act on the plan, not a caption:
+            # the token must die here or a later confirm (tap
+            # replay, stale button) could still execute it.
+            out = registry.cancel_plan(key, cancel)
+            if out.get("cancelled"):
+                return ("inactive-removal plan cancelled — "
+                        "nobody removed.")
+            return ("that inactive-removal plan is already "
+                    "settled — nobody removed by cancelling it.")
+        if confirm and stopped:
+            # Refuse before touching the plan: the token is not
+            # consumed, so the same plan can still be confirmed
+            # once the owner starts the platform again.
+            return self._cleanup_stop_refusal()
+        if confirm and not removals_on:
+            return self._cleanup_removals_off_reply()
         platform = str(message.chat.platform or "")
         try:
             registry.import_ledger(key, surface.members(key),
@@ -18743,8 +18804,6 @@ class RuntimeGroupMixin:
             except Exception:  # noqa: BLE001 - coverage labelled
                 pass
         actor = str(getattr(message, "sender_id", "") or "")
-        if cancel:
-            return "inactive-removal plan cancelled — nobody removed."
         if confirm:
             def _remover(group_key, member):  # type: ignore[no-untyped-def]
                 surfaces = member.get("surfaces") or []
@@ -18776,6 +18835,21 @@ class RuntimeGroupMixin:
         except Exception:  # noqa: BLE001 - scan still honest
             pass
         buttons = declared_actions(result)
+        if stopped or not removals_on:
+            # A held scan still reads, but it offers no confirm
+            # tap the act gate would refuse (cancel stays: the
+            # plan it minted can still be called off).
+            text += ("\n⚠️ telegram is under your standing "
+                     "stop — removals stay held until you start "
+                     "it again; nothing was removed."
+                     if stopped else
+                     "\n⚠️ member cleanup removals are off in "
+                     "this group — nothing was removed.")
+            buttons = [[pair for pair in row
+                        if not pair[1].startswith(
+                            "rminactive confirm")]
+                       for row in buttons]
+            buttons = [row for row in buttons if row]
         if buttons:
             from ...social.chat.tgbot_buttons import actionable
             return actionable(text, buttons, session="rminactive",

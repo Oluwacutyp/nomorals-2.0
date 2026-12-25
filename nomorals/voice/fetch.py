@@ -300,6 +300,48 @@ def default_cache_dir(name: str) -> str:
     return str(nm_path("voice_models", name))
 
 
+def _offline() -> bool:
+    """Owner offline switch (NM_OFFLINE, or HF's own): a fetch must
+    not attempt a download — it fails helpfully instead."""
+    return any(
+        (os.environ.get(var) or "").strip().lower()
+        in ("1", "true", "yes", "on")
+        for var in ("NM_OFFLINE", "HF_HUB_OFFLINE"))
+
+
+def _download_snapshot(repo_id: str, dest: str,
+                       revision: str = "main",
+                       allow_patterns: list | None = None) -> str:
+    """One snapshot download, errors wrapped helpfully.
+
+    A network/SSL/repo failure surfaces as a RuntimeError naming
+    the repo and the routes out (--repo for a mirror/fine-tune,
+    pre-fetch while online) — never a raw transport error. Offline
+    (NM_OFFLINE/HF_HUB_OFFLINE) no download is attempted at all."""
+    if _offline():
+        raise RuntimeError(
+            f"offline (NM_OFFLINE/HF_HUB_OFFLINE set) — not "
+            f"attempting to download {repo_id!r}; pre-fetch it while "
+            f"online, point --repo at a local mirror, or unset the "
+            f"offline switch")
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError as exc:
+        raise RuntimeError(
+            "huggingface_hub is not installed — pip install huggingface_hub"
+        ) from exc
+    try:
+        return snapshot_download(repo_id=repo_id, revision=revision,
+                                 local_dir=dest,
+                                 allow_patterns=allow_patterns)
+    except Exception as exc:  # noqa: BLE001 — wrapped, named, chained
+        raise RuntimeError(
+            f"could not download {repo_id!r} from HuggingFace: "
+            f"{exc}. Check the network and the repo id, pass --repo "
+            f"for a mirror/fine-tune, or pre-fetch while online and "
+            f"reuse the local cache") from exc
+
+
 #: Piper voices on HuggingFace (rhasspy/piper-voices). Layout verified
 #: 2026-10-09 against the live repo tree:
 #: ``{lang}/{locale}/{speaker}/{quality}/{voice}.onnx`` plus the
@@ -336,6 +378,12 @@ def fetch_piper_voice(voice_id: str, dest_dir: str = "") -> str:
     or the fetch cache), exactly where :class:`PiperBackend` looks.
     Returns the ``.onnx`` path. Needs ``huggingface_hub`` (lazy import).
     """
+    if _offline():
+        raise RuntimeError(
+            f"offline (NM_OFFLINE/HF_HUB_OFFLINE set) — not "
+            f"attempting to download piper voice {voice_id!r} from "
+            f"{_PIPER_VOICES_REPO!r}; pre-fetch it while online or "
+            f"unset the offline switch")
     try:
         from huggingface_hub import hf_hub_download
     except ImportError as exc:
@@ -400,21 +448,13 @@ def fetch_model(name: str, dest: str = "", repo: str = "",
         raise ValueError(
             f"no verified HuggingFace repo for {key!r} yet — pass "
             f"--repo explicitly (see the registry notes for {key!r})")
-    try:
-        from huggingface_hub import snapshot_download
-    except ImportError as exc:
-        raise RuntimeError(
-            "huggingface_hub is not installed — pip install huggingface_hub"
-        ) from exc
-
     target_dir = dest or default_cache_dir(key)
     # Weights-only when the registry says so (e.g. orpheus: the repo
     # also hosts training artifacts that must never be fetched).
     allow = MODEL_REGISTRY[key].get("allow_patterns")
-    path = snapshot_download(repo_id=target_repo, revision=revision,
-                             local_dir=target_dir,
-                             allow_patterns=allow or None)
-    return path
+    return _download_snapshot(target_repo, target_dir,
+                              revision=revision,
+                              allow_patterns=allow or None)
 
 
 # ---------------------------------------------------------------------------
@@ -423,14 +463,8 @@ def fetch_model(name: str, dest: str = "", repo: str = "",
 
 
 def _snapshot(repo_id: str, dest: str) -> str:
-    try:
-        from huggingface_hub import snapshot_download
-    except ImportError as exc:
-        raise RuntimeError(
-            "huggingface_hub is not installed — pip install huggingface_hub"
-        ) from exc
     os.makedirs(dest, exist_ok=True)
-    return snapshot_download(repo_id=repo_id, local_dir=dest)
+    return _download_snapshot(repo_id, dest)
 
 
 def fetch_kitten_model(model_id: str = "KittenML/kitten-tts-nano-0.1",

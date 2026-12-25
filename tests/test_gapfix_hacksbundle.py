@@ -408,13 +408,41 @@ def test_rmdeleted_refuses_when_platform_stopped():
     assert adapter.calls == []
 
 
+def _confirm_token(out):
+    """The confirm payload a dry-run scan declares, or None."""
+    for row in (getattr(out, "buttons", None) or []):
+        for _label, data in row:
+            if data.startswith("rminactive confirm "):
+                return data.split()[-1]
+    return None
+
+
 def test_rminactive_refuses_when_platform_stopped():
+    # Bare /rminactive is a dry-run scan by registry law
+    # (pinned in test_group_cleanup.py): a read, so it still
+    # runs under the stop — but it names the stop, offers no
+    # confirm tap, and removes nobody.  The ACT is the
+    # confirm, and that refuses under the stop even when the
+    # plan was minted before the stop landed.
     mixin, surface, adapter = _rig(
-        _members_now(), _ledger_old_now(),
-        stopped={"telegram": True})
+        _members_now(), _ledger_old_now())
+    token = _confirm_token(mixin._control_rminactive("90", _msg()))
+    assert token
+    assert adapter.calls == []  # the scan removed nobody
+    mixin._fake_registry.set_stopped("telegram", True)
     out = mixin._control_rminactive("90", _msg())
     assert "standing stop" in out
+    assert _confirm_token(out) is None
     assert adapter.calls == []
+    out = mixin._control_rminactive(f"confirm {token}", _msg())
+    assert "standing stop" in out
+    assert "nothing was removed" in out
+    assert adapter.calls == []
+    # The refusal did not consume the plan: once the owner
+    # starts the platform again the same confirm still acts.
+    mixin._fake_registry.set_stopped("telegram", False)
+    mixin._control_rminactive(f"confirm {token}", _msg())
+    assert ("ban", "ghost") in adapter.calls
 
 
 def test_cleanup_scan_still_reads_when_platform_stopped():
@@ -422,7 +450,16 @@ def test_cleanup_scan_still_reads_when_platform_stopped():
         _members_now(), _ledger_old_now(),
         stopped={"telegram": True})
     out = mixin._control_cleanup("", _msg())
-    assert "deleted" in out.lower()
+    # The scan is a button-carrying card (gapfix144), not a
+    # bare string — its text is the read, and under the stop
+    # it must not offer the removal taps it would refuse.
+    assert "deleted" in str(out).lower()
+    assert "standing stop" in str(out)
+    payloads = [data for row in (getattr(out, "buttons", None)
+                                 or [])
+                for _label, data in row]
+    assert "rmdeleted" not in payloads
+    assert "rminactive" not in payloads
     assert adapter.calls == []  # the scan removes nothing
 
 
@@ -437,12 +474,49 @@ def test_rmdeleted_kicks_only_the_deleted():
 
 
 def test_rminactive_kicks_inactive_never_unknown():
+    # Dry-run first (registry law): the bare scan kicks
+    # nobody; the confirm tap is what kicks — and only the
+    # evidenced inactive member.
     mixin, surface, adapter = _rig(_members_now(), _ledger_old_now())
-    mixin._control_rminactive("90", _msg())
+    token = _confirm_token(mixin._control_rminactive("90", _msg()))
+    assert token
+    assert adapter.calls == []
+    mixin._control_rminactive(f"confirm {token}", _msg())
     assert ("ban", "ghost") in adapter.calls
     assert ("ban", "hidden") not in adapter.calls  # no evidence
     assert ("ban", "dead") not in adapter.calls  # deleted ≠ inactive
     assert ("ban", "admin1") not in adapter.calls
+
+
+def test_rminactive_cancel_kills_the_plan():
+    # Cancel must cancel the registry plan itself, not just
+    # caption it — a confirm after cancel removes nobody.
+    mixin, surface, adapter = _rig(_members_now(), _ledger_old_now())
+    token = _confirm_token(mixin._control_rminactive("90", _msg()))
+    assert token
+    out = mixin._control_rminactive(f"cancel {token}", _msg())
+    assert "cancelled" in out
+    mixin._control_rminactive(f"confirm {token}", _msg())
+    assert adapter.calls == []
+
+
+def test_rminactive_confirm_refuses_when_removals_off():
+    # The group's removals-off switch binds the confirm act
+    # exactly as it binds /rmdeleted; the scan still reads
+    # and offers no confirm tap.
+    mixin, surface, adapter = _rig(_members_now(), _ledger_old_now())
+    token = _confirm_token(mixin._control_rminactive("90", _msg()))
+    assert token
+    entry = surface.store.group(_GROUP)
+    settings = entry.setdefault("settings", {})
+    settings["cleanup"] = {"enabled": False}
+    surface.store.save()
+    out = mixin._control_rminactive("90", _msg())
+    assert "removals are off" in str(out)
+    assert _confirm_token(out) is None
+    out = mixin._control_rminactive(f"confirm {token}", _msg())
+    assert "removals are off" in str(out)
+    assert adapter.calls == []
 
 
 # ── 2. the automatic drive holds ─────────────────────────────────────────────
