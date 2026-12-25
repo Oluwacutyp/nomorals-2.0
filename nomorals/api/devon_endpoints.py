@@ -357,6 +357,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/shorten", "devon_shorten"),
     ("POST", "/v1/devon/unshorten", "devon_unshorten"),
     ("GET", "/v1/devon/bible", "devon_bible"),
+    ("GET", "/v1/devon/prayer", "devon_prayer"),
+    ("GET", "/v1/devon/quran", "devon_quran"),
     ("POST", "/v1/devon/translate", "devon_translate"),
 ]
 
@@ -388,6 +390,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/shorten": "Shorten a URL (is.gd → v.gd → tinyurl)",
     "POST /v1/devon/unshorten": "Follow a short URL to its destination",
     "GET /v1/devon/bible": "Bible passage lookup (bible-api.com → bolls.life)",
+    "GET /v1/devon/prayer": "Prayer times computed locally (?place=Lagos or ?lat=&lon=&tz=, ?method=&asr=)",
+    "GET /v1/devon/quran": "Quran lookup quoted exactly (?ref=2:255 | ?surah=36 | ?search=patience, ?edition=asad)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
 }
 
@@ -1436,6 +1440,75 @@ class DevonEndpoints:
         if not out.get("ok"):
             raise HttpError(502, "bible_failed",
                             str(out.get("reason") or "bible lookup failed"))
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_prayer(self, request: Request) -> tuple[int, str, bytes]:
+        from datetime import date as _date
+
+        from nomorals.tools import faith
+
+        place = (request.query.get("place")
+                 or request.query.get("q") or "").strip()
+        lat_q = request.query.get("lat")
+        lon_q = request.query.get("lon")
+        tz = (request.query.get("tz") or "").strip()
+        label = place
+        try:
+            if lat_q is not None and lon_q is not None:
+                lat, lon = float(lat_q), float(lon_q)
+                tz = tz or "UTC"
+            elif place:
+                lat, lon, geo_tz, label = faith._place_coords(place)
+                tz = tz or geo_tz
+            else:
+                raise HttpError(
+                    400, "bad_input",
+                    "send ?place=Lagos or ?lat=6.52&lon=3.38&tz=Africa/Lagos")
+            on = (_date.fromisoformat(request.query["date"])
+                  if request.query.get("date")
+                  else faith._today(tz))
+            result = faith.compute_prayer_times(
+                lat, lon, on, tz,
+                (request.query.get("method") or "mwl").strip(),
+                int(request.query.get("asr") or 1))
+        except HttpError:
+            raise
+        except (ValueError, KeyError) as exc:
+            raise HttpError(400, "bad_input", str(exc)[:400]) from None
+        result["place"] = label
+        result["hijri"] = faith.hijri_from_gregorian(on)
+        result["next"] = faith.next_prayer(result)
+        return 200, "application/json", _json_bytes(result)
+
+    def h_devon_quran(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import faith
+
+        edition = (request.query.get("edition") or "asad").strip()
+        try:
+            if request.query.get("search"):
+                out = faith.quran_search(request.query["search"], edition)
+            elif request.query.get("surah"):
+                raw = request.query["surah"].strip()
+                number = (int(raw) if raw.isdigit()
+                          else faith.surah_by_name(raw))
+                if number is None:
+                    raise HttpError(404, "surah_not_found",
+                                    f"unknown surah {raw!r}")
+                out = faith.quran_surah(number, edition)
+            elif request.query.get("ref") or request.query.get("q"):
+                out = faith.quran_ayah(
+                    request.query.get("ref") or request.query["q"],
+                    edition)
+            else:
+                raise HttpError(
+                    400, "bad_input",
+                    "send ?ref=2:255, ?surah=36 or ?search=patience")
+        except HttpError:
+            raise
+        except ValueError as exc:
+            raise HttpError(400, "bad_input", str(exc)[:400]) from None
+        except Exception as exc:  # noqa: BLE001 - text rung down
+            raise HttpError(502, "quran_failed", str(exc)[:300]) from None
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:

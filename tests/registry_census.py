@@ -115,7 +115,9 @@ from __future__ import annotations
 #: 1180 after wave-28 (__arena_tick__ living-world heartbeat +
 #: __home_tick__ HomeHub heartbeat; measured live 2026-12-23
 #: integrator: 1180 tools, 0 failed modules).
-TOOL_CENSUS = 1180
+#: 1182 after Wave-1 faith parity (prayer_times + quran tools,
+#: neither derives needs-brain — both declared False).
+TOOL_CENSUS = 1182
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise

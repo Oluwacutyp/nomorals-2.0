@@ -3942,6 +3942,7 @@ class ToolRegistry:
             "sandbox_code", "scriptgen",
             "trace_view",
             "sceneintel", "scene_spawn", "scene_project", "directed", "seer", "shell", "show", "vtuber", "side_chats", "smarthome", "system_profile", "ssh_socks", "traindata", "trainruns", "translate", "vision", "visuals", "voice_live", "voicestudio", "web", "weather",
+            "faith",  # prayer times computed locally + quran lookup (Wave-1 parity)
             "federated_search",  # federated search + retrieval spine brain tools
             "webgames",  # autonomous web-game farming — Life Sim runner (craft-webgames round)
             "webnav",  # non-visual DOM driver (browser-nav slice C)
