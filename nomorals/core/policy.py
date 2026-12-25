@@ -435,8 +435,8 @@ class CapabilitySet:
         expanded = _expand(self.patterns)
         # minus("memory.*") removes mem.read and mem.write: the
         # subtrahend expands through the same legacy table.
-        for cap in (c for cap in caps
-                    for c in canonical_capability_patterns(cap)):
+        for cap in (c for raw in caps
+                    for c in canonical_capability_patterns(raw)):
             expanded = {c for c in expanded if not fnmatch.fnmatchcase(c, cap)}
         return CapabilitySet(frozenset(expanded))
 
