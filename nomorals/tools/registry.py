@@ -3163,6 +3163,7 @@ class ToolRegistry:
             self._needs_brain_cache_path = Path(needs_brain_cache)
             self._needs_brain_cache_disabled = False
         self._tools: dict[str, ToolSpec] = {}
+        self._incidents: list[dict[str, str]] = []
         self.calls: list[dict[str, Any]] = []
         self._call_limit = 2000
         self.stats = {"calls": 0, "denied": 0, "errors": 0, "seconds": 0.0}
@@ -3204,6 +3205,19 @@ class ToolRegistry:
         self._idempotency_claim_stale_s = 600.0
 
     # ── registration ─────────────────────────────────────────────────────────
+    INCIDENT_KINDS = ("duplicate", "override", "community-skip",
+                      "partial-module", "custom-collision", "adoption-skip")
+
+    def record_incident(self, kind: str, name: str, reason: str) -> None:
+        if kind not in self.INCIDENT_KINDS:
+            raise ValidationError(f"unknown incident kind {kind!r}")
+        if not str(reason or "").strip():
+            raise ValidationError("incident reason required")
+        self._incidents.append({"kind": kind, "name": str(name), "reason": str(reason)})
+
+    def incidents(self) -> list[dict[str, str]]:
+        return [dict(i) for i in self._incidents]
+
     def register_capability_extension(self, capability: str) -> None:
         """Register an extension capability (outside Capability.ALL).
 
@@ -3276,6 +3290,7 @@ class ToolRegistry:
         # pass read_only=True, so register() must accept it
         # (wave 16: it raised TypeError instead).
         read_only: bool | None = None,
+        override_reason: str | None = None,
     ) -> Callable[..., Any]:
         """Register a tool, usable directly or as a decorator."""
 
@@ -3385,7 +3400,12 @@ class ToolRegistry:
                 effects=effects,
                 needs_brain=needs_brain,
             )
+            if name in self._tools and override_reason:
+                self.record_incident("override", name, override_reason)
+                self._tools[name] = spec
+                return func
             if name in self._tools:
+                self.record_incident("duplicate", name, "first registration stands")
                 # H-11: duplicate tool names must never silently
                 # overwrite — last-wins shadowing hid real tools.
                 try:
