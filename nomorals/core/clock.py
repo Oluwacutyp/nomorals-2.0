@@ -304,9 +304,13 @@ _SQL_WRITE = _re.compile(r"\b(?:INSERT|UPDATE|REPLACE)\b", _re.I)
 _SQL_READ = _re.compile(r"\b(?:SELECT|DELETE)\b", _re.I)
 _SQL_EPOCH_COL = _re.compile(
     r"\b(?:\w*_at|\w*_ts|last_\w+|created\w*|expires\w*|"
-    r"timestamp|ts|at)\b\s*(?:=|<|>|<=|>=|!=|BETWEEN|IN\b)",
+    r"scheduled\w*|\w*_date|timestamp|ts|at)\b[\"'`\]]?"
+    r"\s*(?:=|<|>|<=|>=|!=|BETWEEN|IN\b)",
     _re.I)
-_SQL_EXEC = {"execute", "executemany"}
+# Wave 106: the DB wrappers Devon actually calls — query/submit/
+# scalar bind params exactly like execute does.
+_SQL_EXEC = {"execute", "executemany", "query", "query_one",
+             "submit", "scalar"}
 
 
 def _is_wall_call(node: _ast.AST) -> bool:
@@ -420,6 +424,24 @@ def _ast_wall_proven_lines(source: str) -> dict[int, int]:
                         and _EPOCH_KEY.match(anc.args[0].value):
                     ok = True
                     break
+                # params.append(time.time()) beside an epoch-
+                # column SQL clause in the same function.
+                if isinstance(func, _ast.Attribute) \
+                        and func.attr == "append" \
+                        and isinstance(func.value, _ast.Name) \
+                        and func.value.id in ("params", "args"):
+                    fn = next(
+                        (a for a in ancestors(anc)
+                         if isinstance(a, (_ast.FunctionDef,
+                                           _ast.AsyncFunctionDef))),
+                        None)
+                    if fn is not None and any(
+                            isinstance(n, _ast.Constant)
+                            and isinstance(n.value, str)
+                            and _SQL_EPOCH_COL.search(n.value)
+                            for n in _ast.walk(fn)):
+                        ok = True
+                        break
                 # epoch keyword: f(now=time.time(), created_at=...)
                 for kw in anc.keywords:
                     if kw.arg and _EPOCH_KEY.match(kw.arg) \
@@ -442,6 +464,14 @@ def _ast_wall_proven_lines(source: str) -> dict[int, int]:
                 targets = (anc.targets if isinstance(anc, _ast.Assign)
                            else [anc.target])
                 if any(_epoch_name(t) for t in targets):
+                    ok = True
+                    break
+            elif isinstance(anc, _ast.BoolOp):
+                # epoch fallback: s.get("round_started") or
+                # time.time() — the wall read stands in for a
+                # stored epoch, so wall is correct.
+                if any(_epoch_name(v) for v in anc.values
+                       if not _contains(v, node)):
                     ok = True
                     break
             elif isinstance(anc, _ast.BinOp) \

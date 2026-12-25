@@ -11,13 +11,13 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-76 working tree
-- **Test files:** 2,995 (`tests/test_*.py`)
-- **Test functions:** 60,450 test functions (`def test_` in
+- **Test files:** 2,996 (`tests/test_*.py`)
+- **Test functions:** 60,457 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,821,664 non-blank, non-comment lines across 7,100 files (1,892,790 lines in `nomorals/` across 4,062 files)
+- **Python in repo :** 2,821,755 non-blank, non-comment lines across 7,101 files (1,892,813 lines in `nomorals/` across 4,062 files)
 - **Tool census:** 1187 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1187 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -222,10 +222,12 @@ SQL tuple params with no provable column; remaining gap is those
 crept back — migrated to `time.monotonic()`, back to **0**.
 Wave 88 AST context proof (SQL write/read bind params,
 epoch-keyed writes, elapsed-vs-stored-epoch — proven from the
-syntax tree, never relabelled): wall-unshaped 530 -> **104**,
-census 8,572 sites — 3,699 monotonic, 4,579 wall-timestamp,
-190 wall-datetime, 104 wall-unshaped (function-argument now
-values + in-process cache stamps, still unproven).
+syntax tree, never relabelled): wall-unshaped 530 -> **104** -> **94** (wave 106: query/submit/
+scalar binds, scheduled_for/target_date columns, epoch fallback,
+params.append), census 8,572 sites — 3,699 monotonic, 4,589
+wall-timestamp, 190 wall-datetime, 94 wall-unshaped
+(function-argument now values + in-process cache stamps,
+still unproven).
 
 Docs compaction wave 62: `docs/*.md` 536 files/6.80 MB -> 111/1.049 MB;
 `docs/` 50.96 MB -> 1.354 MB (benchmark videos deleted, history keeps).
@@ -308,5 +310,5 @@ executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 60,450 test functions / 2,995 test files; commands 1016
+Census 60,457 test functions / 2,996 test files; commands 1016
 (566 public), parity missing 0.
