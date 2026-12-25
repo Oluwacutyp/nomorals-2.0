@@ -35,36 +35,24 @@ from tests.registry_census import NEEDS_BRAIN_CENSUS, TOOL_CENSUS
 # in autonomy, and scheduling carries only a comment saying so.
 EXPECTED_DUPLICATES = set()
 
-# Measured 2026-12-24, run 51743132132 on 03e62b0. Exact pins: any
-# drift in unregistered capability extensions, deprecated tools, or
-# alias metadata fails here and must be re-argued, not silently absorbed.
-EXPECTED_UNREGISTERED_EXTENSIONS = {
-    "agent.plan": 1,
-    "agent.subagents": 4,
-    "anime.lookup": 1,
-    "builders.proxy": 1,
-    "characters.manage": 1,
-    "code.bisect": 1,
-    "community.miniapp": 11,
-    "finance": 17,
-    "location.manage": 1,
-    "media": 3,
-    "memory": 1,
-    "memory.read": 3,
-    "memory.write": 11,
-    "network": 23,
-    "publicface.manage": 1,
-    "pulses.manage": 1,
-    "shell": 1,
-    "shopping.deals": 2,
-    "shows.manage": 1,
-    "social.play": 2,
-    "stream.read": 1,
-    "training.export": 2,
-    "travel.manage": 1,
-    "travel.whitelabel": 1,
-    "verify.run": 2,
-}
+# Measured 2026-12-24, run 51743132132 on 03e62b0: 25 unregistered
+# capability extensions. Adjudicated 2026-12-25 (capability
+# adjudication branch): 18 were legitimate domain capabilities and
+# are now registered in Capability.ALL (agent.plan, agent.subagents,
+# anime.lookup, builders.proxy, characters.manage, community.miniapp,
+# finance, location.manage, publicface.manage, pulses.manage,
+# shopping.deals, shows.manage, social.play — a defined constant
+# missing from ALL — stream.read, training.export, travel.manage,
+# travel.whitelabel, verify.run, plus community.fun, which adoption
+# had hidden from this census); 7 were aliases/wrong names migrated
+# at their call sites (network->net.out, shell->exec.shell,
+# code.bisect->exec.shell, media->media.gen, memory->mem.write,
+# memory.read->mem.read / mission.start, memory.write->mem.write).
+# validate_capabilities() now derives unregistered extensions from
+# the specs (adopted tools included), so this pin at {} proves every
+# tool's capability is registered — any new extension fails here and
+# must be adjudicated the same way, not silently absorbed.
+EXPECTED_UNREGISTERED_EXTENSIONS: dict[str, int] = {}
 EXPECTED_DEPRECATED = []
 EXPECTED_ALIAS_LIKE_METADATA = {}
 
