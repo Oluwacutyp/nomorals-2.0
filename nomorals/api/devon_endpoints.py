@@ -443,6 +443,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/watchtower", "devon_watchtower"),
     ("GET", "/v1/devon/filesystem", "devon_filesystem"),
     ("POST", "/v1/devon/filesystem", "devon_filesystem"),
+    ("GET", "/v1/devon/snapshot", "devon_snapshot"),
+    ("POST", "/v1/devon/snapshot", "devon_snapshot"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -559,6 +561,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/watchtower": "Watchtower watch/unwatch/check + reads (JSON {action, name, url, kind, state, critical, critical_only, active_only, note, signals, limit, offset}; writes POST-only)",
     "GET /v1/devon/filesystem": "Filesystem status/home/actions/list/glob/info/hash/search paged (?action=list&path=.&limit=5&offset=5 | ?action=search&pattern=needle | ?action=hash&path=<file>; workspace containment, provenance named)",
     "POST /v1/devon/filesystem": "Filesystem read/read_range/write/mkdir/copy/move + reads, delete refused naming biometric gate (JSON {action, path, source, destination, pattern, glob, content, algorithm, encoding, recursive, append, overwrite, parents, regex, case_sensitive, byte_offset, length, start_line, line_count, max_bytes, max_write_bytes, limit, offset}; content+writes POST-only)",
+    "GET /v1/devon/snapshot": "Snapshot status/home/actions/sources/kinds/list/show/verify paged (?action=list&kind=capture&limit=5&offset=5 | ?action=show&ref=<id-or-url>; hashes/vantage/rendered named, reference never sole evidence)",
+    "POST /v1/devon/snapshot": "Snapshot capture/seed/cite/prune/retention + reads (JSON {action, url, source, ref, kind, days, dry_run, limit, offset}; capture/seed/cite-text/prune/retention POST-only)",
 }
 
 
@@ -4599,6 +4603,71 @@ class DevonEndpoints:
                                 or "filesystem_failed"),
                             str(out.get("error")
                                 or "filesystem failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_snapshot(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 153: composed snapshot query; GET receipt reads,
+        # capture/seed/cite-text/prune/retention POST-only.
+        # Home is NM_HOME, same store brain/chat read.
+        from nomorals.tools.snapshot import snapshot_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        get_reads = ("status", "home", "actions", "sources",
+                     "kinds", "list", "show", "verify")
+        post_only = ("capture", "seed", "cite", "prune",
+                     "retention")
+        if not is_post and action not in get_reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in post_only
+                else f"unknown snapshot action {action!r}")
+        nums = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("days", None)):
+            raw = src.get(name)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                nums[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        raw_dry = src.get("dry_run")
+        if raw_dry in (None, ""):
+            dry_run = False
+        elif isinstance(raw_dry, bool):
+            dry_run = raw_dry
+        elif str(raw_dry).strip().lower() in ("true", "1", "yes"):
+            dry_run = True
+        elif str(raw_dry).strip().lower() in ("false", "0", "no"):
+            dry_run = False
+        else:
+            raise HttpError(400, "bad_input",
+                            "dry_run must be a boolean")
+        text = {}
+        for name in ("url", "source", "ref", "kind"):
+            raw = src.get(name)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a string")
+            text[name] = raw or ""
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = snapshot_query(action=action, home=home,
+                             dry_run=dry_run, **text, **nums)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "integrity": 409,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "snapshot_failed"),
+                            str(out.get("error")
+                                or "snapshot failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
