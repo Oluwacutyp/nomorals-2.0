@@ -570,7 +570,7 @@ def register(registry: Any) -> None:
             "(HttpOnly/Secure/SameSite). action=report (default) | "
             "ingest (report + feed entities into the knowledge graph)."
         ),
-        capability="memory.write",
+        capability="mem.write",
         parameters={
             "text": "str — the Cookie / Set-Cookie header(s), or "
                     "'file:<path>' to read them from a file",
