@@ -46,6 +46,10 @@ from ..core.policy import Capability
 _OPERATIONS = ("packs", "find", "near", "route", "view",
                "overlays", "overlay", "marks")
 
+_QUERY_ACTIONS = _OPERATIONS + ("status", "home")
+
+__all__ = ["register", "map_query", "format_map_query"]
+
 
 def _point(point: str, op: str) -> tuple[float, float]:
     raw = (point or "").strip()
@@ -58,6 +62,200 @@ def _point(point: str, op: str) -> tuple[float, float]:
             "map operation " + repr(op) + " needs point= as "
             "\"lat,lon\", got " + repr(point))
     return nums[0], nums[1]
+
+
+def _page(rows: list, limit: int, offset: int, *,
+          probe: bool = False) -> dict[str, Any]:
+    chunk = rows[offset:offset + limit]
+    if probe:
+        has_more = len(rows) > offset + limit
+        total = offset + len(chunk)
+        return {"rows": chunk, "count": len(chunk), "total": total,
+                "total_is_floor": has_more, "has_more": has_more,
+                "limit": limit, "offset": offset}
+    total = len(rows)
+    return {"rows": chunk, "count": len(chunk), "total": total,
+            "has_more": offset + len(chunk) < total,
+            "limit": limit, "offset": offset}
+
+
+def map_query(action: str = "status", *, query: str = "",
+              point: str = "", start: str = "", end: str = "",
+              zoom: int | None = None, overlay: str = "",
+              limit: int = 10, offset: int = 0,
+              context: Any = None,
+              agent: Any = None) -> dict[str, Any]:
+    """Composed Atlas surface: structured paged tickets over the
+    same MapAgent the brain tool and /map chat call — receipts and
+    provenance preserved, unavailable never dressed as success.
+    Validation runs before any agent/store touch; status/home
+    touch nothing. Mark capture stays on the armed chat flow."""
+    import math
+
+    action = (action or "status").lower().strip()
+    query, point = (query or "").strip(), (point or "").strip()
+    start, end = (start or "").strip(), (end or "").strip()
+    overlay = (overlay or "").strip()
+
+    def bad(msg: str) -> dict[str, Any]:
+        return {"ok": False, "action": action,
+                "error_kind": "bad_input", "error": msg,
+                "source": "Devon Atlas (local packs)"}
+
+    if action not in _QUERY_ACTIONS:
+        return bad(f"unknown map action {action!r} — "
+                   + " | ".join(_QUERY_ACTIONS))
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or not 1 <= limit <= 100:
+        return bad("limit must be an integer 1-100")
+    if isinstance(offset, bool) or not isinstance(offset, int) \
+            or offset < 0:
+        return bad("offset must be a non-negative integer")
+    if zoom is not None and (isinstance(zoom, bool)
+                             or not isinstance(zoom, int)
+                             or not 0 <= zoom <= 22):
+        return bad("zoom must be an integer 0-22")
+    lat = lon = None
+    if point:
+        try:
+            nums = [float(v) for v in point.split(",")]
+        except ValueError:
+            nums = []
+        if len(nums) != 2 or not all(math.isfinite(v) for v in nums) \
+                or not -90 <= nums[0] <= 90 \
+                or not -180 <= nums[1] <= 180:
+            return bad('point must be "lat,lon" within '
+                       "lat -90..90, lon -180..180")
+        lat, lon = nums
+    if action == "find" and not query:
+        return bad("map find needs a query (a place name)")
+    if action == "near" and lat is None:
+        return bad('map near needs point="lat,lon"')
+    if action == "route" and not (start and end):
+        return bad("map route needs start and end "
+                   "(place names, marks, or lat,lon)")
+    if action == "view" and lat is None and not query:
+        return bad('map view needs point="lat,lon" or query= '
+                   "naming one of your marks")
+    if action == "overlay" and not overlay:
+        return bad("map overlay needs an overlay name")
+
+    base = {"ok": True, "action": action,
+            "source": "Devon Atlas (local packs)"}
+    if action in ("status", "home"):
+        return {**base, "actions": list(_QUERY_ACTIONS),
+                "posture": "local first; federation only when "
+                           "the owner enables it, provider named "
+                           "on the ticket when used",
+                "marks": "find resolves your marks first; mark "
+                         "capture stays on the armed /map mark "
+                         "chat flow, never an agent/endpoint call",
+                "receipts": "every ticket carries its MapReceipt "
+                            "id(s) as evidence"}
+
+    if agent is None:
+        from ..agents.map import MapAgent
+
+        agent = MapAgent(context)
+    fetch = offset + limit + 1  # probe row: honest has_more
+    try:
+        if action == "packs":
+            ticket = agent.packs()
+        elif action == "find":
+            ticket = agent.find(query, limit=fetch)
+        elif action == "near":
+            ticket = agent.near(lat, lon, limit=fetch)
+        elif action == "route":
+            ticket = agent.route(start, end)
+        elif action == "view":
+            if lat is None:
+                ticket = agent.view_mark(query, zoom=zoom or None)
+            else:
+                ticket = agent.view(lat, lon, zoom=zoom or None)
+        elif action == "marks":
+            ticket = agent.marks()
+        elif action == "overlays":
+            ticket = agent.overlays()
+        else:  # overlay
+            ticket = agent.overlay_render(overlay,
+                                          zoom=zoom or None)
+    except ValueError as exc:
+        return bad(str(exc))
+
+    ticket = dict(ticket or {})
+    out: dict[str, Any] = {**base, "ticket": ticket}
+    row_key = {"packs": "packs", "find": "candidates",
+               "near": "candidates", "route": "steps",
+               "marks": "marks", "overlays": "overlays"}.get(action)
+    if row_key and isinstance(ticket.get(row_key), list):
+        page = _page(ticket[row_key], limit, offset,
+                     probe=action in ("find", "near"))
+        ticket[row_key] = page["rows"]
+        out[row_key] = page
+    if ticket.get("outcome") != "ok":
+        detail = str(ticket.get("detail") or
+                     f"map {action} unavailable")
+        return {**out, "ok": False, "error_kind": "unavailable",
+                "error": detail}
+    return out
+
+
+def format_map_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return str(out.get("error") or "map failed")
+    action = out.get("action")
+    ticket = out.get("ticket") or {}
+    if action in ("status", "home"):
+        return ("Atlas: " + " | ".join(out["actions"])
+                + f"\n{out['posture']}")
+    if action in ("find", "near"):
+        page = out["candidates"]
+        lines = [f"places ({page['count']} shown"
+                 + (", more available" if page["has_more"] else "")
+                 + "):"]
+        for c in page["rows"]:
+            line = f"  {c.get('name')} ({c.get('kind')}) — {c.get('lat')}, {c.get('lon')}"
+            if c.get("distance_km") is not None:
+                line += f" — {c['distance_km']} km"
+            lines.append(line)
+        return "\n".join(lines)
+    if action == "route":
+        page = out["steps"]
+        lines = [f"route: {ticket.get('distance_m')} m, "
+                 f"~{ticket.get('duration_s')} s "
+                 f"({page['count']} of {page['total']} steps)"]
+        lines += [f"  {s}" if isinstance(s, str) else
+                  f"  {s.get('name') or 'unnamed road'} "
+                  f"({s.get('length_m')} m)"
+                  for s in page["rows"]]
+        return "\n".join(lines)
+    if action == "packs":
+        page = out["packs"]
+        lines = [f"map packs ({page['count']} of {page['total']}):"]
+        lines += [f"  {p.get('name') or p.get('dir')}"
+                  + (f" — corrupt: {p['corrupt']}"
+                     if p.get("corrupt") else "")
+                  for p in page["rows"]]
+        return "\n".join(lines)
+    if action == "marks":
+        page = out["marks"]
+        if not page["total"]:
+            return "no marks yet — capture one with /map mark."
+        lines = [f"your marks ({page['count']} of {page['total']}):"]
+        lines += [f"  {m['label']} — {m['lat']}, {m['lon']}"
+                  for m in page["rows"]]
+        return "\n".join(lines)
+    if action == "overlays":
+        page = out["overlays"]
+        lines = [f"overlays ({page['count']} of {page['total']}):"]
+        lines += [f"  {o['name']} ({o['feature_count']} features)"
+                  for o in page["rows"]]
+        return "\n".join(lines)
+    if action in ("view", "overlay"):
+        return str(ticket.get("image_path") or
+                   ticket.get("detail") or "map rendered")
+    return str(ticket.get("detail") or action or "")
 
 
 def register(registry: Any) -> None:

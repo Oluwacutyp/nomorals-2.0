@@ -371,6 +371,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
     ("POST", "/v1/devon/shows", "devon_shows"),
+    ("GET", "/v1/devon/map", "devon_map"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -415,6 +416,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
     "POST /v1/devon/shows": "Devon shows create/episode/publish/delete/remove/schedule/tick (JSON {action, target, title, text, approve, limit, offset}; publish needs approve=true)",
+    "GET /v1/devon/map": "Devon Atlas packs/find/near/route/view/overlays/overlay/marks/status paged tickets with receipts (?action=find&q=Ilawe | ?action=near&point=7.62,5.22 | ?action=route&start=Ilawe&end=Ado+Ekiti&limit=5&offset=5 | ?action=status; local packs, federation owner-gated)",
 }
 
 
@@ -2201,6 +2203,48 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "shows_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "shows failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_map(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 116: composed Atlas query surface. Context home
+        # is the organ home (NM_HOME) so endpoint, brain tool
+        # and /map chat read the same packs/marks/overlays.
+        # Mark capture stays on the armed chat flow.
+        from types import SimpleNamespace
+
+        from nomorals.tools.map import map_query
+
+        q = request.query
+        numbers: dict[str, int | None] = {}
+        for name, default in (("limit", 10), ("offset", 0),
+                              ("zoom", None)):
+            raw = q.get(name)
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        home = os.environ.get("NM_HOME") or os.path.expanduser("~/.nomorals")
+        context = SimpleNamespace(
+            settings=SimpleNamespace(home_path=home))
+        out = map_query(
+            action=str(q.get("action") or "status"),
+            query=str(q.get("q") or q.get("query") or ""),
+            point=str(q.get("point") or ""),
+            start=str(q.get("start") or ""),
+            end=str(q.get("end") or ""),
+            zoom=numbers["zoom"],
+            overlay=str(q.get("overlay") or ""),
+            limit=numbers["limit"], offset=numbers["offset"],
+            context=context)
+        if not out.get("ok"):
+            status = {"bad_input": 400,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "map_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "map failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
