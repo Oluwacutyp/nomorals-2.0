@@ -143,10 +143,10 @@ def test_wikipedia_lang_cannot_escape_host():
 
 
 def test_lyrics_not_found_is_404_not_200(monkeypatch):
-    result = SimpleNamespace(ok=False, reason="no lyrics found",
-                             plain_lines=[])
     _stub_module(monkeypatch, "nomorals.media.lyrics",
-                 fetch_lyrics=lambda title, artist: result)
+                 lyrics_query=lambda *a, **k: {
+                     "ok": False, "error_kind": "not_found",
+                     "error": "no lyrics found"})
     with pytest.raises(HttpError) as caught:
         _service().h_devon_lyrics(_request(query={"title": "Nope"}))
     assert caught.value.status == 404
@@ -243,8 +243,9 @@ def test_weather_days_range_and_empty_forecast(monkeypatch):
 
 def test_lyrics_dict_not_found_is_404(monkeypatch):
     _stub_module(monkeypatch, "nomorals.media.lyrics",
-                 fetch_lyrics=lambda title, artist: {
-                     "ok": False, "reason": "no lyrics found"})
+                 lyrics_query=lambda *a, **k: {
+                     "ok": False, "error_kind": "not_found",
+                     "error": "no lyrics found"})
     with pytest.raises(HttpError) as caught:
         _service().h_devon_lyrics(_request(query={"title": "Nope"}))
     assert caught.value.status == 404

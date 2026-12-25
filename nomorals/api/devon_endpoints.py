@@ -391,7 +391,7 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/meme": "Make a meme from your photo (top | bottom text)",
     "POST /v1/devon/currency/convert": "Convert an amount between currencies (open.er-api chain)",
     "GET /v1/devon/weather": "Weather now/forecast/hourly/alerts/places/compare/usa/status (?place=Lagos | ?action=hourly&place=Lagos&hours=12 | ?action=compare&places=Lagos,Accra | ?action=places&q=Cambridge | ?action=alerts&place=Miami; open-meteo → wttr.in → met.no, NWS alerts)",
-    "GET /v1/devon/wikipedia": "Wikipedia search + summary",
+    "GET /v1/devon/wikipedia": "Wikipedia search/summary/status/home, paged (?q=Lagos | ?action=summary&q=Lagos | ?action=search&q=Lagos&limit=5&offset=5&lang=simple)",
     "GET /v1/devon/lyrics": "Song lyrics (lrclib → lyrics.ovh → Genius when keyed)",
     "POST /v1/devon/download": "Download media from a URL (yt-dlp when installed), async job",
     "POST /v1/devon/units/convert": "Unit conversion (length/mass/temp/volume/area/speed/time/data)",
@@ -1402,42 +1402,34 @@ class DevonEndpoints:
             "forecast": _dump(forecast)})
 
     def h_devon_wikipedia(self, request: Request) -> tuple[int, str, bytes]:
-        q = (request.query.get("q") or request.query.get("query") or "").strip()
-        if not q:
+        q = (request.query.get("q") or request.query.get("query")
+             or "").strip()
+        action = (request.query.get("action") or "search").strip()
+        if not q and action not in ("status", "home"):
             raise HttpError(400, "bad_input", "send ?q=… to search")
-        lang = (request.query.get("lang") or "en").strip().lower() or "en"
-        # Real editions: en, simple, zh-min-nan, es-419, be-tarask.
-        # Alphanumeric subtags only, so the value stays one hostname
-        # label and cannot escape the wikipedia.org host.
-        if len(lang) > 20 or not re.fullmatch(
-                r"[a-z]{2,8}(?:-[a-z0-9]{2,8})*", lang):
-            raise HttpError(400, "bad_input",
-                            f"lang must be a language code, got {lang!r}")
+        raw_limit, raw_offset = (request.query.get("limit"),
+                                 request.query.get("offset"))
         try:
-            search = _http_get_json(
-                "https://" + lang + ".wikipedia.org/w/api.php?" +
-                urllib.parse.urlencode({
-                    "action": "query", "list": "search", "srsearch": q,
-                    "srlimit": 5, "format": "json"}))
-            hits = search.get("query", {}).get("search", [])
-            if not hits:
-                return 200, "application/json", _json_bytes(
-                    {"query": q, "results": []})
-            title = hits[0]["title"]
-            summary = _http_get_json(
-                "https://" + lang + ".wikipedia.org/api/rest_v1/page/summary/"
-                + urllib.parse.quote(title))
-            return 200, "application/json", _json_bytes({
-                "query": q,
-                "results": [{"title": h["title"],
-                             "snippet": re.sub(r"<[^>]+>", "", h.get("snippet", ""))}
-                            for h in hits],
-                "summary": {"title": summary.get("title"),
-                            "extract": summary.get("extract"),
-                            "url": (summary.get("content_urls", {})
-                                    .get("desktop", {}).get("page"))}})
+            limit = int(raw_limit) if raw_limit else 5
+            offset = int(raw_offset) if raw_offset else 0
+        except ValueError:
+            raise HttpError(400, "bad_input",
+                            "limit/offset must be integers") from None
+        try:
+            from nomorals.tools.wikipedia import wikipedia_query
+            out = wikipedia_query(
+                action, query=q,
+                lang=request.query.get("lang") or "en",
+                limit=limit, offset=offset, fetch_fn=_http_get_json)
         except Exception as exc:  # noqa: BLE001 - Wikipedia down
-            raise HttpError(502, "wikipedia_failed", str(exc)[:300]) from None
+            raise HttpError(502, "wikipedia_failed",
+                            str(exc)[:300]) from None
+        if not out.get("ok"):
+            kind = out.get("error_kind")
+            status = 400 if kind == "bad_input" else 404
+            code = "bad_input" if status == 400 else "wikipedia_not_found"
+            raise HttpError(status, code, str(out.get("error") or ""))
+        return 200, "application/json", _json_bytes(out)
 
     def h_devon_lyrics(self, request: Request) -> tuple[int, str, bytes]:
         title = (request.query.get("title") or "").strip()
