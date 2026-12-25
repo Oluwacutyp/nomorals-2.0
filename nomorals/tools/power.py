@@ -34,7 +34,8 @@ from ..power.config import power_config, scheduler_kwargs
 from ..power.jobs import run_power_tick_once, shared_scheduler
 from ..power.monitor import PowerMonitor
 
-__all__ = ["register", "power", "power_sync"]
+__all__ = ["register", "power", "power_sync", "power_query",
+           "format_power_query"]
 
 _ACTIONS = ("status", "scheduler", "enqueue", "poll", "complete", "fail",
             "deferred", "ledger", "tick")
@@ -174,3 +175,182 @@ def register(registry: Any) -> None:
                    params: dict | None = None) -> dict[str, Any]:
         return power_sync(action, worker=worker, task_type=task_type,
                           job_id=job_id, params=params)
+
+
+# -- Wave 132: composed query surface over the power organ ----------
+_QUERY_ACTIONS = ("status", "home", "classes", "tiers", "constraints",
+                  "scheduler", "deferred", "ledger", "enqueue", "poll",
+                  "complete", "fail", "tick")
+_QUERY_READS = ("status", "home", "classes", "tiers", "constraints",
+                "scheduler", "deferred", "ledger")
+_QUERY_SOURCE = ("Devon power organ (battery/thermal monitor + "
+                 "power-aware scheduler, shared durable queue)")
+_CLASS_NOTES = {
+    "light": "always flows, even on low battery",
+    "medium": "flows while degradation is mild",
+    "heavy": "waits for good power / charging",
+}
+_TIER_NOTES = {
+    "critical": "shed last under degradation",
+    "important": "shed after bulk/background",
+    "background": "default tier for queued work",
+    "bulk": "shed first under degradation",
+}
+_CONSTRAINT_NOTES = {
+    "requires_charging": "only claim while charging",
+    "requires_battery_not_low": "only claim above low-battery line",
+    "requires_idle": "only claim while host is idle",
+}
+
+
+def _qbad(msg: str) -> dict[str, Any]:
+    return {"ok": False, "error_kind": "bad_input", "error": msg,
+            "source": _QUERY_SOURCE}
+
+
+def _qpage(rows: list, limit: int, offset: int):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def power_query(action="status", *, params=None, power_class="",
+                tier="", task_type="", job_id="", worker="",
+                limit=20, offset=0):
+    """Composed power surface: paged classes/tiers/constraints
+    catalogue, live status/scheduler/deferred/ledger reads, and
+    enqueue/poll/complete/fail/tick delegating to the organ
+    exactly. Validation before any monitor/scheduler touch;
+    provenance named; deferred tasks paged with known total."""
+    from ..power.scheduler import (CONSTRAINT_KEYS, POWER_CLASSES,
+                                   TASK_TIERS)
+    action = str(action or "status").strip().lower()
+    if action not in _QUERY_ACTIONS:
+        return _qbad(f"unknown power action {action!r}")
+    for name, val in (("limit", limit), ("offset", offset)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return _qbad(f"{name} must be an integer")
+    if limit < 1 or offset < 0:
+        return _qbad("limit >= 1, offset >= 0")
+    if params is not None and not isinstance(params, dict):
+        return _qbad("params must be an object")
+    args = dict(params or {})
+    power_class = str(power_class or args.get("power_class")
+                      or "").strip().lower()
+    if power_class and power_class not in POWER_CLASSES:
+        return _qbad(f"unknown power_class {power_class!r}")
+    tier = str(tier or args.get("tier") or "").strip().lower()
+    if tier and tier not in TASK_TIERS:
+        return _qbad(f"unknown tier {tier!r}")
+    task_type = str(task_type or args.get("task_type") or "").strip()
+    job_id = str(job_id or args.get("job_id") or "").strip()
+    worker = str(worker or args.get("worker") or "").strip()
+    if action == "enqueue" and not task_type:
+        return _qbad("power enqueue needs task_type")
+    if action in ("complete", "fail") and not job_id:
+        return _qbad(f"power {action} needs job_id")
+    for name in ("batch", "priority", "max_deferrals"):
+        if name in args and (isinstance(args[name], bool)
+                             or not isinstance(args[name], int)):
+            return _qbad(f"{name} must be an integer")
+    if int(args.get("batch", 5)) < 1:
+        return _qbad("batch >= 1")
+    try:
+        if action == "home":
+            return {"ok": True, "action": action,
+                    "actions": list(_QUERY_ACTIONS),
+                    "reads": list(_QUERY_READS),
+                    "classes": list(POWER_CLASSES),
+                    "tiers": list(TASK_TIERS),
+                    "constraints": list(CONSTRAINT_KEYS),
+                    "config": power_config(),
+                    "source": _QUERY_SOURCE,
+                    "note": "heavy work waits for good power; "
+                            "deferred names what waits and why"}
+        if action in ("classes", "tiers", "constraints"):
+            catalogues = {
+                "classes": (POWER_CLASSES, _CLASS_NOTES),
+                "tiers": (TASK_TIERS, _TIER_NOTES),
+                "constraints": (CONSTRAINT_KEYS, _CONSTRAINT_NOTES),
+            }
+            names, notes = catalogues[action]
+            rows = [{"name": n, "note": notes[n]} for n in names]
+            page, meta = _qpage(rows, limit, offset)
+            return {"ok": True, "action": action, action: page,
+                    **meta, "source": _QUERY_SOURCE}
+        if power_class:
+            args["power_class"] = power_class
+        if tier:
+            args["tier"] = tier
+        if task_type:
+            args["task_type"] = task_type
+        if job_id:
+            args["job_id"] = job_id
+        if worker:
+            args["worker"] = worker
+        out = power(action, params=args)
+        if not isinstance(out, dict):
+            return {"ok": False, "error_kind": "upstream",
+                    "error": f"power {action} returned no result",
+                    "source": _QUERY_SOURCE}
+        if out.get("ok") is False:
+            return {"ok": False, "error_kind": "upstream",
+                    "error": str(out.get("error")
+                                 or f"power {action} failed")[:400],
+                    "source": _QUERY_SOURCE}
+        result = {"ok": True, "action": action, **out,
+                  "source": _QUERY_SOURCE}
+        if action == "deferred":
+            page, meta = _qpage(list(out.get("tasks") or []),
+                                limit, offset)
+            result["tasks"] = page
+            result.update(meta)
+        if action == "poll":
+            result.setdefault("count", len(out.get("tasks") or []))
+        return result
+    except ValueError as exc:
+        return _qbad(str(exc)[:400])
+    except Exception as exc:  # noqa: BLE001 — named, never faked
+        return {"ok": False, "error_kind": "upstream",
+                "error": f"power {action} failed: {exc}"[:400],
+                "source": _QUERY_SOURCE}
+
+
+def format_power_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"power: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    if action == "home":
+        return ("Power ready — classes light/medium/heavy, "
+                "heavy waits for good power. "
+                "Say 'power status' or 'what is deferred?'")
+    if action in ("classes", "tiers", "constraints"):
+        lines = [f"power {action} ({out.get('total', 0)})"]
+        lines += [f"- {r['name']}: {r['note']}"
+                  for r in out.get(action) or []]
+        return "\n".join(lines)
+    if action == "status":
+        return (f"power {out.get('level') or out.get('state') or 'ok'}"
+                f" — defer heavy: "
+                f"{bool(out.get('should_defer_heavy'))}, "
+                f"defer medium: "
+                f"{bool(out.get('should_defer_medium'))}")
+    if action == "deferred":
+        lines = [f"deferred power tasks ({out.get('total', 0)})"]
+        lines += [f"- {t.get('task_type') or t.get('job_id')}: "
+                  f"{t.get('power_class') or ''} "
+                  f"{t.get('reason') or ''}".rstrip()
+                  for t in out.get("tasks") or []]
+        return "\n".join(lines)
+    if action == "enqueue":
+        return f"queued {out.get('task_type')} as {out.get('job_id')}"
+    if action == "poll":
+        return f"claimed {out.get('count', 0)} power task(s)"
+    if action in ("complete", "fail"):
+        return f"power task {out.get('job_id')} {action}d"
+    if action == "scheduler":
+        return f"power scheduler: {out.get('summary') or 'running'}"
+    if action == "ledger":
+        return f"energy ledger: {out.get('energy') or {}}"
+    return "power done"

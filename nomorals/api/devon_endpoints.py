@@ -401,6 +401,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/speedtest", "devon_speedtest"),
     ("GET", "/v1/devon/audio", "devon_audio"),
     ("POST", "/v1/devon/audio", "devon_audio"),
+    ("GET", "/v1/devon/power", "devon_power"),
+    ("POST", "/v1/devon/power", "devon_power"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -475,6 +477,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/speedtest": "Speedtest run + reads (JSON {action, target, home, down_only, budget_mb, max_seconds, days, limit, offset}; public seeds need NM_NET_ALLOWED_TARGETS)",
     "GET /v1/devon/audio": "Audio status/engines/paces/formats/info paged (?action=engines&limit=5&offset=5 | ?action=info&path=<file> | ?action=status; detected rungs named, none faked)",
     "POST /v1/devon/audio": "Audio speak/transcribe + reads (JSON {action, text, path, home, engine, voice, pace, speed, gap_ms, provider, language, limit, offset}; credentials from server env only, never echoed)",
+    "GET /v1/devon/power": "Power status/home/classes/tiers/constraints/scheduler/deferred/ledger paged (?action=deferred&power_class=heavy&limit=5&offset=5 | ?action=status; heavy waits for good power)",
+    "POST /v1/devon/power": "Power enqueue/poll/complete/fail/tick + reads (JSON {action, params, power_class, tier, task_type, job_id, worker, limit, offset})",
 }
 
 
@@ -3307,6 +3311,69 @@ class DevonEndpoints:
                                 or "audio_failed"),
                             str(out.get("error")
                                 or "audio failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+
+    def h_devon_power(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 132: composed power query over battery/scheduler.
+        # GET serves reads; mutations are POST-only.
+        from nomorals.tools.power import power_query
+
+        fields = ("action", "params", "power_class", "tier",
+                  "task_type", "job_id", "worker", "limit", "offset")
+        is_post = request.handler.command == "POST"
+        if is_post:
+            body = request.json()
+            q = {k: body.get(k) for k in fields}
+            params = q.get("params") if isinstance(
+                q.get("params"), dict) else {}
+            for k in ("power_class", "tier", "task_type", "job_id",
+                      "worker", "batch", "priority", "payload",
+                      "subsystem", "constraints", "preemptible",
+                      "max_deferrals", "deadline", "result", "error",
+                      "retry", "force", "force_heavy"):
+                if k in body and k not in params:
+                    params[k] = body[k]
+            q["params"] = params
+        else:
+            q = {k: request.query.get(k) for k in fields}
+            q["params"] = {}
+        action = str(q.get("action") or "status").strip().lower()
+        if not is_post and action not in (
+                "status", "home", "classes", "tiers", "constraints",
+                "scheduler", "deferred", "ledger"):
+            raise HttpError(400, "bad_input",
+                            "power mutations are POST-only")
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0)):
+            raw = q.get(name)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        out = power_query(
+            action=action, params=q.get("params"),
+            power_class=str(q.get("power_class") or ""),
+            tier=str(q.get("tier") or ""),
+            task_type=str(q.get("task_type") or ""),
+            job_id=str(q.get("job_id") or ""),
+            worker=str(q.get("worker") or ""),
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "power_failed"),
+                            str(out.get("error")
+                                or "power failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
