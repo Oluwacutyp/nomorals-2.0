@@ -15,6 +15,7 @@ on:
       - tests/test_card_arena.py
       - tests/test_composition.py
       - tests/test_composition_execution.py
+      - tests/test_composition_goal.py
       - tests/test_graph_declarations.py
       - tests/test_temp_comms.py
       - tests/test_temp_comms.py
@@ -39,6 +40,7 @@ on:
       - tests/test_card_arena.py
       - tests/test_composition.py
       - tests/test_composition_execution.py
+      - tests/test_composition_goal.py
       - tests/test_graph_declarations.py
       - tests/test_temp_comms.py
       - tests/test_sports.py

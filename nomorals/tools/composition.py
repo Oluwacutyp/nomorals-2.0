@@ -37,6 +37,10 @@ The planner plans; it does not execute. The execution layer
 (``composition_execution``) re-validates a receipt against the
 live registry, dry-runs it with named blockers, and executes it
 only through a brain/mission-layer runner — never from here.
+Wave 2 (``composition_goal``) lets a brain propose a chain for
+a goal, validates or replans it, executes through that runner,
+and learns completed chains for re-validated reuse; this tool
+exposes only its ``goal_plan`` half.
 """
 
 from __future__ import annotations
@@ -616,6 +620,7 @@ def composition(action: str = "plan", goal: str = "", have: str = "",
                 allow_derived: bool = True,
                 allow_widening: bool = False,
                 receipt: Any = None, caller_inputs: Any = None,
+                brain_chain: Any = None, learned: Any = None,
                 allow_unknown_inputs: bool = False,
                 allow_non_idempotent: bool = False,
                 allow_unknown_idempotency: bool = False,
@@ -624,11 +629,12 @@ def composition(action: str = "plan", goal: str = "", have: str = "",
                 specs: Any = None) -> dict[str, Any]:
     act = str(action or "plan").strip().lower()
     if act not in {"plan", "explain", "graph", "validate",
-                   "dry_run"}:
+                   "dry_run", "goal_plan"}:
         return _err("bad_input",
                     "action must be plan|explain|graph|"
-                    "validate|dry_run (execute is brain-layer "
-                    "library only, never a planner action)")
+                    "validate|dry_run|goal_plan (execute and "
+                    "execute_goal are brain-layer library only, "
+                    "never a planner action)")
     flags: dict[str, bool] = {}
     for name, value in (
             ("allow_derived", allow_derived),
@@ -654,6 +660,17 @@ def composition(action: str = "plan", goal: str = "", have: str = "",
         return _explain(spec_list, tool or goal)
     if act == "graph":
         return _graph(spec_list, goal)
+    if act == "goal_plan":
+        learned_entry, learned_err = _json_param("learned", learned)
+        if learned_err is not None:
+            return learned_err
+        from .composition_goal import plan_goal
+
+        return plan_goal(
+            spec_list, goal, have=have, brain_chain=brain_chain,
+            learned=learned_entry, max_steps=max_steps,
+            allow_derived=flags["allow_derived"],
+            allow_widening=flags["allow_widening"])
     # validate / dry_run: an explicit receipt, or plan first
     # from goal/have so the surface is usable in plain words.
     plan, plan_err = _json_param("receipt", receipt)
@@ -705,7 +722,8 @@ def register(registry: Any) -> None:
             "'plan a chain to media.artifact', 'what produces "
             "game.card', 'explain the graph declarations of "
             "card_arena', 'show the composition graph', 'dry-run a "
-            "chain to social.post'. Actions: "
+            "chain to social.post', 'check my brain chain to "
+            "social.post'. Actions: "
             "plan (goal artifact token, have comma list, max_steps, "
             "allow_derived, allow_widening), explain (tool), "
             "graph (optional goal "
@@ -714,12 +732,17 @@ def register(registry: Any) -> None:
             "plan_id recomputed, drift named), dry_run (receipt or "
             "goal, caller_inputs JSON names, explicit policy "
             "flags; simulates with named blockers, invokes "
-            "nothing, caller values never echoed). Declared inputs "
+            "nothing, caller values never echoed), goal_plan (goal, "
+            "brain_chain tool names or learned entry JSON; "
+            "proposal validated against the live graph, "
+            "rejections named, deterministic replan on "
+            "failure). Declared inputs "
             "are hard requirements; derived edges carry their "
             "rule; unknown inputs/dimensions are labelled on the "
             "receipt, never assumed away. Execution itself is "
             "brain-layer library only (composition_execution."
-            "execute with a caller runner) — this tool never "
+            "execute / composition_goal.execute_goal with a "
+            "caller runner) — this tool never "
             "dispatches a step."
         ),
         capability=Capability.AGENT_PLAN,
@@ -728,9 +751,9 @@ def register(registry: Any) -> None:
                      "open_world": False},
         metadata={"graph": {
             "inputs": ["artifact.goal", "artifact.have",
-                       "plan.receipt"],
+                       "plan.receipt", "chain.learned"],
             "outputs": ["plan.receipt", "graph.census",
-                        "execution.receipt"],
+                        "execution.receipt", "goal.receipt"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -738,7 +761,7 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": ("str — plan|explain|graph|validate|"
-                       "dry_run"),
+                       "dry_run|goal_plan"),
             "goal": "str — artifact token to produce, e.g. media.artifact",
             "have": "str — comma list of artifact tokens already held",
             "tool": "str — tool name for explain",
@@ -768,18 +791,28 @@ def register(registry: Any) -> None:
             "allow_missing_caller_inputs": (
                 "bool — dry_run may pass steps missing caller "
                 "inputs"),
+            "brain_chain": (
+                "str — goal_plan brain proposal, tool names "
+                "'a -> b'; validated against the live graph, "
+                "never trusted"),
+            "learned": (
+                "str — goal_plan learned entry JSON; id "
+                "recomputed and chain re-validated live "
+                "before reuse"),
         },
         examples=["plan a chain to media.artifact",
                   "what produces game.card",
                   "explain the graph declarations of card_arena",
                   "show the composition graph",
-                  "dry-run a chain to social.post"],
+                  "dry-run a chain to social.post",
+                  "check my brain chain to social.post"],
     )
     def composition_tool(action: str = "plan", goal: str = "",
                          have: str = "", tool: str = "",
                          max_steps: int = 6, allow_derived: bool = True,
                          allow_widening: bool = False,
                          receipt: str = "", caller_inputs: str = "",
+                         brain_chain: str = "", learned: str = "",
                          allow_unknown_inputs: bool = False,
                          allow_non_idempotent: bool = False,
                          allow_unknown_idempotency: bool = False,
@@ -794,6 +827,8 @@ def register(registry: Any) -> None:
             allow_widening=allow_widening,
             receipt=receipt or None,
             caller_inputs=caller_inputs or None,
+            brain_chain=brain_chain or None,
+            learned=learned or None,
             allow_unknown_inputs=allow_unknown_inputs,
             allow_non_idempotent=allow_non_idempotent,
             allow_unknown_idempotency=allow_unknown_idempotency,

@@ -409,7 +409,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/profile (?action=search&q=Luffy | ?action=profile&player=Anu)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id})",
-    "GET /v1/devon/composition": "Deterministic composition planner over graph declarations (?action=plan&goal=media.artifact&have=text.raw | ?action=explain&tool=card_arena | ?action=graph&goal=game.card | ?action=dry_run&goal=social.post&allow_non_idempotent=true | ?action=validate&goal=media.artifact; receipt/caller_inputs JSON query params; execute is never an endpoint action)",
+    "GET /v1/devon/composition": "Deterministic composition planner over graph declarations (?action=plan&goal=media.artifact&have=text.raw | ?action=explain&tool=card_arena | ?action=graph&goal=game.card | ?action=dry_run&goal=social.post&allow_non_idempotent=true | ?action=validate&goal=media.artifact | ?action=goal_plan&goal=social.post&brain_chain=fetch_text->summarize->publish; receipt/caller_inputs/learned JSON query params; execute/execute_goal are never endpoint actions)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
 }
 
@@ -1982,6 +1982,10 @@ class DevonEndpoints:
             or None,
             caller_inputs=(request.query.get("caller_inputs")
                            or "").strip() or None,
+            brain_chain=(request.query.get("brain_chain")
+                         or "").strip() or None,
+            learned=(request.query.get("learned")
+                     or "").strip() or None,
             allow_unknown_inputs=(
                 request.query.get("allow_unknown_inputs")
                 or "false").strip(),
