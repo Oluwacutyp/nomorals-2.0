@@ -475,6 +475,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/craftfonts", "devon_craftfonts"),
     ("GET", "/v1/devon/gridcraft", "devon_gridcraft"),
     ("POST", "/v1/devon/gridcraft", "devon_gridcraft"),
+    ("GET", "/v1/devon/filmcraft", "devon_filmcraft"),
+    ("POST", "/v1/devon/filmcraft", "devon_filmcraft"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -622,6 +624,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/craftfonts": "CraftFonts install/bundle/render/preview + reads (JSON {action, path, output, script, family, table, text, style, size, weight, max_width, allowlist, limit, offset}; writes POST-only, paths confined to the workspace)",
     "GET /v1/devon/gridcraft": "GridCraft status/home/actions/inspect/sheets/cells/formulas/names/merged/values/recalc/parity/attribution paged (?action=cells&source=book.xlsx&limit=5&offset=5; workspace-confined .xlsx reads)",
     "POST /v1/devon/gridcraft": "GridCraft create/set/formula/style/add/rename/remove/insert_rows/insert_cols/metadata + reads (JSON {action, source, output, sheet, ref, text, name, bold, italic, color, number_format, title, author, at, count, limit, offset}; writes POST-only, paths confined to the workspace)",
+    "GET /v1/devon/filmcraft": "FilmCraft status/home/actions/projects/show/tracks/clips/transitions/markers/validate/effects/compositions/comp_show/layers/probe_aep paged (?action=clips&name=demo&limit=5&offset=5; workspace-confined media reads)",
+    "POST /v1/devon/filmcraft": "FilmCraft create/add_clip/insert/split/trim/lift/extract/ripple_delete/transition/title/caption/marker/grade/duck/export_srt/render/delete/comp_create/comp_add_layer/comp_keyframe/comp_expression/comp_effect/comp_camera/comp_preview/comp_render/comp_delete + reads (JSON {action, name, track, source, at, duration, kind, clip, edge, delta, from_id, to_id, text, words, time, label, lift, gamma, gain, saturation, duck_gain, out, width, height, fps, layer, color, image_path, size, blend, opacity, property, value, easing, expr, effect, params, position, rotation, fov_y, limit, offset}; writes POST-only, media confined to the workspace)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -5851,6 +5855,98 @@ class DevonEndpoints:
                                 or "gridcraft_failed"),
                             str(out.get("error")
                                 or "gridcraft failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_filmcraft(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 169: composed filmcraft query; GET reads only,
+        # writes POST-only, workspace-confined.
+        from nomorals.tools.filmcraft import filmcraft_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "projects", "show",
+                 "tracks", "clips", "transitions", "markers",
+                 "validate", "effects", "compositions", "comp_show",
+                 "layers", "probe_aep")
+        writes = ("create", "add_clip", "insert", "split", "trim",
+                  "lift", "extract", "ripple_delete", "transition",
+                  "title", "caption", "marker", "grade", "duck",
+                  "export_srt", "render", "delete", "comp_create",
+                  "comp_add_layer", "comp_keyframe",
+                  "comp_expression", "comp_effect", "comp_camera",
+                  "comp_preview", "comp_render", "comp_delete")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown filmcraft action {action!r}")
+        fields = {}
+        for name_ in ("limit", "offset", "width", "height",
+                      "font_size", "layer"):
+            raw = src.get(name_)
+            if raw in (None, ""):
+                continue
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            if isinstance(raw, str):
+                try:
+                    raw = int(raw)
+                except ValueError:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} must be an integer") from None
+            fields[name_] = raw
+        for name_ in ("at", "duration", "start", "gain", "speed",
+                      "delta", "time", "lift", "gamma",
+                      "saturation", "duck_gain", "opacity",
+                      "fov_y", "value", "fps"):
+            raw = src.get(name_)
+            if raw in (None, ""):
+                continue
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            if isinstance(raw, str):
+                try:
+                    raw = float(raw)
+                except ValueError:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} must be a number") from None
+            fields[name_] = raw
+        for name_ in ("name", "track", "source", "kind", "clip",
+                      "edge", "from_id", "to_id", "align", "text",
+                      "label", "out", "narration_wav", "bed_wav",
+                      "profile", "image_path", "blend", "shape",
+                      "html", "property", "easing", "expr",
+                      "effect", "audio"):
+            raw = src.get(name_)
+            if raw is None:
+                continue
+            if not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw
+        for name_ in ("words", "color", "size", "params",
+                      "position", "rotation", "ripple",
+                      "allow_full_res", "enabled"):
+            raw = src.get(name_)
+            if raw is not None:
+                fields[name_] = raw
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = filmcraft_query(action=action, home=home, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "filmcraft_failed"),
+                            str(out.get("error")
+                                or "filmcraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_offline(self, request: Request) -> tuple[int, str, bytes]:
