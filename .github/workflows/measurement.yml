@@ -12,6 +12,7 @@ on:
       - tests/test_max_capability_rungs.py
       - tests/test_faith.py
       - tests/test_streaming.py
+      - tests/test_graph_declarations.py
       - tests/test_registry_incidents.py
       - tests/test_core_infra_pass40.py
       - tests/test_tools.py
@@ -28,6 +29,7 @@ on:
       - tests/test_max_capability_rungs.py
       - tests/test_faith.py
       - tests/test_streaming.py
+      - tests/test_graph_declarations.py
       - tests/test_registry_incidents.py
       - tests/test_core_infra_pass40.py
       - tests/test_tools.py

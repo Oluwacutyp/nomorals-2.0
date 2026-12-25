@@ -1,0 +1,163 @@
+"""Graph declarations census: declared / derived / unknown honesty.
+
+Pins the tri-state contract the composition graph chains on: an
+author declaration wins, a derivation is labelled with its rule, and
+what nobody declared and no rule can tell stays unknown — never a
+default dressed as knowledge.
+"""
+
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace
+
+from nomorals.tools.registry import annotations_for_kind
+
+from nomorals.tools.graph_declarations import (
+    GRAPH_DIMENSIONS,
+    graph_declaration_census,
+    graph_declarations_for,
+)
+
+
+def _spec(**overrides):
+    base = {
+        "name": "example",
+        "kind": "io",
+        "capability": "",
+        "parameters": {},
+        "annotations": {},
+        "metadata": {},
+        "output_schema": {},
+        "result_protocol": "",
+        "needs_brain": None,
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+class GraphDeclarationTests(unittest.TestCase):
+    def test_declared_metadata_wins_over_derivation(self):
+        spec = _spec(
+            parameters={"url": {"type": "string"}},
+            metadata={"graph": {"inputs": ["net.url"],
+                                "cost": "external",
+                                "surfaces": ["brain", "api"]}})
+        decls = graph_declarations_for(spec)
+        self.assertEqual(decls["inputs"].status, "declared")
+        self.assertEqual(decls["inputs"].value, ("net.url",))
+        self.assertEqual(decls["inputs"].rule,
+                         "declared:metadata-graph")
+        self.assertEqual(decls["cost"].value, ("external",))
+        self.assertEqual(decls["surfaces"].value, ("brain", "api"))
+
+    def test_malformed_declaration_refused_loudly(self):
+        with self.assertRaises(ValueError):
+            graph_declarations_for(
+                _spec(metadata={"graph": {"inputz": ["net.url"]}}))
+        with self.assertRaises(ValueError):
+            graph_declarations_for(
+                _spec(metadata={"graph": {"cost": []}}))
+        with self.assertRaises(ValueError):
+            graph_declarations_for(
+                _spec(metadata={"graph": "everything"}))
+
+    def test_inputs_derived_from_parameter_schema(self):
+        decl = graph_declarations_for(_spec(parameters={
+            "url": {"type": "string", "required": True},
+            "limit": {"type": "integer"},
+        }))["inputs"]
+        self.assertEqual(decl.status, "derived")
+        self.assertEqual(decl.rule, "derived:parameters-schema")
+        self.assertEqual(decl.value,
+                         ("limit:integer", "url:string"))
+
+    def test_no_parameters_is_unknown_not_no_inputs(self):
+        decl = graph_declarations_for(_spec())["inputs"]
+        self.assertEqual(decl.status, "unknown")
+        self.assertEqual(decl.value, ())
+
+    def test_outputs_declared_derived_unknown(self):
+        declared = graph_declarations_for(_spec(
+            output_schema={"type": "object"}))["outputs"]
+        self.assertEqual(declared.status, "declared")
+        derived = graph_declarations_for(_spec(
+            capability="media.gen"))["outputs"]
+        self.assertEqual(derived.status, "derived")
+        self.assertEqual(derived.value, ("media.artifact",))
+        unknown = graph_declarations_for(_spec(
+            capability="agent.plan"))["outputs"]
+        self.assertEqual(unknown.status, "unknown")
+
+    def test_idempotency_tri_state(self):
+        declared = graph_declarations_for(_spec(
+            annotations={"idempotent": True}))["idempotency"]
+        self.assertEqual(declared.status, "declared")
+        self.assertEqual(declared.value, ("true",))
+        derived = graph_declarations_for(_spec(
+            kind="write"))["idempotency"]
+        self.assertEqual(derived.status, "derived")
+        self.assertEqual(derived.value, ("false",))
+        # kind="io" is the degenerate default: the conservative
+        # annotation guess must not census as knowledge.
+        unknown = graph_declarations_for(_spec(
+            kind="io"))["idempotency"]
+        self.assertEqual(unknown.status, "unknown")
+
+    def test_idempotency_kind_table_matches_registry(self):
+        for kind in ("query", "read", "search", "list", "exec",
+                     "write", "delete", "mutate", "net", "web",
+                     "external"):
+            decl = graph_declarations_for(_spec(
+                kind=kind))["idempotency"]
+            self.assertEqual(decl.status, "derived", kind)
+            self.assertEqual(
+                decl.value,
+                (str(annotations_for_kind(kind)["idempotent"])
+                 .lower(),),
+                kind)
+
+    def test_cost_and_latency_rules_labelled(self):
+        model = graph_declarations_for(_spec(needs_brain=True))
+        self.assertEqual(model["cost"].value, ("model",))
+        self.assertEqual(model["latency"].value, ("model",))
+        money = graph_declarations_for(_spec(capability="finance"))
+        self.assertEqual(money["cost"].value, ("money",))
+        gen = graph_declarations_for(_spec(capability="media.gen"))
+        self.assertEqual(gen["latency"].value, ("generation",))
+        plain = graph_declarations_for(_spec())
+        self.assertEqual(plain["cost"].status, "unknown")
+        self.assertEqual(plain["latency"].status, "unknown")
+
+    def test_surfaces_brain_and_internal(self):
+        brain = graph_declarations_for(_spec())["surfaces"]
+        self.assertEqual(brain.value, ("brain",))
+        self.assertEqual(brain.status, "derived")
+        tick = graph_declarations_for(_spec(
+            name="__arena_tick__"))["surfaces"]
+        self.assertEqual(tick.value, ("internal",))
+
+    def test_census_counts_sum_and_orphans(self):
+        specs = [
+            _spec(name="a", metadata={"graph": {
+                "inputs": ["net.url"],
+                "outputs": ["media.artifact"]}}),
+            _spec(name="b", parameters={"q": {"type": "string"}}),
+        ]
+        census = graph_declaration_census(specs)
+        self.assertEqual(census["tools"], 2)
+        for dimension in GRAPH_DIMENSIONS:
+            counts = census["dimensions"][dimension]
+            self.assertEqual(
+                counts["declared"] + counts["derived"]
+                + counts["unknown"], 2, dimension)
+        self.assertEqual(census["dimensions"]["inputs"]["declared"], 1)
+        self.assertEqual(census["dimensions"]["inputs"]["derived"], 1)
+        self.assertEqual(census["declared_orphan_inputs"], ["net.url"])
+        self.assertEqual(census["declared_dead_end_outputs"],
+                         ["media.artifact"])
+        self.assertIn("declared:metadata-graph", census["rules"])
+
+
+if __name__ == "__main__":
+    unittest.main()
