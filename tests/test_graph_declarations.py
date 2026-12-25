@@ -205,5 +205,121 @@ class GraphDeclarationTests(unittest.TestCase):
         self.assertIn("declared:metadata-graph", census["rules"])
 
 
+class GraphUnknownsTrancheTests(unittest.TestCase):
+    """Idempotency/cost/latency derivation tranche: capability
+    families and explicit annotations, precedence named."""
+
+    def test_read_capability_idempotent_local(self):
+        for capability in ("fs.read", "mem.read", "db.read",
+                           "social.read", "sched.read",
+                           "anime.lookup", "stream.read"):
+            decls = graph_declarations_for(
+                _spec(capability=capability))
+            self.assertEqual(decls["idempotency"].value,
+                             ("true",), capability)
+            self.assertEqual(decls["idempotency"].rule,
+                             "derived:capability-read", capability)
+            self.assertEqual(decls["cost"].value, ("local",),
+                             capability)
+            self.assertEqual(decls["latency"].value, ("local",),
+                             capability)
+
+    def test_write_capability_local_but_idempotency_unknown(self):
+        # A write may upsert or append; the capability does not
+        # say which, so idempotency stays unknown — never guessed.
+        for capability in ("fs.write", "db.write", "mem.write",
+                           "sched.write", "fs.delete"):
+            decls = graph_declarations_for(
+                _spec(capability=capability))
+            self.assertEqual(decls["idempotency"].status,
+                             "unknown", capability)
+            self.assertEqual(decls["cost"].rule,
+                             "derived:capability-local", capability)
+            self.assertEqual(decls["latency"].value, ("local",),
+                             capability)
+
+    def test_send_capability_not_idempotent(self):
+        for capability in ("social.post", "social.dm",
+                           "social.bulk", "agent.spawn",
+                           "agent.subagents", "mission.start"):
+            decl = graph_declarations_for(
+                _spec(capability=capability))["idempotency"]
+            self.assertEqual(decl.value, ("false",), capability)
+            self.assertEqual(decl.rule, "derived:capability-send",
+                             capability)
+        # Contradictory read_only annotation loses to the send
+        # maximum: planner-safe reading wins.
+        decl = graph_declarations_for(_spec(
+            capability="social.post",
+            annotations={"read_only": True}))["idempotency"]
+        self.assertEqual(decl.value, ("false",))
+
+    def test_read_only_and_internal_tick_idempotency(self):
+        decl = graph_declarations_for(_spec(
+            annotations={"read_only": True}))["idempotency"]
+        self.assertEqual(decl.value, ("true",))
+        self.assertEqual(decl.rule,
+                         "derived:read-only-annotation")
+        tick = graph_declarations_for(
+            _spec(name="__arena_tick__"))["idempotency"]
+        self.assertEqual(tick.value, ("false",))
+        self.assertEqual(tick.rule, "derived:internal-tick-name")
+        # Declared annotation still wins over every derivation.
+        declared = graph_declarations_for(_spec(
+            name="__arena_tick__",
+            annotations={"idempotent": True}))["idempotency"]
+        self.assertEqual(declared.status, "declared")
+        self.assertEqual(declared.value, ("true",))
+
+    def test_model_train_media_cost_latency(self):
+        model = graph_declarations_for(
+            _spec(capability="model.call"))
+        self.assertEqual(model["cost"].value, ("model",))
+        self.assertEqual(model["cost"].rule,
+                         "derived:capability-model")
+        self.assertEqual(model["latency"].value, ("model",))
+        train = graph_declarations_for(
+            _spec(capability="train.gpu"))
+        self.assertEqual(train["cost"].value, ("compute",))
+        self.assertEqual(train["latency"].value, ("training",))
+        gen = graph_declarations_for(
+            _spec(capability="media.gen"))
+        self.assertEqual(gen["cost"].value, ("generation",))
+        download = graph_declarations_for(
+            _spec(capability="model.download"))
+        self.assertEqual(download["cost"].value, ("external",))
+        self.assertEqual(download["latency"].value, ("network",))
+
+    def test_cost_precedence_and_closed_world_strict_bool(self):
+        # Declared model consult outranks a read maximum.
+        decls = graph_declarations_for(_spec(
+            capability="fs.read", needs_brain=True))
+        self.assertEqual(decls["cost"].value, ("model",))
+        self.assertEqual(decls["latency"].value, ("model",))
+        # Explicit closed-world derives local cost; latency
+        # needs read_only too (a closed-world exec can run long).
+        closed = graph_declarations_for(_spec(
+            capability="exec.shell",
+            annotations={"open_world": False}))
+        self.assertEqual(closed["cost"].value, ("local",))
+        self.assertEqual(closed["cost"].rule,
+                         "derived:closed-world-annotation")
+        self.assertEqual(closed["latency"].status, "unknown")
+        closed_read = graph_declarations_for(_spec(
+            annotations={"open_world": False,
+                         "read_only": True}))
+        self.assertEqual(closed_read["latency"].value,
+                         ("local",))
+        # Non-bool annotation values derive nothing.
+        for bad in (0, "", "false", None):
+            decls = graph_declarations_for(_spec(
+                annotations={"open_world": bad,
+                             "read_only": bad}))
+            self.assertEqual(decls["cost"].status, "unknown",
+                             repr(bad))
+            self.assertEqual(decls["idempotency"].status,
+                             "unknown", repr(bad))
+
+
 if __name__ == "__main__":
     unittest.main()
