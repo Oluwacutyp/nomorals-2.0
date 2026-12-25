@@ -11,13 +11,12 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 
-from nomorals.tools.registry import annotations_for_kind
-
 from nomorals.tools.graph_declarations import (
     GRAPH_DIMENSIONS,
     graph_declaration_census,
     graph_declarations_for,
 )
+from nomorals.tools.registry import annotations_for_kind
 
 
 def _spec(**overrides):
@@ -61,6 +60,53 @@ class GraphDeclarationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             graph_declarations_for(
                 _spec(metadata={"graph": "everything"}))
+
+    def test_declared_garbage_values_refused_not_coerced(self):
+        # Dict keys, byte ints, None and numbers must not census
+        # as declared knowledge.
+        for graph in ({"inputs": {"a": 1}},
+                      {"inputs": b"file"},
+                      {"cost": None},
+                      {"cost": 5},
+                      {"inputs": ["net.url", None]},
+                      {"inputs": ["net.url", "  "]},
+                      {"inputs": [42]}):
+            with self.assertRaises(ValueError, msg=repr(graph)):
+                graph_declarations_for(_spec(metadata={"graph": graph}))
+        # Duplicates collapse, order kept.
+        decl = graph_declarations_for(_spec(metadata={"graph": {
+            "inputs": ["a", "a", " b "]}}))["inputs"]
+        self.assertEqual(decl.value, ("a", "b"))
+
+    def test_declared_idempotency_vocabulary_refused(self):
+        for graph in ({"idempotency": "maybe"},
+                      {"idempotency": ["true", "false"]},
+                      {"idempotency": 1}):
+            with self.assertRaises(ValueError, msg=repr(graph)):
+                graph_declarations_for(_spec(
+                    annotations={"idempotent": True},
+                    metadata={"graph": graph}))
+        for value, expected in ((True, "true"), (False, "false"),
+                                (" TRUE ", "true"),
+                                (["false"], "false")):
+            decl = graph_declarations_for(_spec(metadata={
+                "graph": {"idempotency": value}}))["idempotency"]
+            self.assertEqual(decl.value, (expected,), repr(value))
+
+    def test_idempotent_annotation_must_be_bool(self):
+        for bad in ("false", "true", None, "", 0, 1):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                graph_declarations_for(_spec(
+                    annotations={"idempotent": bad}))
+
+    def test_capability_normalized_like_kind(self):
+        decls = graph_declarations_for(_spec(capability=" NET.OUT "))
+        self.assertEqual(decls["outputs"].value, ("net.response",))
+        self.assertEqual(decls["cost"].value, ("external",))
+        self.assertEqual(decls["latency"].value, ("network",))
+        gen = graph_declarations_for(_spec(capability=" Media.Gen "))
+        self.assertEqual(gen["outputs"].value, ("media.artifact",))
+        self.assertEqual(gen["latency"].value, ("generation",))
 
     def test_inputs_derived_from_parameter_schema(self):
         decl = graph_declarations_for(_spec(parameters={

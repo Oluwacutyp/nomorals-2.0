@@ -77,10 +77,15 @@ def _declared_graph(spec: Any) -> dict[str, tuple[str, ...]]:
     typo'd dimension key silently censused as unknown would let an
     author believe they declared what the graph never saw.
     """
-    raw = (getattr(spec, "metadata", None) or {}).get("graph")
+    metadata = getattr(spec, "metadata", None) or {}
+    name = getattr(spec, "name", "<unnamed>")
+    if not isinstance(metadata, dict):
+        raise ValueError(
+            f"tool {name!r}: metadata must be a dict, got "
+            f"{type(metadata).__name__}")
+    raw = metadata.get("graph")
     if raw is None:
         return {}
-    name = getattr(spec, "name", "<unnamed>")
     if not isinstance(raw, dict):
         raise ValueError(
             f"tool {name!r}: metadata['graph'] must be a dict of "
@@ -92,18 +97,52 @@ def _declared_graph(spec: Any) -> dict[str, tuple[str, ...]]:
                 f"tool {name!r}: metadata['graph'] declares unknown "
                 f"dimension {dimension!r}; dimensions are "
                 f"{list(GRAPH_DIMENSIONS)}")
-        if isinstance(value, str):
+        # A declaration is a string token or a list/tuple of them
+        # (idempotency also accepts a bool). Anything else — a dict
+        # (whose keys would declare), bytes (whose ints would
+        # declare), None, a number — is a typo, not knowledge, and
+        # is refused instead of coerced into garbage values.
+        if dimension == "idempotency" and isinstance(value, bool):
+            values = (str(value).lower(),)
+        elif isinstance(value, str):
             values = (value,)
-        elif isinstance(value, Iterable):
-            values = tuple(str(v) for v in value)
+        elif isinstance(value, (list, tuple)):
+            values = tuple(value)
         else:
-            values = (str(value),)
-        values = tuple(v.strip() for v in values if str(v).strip())
-        if not values:
+            raise ValueError(
+                f"tool {name!r}: metadata['graph'][{dimension!r}] "
+                f"must be a string or a list/tuple of strings"
+                f"{' or a bool' if dimension == 'idempotency' else ''}"
+                f", got {type(value).__name__}")
+        cleaned: list[str] = []
+        for item in values:
+            if dimension == "idempotency" and isinstance(item, bool):
+                item = str(item).lower()
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(
+                    f"tool {name!r}: metadata['graph']"
+                    f"[{dimension!r}] values must be non-blank "
+                    f"strings, got {item!r}")
+            token = item.strip()
+            if dimension == "idempotency":
+                token = token.lower()
+                if token not in {"true", "false"}:
+                    raise ValueError(
+                        f"tool {name!r}: metadata['graph']"
+                        f"['idempotency'] must declare 'true' or "
+                        f"'false', got {item!r}")
+            if token not in cleaned:
+                cleaned.append(token)
+        if not cleaned:
             raise ValueError(
                 f"tool {name!r}: metadata['graph'][{dimension!r}] "
                 f"is empty; declare a value or omit the dimension")
-        out[dimension] = values
+        if dimension == "idempotency" and len(cleaned) != 1:
+            raise ValueError(
+                f"tool {name!r}: metadata['graph']['idempotency'] "
+                f"must declare exactly one of 'true'/'false', got "
+                f"{cleaned}")
+        out[dimension] = tuple(cleaned)
     return out
 
 
@@ -142,9 +181,18 @@ _NET_KINDS = {"net", "web", "external"}
 
 
 def _derive(spec: Any, dimension: str) -> GraphDeclaration:
-    kind = str(getattr(spec, "kind", "") or "").lower()
-    capability = str(getattr(spec, "capability", "") or "").strip()
+    kind = str(getattr(spec, "kind", "") or "").strip().lower()
+    # Capabilities are a lowercase vocabulary; normalize the same
+    # way kind is normalized so " NET.OUT " derives like "net.out"
+    # instead of silently censusing unknown.
+    capability = str(
+        getattr(spec, "capability", "") or "").strip().lower()
     annotations = getattr(spec, "annotations", None) or {}
+    if not isinstance(annotations, dict):
+        raise ValueError(
+            f"tool {getattr(spec, 'name', '<unnamed>')!r}: "
+            f"annotations must be a dict, got "
+            f"{type(annotations).__name__}")
 
     if dimension == "inputs":
         parameters = getattr(spec, "parameters", None) or {}
@@ -164,7 +212,8 @@ def _derive(spec: Any, dimension: str) -> GraphDeclaration:
             return GraphDeclaration(
                 dimension, DECLARED, ("schema:output",),
                 "declared:output-schema")
-        protocol = str(getattr(spec, "result_protocol", "") or "")
+        protocol = str(
+            getattr(spec, "result_protocol", "") or "").strip().lower()
         if protocol in {"dict_ok", "raw"}:
             return GraphDeclaration(
                 dimension, DERIVED, (f"result:{protocol}",),
@@ -215,9 +264,18 @@ def _derive(spec: Any, dimension: str) -> GraphDeclaration:
 
     if dimension == "idempotency":
         if "idempotent" in annotations:
+            declared = annotations["idempotent"]
+            if not isinstance(declared, bool):
+                # Presence is the declaration, so the value must be
+                # a real bool: "false" must not declare true and
+                # None/"" must not declare false by truthiness.
+                raise ValueError(
+                    f"tool {getattr(spec, 'name', '<unnamed>')!r}: "
+                    f"annotations['idempotent'] must be a bool, got "
+                    f"{declared!r}")
             return GraphDeclaration(
                 dimension, DECLARED,
-                (str(bool(annotations["idempotent"])).lower(),),
+                (str(declared).lower(),),
                 "declared:annotation")
         if kind in _IDEMPOTENT_BY_KIND:
             return GraphDeclaration(
