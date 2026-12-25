@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/parity-missing", "devon_parity_missing"),
+    ("POST", "/v1/devon/parity-missing", "devon_parity_missing"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -515,6 +517,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/parity-missing": "Pakidev missing slices plan/apple/dramaboxshare/dramafren/flextv/flickreels/senthamil/xhs/cinesubz/snapinfo/apkversions/fdroid/shoob/shoob_series/shoob_inventory/shoob_user/status (?action=plan&url=<url> | ?action=snapinfo&username=x | ?action=fdroid&q=app | ?action=shoob_inventory&user_id=Anu; plans labelled, no pirate source, absence never claimed)",
+    "POST /v1/devon/parity-missing": "Pakidev missing slices (JSON {action, q, url, username, package, player, user_id, page, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2334,6 +2338,47 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_parity_missing(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import parity_missing as missing_tool
+
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update({k: str(v) for k, v in request.json().items()})
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 8), ("offset", 0), ("page", 1)):
+            raw = params.get(name)
+            try:
+                numbers[name] = int(raw) if raw else default
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}") from None
+        try:
+            timeout = float(params.get("timeout") or 6)
+        except ValueError:
+            raise HttpError(400, "bad_input",
+                            "timeout must be a number") from None
+        out = missing_tool.parity_missing(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query")
+                   or params.get("search") or "").strip(),
+            url=(params.get("url") or "").strip(),
+            username=(params.get("username") or "").strip(),
+            package=(params.get("package") or "").strip(),
+            player=(params.get("player") or params.get("user_id")
+                    or params.get("id") or "").strip(),
+            page=numbers["page"], limit=numbers["limit"],
+            offset=numbers["offset"], timeout=timeout)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403}.get(str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "parity_missing_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "parity missing failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:
