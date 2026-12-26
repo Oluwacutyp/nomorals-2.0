@@ -543,6 +543,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/consensus", "devon_consensus"),
     ("GET", "/v1/devon/video-brief", "devon_video_brief"),
     ("POST", "/v1/devon/video-brief", "devon_video_brief"),
+    ("GET", "/v1/devon/shorts", "devon_shorts"),
+    ("POST", "/v1/devon/shorts", "devon_shorts"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -758,6 +760,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/consensus": "Consensus ask + reads (JSON {action, query, question, review_id, depth, stance, limit, offset}; ask POST-only so a research question never rides a query string, ask retrieves from OpenAlex/Semantic Scholar/arXiv keyless, classifies and weighs each paper and stores the review, depth quick|deep, no papers/review 404, unwritable store 503, dead scholarly source 502)",
     "GET /v1/devon/video-brief": "Video-brief status/home/actions/sources/ref_kinds/list/latest/show/sections/key_points/limits reads paged (?action=list&limit=2&offset=2 | ?action=sections&brief_id=<id> | ?action=sources; stored briefs only, reads create nothing and fetch no transcript, every brief names its transcript source, unknown brief 404, stored non-brief 403, provenance named)",
     "POST /v1/devon/video-brief": "Video-brief parse/brief + reads (JSON {action, query, ref, brief_id, source, window_s, abstractive, limit, offset}; parse/brief POST-only so a YouTube link or local path never rides a query string, brief takes captions first with ASR fallback, sections aligned to transcript timestamps and stores the brief, source captions|asr, no file/brief/transcript 404, non-file path 403, unwritable store 503, dead acquisition rung 502)",
+    "GET /v1/devon/shorts": "Shorts status/home/actions/niches/styles/footage/voices/platforms/jobs/latest/show/rungs reads paged (?action=jobs&limit=2&offset=2 | ?action=rungs&job_id=<id> | ?action=niches; stored jobs only, reads create nothing and render nothing, every rung named honestly, unknown job 404, job with no run yet 403, provenance named)",
+    "POST /v1/devon/shorts": "Shorts plan/make/publish + reads (JSON {action, query, topic, niche, style, footage, voice, platform, job_id, job_status, path, limit, offset}; plan/make/publish POST-only so a topic or video path never rides a query string, make renders a narrated vertical short through the factory, publish posts through official APIs OAuth-configured only, no job/video 404, non-file path/job with no run 403, unwritable store/no publisher 503, render/publish failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -8284,6 +8288,82 @@ class DevonEndpoints:
                                 or "video_brief_failed"),
                             str(out.get("error")
                                 or "video brief failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_shorts(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 203: composed shorts query; GET reads only
+        # (status/home/actions/niches/styles/footage/voices/
+        # platforms/jobs/latest/show/rungs), plan/make/publish
+        # POST-only so a topic or video path never rides a
+        # query string. Validation runs before the job store,
+        # any file or any render/publish rung is touched.
+        from nomorals.tools.shorts import (
+            shorts_is_write, shorts_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "topic", "niche", "style",
+                   "footage", "voice", "platform", "job_id",
+                   "job_status", "path", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and shorts_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"shorts {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "niche", "job_id",
+                                         "job_status",
+                                         "limit", "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+        for name_ in ("query", "topic", "niche", "style",
+                      "footage", "voice", "platform", "job_id",
+                      "job_status", "path"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        out = shorts_query(action=action, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "shorts_failed"),
+                            str(out.get("error")
+                                or "shorts failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

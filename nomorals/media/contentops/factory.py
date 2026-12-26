@@ -20,41 +20,92 @@ YouTube-sourced music (the pipeline's composed bed + DJ material).
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
 
 from ...core.logging_setup import get_logger
-from .pipeline import ShortPipeline
+from .pipeline import ShortPipeline, resolve_runs_root
 from .stock import stock_status
 
 _log = get_logger(__name__)
 
 PUBLISH_PLATFORMS = ("tiktok", "youtube", "x")
+#: Every platform the publisher organ can post to (the factory
+#: sweep above is the calendar subset; a direct publish may
+#: also go to instagram/facebook).
+ALL_PUBLISH_PLATFORMS = ("youtube", "tiktok", "x", "instagram",
+                         "facebook")
+FOOTAGE_MODES = ("auto", "stock", "stills")
+VOICE_MODES = ("edge", "catalogue")
 
 
 def _read_json(path: Path) -> dict:
+    data, _corrupt = _read_json_state(path)
+    return data
+
+
+def _read_json_state(path: Path) -> tuple[dict, bool]:
+    """(object, corrupt?) — a corrupt artifact is named, never
+    silently read as an empty one; a non-object JSON value is
+    corrupt for these object artifacts."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}, False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}, True
+    if not isinstance(data, dict):
+        return {}, True
+    return data, False
 
 
 def _rungs_from_run(run_dir: Path) -> dict[str, Any]:
-    """Name every rung from the run's own artifacts (never assumed)."""
-    vo = _read_json(run_dir / "voiceover_meta.json")
-    frames = _read_json(run_dir / "frames.json")
-    captions = _read_json(run_dir / "captions_meta.json")
-    music = _read_json(run_dir / "music_meta.json")
+    """Name every rung from the run's own artifacts (never assumed).
+    Corrupt artifacts are named in ``corrupt_artifacts`` instead
+    of silently reading as missing rungs."""
+    if not isinstance(run_dir, (str, Path)):
+        raise TypeError("run_dir must be a string path")
+    run_dir = Path(run_dir)
+    vo, vo_bad = _read_json_state(run_dir / "voiceover_meta.json")
+    captions, cap_bad = _read_json_state(
+        run_dir / "captions_meta.json")
+    music, music_bad = _read_json_state(run_dir / "music_meta.json")
+    frames: Any = []
+    frames_bad = False
+    try:
+        frames = json.loads(
+            (run_dir / "frames.json").read_text(encoding="utf-8"))
+    except OSError:
+        frames = []
+    except ValueError:
+        frames, frames_bad = [], True
+    if not isinstance(frames, list):
+        frames, frames_bad = [], True
+
+    def _name(value: Any, fallback: str) -> str:
+        return value if isinstance(value, str) and value else fallback
+
     rungs: dict[str, Any] = {
         "script": "brain" if (run_dir / "script.json").exists() else "missing",
-        "voiceover": vo.get("voice", "missing"),
+        "voiceover": _name(vo.get("voice"), "missing"),
         "visuals": "missing",
-        "captions": captions.get("timings_source", "missing"),
-        "music": music.get("source", "composed"),
+        "captions": _name(captions.get("timings_source"), "missing"),
+        "music": _name(music.get("source"), "composed"),
     }
-    if isinstance(frames, list) and frames:
-        sources = [f.get("source", "stills") for f in frames]
+    corrupt = [name for name, bad in (
+        ("voiceover_meta.json", vo_bad),
+        ("frames.json", frames_bad),
+        ("captions_meta.json", cap_bad),
+        ("music_meta.json", music_bad)) if bad]
+    if corrupt:
+        rungs["corrupt_artifacts"] = corrupt
+    rows = [f for f in frames if isinstance(f, dict)]
+    if rows:
+        sources = [_name(f.get("source"), "stills") for f in rows]
         n_stock = sum(1 for s in sources if s == "stock")
         if n_stock == len(sources):
             rungs["visuals"] = "stock"
@@ -76,6 +127,13 @@ def factory_status() -> dict[str, Any]:
     except ImportError:
         whisper = False
     stock = stock_status()
+    if not isinstance(stock, dict):
+        stock = {"configured": []}
+    configured = stock.get("configured")
+    if not isinstance(configured, (list, tuple)) or any(
+            not isinstance(c, str) for c in configured):
+        configured = []
+    stock = {**stock, "configured": list(configured)}
     return {
         "edge_tts": "edge_tts" in detect_tts_engines(),
         "whisper": whisper,
@@ -103,18 +161,35 @@ def retime_captions_with_whisper(run_dir: str | Path, *,
     is absent or the alignment is junk, the pipeline's captions stand
     and the result says so — the short is never blocked on this step.
     """
+    if not isinstance(run_dir, (str, Path)) \
+            or not str(run_dir).strip():
+        return {"ok": False, "reason": "run_dir must be a path"}
     run_dir = Path(run_dir)
     script_p = run_dir / "script.json"
     vo_p = run_dir / "voiceover_meta.json"
     if not script_p.exists() or not vo_p.exists():
         return {"ok": False,
                 "reason": "script/voiceover artifacts missing"}
-    script = _read_json(script_p)
-    vo = _read_json(vo_p)
-    scenes = script.get("scenes") or []
+    script, script_bad = _read_json_state(script_p)
+    vo, vo_bad = _read_json_state(vo_p)
+    if script_bad or vo_bad:
+        bad = "script.json" if script_bad else "voiceover_meta.json"
+        return {"ok": False,
+                "reason": f"{bad} is corrupt — captions kept"}
+    scenes = script.get("scenes")
+    if not isinstance(scenes, list):
+        scenes = []
+    scenes = [s for s in scenes if isinstance(s, dict)]
     text = vo.get("text", "")
-    total = float(vo.get("duration_s") or 0)
-    if not scenes or not text or total <= 0:
+    if not isinstance(text, str):
+        text = ""
+    raw_total = vo.get("duration_s")
+    # Falsy-zero / string / bool durations are no duration,
+    # never coerced into a re-time window.
+    total = float(raw_total) if isinstance(
+        raw_total, (int, float)) and not isinstance(
+        raw_total, bool) and math.isfinite(float(raw_total)) else 0.0
+    if not scenes or not text.strip() or total <= 0:
         return {"ok": False, "reason": "no narration to re-time"}
     draft = run_dir / "draft.mp4"
     mixed = run_dir / "mixed_audio.wav"
@@ -125,8 +200,11 @@ def retime_captions_with_whisper(run_dir: str | Path, *,
     # the edit stage's scene bounds). The hook is segment 0 when
     # present — it is spoken first, so it needs its own window or the
     # re-timed captions would miss it.
-    texts = [t for t in ([script.get("hook", "")]
-                         + [s.get("say", "") for s in scenes]) if t.strip()]
+    hook = script.get("hook", "")
+    texts = [t for t in ([hook if isinstance(hook, str) else ""]
+                         + [s.get("say", "") if isinstance(
+                             s.get("say", ""), str) else ""
+                            for s in scenes]) if t.strip()]
     weights = [max(len(t.split()), 1) for t in texts]
     wsum = sum(weights)
     bounds = [0.0]
@@ -138,21 +216,36 @@ def retime_captions_with_whisper(run_dir: str | Path, *,
     segments = [{"text": txt, "spoken_start": bounds[i],
                  "spoken_end": bounds[i + 1]}
                 for i, txt in enumerate(texts)]
-    narration = {"path": vo.get("path", str(run_dir / "voiceover.wav")),
+    vo_path = vo.get("path")
+    narration = {"path": vo_path if isinstance(vo_path, str)
+                 and vo_path else str(run_dir / "voiceover.wav"),
                  "duration": total, "segments": segments}
     from ...media.videogen.captions import caption_narration
 
     cap = caption_narration(narration, transcriber=transcriber)
+    if not isinstance(cap, dict):
+        return {"ok": False, "reason": "caption organ returned "
+                                       "an unexpected shape"}
     if cap.get("status") not in ("measured", "mixed"):
         return {"ok": False, "status": cap.get("status", "?"),
                 "reason": f"whisper {cap.get('status')}: "
                           f"{cap.get('note', '')}"}
-    words = cap.get("words") or []
+    words = cap.get("words")
+    if not isinstance(words, list):
+        words = []
+    words = [w for w in words if isinstance(w, dict)
+             and isinstance(w.get("word", ""), str)
+             and isinstance(w.get("start", 0), (int, float))
+             and not isinstance(w.get("start", 0), bool)
+             and isinstance(w.get("end", 0), (int, float))
+             and not isinstance(w.get("end", 0), bool)
+             and math.isfinite(float(w.get("start", 0)))
+             and math.isfinite(float(w.get("end", 0)))]
     if not words:
         return {"ok": False, "reason": "whisper measured no words"}
     from .pipeline import CAPTION_BURN_STYLE, _ffmpeg, phrase_cues
 
-    wt = [(str(w.get("word", "")), float(w.get("start", 0)),
+    wt = [(w.get("word", ""), float(w.get("start", 0)),
            float(w.get("end", 0))) for w in words]
     cues = phrase_cues(wt)
     if not cues:
@@ -202,14 +295,52 @@ def make_short(topic: str, *, niche: str = "did_you_know", style: str = "",
     returned ``path`` through :func:`agents.shorts_publisher.
     publish_video`, which is the factory's own publisher organ.
     """
+    for name, value in (("topic", topic), ("niche", niche),
+                        ("style", style), ("footage", footage),
+                        ("voice", voice)):
+        if value is not None and not isinstance(value, str):
+            return {"ok": False,
+                    "error": f"{name} must be a string",
+                    "rungs": {}, "notes": []}
     topic = (topic or "").strip()
+    niche = (niche or "did_you_know").strip().lower() \
+        or "did_you_know"
+    style = (style or "").strip().lower()
+    footage = (footage or "auto").strip().lower() or "auto"
+    voice = (voice or "edge").strip().lower() or "edge"
     if not topic:
         return {"ok": False, "error": "a topic is required",
                 "rungs": {}, "notes": []}
-    pipe = pipeline or ShortPipeline(runs_root=runs_root or "")
+    if footage not in FOOTAGE_MODES:
+        return {"ok": False,
+                "error": f"footage must be {'|'.join(FOOTAGE_MODES)}",
+                "rungs": {}, "notes": []}
+    if voice not in VOICE_MODES:
+        return {"ok": False,
+                "error": f"voice must be {'|'.join(VOICE_MODES)}",
+                "rungs": {}, "notes": []}
+    if style:
+        from .styles import list_styles
+        if style not in list_styles():
+            return {"ok": False,
+                    "error": f"unknown style {style!r}; use "
+                             f"{'|'.join(list_styles())} or empty "
+                             "for the niche default",
+                    "rungs": {}, "notes": []}
+    try:
+        root = resolve_runs_root(runs_root)
+    except TypeError as exc:
+        return {"ok": False, "error": str(exc),
+                "rungs": {}, "notes": []}
+    pipe = pipeline or ShortPipeline(runs_root=root)
     job = pipe.plan(niche, topic, style=style, footage=footage,
                     voice=voice)
     result = pipe.run(job)
+    if not isinstance(getattr(result, "run_id", None), str) \
+            or not result.run_id:
+        return {"ok": False, "job_id": job.id,
+                "error": "pipeline returned no run id",
+                "rungs": {}, "notes": []}
     run_dir = pipe.runs_root / result.run_id
     rungs = _rungs_from_run(run_dir)
     notes: list[str] = []

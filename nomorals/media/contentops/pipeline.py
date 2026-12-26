@@ -24,6 +24,7 @@ Design points:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -179,6 +180,87 @@ class RunResult:
 
 # ── Job model & store ──────────────────────────────────────────────────
 
+_JOB_STATUSES = ("queued", "rendering", "ready", "posted", "failed")
+
+
+def _req_str(d: dict, key: str, owner: str) -> str:
+    value = d.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{owner} record needs a non-empty {key}")
+    return value
+
+
+def _opt_str(d: dict, key: str, owner: str) -> str:
+    value = d.get(key, "")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{owner} record {key} must be a string")
+    return value
+
+
+def _str_list(value: Any, key: str, owner: str) -> list:
+    """A list of strings; a bare string is ONE item, never
+    char-split into single-letter platforms."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if not isinstance(value, (list, tuple)) or any(
+            not isinstance(v, str) for v in value):
+        raise ValueError(f"{owner} record {key} must be a list "
+                         "of strings")
+    return list(value)
+
+
+def _cast_list(value: Any, owner: str) -> list:
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)) or any(
+            not isinstance(v, dict) for v in value):
+        raise ValueError(f"{owner} record cast must be a list "
+                         "of objects")
+    return [dict(v) for v in value]
+
+
+def _quarantine(path: Path) -> str:
+    """Move a corrupt store file aside, never delete or overwrite
+    it; return where it was kept ('' when the move failed)."""
+    for n in range(100):
+        aside = path.with_name(
+            path.name + ".corrupt" + (f"-{n}" if n else ""))
+        if not aside.exists():
+            try:
+                path.replace(aside)
+            except OSError:
+                return ""
+            return str(aside)
+    return ""
+
+
+def default_runs_root() -> Path:
+    """Where shorts runs live when nobody names a root: an
+    explicit ``NM_HOME`` wins (``<NM_HOME>/shorts_runs`` — the
+    seam every other organ honours); with no NM_HOME the
+    long-standing ``~/workspace/devon/.shorts_runs`` stands, so
+    existing jobs are never orphaned by the seam fix."""
+    if (os.environ.get("NM_HOME") or "").strip():
+        from ...core.paths import nm_home
+        return nm_home() / "shorts_runs"
+    return Path.home() / "workspace" / "devon" / ".shorts_runs"
+
+
+def resolve_runs_root(runs_root: Any = "") -> Path:
+    """Validate a named runs root; blank means the default root,
+    never a directory literally named after whitespace, and a
+    garbage type is refused by name instead of crashing Path()."""
+    if runs_root is None or (isinstance(runs_root, str)
+                             and not runs_root.strip()):
+        return default_runs_root()
+    if not isinstance(runs_root, (str, Path)):
+        raise TypeError("runs_root must be a string path")
+    return Path(str(runs_root).strip()).expanduser()
+
 
 @dataclass
 class Job:
@@ -210,20 +292,63 @@ class Job:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Job":
-        """Inverse of :meth:`to_dict`; ignores unknown keys."""
-        known = {f for f in cls.__dataclass_fields__}
-        return cls(**{k: v for k, v in d.items() if k in known})
+        """Inverse of :meth:`to_dict`; ignores unknown keys but
+        refuses garbage-typed records by name — a stored row
+        with a numeric topic or a string ``attempts`` is corrupt,
+        not a job to render."""
+        if not isinstance(d, dict):
+            raise ValueError("job record must be an object")
+        attempts = d.get("attempts", 0)
+        if isinstance(attempts, bool) or not isinstance(
+                attempts, int) or attempts < 0:
+            raise ValueError("job record attempts must be a "
+                             "non-negative integer")
+        error = d.get("error")
+        if error is not None and not isinstance(error, dict):
+            raise ValueError("job record error must be an object")
+        status = _opt_str(d, "status", "job") or "queued"
+        if status not in _JOB_STATUSES:
+            raise ValueError(f"job record status {status!r} is "
+                             "not a job status")
+        return cls(
+            id=_req_str(d, "id", "job"),
+            niche=_req_str(d, "niche", "job"),
+            topic=_req_str(d, "topic", "job"),
+            style=_opt_str(d, "style", "job"),
+            footage=_opt_str(d, "footage", "job"),
+            voice=_opt_str(d, "voice", "job"),
+            music=_opt_str(d, "music", "job"),
+            cast=_cast_list(d.get("cast"), "job"),
+            status=status, attempts=attempts,
+            platforms=_str_list(d.get("platforms"), "platforms",
+                                "job"),
+            run_id=_opt_str(d, "run_id", "job"),
+            created_at=_opt_str(d, "created_at", "job"),
+            updated_at=_opt_str(d, "updated_at", "job"),
+            posted_at=_opt_str(d, "posted_at", "job"),
+            error=error)
 
 
 class JobStore:
     """JSON-per-job persistence under ``<runs_root>/jobs/``."""
 
     def __init__(self, runs_root: str | os.PathLike) -> None:
-        self.dir = Path(runs_root) / "jobs"
+        self.dir = resolve_runs_root(runs_root) / "jobs"
         self.dir.mkdir(parents=True, exist_ok=True)
+        #: corrupt job files moved aside by load/list, named —
+        #: never silently skipped or emptied.
+        self.quarantined: list[str] = []
 
     def _path(self, job_id: str) -> Path:
+        if not isinstance(job_id, str) or not job_id.strip():
+            raise ValueError("job id must be a non-empty string")
         safe = re.sub(r"[^A-Za-z0-9_-]", "_", job_id)
+        if safe != job_id:
+            # Distinct ids must not collapse onto one file
+            # ("a/b" vs "a_b"), and no id escapes the jobs dir.
+            digest = hashlib.sha256(
+                job_id.encode("utf-8")).hexdigest()[:10]
+            safe = f"{safe}-{digest}"
         return self.dir / f"{safe}.json"
 
     def save(self, job: Job) -> Path:
@@ -236,19 +361,39 @@ class JobStore:
         return p
 
     def load(self, job_id: str) -> Job:
-        """Raise FileNotFoundError for unknown ids."""
+        """Raise FileNotFoundError for unknown ids. A corrupt
+        record is quarantined aside and named, never crashed on
+        or silently treated as missing."""
         p = self._path(job_id)
         if not p.exists():
             raise FileNotFoundError(f"unknown job {job_id!r}")
-        return Job.from_dict(json.loads(p.read_text(encoding="utf-8")))
+        try:
+            return Job.from_dict(
+                json.loads(p.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as exc:
+            aside = _quarantine(p)
+            if aside:
+                self.quarantined.append(aside)
+            raise ValueError(
+                f"stored job {job_id!r} is corrupt ({exc}); "
+                f"quarantined aside at {aside or p}") from None
 
     def list(self, status: str = "") -> list[Job]:
-        """All jobs, optionally filtered by status, newest first."""
+        """All jobs, optionally filtered by status, newest first.
+        Corrupt records are quarantined aside and named in
+        ``self.quarantined`` — never silently skipped."""
+        if status and status not in _JOB_STATUSES:
+            raise ValueError(f"unknown job status {status!r}; "
+                             f"use {'|'.join(_JOB_STATUSES)}")
         jobs = []
         for p in sorted(self.dir.glob("*.json"), reverse=True):
             try:
-                j = Job.from_dict(json.loads(p.read_text(encoding="utf-8")))
+                j = Job.from_dict(
+                    json.loads(p.read_text(encoding="utf-8")))
             except (OSError, ValueError):
+                aside = _quarantine(p)
+                if aside:
+                    self.quarantined.append(aside)
                 continue
             if not status or j.status == status:
                 jobs.append(j)
@@ -294,15 +439,38 @@ class PlannedPost:
 
     @classmethod
     def from_dict(cls, d: dict) -> "PlannedPost":
-        """Inverse of :meth:`to_dict`; ignores unknown keys."""
-        known = {f for f in cls.__dataclass_fields__}
-        return cls(**{k: v for k, v in d.items() if k in known})
+        """Inverse of :meth:`to_dict`; ignores unknown keys but
+        refuses garbage-typed records by name."""
+        if not isinstance(d, dict):
+            raise ValueError("planned post record must be an object")
+        status = _opt_str(d, "status", "planned post") or "queued"
+        if status not in _JOB_STATUSES:
+            raise ValueError(f"planned post status {status!r} is "
+                             "not a job status")
+        return cls(
+            id=_req_str(d, "id", "planned post"),
+            niche=_req_str(d, "niche", "planned post"),
+            topic=_req_str(d, "topic", "planned post"),
+            style=_opt_str(d, "style", "planned post"),
+            platforms=_str_list(d.get("platforms"), "platforms",
+                                "planned post"),
+            scheduled_for=_opt_str(d, "scheduled_for",
+                                   "planned post"),
+            status=status,
+            job_id=_opt_str(d, "job_id", "planned post"),
+            posted_at=_opt_str(d, "posted_at", "planned post"))
 
     def due_at(self) -> datetime:
-        """Scheduled time as aware datetime; empty means 'now'."""
-        if not self.scheduled_for:
+        """Scheduled time as aware datetime; empty means 'now'.
+        An unparseable stored time is due now rather than
+        crashing every calendar read."""
+        if not self.scheduled_for or not isinstance(
+                self.scheduled_for, str):
             return datetime.now(timezone.utc)
-        dt = datetime.fromisoformat(self.scheduled_for)
+        try:
+            dt = datetime.fromisoformat(self.scheduled_for)
+        except ValueError:
+            return datetime.now(timezone.utc)
         return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
@@ -316,11 +484,14 @@ class ContentCalendar:
 
     def __init__(self, runs_root: str | os.PathLike,
                  get_niche: Callable[[str], Any] | None = None) -> None:
-        self.path = Path(runs_root) / "calendar.json"
+        self.path = resolve_runs_root(runs_root) / "calendar.json"
         if get_niche is None:
             get_niche, _src = _load_niche_contract()
         self._get_niche = get_niche
         self._posts: list[PlannedPost] = []
+        #: corrupt calendar moved aside on load, named — the
+        #: next save must never overwrite the only copy.
+        self.quarantined = ""
         self._load()
 
     # -- persistence -------------------------------------------------
@@ -328,11 +499,16 @@ class ContentCalendar:
         if self.path.exists():
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
+                if not isinstance(raw, list):
+                    raise ValueError("calendar must be a list")
                 self._posts = [PlannedPost.from_dict(d) for d in raw]
                 return
             except (OSError, ValueError) as exc:
-                _log.warning("calendar: corrupt %s (%s) — starting empty",
-                             self.path, exc)
+                self.quarantined = _quarantine(self.path)
+                _log.warning(
+                    "calendar: corrupt %s (%s) — quarantined "
+                    "aside at %s, starting empty",
+                    self.path, exc, self.quarantined or self.path)
         self._posts = []
 
     def _save(self) -> None:
@@ -347,11 +523,20 @@ class ContentCalendar:
             scheduled_for: str = "",
             style: str = "") -> PlannedPost:
         """Schedule a post.  Returns the entry."""
+        for name, value in (("niche", niche), ("topic", topic),
+                            ("style", style),
+                            ("scheduled_for", scheduled_for)):
+            if not isinstance(value, str):
+                raise ValueError(f"{name} must be a string")
+        if not niche.strip() or not topic.strip():
+            raise ValueError("calendar add needs niche and topic")
         post = PlannedPost(
             id="post_" + uuid.uuid4().hex[:10],
-            niche=niche, topic=topic, style=style,
-            platforms=list(platforms or []),
-            scheduled_for=scheduled_for,
+            niche=niche.strip(), topic=topic.strip(),
+            style=style.strip(),
+            platforms=_str_list(platforms, "platforms",
+                                "planned post"),
+            scheduled_for=scheduled_for.strip(),
         )
         self._posts.append(post)
         self._save()
@@ -367,6 +552,11 @@ class ContentCalendar:
 
     def mark(self, post_id: str, status: str, job_id: str = "") -> PlannedPost:
         """Update status (and job link); persists."""
+        if status not in _JOB_STATUSES:
+            raise ValueError(f"unknown job status {status!r}; "
+                             f"use {'|'.join(_JOB_STATUSES)}")
+        if not isinstance(job_id, str):
+            raise ValueError("job_id must be a string")
         post = self.get(post_id)
         post.status = status
         if job_id:
@@ -384,7 +574,12 @@ class ContentCalendar:
             cad = getattr(plugin, "cadence", 1)
             if isinstance(cad, dict):
                 return dict(cad)
-            return {"posts_per_day": float(cad or 1)}
+            if isinstance(cad, bool) or not isinstance(
+                    cad, (int, float)) or cad != cad \
+                    or cad in (float("inf"), float("-inf")):
+                return {"posts_per_day": 1}
+            # Falsy-zero is a real cadence (paused), not 1/day.
+            return {"posts_per_day": float(cad)}
         except Exception:  # noqa: BLE001 — a broken plugin must not
             _log.warning("calendar: get_niche(%r) failed; cadence=1/day",
                          niche, exc_info=True)
@@ -410,8 +605,13 @@ class ContentCalendar:
             if p.status != "queued" or p.due_at() > now:
                 continue
             if p.niche not in allowance:
-                per_day = int(self._cadence_for(p.niche)
-                              .get("posts_per_day", 1) or 1)
+                raw_per_day = self._cadence_for(p.niche).get(
+                    "posts_per_day", 1)
+                if isinstance(raw_per_day, bool) or not isinstance(
+                        raw_per_day, (int, float)) \
+                        or raw_per_day != raw_per_day:
+                    raw_per_day = 1
+                per_day = int(raw_per_day)
                 allowance[p.niche] = max(0, per_day
                                          - posted_today.get(p.niche, 0))
             if allowance[p.niche] > 0:
@@ -421,6 +621,9 @@ class ContentCalendar:
 
     def list(self, status: str = "") -> list[PlannedPost]:
         """All entries, optionally filtered, soonest first."""
+        if status and status not in _JOB_STATUSES:
+            raise ValueError(f"unknown job status {status!r}; "
+                             f"use {'|'.join(_JOB_STATUSES)}")
         posts = [p for p in self._posts if not status or p.status == status]
         return sorted(posts, key=lambda p: p.due_at())
 
@@ -436,6 +639,8 @@ def parse_script(text: str) -> dict:
     at all, blank-line paragraphs become scenes (paragraph = SAY, and the
     SHOW falls back to the paragraph text in the visuals stage).
     """
+    if not isinstance(text, str):
+        raise ValueError("script text must be a string")
     hook = _field(text, "HOOK")
     title = _field(text, "TITLE")
     description = _field(text, "DESCRIPTION")
@@ -678,8 +883,7 @@ class ShortPipeline:
                  stock_fetch: Callable[..., Any] | None = None,
                  edge_speak: Callable[[str, str], dict] | None = None
                  ) -> None:
-        self.runs_root = Path(runs_root) if runs_root else (
-            Path.home() / "workspace" / "devon" / ".shorts_runs")
+        self.runs_root = resolve_runs_root(runs_root)
         self.runs_root.mkdir(parents=True, exist_ok=True)
         self.jobs = JobStore(self.runs_root)
         self._brain = brain
@@ -738,11 +942,21 @@ class ShortPipeline:
              style: str = "", footage: str = "", voice: str = "",
              music: str = "", cast: list | None = None) -> Job:
         """Create a queued :class:`Job` (no rendering yet)."""
-        job = Job(id=new_job_id(), niche=niche, topic=topic,
-                  style=style, footage=footage, voice=voice,
-                  music=music,
-                  cast=[dict(c) for c in (cast or [])],
-                  platforms=list(platforms or []),
+        for name, value in (("niche", niche), ("topic", topic),
+                            ("style", style), ("footage", footage),
+                            ("voice", voice), ("music", music)):
+            if not isinstance(value, str):
+                raise ValueError(f"{name} must be a string")
+        if not niche.strip() or not topic.strip():
+            raise ValueError("plan needs niche and topic")
+        job = Job(id=new_job_id(), niche=niche.strip(),
+                  topic=topic.strip(),
+                  style=style.strip(), footage=footage.strip(),
+                  voice=voice.strip(),
+                  music=music.strip(),
+                  cast=_cast_list(cast, "job"),
+                  platforms=_str_list(platforms, "platforms",
+                                      "job"),
                   created_at=_utcnow())
         self.jobs.save(job)
         _log.info("pipeline: planned %s (%s — %s)", job.id, niche,
@@ -772,11 +986,24 @@ class ShortPipeline:
         still exist on disk are skipped; everything from the first gap
         onward re-runs.  Raises FileNotFoundError for unknown run ids.
         """
+        if not isinstance(run_id, str) or not re.fullmatch(
+                r"[A-Za-z0-9_-]+", run_id or ""):
+            raise ValueError("run_id must be a plain run id")
         run_dir = self.runs_root / run_id
         manifest_path = run_dir / "manifest.json"
         if not manifest_path.exists():
             raise FileNotFoundError(f"unknown run {run_id!r}")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        try:
+            manifest = json.loads(
+                manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"run {run_id!r} manifest is corrupt: {exc}"
+            ) from None
+        if not isinstance(manifest, dict) or not isinstance(
+                manifest.get("job_id"), str):
+            raise ValueError(
+                f"run {run_id!r} manifest names no job")
         job = self.jobs.load(manifest["job_id"])
         job.status = "rendering"
         job.attempts += 1
