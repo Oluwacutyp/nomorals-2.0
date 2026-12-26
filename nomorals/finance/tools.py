@@ -25,7 +25,88 @@ def _ledger_budgets(context: Any = None) -> tuple[Ledger, BudgetStore]:
     return Ledger(ledger_path), BudgetStore(budgets_path)
 
 
+# --- input-laundering guards (6b D4) ---------------------------------
+# Brain-tool arguments arrive from an LLM: bool is an int subclass
+# (amount=True logged ₦1), "false" is truthy (confirmed="false"
+# could arm a live order), garbage actions fell through to a
+# default verb, and falsy zeros widened windows. Every tool below
+# validates before touching a store and refuses by name.
+
+def _bad(field: str, value: Any) -> dict[str, Any]:
+    return {"ok": False, "error": "bad_input",
+            "detail": f"{field} must be a valid value, got {value!r}"}
+
+
+def _amount_kobo(amount: Any) -> int | None:
+    """Kobo for a str|int|float amount, else None. Bool refused;
+    float must land on a whole kobo (no silent sub-kobo rounding)."""
+    if isinstance(amount, bool):
+        return None
+    if isinstance(amount, int):
+        return amount * 100
+    if isinstance(amount, float):
+        from decimal import Decimal
+        if amount != amount or amount in (float("inf"), float("-inf")):
+            return None
+        kobo = Decimal(str(amount)) * 100
+        return int(kobo) if kobo == int(kobo) else None
+    if isinstance(amount, str):
+        return parse_amount(amount)
+    return None
+
+
+def _int_arg(value: Any, *, minimum: int = 0) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= minimum else None
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        parsed = int(value.strip())
+        return parsed if parsed >= minimum else None
+    return None
+
+
+def _num_arg(value: Any, *, minimum: float | None = None,
+             exclusive_minimum: bool = False) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        parsed = float(value.strip()) if isinstance(value, str) else float(value)
+    except ValueError:
+        return None
+    if parsed != parsed or parsed in (float("inf"), float("-inf")):
+        return None
+    if minimum is not None and (parsed <= minimum if exclusive_minimum
+                                else parsed < minimum):
+        return None
+    return parsed
+
+
+def _str_arg(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _action_arg(value: Any, allowed: tuple[str, ...],
+                default: str) -> str | None:
+    if not isinstance(value, str):
+        return None
+    verb = value.strip().lower() or default
+    return verb if verb in allowed else None
+
+
+def _kind_arg(value: Any) -> str | None:
+    return _action_arg(value, ("spend", "income"), "spend")
+
+
 def register(registry: Any) -> None:
+    def _resolve_context(context: Any = None) -> Any:
+        # Tools read the per-call context from the registry (the
+        # ``context=`` call kwarg is the override seam, never a tool
+        # parameter — declaring it required made every registry
+        # dispatch fail with a missing positional argument). A
+        # direct caller may still pass a context explicitly.
+        return context if context is not None else registry.context
+
     @registry.register(
         "finance_log",
         description=(
@@ -41,26 +122,23 @@ def register(registry: Any) -> None:
             "kind": "str — spend|income (default spend)",
         },
     )
-    def _resolve_context(context: Any = None) -> Any:
-        # Tools read the per-call context from the registry (the
-        # ``context=`` call kwarg is the override seam, never a tool
-        # parameter — declaring it required made every registry
-        # dispatch fail with a missing positional argument). A
-        # direct caller may still pass a context explicitly.
-        return context if context is not None else registry.context
-
     def finance_log(
         context: Any = None,
         amount: Any = "",
         category: str = "",
         note: str = "",
-        kind: str = "spend",
+        kind: str = "spend", **extra: Any,
     ) -> dict[str, Any]:
-        context = _resolve_context(context)
-        ledger, _ = _ledger_budgets(context)
-        kobo = parse_amount(str(amount)) if not isinstance(amount, int) else int(amount) * 100
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        kind = _kind_arg(kind)
+        if kind is None or _str_arg(category) is None or _str_arg(note) is None:
+            return _bad("kind/category/note", (kind, category, note))
+        kobo = _amount_kobo(amount)
         if kobo is None or kobo <= 0:
             return {"ok": False, "error": f"couldn't parse amount {amount!r}"}
+        context = _resolve_context(context)
+        ledger, _ = _ledger_budgets(context)
         txn = ledger.log(kobo, category=category or None, note=note, kind=kind)
         return {
             "ok": True,
@@ -83,12 +161,16 @@ def register(registry: Any) -> None:
         },
     )
     def finance_summary(
-        context: Any = None, period: str = "month", category: str = ""
+        context: Any = None, period: str = "month", category: str = "",
+        **extra: Any,
     ) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        period = _action_arg(period, ("week", "month"), "month")
+        if period is None or _str_arg(category) is None:
+            return _bad("period/category", (period, category))
         context = _resolve_context(context)
-
         ledger, budgets = _ledger_budgets(context)
-        period = (period or "month").lower()
         if period == "week":
             return {"ok": True, "period": "week",
                     "text": weekly_digest(ledger, budgets)}
@@ -115,17 +197,22 @@ def register(registry: Any) -> None:
         },
     )
     def finance_budget(
-        context: Any = None, action: str = "list", category: str = "", amount: Any = ""
+        context: Any = None, action: str = "list", category: str = "",
+        amount: Any = "", **extra: Any,
     ) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        action = _action_arg(action, ("set", "list"), "list")
+        if action is None or _str_arg(category) is None:
+            return _bad("action/category", (action, category))
+        kobo = _amount_kobo(amount) if action == "set" else None
+        if action == "set" and (kobo is None or kobo <= 0):
+            return {"ok": False, "error": f"couldn't parse amount {amount!r}"}
+        if action == "set" and not category.strip():
+            return {"ok": False, "error": "category is required for set"}
         context = _resolve_context(context)
         _, budgets = _ledger_budgets(context)
-        action = (action or "list").lower()
         if action == "set":
-            kobo = parse_amount(str(amount)) if not isinstance(amount, int) else int(amount) * 100
-            if kobo is None or kobo <= 0:
-                return {"ok": False, "error": f"couldn't parse amount {amount!r}"}
-            if not category.strip():
-                return {"ok": False, "error": "category is required for set"}
             budgets.set_budget(category, kobo)
             return {"ok": True, "category": category.strip().lower(),
                     "budget": format_naira(kobo), "month": month_key()}
@@ -151,10 +238,15 @@ def register(registry: Any) -> None:
         },
     )
     def finance_search(context: Any = None, query: str = "",
-                       limit: int = 20) -> dict[str, Any]:
+                       limit: int = 20, **extra: Any) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        limit = _int_arg(limit)
+        if limit is None or _str_arg(query) is None:
+            return _bad("query/limit", (query, limit))
         context = _resolve_context(context)
         ledger, _ = _ledger_budgets(context)
-        hits = ledger.search(query, limit=int(limit) if limit else 0)
+        hits = ledger.search(query, limit=limit)
         return {"ok": True, "count": len(hits), "query": query,
                 "transactions": [
                     {"id": t.id, "amount": format_naira(t.amount_kobo),
@@ -183,15 +275,21 @@ def register(registry: Any) -> None:
     )
     def finance_import(context: Any = None, path: str = "", date_col: str = "",
                        amount_col: str = "", note_col: str = "",
-                       kind: str = "spend") -> dict[str, Any]:
-        context = _resolve_context(context)
-        ledger, _ = _ledger_budgets(context)
+                       kind: str = "spend", **extra: Any) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        kind = _kind_arg(kind)
+        if kind is None or any(_str_arg(v) is None for v in
+                               (path, date_col, amount_col, note_col)):
+            return _bad("path/columns/kind", (path, kind))
         if not path:
             return {"ok": False, "error": "path is required"}
+        context = _resolve_context(context)
+        ledger, _ = _ledger_budgets(context)
         try:
             report = ledger.import_csv(
                 path, date_col=date_col, amount_col=amount_col,
-                note_col=note_col, kind=kind or "spend")
+                note_col=note_col, kind=kind)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
         return {"ok": True, **report}
@@ -211,16 +309,22 @@ def register(registry: Any) -> None:
         },
     )
     def finance_recurring(context: Any = None, action: str = "list",
-                          days: int = 14) -> dict[str, Any]:
+                          days: int = 14, **extra: Any) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        action = _action_arg(action, ("list", "upcoming", "sync_alerts"),
+                             "list")
+        days = _int_arg(days, minimum=1)
+        if action is None or days is None:
+            return _bad("action/days", (action, days))
         context = _resolve_context(context)
         import time as _t
 
         from .insights import detect_recurring, render_recurring, upcoming_bills
         ledger, _ = _ledger_budgets(context)
         now = _t.time()
-        action = (action or "list").lower()
         if action == "upcoming":
-            bills = upcoming_bills(ledger, days=int(days or 14), now=now)
+            bills = upcoming_bills(ledger, days=days, now=now)
             return {"ok": True, "count": len(bills),
                     "text": render_recurring(bills),
                     "bills": [
@@ -283,7 +387,16 @@ def register(registry: Any) -> None:
     )
     def finance_subscriptions(context: Any = None, action: str = "list",
                               days: int = 7, merchant: str = "",
-                              date: str = "") -> dict[str, Any]:
+                              date: str = "", **extra: Any) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        action = _action_arg(action, ("list", "upcoming", "used", "cancel"),
+                             "list")
+        days = _int_arg(days, minimum=1)
+        if action is None or days is None or _str_arg(merchant) is None \
+                or _str_arg(date) is None:
+            return _bad("action/days/merchant/date",
+                        (action, days, merchant, date))
         context = _resolve_context(context)
         import time as _t
         from datetime import date as _date
@@ -303,7 +416,6 @@ def register(registry: Any) -> None:
             kind="spend",
             since=(_t.time() - window_days * 86400
                    if window_days > 0 else None))
-        action = (action or "list").lower()
         if action == "used":
             merchant = (merchant or "").strip()
             if not merchant:
@@ -336,10 +448,10 @@ def register(registry: Any) -> None:
                     "status": status, "text": text}
         if action == "upcoming":
             _, reminders = audit(txns, usage_records=store.all(),
-                                 days_ahead=int(days or 7))
+                                 days_ahead=days)
             return {"ok": True, "count": len(reminders),
                     "text": render_reminders(reminders,
-                                             days_ahead=int(days or 7)),
+                                             days_ahead=days),
                     "reminders": [
                         {"merchant": r.merchant,
                          "renewal_date": r.renewal_date.isoformat(),
@@ -396,8 +508,17 @@ def register(registry: Any) -> None:
     )
     def finance_send(
         context: Any = None, to: str = "", amount: Any = "", note: str = "",
-        override_warning: bool = False,
+        override_warning: bool = False, **extra: Any,
     ) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        # bool("false") is True: a string override must never arm
+        # a send, and amount=True must never become ₦1.
+        if not isinstance(override_warning, bool) \
+                or _str_arg(to) is None or _str_arg(note) is None \
+                or isinstance(amount, bool):
+            return _bad("to/amount/note/override_warning",
+                        (to, amount, note, override_warning))
         context = _resolve_context(context)
         from .send import send_money
         # video-defects 2026-11-19: the brain's tool loop gives the
@@ -442,7 +563,7 @@ def register(registry: Any) -> None:
                     ),
                 }
         return send_money(to, amount, note=note, context=context,
-                          override_warning=bool(override_warning))
+                          override_warning=override_warning)
 
     @registry.register(
         "finance_confirm_send",
@@ -461,7 +582,13 @@ def register(registry: Any) -> None:
     )
     def finance_confirm_send(
         context: Any = None, staged_id: str = "", biometric_token: str = "",
+        **extra: Any,
     ) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        if _str_arg(staged_id) is None or _str_arg(biometric_token) is None:
+            return _bad("staged_id/biometric_token",
+                        (staged_id, type(biometric_token).__name__))
         context = _resolve_context(context)
         from .send import RecipientStore, confirm_send
         paystack = getattr(context, "paystack", None)
@@ -484,7 +611,12 @@ def register(registry: Any) -> None:
             "rails": "str — optional comma-separated rail subset",
         },
     )
-    def finance_balances(context: Any = None, rails: str = "") -> dict[str, Any]:
+    def finance_balances(context: Any = None, rails: str = "",
+                         **extra: Any) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        if _str_arg(rails) is None:
+            return _bad("rails", rails)
         context = _resolve_context(context)
         from .overview import BalanceCache, render_overview, snapshot_net_worth
         try:
@@ -543,11 +675,25 @@ def register(registry: Any) -> None:
     def finance_alert(
         context: Any = None, action: str = "list", kind: str = "",
         target: str = "", threshold: float = 0.0, market: str = "crypto",
-        alert_id: str = "", snooze_days: float = 7.0, deliver: bool = False,
+        alert_id: str = "", snooze_days: float = 7.0,
+        deliver: bool = False, **extra: Any,
     ) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        action = _action_arg(
+            action, ("add", "list", "remove", "check", "snooze",
+                     "sync_bills"), "list")
+        threshold = _num_arg(threshold)
+        snooze_days = _num_arg(snooze_days, minimum=0,
+                               exclusive_minimum=True)
+        if action is None or threshold is None or snooze_days is None \
+                or not isinstance(deliver, bool) \
+                or any(_str_arg(v) is None
+                       for v in (kind, target, market, alert_id)):
+            return _bad("action/threshold/snooze_days/deliver",
+                        (action, threshold, snooze_days, deliver))
         context = _resolve_context(context)
         from .alerts import AlertStore, add_alert, evaluate_alerts, render_alerts, sync_bill_alerts
-        action = (action or "list").lower()
         store = AlertStore(finance_store_path(getattr(context, "settings", None), "alerts.json"))
         if action == "add":
             try:
@@ -561,9 +707,9 @@ def register(registry: Any) -> None:
             ok = store.remove(alert_id)
             return {"ok": ok, "alert_id": alert_id}
         if action == "snooze":
-            ok = store.snooze(alert_id, days=float(snooze_days or 7.0))
+            ok = store.snooze(alert_id, days=snooze_days)
             return {"ok": ok, "alert_id": alert_id,
-                    "snoozed_days": float(snooze_days or 7.0)}
+                    "snoozed_days": snooze_days}
         if action == "sync_bills":
             ledger, _ = _ledger_budgets(context)
             result = sync_bill_alerts(
@@ -609,11 +755,17 @@ def register(registry: Any) -> None:
         capability="finance",
         parameters={"days": "int — analysis window in days (default 30)"},
     )
-    def finance_insights(context: Any = None, days: int = 30) -> dict[str, Any]:
+    def finance_insights(context: Any = None, days: int = 30,
+                         **extra: Any) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        days = _int_arg(days, minimum=1)
+        if days is None:
+            return _bad("days", days)
         context = _resolve_context(context)
         from .insights import compute_insights, render_insights, safe_to_spend
         ledger, _ = _ledger_budgets(context)
-        days = clamp_window(int(days or 30))
+        days = clamp_window(days)
         ins = compute_insights(ledger, window_days=days)
         safe = safe_to_spend(ledger)
         return {
@@ -658,19 +810,28 @@ def register(registry: Any) -> None:
     def finance_goal(
         context: Any = None, action: str = "list", name: str = "",
         amount: Any = "", deadline: str = "", goal_type: str = "target",
-        goal_id: str = "", snooze_days: float = 30.0,
+        goal_id: str = "", snooze_days: float = 30.0, **extra: Any,
     ) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        action = _action_arg(
+            action, ("add", "list", "done", "remove", "snooze"), "list")
+        snooze_days = _num_arg(snooze_days, minimum=0,
+                               exclusive_minimum=True)
+        if action is None or snooze_days is None or any(
+                _str_arg(v) is None
+                for v in (name, deadline, goal_type, goal_id)):
+            return _bad("action/snooze_days/name/deadline",
+                        (action, snooze_days, name, deadline))
+        kobo = _amount_kobo(amount) if action == "add" else None
+        if action == "add" and (kobo is None or kobo <= 0):
+            return {"ok": False,
+                    "error": f"couldn't parse amount {amount!r}"}
         context = _resolve_context(context)
         from .goals import GoalStore, create_goal, goal_progress, render_goals
         ledger, _ = _ledger_budgets(context)
         store = GoalStore(finance_store_path(getattr(context, "settings", None), "goals.json"))
-        action = (action or "list").lower()
         if action == "add":
-            kobo = (parse_amount(str(amount))
-                    if not isinstance(amount, int) else int(amount) * 100)
-            if kobo is None or kobo <= 0:
-                return {"ok": False,
-                        "error": f"couldn't parse amount {amount!r}"}
             try:
                 g = create_goal(name, kobo, deadline=deadline,
                                 goal_type=goal_type, store=store)
@@ -684,9 +845,9 @@ def register(registry: Any) -> None:
         if action == "remove":
             return {"ok": store.remove(goal_id), "goal_id": goal_id}
         if action == "snooze":
-            ok = store.snooze(goal_id, days=float(snooze_days or 30.0))
+            ok = store.snooze(goal_id, days=snooze_days)
             return {"ok": ok, "goal_id": goal_id,
-                    "snoozed_days": float(snooze_days or 30.0)}
+                    "snoozed_days": snooze_days}
         goals = store.list()
         return {"ok": True, "count": len(goals),
                 "text": render_goals(goals, ledger),
@@ -702,7 +863,9 @@ def register(registry: Any) -> None:
         capability="finance",
         parameters={},
     )
-    def finance_digest(context: Any = None) -> dict[str, Any]:
+    def finance_digest(context: Any = None, **extra: Any) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
         # The composition lives in finance/digest.py (AA-45): one
         # canonical weekly digest for the tool and the cron surfaces.
         context = _resolve_context(context)
@@ -737,29 +900,35 @@ def register(registry: Any) -> None:
         context: Any = None, action: str = "list", scope: str = "transfer",
         per_txn: Any = "", per_day: Any = "", per_week: Any = "",
         per_month: Any = "", ttl_days: float = 30.0,
-        mandate_id: str = "",
+        mandate_id: str = "", **extra: Any,
     ) -> dict[str, Any]:
-        context = _resolve_context(context)
-        from .mandate import MandateStore, issue_mandate, mandate_remaining
-
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        action = _action_arg(
+            action, ("issue", "list", "revoke", "revoke-all", "describe"),
+            "list")
+        ttl_days = _num_arg(ttl_days, minimum=0, exclusive_minimum=True)
+        if action is None or ttl_days is None \
+                or _str_arg(scope) is None or _str_arg(mandate_id) is None:
+            return _bad("action/scope/ttl_days", (action, scope, ttl_days))
         def _kobo(v: Any) -> int | None:
             if v == "" or v is None:
                 return None
-            k = parse_amount(str(v)) if not isinstance(v, int) \
-                else int(v) * 100
+            k = _amount_kobo(v)
             return k if k and k > 0 else None
 
+        txn_kobo = _kobo(per_txn) if action == "issue" else None
+        day_kobo = _kobo(per_day) if action == "issue" else None
+        if action == "issue" and (txn_kobo is None or day_kobo is None):
+            return {"ok": False, "error": "couldn't parse caps"}
+        context = _resolve_context(context)
+        from .mandate import MandateStore, issue_mandate, mandate_remaining
         store = MandateStore(finance_store_path(getattr(context, "settings", None), "mandates.json"))
-        action = (action or "list").lower()
         if action == "issue":
-            txn_kobo = _kobo(per_txn)
-            day_kobo = _kobo(per_day)
-            if txn_kobo is None or day_kobo is None:
-                return {"ok": False, "error": "couldn't parse caps"}
             try:
                 m = issue_mandate(store, scope=scope, cap_per_txn=txn_kobo,
                                   cap_per_day=day_kobo,
-                                  ttl_days=float(ttl_days or 30.0),
+                                  ttl_days=ttl_days,
                                   cap_per_week=_kobo(per_week),
                                   cap_per_month=_kobo(per_month))
             except Exception as exc:
@@ -805,7 +974,9 @@ def register(registry: Any) -> None:
         capability="finance",
         parameters={},
     )
-    def finance_status(context: Any = None) -> dict[str, Any]:
+    def finance_status(context: Any = None, **extra: Any) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
         context = _resolve_context(context)
         from .standalone import finance_status as _status
         from .standalone import render_finance_status
@@ -869,8 +1040,28 @@ def register(registry: Any) -> None:
         stop_loss: float = 0.0, take_profit: float = 0.0,
         position_id: str = "", risk_pct: float = 0.0,
         reason: str = "", ttl_s: float = 0.0,
-        confirmed: bool = False, confirm: str = "",
+        confirmed: bool = False, confirm: str = "", **extra: Any,
     ) -> dict[str, Any]:
+        if extra:
+            return _bad("unknown argument(s)", ", ".join(sorted(extra)))
+        # confirmed="false" is truthy: a string must never satisfy
+        # the live-order gate. Numerics likewise refuse bool/garbage
+        # instead of crashing in float() mid-dispatch.
+        _nums = {name: _num_arg(value) for name, value in (
+            ("volume", volume), ("entry", entry),
+            ("stop_loss", stop_loss), ("take_profit", take_profit),
+            ("risk_pct", risk_pct), ("ttl_s", ttl_s))}
+        if not isinstance(confirmed, bool) \
+                or any(v is None for v in _nums.values()) \
+                or _nums["ttl_s"] < 0 \
+                or any(_str_arg(v) is None for v in
+                       (action, instrument, side, position_id, reason,
+                        confirm)):
+            return _bad("action/confirmed/numerics",
+                        (action, confirmed, _nums))
+        volume, entry = _nums["volume"], _nums["entry"]
+        stop_loss, take_profit = _nums["stop_loss"], _nums["take_profit"]
+        risk_pct, ttl_s = _nums["risk_pct"], _nums["ttl_s"]
         # Feed-validation actions first: they need no Exness
         # connector (the quarantine state is the point), so an
         # unavailable execution rung must never hide them.
