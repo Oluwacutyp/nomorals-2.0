@@ -206,6 +206,10 @@ class CodeCardRender:
 
 def list_themes() -> list[dict[str, str]]:
     """Every theme, with its Pygments style and backgrounds."""
+    if _PYGMENTS_ERROR is not None:
+        raise CodeCardError(
+            f"code cards need Pygments (not installed: "
+            f"{_PYGMENTS_ERROR})")
     out = []
     for name, spec in THEMES.items():
         style = get_style_by_name(spec["style"])
@@ -457,10 +461,28 @@ def render_code_image(code: str, *, language: str = "",
         raise CodeCardError(
             f"code cards need Pygments (not installed: "
             f"{_PYGMENTS_ERROR})")
+    if code is not None and not isinstance(code, str):
+        raise CodeCardError("code card code must be a string")
+    for _label, _value in (("language", language),
+                           ("theme", theme), ("preset", preset),
+                           ("title", title)):
+        if _value is not None and not isinstance(_value, str):
+            raise CodeCardError(
+                f"code card {_label} must be a string")
+    for _label, _value in (("chrome", chrome),
+                           ("watermark", watermark),
+                           ("line_numbers", line_numbers)):
+        if _value is not None and not isinstance(_value, bool):
+            raise CodeCardError(
+                f"code card {_label} must be true or false")
+    if font_size is not None and (isinstance(font_size, bool)
+                                  or not isinstance(font_size, int)):
+        raise CodeCardError("code card font_size must be an "
+                            "integer")
     text = (code or "")
     if not text.strip():
         raise CodeCardError("code card needs code — empty input")
-    preset_name = (preset or "").strip() or DEFAULT_PRESET
+    preset_name = (preset or "").strip().lower() or DEFAULT_PRESET
     pspec = PRESETS.get(preset_name)
     if pspec is None:
         raise CodeCardError(
@@ -476,7 +498,10 @@ def render_code_image(code: str, *, language: str = "",
         for knob in ("theme", "chrome", "watermark",
                      "line_numbers", "font_size"):
             fixed = pspec[knob]
-            given = {"theme": theme, "chrome": chrome,
+            given = {"theme": (theme.strip().lower()
+                               if isinstance(theme, str)
+                               and theme.strip() else theme),
+                     "chrome": chrome,
                      "watermark": watermark,
                      "line_numbers": line_numbers,
                      "font_size": font_size}[knob]
@@ -517,7 +542,7 @@ def render_code_image(code: str, *, language: str = "",
             "it in parts (NM_MEDIA_CODECARD_MAX_CODE_LINES; "
             "0 = unlimited)")
 
-    theme_name = (theme or "").strip() or DEFAULT_THEME
+    theme_name = (theme or "").strip().lower() or DEFAULT_THEME
     spec = THEMES.get(theme_name)
     if spec is None:
         notes.append(f"unknown theme {theme_name!r} — "

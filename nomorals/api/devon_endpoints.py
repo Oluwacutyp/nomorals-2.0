@@ -503,6 +503,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/share", "devon_share"),
     ("GET", "/v1/devon/fleet", "devon_fleet"),
     ("POST", "/v1/devon/fleet", "devon_fleet"),
+    ("GET", "/v1/devon/codecard", "devon_codecard"),
+    ("POST", "/v1/devon/codecard", "devon_codecard"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -678,6 +680,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/share": "Share mint/revoke + reads (JSON {action, file, downloads, expire, share_id, filename, limit, offset}; mint/revoke POST-only, file paths confined to the workspace or blob:<sha256>, anyone holding a minted link can download until budget/expiry dies)",
     "GET /v1/devon/fleet": "Fleet status/home/actions/states/list/board/tasks/show/review/wait reads paged (?action=list&limit=2&offset=2 | ?action=board&fleet=<id or name> | ?action=review&task=<id>; coding-agent fleets in isolated worktrees, provenance named)",
     "POST /v1/devon/fleet": "Fleet create/dispatch/approve/cleanup/recover + reads (JSON {action, fleet, repo, name, brief, key, task, base, state, wait, limit, offset}; writes POST-only, repo confined to the workspace, approval only from review with a cleanly-applying patch, dispatch needs a live agent context and is unavailable here rather than faked)",
+    "GET /v1/devon/codecard": "Codecard status/home/actions/themes/presets/languages/plan reads paged (?action=themes&limit=2&offset=2 | ?action=languages&query=python | ?action=plan&file=snippet.py&language=python; plan resolves the effective look and writes nothing, provenance named)",
+    "POST /v1/devon/codecard": "Codecard render + reads (JSON {action, code, file, language, theme, preset, chrome, watermark, title, font_size, line_numbers, out, query, limit, offset}; render POST-only so code never rides a query string, file/out confined to the workspace, PNG plus editable document, deterministic render hash)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6791,6 +6795,88 @@ class DevonEndpoints:
                                 or "share_failed"),
                             str(out.get("error")
                                 or "share failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_codecard(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 183: composed codecard query; GET reads only,
+        # render POST-only so code text never rides a query
+        # string. Workspace is <NM_HOME>/workspace (same tree the
+        # brain tool renders into); file/out confined there.
+        from types import SimpleNamespace
+
+        from nomorals.tools.codecard import (codecard_is_write,
+                                             codecard_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        action = str(src.get("action") or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and codecard_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"codecard {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        raw_font = src.get("font_size")
+        if isinstance(raw_font, bool) or isinstance(raw_font, float):
+            raise HttpError(400, "bad_input",
+                            "font_size must be an integer")
+        try:
+            fields["font_size"] = int(raw_font) \
+                if raw_font not in (None, "") else None
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "font_size must be an integer") from None
+        for name_ in ("chrome", "watermark", "line_numbers"):
+            raw = src.get(name_)
+            if raw in (None, ""):
+                fields[name_] = None
+            elif isinstance(raw, bool):
+                fields[name_] = raw
+            elif isinstance(raw, str) and raw.strip().lower() in (
+                    "true", "false"):
+                fields[name_] = raw.strip().lower() == "true"
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be true or false")
+        for name_ in ("code", "file", "language", "theme",
+                      "preset", "title", "out", "query"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        if not fields["preset"]:
+            fields["preset"] = "carbon"
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(
+            workspace=os.path.join(home, "workspace"),
+            settings=SimpleNamespace(
+                home=home,
+                workspace_dir=os.path.join(home, "workspace")))
+        out = codecard_query(action=action, home=home,
+                             context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "codecard_failed"),
+                            str(out.get("error")
+                                or "codecard failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_fleet(self, request: Request) -> tuple[int, str, bytes]:
