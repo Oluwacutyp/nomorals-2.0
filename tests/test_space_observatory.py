@@ -655,9 +655,64 @@ SOLAR_CYCLE_PREDICTED = [
     "malformed",
 ]
 
+AURORA_OVATION = {
+    "Observation Time": "2026-12-26T07:57:00Z",
+    "Forecast Time": "2026-12-26T08:55:00Z",
+    "Data Format": "[Longitude, Latitude, Aurora]",
+    "type": "MultiPoint",
+    "coordinates": [[0, -90, 2], [10, 65, 22],
+                    [20, 70, 55], [30, 60, 10],
+                    "malformed", [40, 999, 5]],
+}
+XRAY_FLARES_7DAY = [
+    {"time_tag": "2026-12-21T17:12:00Z",
+     "begin_time": "2026-12-21T17:12:00Z",
+     "begin_class": "B1.7",
+     "max_time": "2026-12-21T17:20:00Z",
+     "max_class": "B2.5", "max_xrlong": 2.5e-07,
+     "max_ratio": None, "max_ratio_time": None,
+     "current_int_xrlong": 0.00032,
+     "end_time": "2026-12-21T17:34:00Z",
+     "end_class": "B2.1", "satellite": 18},
+    {"time_tag": "2026-12-25T21:27:00Z",
+     "begin_time": "2026-12-25T21:27:00Z",
+     "begin_class": "B4.4",
+     "max_time": "2026-12-25T21:39:00Z",
+     "max_class": "C1.0", "max_xrlong": 1.0e-06,
+     "max_ratio": 0.468,
+     "end_time": "2026-12-25T21:45:00Z",
+     "end_class": "B5.8", "satellite": "18"},
+    "malformed",
+]
+SOLAR_PROBABILITIES = [
+    {"date": "2026-12-25T00:00:00", "c_class_1_day": 25,
+     "c_class_2_day": 45, "c_class_3_day": 45,
+     "m_class_1_day": 5, "m_class_2_day": 10,
+     "m_class_3_day": 10, "x_class_1_day": 1,
+     "x_class_2_day": 1, "x_class_3_day": 1,
+     "10mev_protons_1_day": 1, "10mev_protons_2_day": 1,
+     "10mev_protons_3_day": 1,
+     "polar_cap_absorption": "green"},
+    {"date": "2026-12-24T00:00:00", "c_class_1_day": 45,
+     "c_class_2_day": 45, "c_class_3_day": 45,
+     "m_class_1_day": 5, "m_class_2_day": 5,
+     "m_class_3_day": 5, "x_class_1_day": 1,
+     "x_class_2_day": 1, "x_class_3_day": 1,
+     "10mev_protons_1_day": 1, "10mev_protons_2_day": 1,
+     "10mev_protons_3_day": 1,
+     "polar_cap_absorption": "green"},
+    "malformed",
+]
+
 def fetch(url):
     if "celestrak.org" in url and "GROUP=" in url:
         return SAT_GROUP
+    if "ovation_aurora_latest" in url:
+        return AURORA_OVATION
+    if "xray-flares-7-day" in url:
+        return XRAY_FLARES_7DAY
+    if "solar_probabilities" in url:
+        return SOLAR_PROBABILITIES
     if "xray-flares-latest" in url:
         return XRAY_FLARE_LATEST
     if "observed-solar-cycle-indices" in url:
@@ -2770,6 +2825,139 @@ class SpaceObservatorySuccessor13Tests(unittest.TestCase):
         for action in ("xray_flare_latest",
                        "solar_cycle_observed",
                        "solar_cycle_predicted"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn("services.swpc.noaa.gov",
+                          sources["rungs"][action])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+
+
+class SpaceObservatorySuccessor14Tests(unittest.TestCase):
+    """Aurora OVATION, xray flares 7-day, solar probs.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from SWPC ovation_aurora_latest,
+    goes/primary/xray-flares-7-day and
+    solar_probabilities; injected evidence must read
+    injected_fixture, never live. LL2 launch_windows
+    re-probed through the organ the same day; result
+    named in the PR packet, no UUID guessed.
+    """
+
+    def test_aurora_ovation_top_cells_derived(self):
+        out = call("aurora_ovation", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["grid_cells"], 4)
+        self.assertEqual(out["count"], 2)
+        self.assertTrue(out["more_named"])
+        self.assertEqual(out["skipped_malformed_rows"], 2)
+        self.assertEqual(out["max_probability_derived"], 55)
+        self.assertEqual(out["cells_ge_10_derived"], 3)
+        self.assertEqual(out["cells_ge_50_derived"], 1)
+        self.assertEqual(
+            out["top_cells"][0]["aurora_probability"], 55)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["top_cells"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_xray_flares_7day_derived_counts(self):
+        out = call("xray_flares_7day", limit=1)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_flares"], 2)
+        self.assertEqual(out["count"], 1)
+        self.assertTrue(out["more_named"])
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["latest"]["max_class"], "C1.0")
+        self.assertIsNone(out["latest"]["satellite"])
+        self.assertEqual(
+            out["latest"]["duration_minutes_derived"], 18.0)
+        self.assertEqual(
+            out["by_max_class_letter_derived"],
+            {"B": 1, "C": 1})
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["flares"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_solar_probabilities_latest_max(self):
+        out = call("solar_probabilities", limit=1)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_days"], 2)
+        self.assertEqual(out["count"], 1)
+        self.assertTrue(out["more_named"])
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["latest"]["date"],
+                         "2026-12-25T00:00:00")
+        self.assertEqual(out["latest"]["c_class_1_day"], 25)
+        self.assertEqual(
+            out["latest"]["polar_cap_absorption"], "green")
+        self.assertEqual(
+            out["max_c_class_1_day_derived"], 45)
+        self.assertIn("not an", out["note"])
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["days"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_successor14_caps_guard(self):
+        self.assertFalse(call(
+            "aurora_ovation", limit=26)["ok"])
+        self.assertFalse(call(
+            "xray_flares_7day", limit=0)["ok"])
+        self.assertFalse(call(
+            "solar_probabilities", limit=True)["ok"])
+
+    def test_ask_parity_successor14(self):
+        self.assertEqual(
+            parse_ask("aurora ovation 5 cells"),
+            {"action": "aurora_ovation", "limit": 5})
+        self.assertEqual(
+            parse_ask("xray flares 7 day"),
+            {"action": "xray_flares_7day", "limit": 10})
+        self.assertEqual(
+            parse_ask("solar probabilities 3 days"),
+            {"action": "solar_probabilities", "limit": 3})
+        # Predecessor routes unshadowed.
+        self.assertEqual(parse_ask("latest xray flare"),
+                         {"action": "xray_flare_latest"})
+        self.assertEqual(
+            parse_ask("solar cycle observed")
+            ["action"], "solar_cycle_observed")
+        self.assertEqual(
+            parse_ask("solar flares last 24 hours")
+            ["action"], "flare_activity")
+        out = call("ask", text="solar probabilities")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor14_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("aurora_ovation", "xray_flares_7day",
+                     "solar_probabilities",
+                     "xray_flare_latest"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("aurora_ovation",
+                       "xray_flares_7day",
+                       "solar_probabilities"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(
+            status["caps"]["ovation_page_cap"], 25)
+        sources = call("sources")
+        for action in ("aurora_ovation",
+                       "xray_flares_7day",
+                       "solar_probabilities"):
             self.assertIn(action, sources["sources"])
             self.assertIn("services.swpc.noaa.gov",
                           sources["rungs"][action])

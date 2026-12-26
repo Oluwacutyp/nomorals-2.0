@@ -189,7 +189,8 @@ on every row, rung-down named, never invented:
   "differential electron flux last 24 hours",
   "planetary k index minute last 6 hours",
   "latest xray flare", "solar cycle observed",
-  "solar cycle predicted".
+  "solar cycle predicted", "aurora ovation",
+  "xray flares 7 day", "solar probabilities".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -236,7 +237,9 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "differential_electron_flux",
            "planetary_k_minute", "xray_flare_latest",
            "solar_cycle_observed",
-           "solar_cycle_predicted", "ask")
+           "solar_cycle_predicted", "aurora_ovation",
+           "xray_flares_7day", "solar_probabilities",
+           "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
 MAX_AURORA_HOURS = 72
@@ -461,6 +464,25 @@ _SOURCES = {
                    "predicted/high/low sunspot number "
                    "and F10.7 as published; spread "
                    "derived here, labelled derived",
+    "aurora_ovation": "NOAA SWPC OVATION aurora latest "
+                   "product (keyless): observation/"
+                   "forecast times and [longitude, "
+                   "latitude, aurora probability] "
+                   "grid as published; top cells and "
+                   "threshold counts derived here, "
+                   "labelled derived",
+    "xray_flares_7day": "NOAA SWPC GOES primary X-ray "
+                   "flares 7-day product (keyless): "
+                   "flare begin/max/end class and "
+                   "times as published; duration and "
+                   "class-letter counts derived here, "
+                   "labelled derived",
+    "solar_probabilities": "NOAA SWPC solar probabilities "
+                   "product (keyless, daily): C/M/X "
+                   "flare and >=10 MeV proton 1/2/3-"
+                   "day probabilities and polar cap "
+                   "absorption as published; maxima "
+                   "derived here, labelled derived",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -545,6 +567,13 @@ _RUNGS = {
     "solar_cycle_predicted":
         "services.swpc.noaa.gov/json/solar-cycle/"
         "predicted-solar-cycle.json",
+    "aurora_ovation": "services.swpc.noaa.gov/json/"
+                      "ovation_aurora_latest.json",
+    "xray_flares_7day": "services.swpc.noaa.gov/json/"
+                        "goes/primary/"
+                        "xray-flares-7-day.json",
+    "solar_probabilities": "services.swpc.noaa.gov/json/"
+                           "solar_probabilities.json",
 }
 
 
@@ -6266,6 +6295,235 @@ def _solar_cycle_predicted(limit, fetch, now, evidence):
                             evidence)}
 
 
+def _aurora_ovation(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/"
+        "ovation_aurora_latest.json")
+    if not isinstance(data, dict) or not isinstance(
+            data.get("coordinates"), list) \
+            or not data["coordinates"]:
+        raise ValueError(
+            "aurora ovation rung returned no grid")
+    cells = []
+    skipped_malformed = 0
+    for raw in data["coordinates"]:
+        if not isinstance(raw, (list, tuple)) \
+                or len(raw) != 3:
+            skipped_malformed += 1
+            continue
+        lon = _to_float(raw[0])
+        lat = _to_float(raw[1])
+        prob = _to_float(raw[2])
+        if lon is None or lat is None or prob is None \
+                or not -90.0 <= lat <= 90.0:
+            skipped_malformed += 1
+            continue
+        cells.append({
+            "longitude": lon, "latitude": lat,
+            "aurora_probability": prob,
+            "provenance": _prov("aurora_ovation", now,
+                                evidence)})
+    if not cells:
+        raise ValueError(
+            "aurora ovation rung returned no grid")
+    ranked = sorted(
+        cells,
+        key=lambda c: (-c["aurora_probability"],
+                       c["longitude"], c["latitude"]))
+    page = ranked[:limit]
+    return {
+        "ok": True, "action": "aurora_ovation",
+        "observation_time": data.get("Observation Time")
+            if isinstance(data.get("Observation Time"), str)
+            else None,
+        "forecast_time": data.get("Forecast Time")
+            if isinstance(data.get("Forecast Time"), str)
+            else None,
+        "data_format": data.get("Data Format")
+            if isinstance(data.get("Data Format"), str)
+            else None,
+        "count": len(page), "grid_cells": len(cells),
+        "page_cap": limit,
+        "more_named": len(cells) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "max_probability_derived":
+            ranked[0]["aurora_probability"],
+        "cells_ge_10_derived": sum(
+            1 for c in cells
+            if c["aurora_probability"] >= 10),
+        "cells_ge_50_derived": sum(
+            1 for c in cells
+            if c["aurora_probability"] >= 50),
+        "top_cells": page,
+        "note": "SWPC OVATION aurora probability grid as "
+                "published; top cells, maximum and "
+                "threshold counts are derived here and "
+                "labelled derived; a grid probability "
+                "is not a local visibility guarantee",
+        "provenance": _prov("aurora_ovation", now,
+                            evidence)}
+
+
+def _xray_flares_7day(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/primary/"
+        "xray-flares-7-day.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "xray flares 7day rung returned no flares")
+    rows = []
+    skipped_malformed = 0
+    by_class_letter = {}
+    for raw in data:
+        if not isinstance(raw, dict):
+            skipped_malformed += 1
+            continue
+        begin = _parse_utc(raw.get("begin_time"))
+        end = _parse_utc(raw.get("end_time"))
+        satellite = raw.get("satellite")
+        max_class = raw.get("max_class") \
+            if isinstance(raw.get("max_class"), str) \
+            else None
+        if max_class:
+            letter = max_class[0].upper()
+            by_class_letter[letter] = \
+                by_class_letter.get(letter, 0) + 1
+        rows.append({
+            "time_tag": raw.get("time_tag")
+                if isinstance(raw.get("time_tag"), str)
+                else None,
+            "satellite": satellite
+                if isinstance(satellite, int)
+                and not isinstance(satellite, bool)
+                else None,
+            "begin_time": raw.get("begin_time")
+                if isinstance(raw.get("begin_time"), str)
+                else None,
+            "begin_class": raw.get("begin_class")
+                if isinstance(raw.get("begin_class"), str)
+                else None,
+            "max_time": raw.get("max_time")
+                if isinstance(raw.get("max_time"), str)
+                else None,
+            "max_class": max_class,
+            "max_xrlong": _to_float(raw.get("max_xrlong")),
+            "max_ratio": _to_float(raw.get("max_ratio")),
+            "end_time": raw.get("end_time")
+                if isinstance(raw.get("end_time"), str)
+                else None,
+            "end_class": raw.get("end_class")
+                if isinstance(raw.get("end_class"), str)
+                else None,
+            "duration_minutes_derived": (
+                (end - begin).total_seconds() / 60.0
+                if begin is not None and end is not None
+                and end >= begin else None),
+            "provenance": _prov("xray_flares_7day", now,
+                                evidence)})
+    if not rows:
+        raise ValueError(
+            "xray flares 7day rung returned no flares")
+    rows.sort(key=lambda r: r["begin_time"] or "")
+    matched = len(rows)
+    page = rows[-limit:] if matched > limit else rows
+    fluxes = [r["max_xrlong"] for r in rows
+              if r["max_xrlong"] is not None]
+    return {
+        "ok": True, "action": "xray_flares_7day",
+        "count": len(page), "matched_flares": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "by_max_class_letter_derived": dict(
+            sorted(by_class_letter.items())),
+        "max_xrlong_derived": max(fluxes) if fluxes else None,
+        "flares": page,
+        "note": "GOES primary 7-day X-ray flare events "
+                "classes and times as published by SWPC; "
+                "a non-int satellite and null max_ratio "
+                "stay null, never coerced; duration, "
+                "class-letter counts and maximum flux "
+                "are derived here and labelled derived",
+        "provenance": _prov("xray_flares_7day", now,
+                            evidence)}
+
+
+def _solar_probabilities(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/"
+        "solar_probabilities.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "solar probabilities rung returned no days")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("date"), str):
+            skipped_malformed += 1
+            continue
+        rows.append({
+            "date": raw["date"],
+            "c_class_1_day": _to_float(
+                raw.get("c_class_1_day")),
+            "c_class_2_day": _to_float(
+                raw.get("c_class_2_day")),
+            "c_class_3_day": _to_float(
+                raw.get("c_class_3_day")),
+            "m_class_1_day": _to_float(
+                raw.get("m_class_1_day")),
+            "m_class_2_day": _to_float(
+                raw.get("m_class_2_day")),
+            "m_class_3_day": _to_float(
+                raw.get("m_class_3_day")),
+            "x_class_1_day": _to_float(
+                raw.get("x_class_1_day")),
+            "x_class_2_day": _to_float(
+                raw.get("x_class_2_day")),
+            "x_class_3_day": _to_float(
+                raw.get("x_class_3_day")),
+            "protons_10mev_1_day": _to_float(
+                raw.get("10mev_protons_1_day")),
+            "protons_10mev_2_day": _to_float(
+                raw.get("10mev_protons_2_day")),
+            "protons_10mev_3_day": _to_float(
+                raw.get("10mev_protons_3_day")),
+            "polar_cap_absorption": raw.get(
+                "polar_cap_absorption")
+                if isinstance(
+                    raw.get("polar_cap_absorption"), str)
+                else None,
+            "provenance": _prov(
+                "solar_probabilities", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "solar probabilities rung returned no days")
+    rows.sort(key=lambda r: r["date"], reverse=True)
+    matched = len(rows)
+    page = rows[:limit]
+    c1 = [r["c_class_1_day"] for r in rows
+          if r["c_class_1_day"] is not None]
+    return {
+        "ok": True, "action": "solar_probabilities",
+        "count": len(page), "matched_days": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[0] if page else None,
+        "max_c_class_1_day_derived":
+            max(c1) if c1 else None,
+        "days": page,
+        "note": "SWPC daily C/M/X flare and >=10 MeV "
+                "proton probabilities and polar cap "
+                "absorption as published; a probability "
+                "is not an event or observation; the "
+                "maximum is derived here and labelled "
+                "derived",
+        "provenance": _prov("solar_probabilities", now,
+                            evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -6339,6 +6597,30 @@ def parse_ask(text: str) -> dict[str, Any]:
         return {"action": "close_approach_detail",
                 "query": m.group(1).strip(), "days": 366,
                 "max_dist_au": 0.5}
+    if re.search(r"\b(aurora ovation|ovation aurora|"
+                 r"ovation forecast)\b", low):
+        out = {"action": "aurora_ovation", "limit": 10}
+        m = re.search(r"(\d+)\s+cells?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(xray flares 7 day|x-ray flares "
+                 r"7 day|flares last 7 days|"
+                 r"flare catalog 7 day)\b", low):
+        out = {"action": "xray_flares_7day", "limit": 10}
+        m = re.search(r"(\d+)\s+flares?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(solar probabilities|flare "
+                 r"probabilities|solar probability)\b",
+                 low):
+        out = {"action": "solar_probabilities",
+               "limit": 7}
+        m = re.search(r"(\d+)\s+days?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
     if re.search(r"\b(latest xray flare|latest x-ray "
                  r"flare|xray flare latest|"
                  r"x-ray flare latest)\b", low):
@@ -6821,6 +7103,10 @@ def space_observatory(
                          "k_minute_hours":
                              f"1..{MAX_K_MINUTE_HOURS}",
                          "solar_cycle_page_cap": MAX_LIMIT,
+                         "ovation_page_cap": MAX_LIMIT,
+                         "flares_7day_page_cap": MAX_LIMIT,
+                         "solar_probabilities_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -7294,6 +7580,15 @@ def space_observatory(
         if action == "solar_cycle_predicted":
             return _solar_cycle_predicted(
                 limit_v, fetch, now, evidence)
+        if action == "aurora_ovation":
+            return _aurora_ovation(
+                limit_v, fetch, now, evidence)
+        if action == "xray_flares_7day":
+            return _xray_flares_7day(
+                limit_v, fetch, now, evidence)
+        if action == "solar_probabilities":
+            return _solar_probabilities(
+                limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -7393,6 +7688,15 @@ def space_observatory(
                      5, fetch, now, evidence)),
                 ("solar_cycle_predicted",
                  lambda: _solar_cycle_predicted(
+                     5, fetch, now, evidence)),
+                ("aurora_ovation",
+                 lambda: _aurora_ovation(
+                     5, fetch, now, evidence)),
+                ("xray_flares_7day",
+                 lambda: _xray_flares_7day(
+                     5, fetch, now, evidence)),
+                ("solar_probabilities",
+                 lambda: _solar_probabilities(
                      5, fetch, now, evidence)),
             )
             for name, lane in lanes:
@@ -7515,7 +7819,12 @@ def register(registry: Any) -> None:
             "X-ray flare event as published (NOAA "
             "SWPC), observed/predicted solar cycle "
             "sunspot and F10.7 monthly indices as "
-            "published (NOAA SWPC), "
+            "published (NOAA SWPC), OVATION aurora "
+            "probability grid as published (NOAA "
+            "SWPC), GOES 7-day X-ray flare events as "
+            "published (NOAA SWPC), daily solar flare/"
+            "proton probabilities as published (NOAA "
+            "SWPC), "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -7553,6 +7862,9 @@ def register(registry: Any) -> None:
             "'latest xray flare', "
             "'solar cycle observed', "
             "'solar cycle predicted', "
+            "'aurora ovation', "
+            "'xray flares 7 day', "
+            "'solar probabilities', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -7571,7 +7883,9 @@ def register(registry: Any) -> None:
             "differential_electron_flux|"
             "planetary_k_minute|xray_flare_latest|"
             "solar_cycle_observed|"
-            "solar_cycle_predicted|ask."),
+            "solar_cycle_predicted|aurora_ovation|"
+            "xray_flares_7day|solar_probabilities|"
+            "ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -7622,6 +7936,9 @@ def register(registry: Any) -> None:
             "xray_flare_latest": Capability.NET_OUT,
             "solar_cycle_observed": Capability.NET_OUT,
             "solar_cycle_predicted": Capability.NET_OUT,
+            "aurora_ovation": Capability.NET_OUT,
+            "xray_flares_7day": Capability.NET_OUT,
+            "solar_probabilities": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -7664,7 +7981,10 @@ def register(registry: Any) -> None:
                         "space.planetary_k_minute",
                         "space.xray_flare_latest",
                         "space.solar_cycle_observed",
-                        "space.solar_cycle_predicted"],
+                        "space.solar_cycle_predicted",
+                        "space.aurora_ovation",
+                        "space.xray_flares_7day",
+                        "space.solar_probabilities"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -7691,7 +8011,9 @@ def register(registry: Any) -> None:
                       "planetary_k_minute|"
                       "xray_flare_latest|"
                       "solar_cycle_observed|"
-                      "solar_cycle_predicted|ask",
+                      "solar_cycle_predicted|"
+                      "aurora_ovation|xray_flares_7day|"
+                      "solar_probabilities|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
@@ -7791,7 +8113,10 @@ def register(registry: Any) -> None:
                   "planetary k index minute last 6 hours",
                   "latest xray flare",
                   "solar cycle observed",
-                  "solar cycle predicted"],
+                  "solar cycle predicted",
+                  "aurora ovation",
+                  "xray flares 7 day",
+                  "solar probabilities"],
     )
     def space_observatory_tool(
             action: str = "status", query: str = "",
