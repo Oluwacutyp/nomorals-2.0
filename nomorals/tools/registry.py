@@ -3986,7 +3986,7 @@ class ToolRegistry:
             "error_scan",
             "ruff_ratchet", "secret_scan", "landability",  # Wave 8 gates
             "ci_contract",  # thin-caller CI contract checker (was test-only)
-            "map", "macros", "mcp_client", "media", "media_edit", "media_gen", "media_director", "media_pipeline", "animato", "shorts", "trendclip", "metadata",
+            "map", "places", "macros", "mcp_client", "media", "media_edit", "media_gen", "media_director", "media_pipeline", "animato", "shorts", "trendclip", "metadata",
             "board",  # whiteboard organ (Excalidraw/Tldraw)
             "bgremove",  # one-shot background removal (Remove.bg core)
             "shop_design",  # product shots, flyers, promo calendar, photo library (business-operator Devon)
