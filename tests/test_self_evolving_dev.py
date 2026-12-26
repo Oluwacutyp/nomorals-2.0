@@ -4145,5 +4145,169 @@ class BoardWatchDeliveryAuditWatchTests(
         self.assertFalse(result["ok"], result)
         self.assertIn("512", json.dumps(result))
 
+
+class BoardAuditWatchDeliveryTests(unittest.TestCase):
+    def _base(self):
+        return BoardWatchDeliveryAuditWatchTests()
+
+    def _spec(self, first_audit, delivered, **over):
+        spec = {"audit": first_audit,
+                "watch_delivery": delivered,
+                "authorized": True, "actor": "Merlin",
+                "recipients": [{"recipient": "Striker",
+                                "channel": "file"}],
+                "allowed_recipients": ["Striker"],
+                "allowed_channels": ["file"],
+                "cooldown_seconds": 3600,
+                "now": "2026-12-25T20:25:00Z"}
+        spec.update(over)
+        return spec
+
+    def _setup_delivered(self):
+        base = self._base()
+        _e, _o, _ev, _f, delivered = \
+            base._delivered_fixture()
+        first_audit = base._audit(delivered)
+        self.assertTrue(first_audit["ok"], first_audit)
+        return base, first_audit, delivered
+
+    def _deliver_awd(self, first_audit, delivered,
+                     sender=None, **over):
+        return self_evolving_dev(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_audit_watch_delivery",
+            transport=self._spec(first_audit, delivered,
+                                 **over),
+            sender=sender)
+
+    def test_audit_watch_delivery_fixture_dedupe(self):
+        _base, first_audit, delivered = \
+            self._setup_delivered()
+        calls = []
+
+        def fixture_sender(channel, recipient, text,
+                           index, count, payload_id):
+            calls.append(text)
+            return {"ok": True, "external_ref": "fx-9"}
+        out = self._deliver_awd(
+            first_audit, delivered,
+            sender={"file": fixture_sender})
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"],
+                         "audit_watch_delivery_complete")
+        self.assertEqual(out["outcomes"][0]["outcome"],
+                         "handed_off_fixture")
+        self.assertFalse(out["fixed_claimed"])
+        self.assertFalse(out["merge_authorized"])
+        self.assertFalse(
+            out["external_send_performed_by_organ"])
+        self.assertTrue(
+            out["send_performed_by_injected_seam"])
+        self.assertNotIn("records_after", calls[0])
+        self.assertNotIn("delivery_key", calls[0])
+        again = self._deliver_awd(
+            first_audit, delivered,
+            sender={"file": fixture_sender},
+            prior_deliveries=[out],
+            now="2026-12-25T20:26:00Z")
+        self.assertEqual(again["outcomes"][0]["outcome"],
+                         "duplicate_suppressed", again)
+        self.assertEqual(len(calls), 1)
+        verify = self_evolving_dev(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_audit_watch_delivery_verify",
+            transport={"audit_watch_delivery": out,
+                       "audit": first_audit,
+                       "watch_delivery": delivered,
+                       "now": "2026-12-25T20:27:00Z"})
+        self.assertTrue(verify["ok"], verify)
+        self.assertTrue(verify["verified"], verify)
+        self.assertFalse(verify["merge_authorized"])
+
+    def test_audit_watch_delivery_no_seam_strict(self):
+        _base, first_audit, delivered = \
+            self._setup_delivered()
+        for bad in (False, "true", 1):
+            result = self._deliver_awd(
+                first_audit, delivered, authorized=bad)
+            self.assertFalse(result["ok"], bad)
+        result = self._deliver_awd(first_audit, delivered)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["verdict"],
+                         "audit_watch_delivery_none_sent")
+        self.assertEqual(result["outcomes"][0]["outcome"],
+                         "sender_not_injected")
+        plain = self_evolving_dev(
+            "ask",
+            text="deliver board delivery remediation "
+                 "execution watch delivery audit watch",
+            transport=self._spec(
+                first_audit, delivered, authorized=False))
+        self.assertFalse(plain["ok"], plain)
+
+    def test_audit_watch_delivery_retry_dead_letter(self):
+        _base, first_audit, delivered = \
+            self._setup_delivered()
+        calls = []
+
+        def failing(channel, recipient, text, index,
+                    count, payload_id):
+            calls.append(text)
+            return {"ok": False}
+        failing.evidence_class = "live"
+        out = self._deliver_awd(
+            first_audit, delivered,
+            sender={"file": failing}, max_attempts=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["outcomes"][0]["outcome"],
+                         "dead_lettered")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            out["outcomes"][0]["replay_plan"]["action"],
+            "board_delivery_remediation_execute_"
+            "watch_delivery_audit_watch_delivery")
+        verify = self_evolving_dev(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_audit_watch_delivery_verify",
+            transport={"audit_watch_delivery": out})
+        self.assertTrue(verify["verified"], verify)
+
+    def test_audit_watch_delivery_forged_secret_cap(self):
+        _base, first_audit, delivered = \
+            self._setup_delivered()
+        forged = {**first_audit,
+                  "verdict": "watch_delivery_audit_alert"}
+        result = self._deliver_awd(forged, delivered)
+        self.assertFalse(result["ok"], result)
+        secret = json.loads(json.dumps(delivered))
+        secret["payload"]["note"] = "api_key=sk-live-1234567890abcdef"
+        result = self._deliver_awd(first_audit, secret)
+        self.assertFalse(result["ok"], result)
+        self.assertNotIn("sk-live", json.dumps(result))
+        result = self._deliver_awd(
+            first_audit, delivered, max_attempts=99)
+        self.assertFalse(result["ok"], result)
+        result = self._deliver_awd(
+            first_audit, delivered,
+            recipients=[{"recipient": "Striker",
+                          "channel": "file"}] * 33)
+        self.assertFalse(result["ok"], result)
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_audit_watch_delivery", endpoint)
+        status = self_evolving_dev("status")
+        self.assertIn(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_audit_watch_delivery",
+            status["actions"])
+        self.assertIn(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_audit_watch_delivery_verify",
+            status["actions"])
+
+
 if __name__ == "__main__":
     unittest.main()
