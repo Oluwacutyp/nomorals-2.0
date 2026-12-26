@@ -764,8 +764,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
-    "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
-    "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
+    "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted; canary proof is POST-only, never GET, so the seeded token stays out of URLs/logs)",
+    "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only; {action:canary, canary} DM canary proof receipt POST-only, token-only; HTTP has no memory manager so proof_kind=rung_down by construction over HTTP, live only via the brain/tool surface)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -1136,6 +1136,28 @@ def _search_everything_http_audience(token: str,
     if token and authorization == f"Bearer {token}":
         return "private"
     return "restricted"
+
+
+
+def _search_everything_canary_get_refusal(command, params):
+    """Canary tokens never ride a query string into logs.
+
+    Returns a refusal message for GET canary (direct or ask-parsed),
+    else None. POST JSON keeps the token out of URLs/logs."""
+    if str(command or "").upper() == "POST":
+        return None
+    action = str(params.get("action") or "status").strip().lower()
+    if action == "canary":
+        return ("canary is POST-only so the seeded token stays "
+                "out of URLs and logs")
+    if action == "ask":
+        from nomorals.tools.search_everything import parse_ask
+        parsed = parse_ask(str(params.get("text")
+                               or params.get("q") or ""))
+        if parsed.get("action") == "canary":
+            return ("canary is POST-only so the seeded token "
+                    "stays out of URLs and logs")
+    return None
 
 
 class Request:
@@ -2834,6 +2856,10 @@ class DevonEndpoints:
             if str(raw).lower() in ("0", "false", "no", ""):
                 return False
             raise HttpError(400, "bad_input", f"{name} must be a boolean")
+        refusal = _search_everything_canary_get_refusal(
+            request.handler.command, params)
+        if refusal:
+            raise HttpError(400, "bad_input", refusal)
         audience = _search_everything_http_audience(
             self.config.token,
             request.headers.get("Authorization") or "")
@@ -2850,7 +2876,8 @@ class DevonEndpoints:
             since=str(params.get("since") or "").strip(),
             before=str(params.get("before") or "").strip(),
             parallel=flag("parallel"), diversify=flag("diversify"),
-            deadline_s=numbers["deadline_s"])
+            deadline_s=numbers["deadline_s"],
+            canary=str(params.get("canary") or "").strip())
         if not out.get("ok"):
             status = {"bad_input": 400,
                       "audience_restricted": 403}.get(
