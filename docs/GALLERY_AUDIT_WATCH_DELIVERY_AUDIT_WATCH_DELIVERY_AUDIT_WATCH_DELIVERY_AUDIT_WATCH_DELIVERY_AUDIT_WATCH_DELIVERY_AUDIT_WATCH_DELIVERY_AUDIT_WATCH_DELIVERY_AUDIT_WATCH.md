@@ -193,3 +193,32 @@ CI-unproven until measurement proves it.
 Gallery delivery-audit-watch delivery (stacked on #729): delivery+verify over PR729 audit-watch receipts on world_render closing audit-watch -> delivery, hash-verified watch tamper rung-down sender not called, allowlisted masked/hashed targets, sealed policy spec, strict-bool authorize, injected sender only tool/endpoint encode-only named, dedupe/cooldown forged-prior refused, bounded retry/dead-letter partial named, hash-chained ack/nack/partial/dead-letter receipts, proof encoded!=handed_off!=received!=acked, plain-word + delivery POST-only GET 405 verify GET pure-read report POST-only, deployed/published always false, fixture!=live ack/watch!=fixed, unkeyed sha256 consistency not authenticity, receipt-only no external send claimed; census unchanged 1188/83 delta-derived CI-unproven. Canonical PR162 chain and PR159 untouched; PR729 duplicate-chain successor only, do not close/reconcile.
 
 The delivery layer encodes hash-verified PR729 audit-watch events (baseline, no_change quiet, new_finding, finding_resolved, dead_letter_growth, ack_rate_drop, fixture_as_live, recovered, rung_down) for allowlisted channels with masked and hashed targets under a sealed policy spec. Attempts happen only through an injected sender seam with strict-bool authorize exactly True; the tool and endpoint surfaces are encode-only named, delivery is POST-only with GET refused 405 in any casing including plain words, and verify is a GET pure read with the report POST-only. Tampered watch receipts rung down before any sender call, dedupe and cooldown run over caller-owned prior delivery with forged prior chains refused rather than exempted into a resend, bounded retry dead-letters and names partial delivery, and receipts are hash-chained across planned, attempted, handed_off, received, acked, nacked, failed, dead_letter and suppressed with proof levels encoded, handed_off, received and acked kept distinct. Fixture is never live, ack and watch are never fixed, deployed and published are always false, no external send is claimed, secret and path refusal is by code only and never echoed, and caps refuse named and are never clamped. The receipt hash is unkeyed sha256 consistency, not authenticity. Tests cover encode-only masked planned and suppressed receipts with verify, no_change quiet, tampered watch rung-down with the sender untouched, strict authorize, injected-sender ack with dedupe and forged-prior refusal, cooldown, retry dead-letter with partial named, fixture ack never live and fixture-as-live refused, verify refusing forged deployed, published and ack claims, re-derive mismatch and secret no-echo, policy caps and invalid sender results, rung_down and new_finding events delivered, plain words with neighbouring actions preserved, endpoint POST parity with GET 405 and verify pure-read, and register capabilities MEDIA for delivery and MEM_READ for verify. Census is unchanged at 1188/83, counts are delta-derived and CI-unproven until exact-head measurement, and Striker Breaker plus Merlin seam clears are owed on the exact head. Canonical PR162 chain and PR159 are untouched; PR729 is duplicate-chain, successor only, with no close or reconcile and no merge, delete, close or cancel performed by this slice.
+
+## Delivery audit + audit-watch over PR762 delivery (stacked on #762)
+
+Gallery delivery audit+audit-watch+verify (stacked on #762): delivery audit + audit-watch + verify over PR762 delivery outputs/receipts on world_render closing delivery -> delivery-audit -> audit-watch, sent vs plan-only recounted, present-or-null totals never zero-filled, envelope dedupe/cooldown delivery keys re-derived mismatch critical, duplicate delivery keys counted, plan-only-with-sender-hash flagged, forged deployed/published/external/fixed claims critical, sealed zero thresholds, fixed_claimed=false, deployed/published always false, hash recount of report/policy seal/receipt chain/envelopes/outcome counts, closed findings and closed events, secret/path refusal by code only never echoed, caps refuse named never clamp, audit/audit-watch/verify GET pure-read payloads POST-only, delivery POST-only GET 405, fixture!=live ack/watch!=fixed, receipt-only no external send claimed, unkeyed sha256 consistency not authenticity; census unchanged 1188/83, counts delta-derived (+14 tests) CI-unproven, ceilings never raised. Duplicate gallery chain: PR159 duplicate vs PR162 canonical, team call preserved, PR159/PR162 untouched, do not close/reconcile.
+
+The audit layer recounts PR762 delivery outcomes as sent
+(acked/received/handed_off) vs plan-only (planned/suppressed),
+keeps absent envelopes/outcomes/receipts totals present-or-null
+(never zero-filled, dead-letter delta unknown when either side
+is null), re-derives every envelope dedupe/cooldown delivery
+key from watch/event/channel/target hash (mismatch critical),
+counts duplicate delivery keys, flags a plan-only report or
+planned/suppressed receipt carrying a sender hash or provider
+ref, and treats forged deployed/published/external-send/fixed
+claims as critical while its own receipts always carry
+fixed_claimed=false and deployed/published=false. The
+audit-watch layer is receipt-only over successive audits with
+sealed thresholds (zero ack-rate floor/drop and zero
+dead-letter growth are valid and sealed by the spec hash),
+closed events baseline/no_change/new_finding/finding_resolved/
+dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/
+rung_down, fixture-as-live alarming every poll, and tampered
+previous state rung-down named with comparison not claimed.
+Verify re-derives audit and watch receipts and refuses forged
+authority. Audit/audit-watch/verify are GET pure-read with
+payloads POST-only; delivery stays POST-only GET 405.
+Fixture is never live, ack/watch is never fixed, receipt-only,
+no sender called, no external send claimed. Counts
+delta-derived (+14 tests), CI-unproven.
