@@ -611,9 +611,59 @@ KP_MINUTE = [
     "malformed",
 ]
 
+XRAY_FLARE_LATEST = [
+    {"time_tag": "2026-12-26T05:49:00Z", "satellite": 18,
+     "current_class": "B6.1", "current_ratio": 0.044,
+     "current_int_xrlong": 0.00073,
+     "begin_time": "2026-12-25T21:27:00Z",
+     "begin_class": "B4.4",
+     "max_time": "2026-12-25T21:39:00Z",
+     "max_class": "B7.2", "max_xrlong": 7.2e-07,
+     "end_time": "2026-12-25T21:45:00Z",
+     "max_ratio_time": "2026-12-25T21:29:51Z",
+     "max_ratio": 0.468, "end_class": "B5.8"},
+    "malformed",
+]
+SOLAR_CYCLE_OBSERVED = [
+    {"time-tag": "1749-01", "ssn": 96.7,
+     "smoothed_ssn": -1.0, "observed_swpc_ssn": -1.0,
+     "smoothed_swpc_ssn": -1.0, "f10.7": -1.0,
+     "smoothed_f10.7": -1.0},
+    {"time-tag": "2026-11", "ssn": 80.0,
+     "smoothed_ssn": 90.0, "observed_swpc_ssn": 81.0,
+     "smoothed_swpc_ssn": 91.0, "f10.7": 120.0,
+     "smoothed_f10.7": 130.0},
+    {"time-tag": "2026-12", "ssn": 70.0,
+     "smoothed_ssn": -1.0, "observed_swpc_ssn": 71.0,
+     "smoothed_swpc_ssn": -1.0, "f10.7": 110.0,
+     "smoothed_f10.7": -1.0},
+    "malformed",
+]
+SOLAR_CYCLE_PREDICTED = [
+    {"time-tag": "2026-06", "predicted_ssn": 84.5,
+     "high25_ssn": 89.7, "high_ssn": 92.4,
+     "high75_ssn": 97.4, "low25_ssn": 79.8,
+     "low_ssn": 74.8, "low75_ssn": 70.0,
+     "predicted_f10.7": 128.1, "high25_f10.7": 132.0,
+     "high_f10.7": 134.0, "high75_f10.7": 137.8,
+     "low25_f10.7": 124.7, "low_f10.7": 120.9,
+     "low75_f10.7": 117.5},
+    {"time-tag": "2026-07", "predicted_ssn": 90.0,
+     "high_ssn": 100.0, "low_ssn": 80.0,
+     "predicted_f10.7": 135.0, "high_f10.7": 145.0,
+     "low_f10.7": 125.0},
+    "malformed",
+]
+
 def fetch(url):
     if "celestrak.org" in url and "GROUP=" in url:
         return SAT_GROUP
+    if "xray-flares-latest" in url:
+        return XRAY_FLARE_LATEST
+    if "observed-solar-cycle-indices" in url:
+        return SOLAR_CYCLE_OBSERVED
+    if "predicted-solar-cycle" in url:
+        return SOLAR_CYCLE_PREDICTED
     if "differential-protons-1-day" in url:
         return DIFF_PROTONS
     if "differential-electrons-1-day" in url:
@@ -2603,6 +2653,133 @@ class SpaceObservatorySuccessor12Tests(unittest.TestCase):
                 "net_out")
         self.assertIn("differential", captured["description"])
         self.assertIn("planetary K", captured["description"])
+
+
+class SpaceObservatorySuccessor13Tests(unittest.TestCase):
+    """xray flare latest, solar cycle observed/predicted.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from SWPC xray-flares-latest,
+    observed-solar-cycle-indices and
+    predicted-solar-cycle; injected evidence must read
+    injected_fixture, never live. LL2 launch_windows
+    re-probed through the organ the same day and still
+    429 rate-limited, fixture-only, no UUID guessed.
+    """
+
+    def test_xray_flare_latest_derived_duration(self):
+        out = call("xray_flare_latest")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["count"], 1)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["latest"]["max_class"], "B7.2")
+        self.assertEqual(out["latest"]["satellite"], 18)
+        self.assertEqual(
+            out["latest"]["duration_minutes_derived"], 18.0)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["latest"]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_solar_cycle_observed_sentinel_null(self):
+        out = call("solar_cycle_observed", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_months"], 3)
+        self.assertEqual(out["count"], 2)
+        self.assertTrue(out["more_named"])
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["sentinel_nulls"], 8)
+        self.assertEqual(out["latest"]["month"], "2026-12")
+        self.assertIsNone(out["latest"]["smoothed_ssn"])
+        self.assertEqual(out["max_ssn_derived"], 96.7)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["months"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_solar_cycle_predicted_spread(self):
+        out = call("solar_cycle_predicted", limit=1)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_months"], 2)
+        self.assertEqual(out["count"], 1)
+        self.assertTrue(out["more_named"])
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertAlmostEqual(
+            out["first"]["ssn_spread_derived"], 17.6)
+        self.assertEqual(
+            out["max_predicted_ssn_derived"], 90.0)
+        self.assertIn("not an", out["note"])
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["months"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_solar_cycle_caps_guard(self):
+        self.assertFalse(call(
+            "solar_cycle_observed", limit=26)["ok"])
+        self.assertFalse(call(
+            "solar_cycle_predicted", limit=0)["ok"])
+        self.assertFalse(call(
+            "solar_cycle_observed", limit=True)["ok"])
+
+    def test_ask_parity_successor13(self):
+        self.assertEqual(parse_ask("latest xray flare"),
+                         {"action": "xray_flare_latest"})
+        self.assertEqual(
+            parse_ask("solar cycle observed 6 months"),
+            {"action": "solar_cycle_observed", "limit": 6})
+        self.assertEqual(
+            parse_ask("solar cycle predicted"),
+            {"action": "solar_cycle_predicted",
+             "limit": 12})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("solar flares last 24 hours")
+            ["action"], "flare_activity")
+        self.assertEqual(
+            parse_ask("solar regions")["action"],
+            "solar_regions")
+        self.assertEqual(
+            parse_ask("planetary k index minute last 6 "
+                      "hours")["action"],
+            "planetary_k_minute")
+        out = call("ask", text="latest xray flare")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor13_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("xray_flare_latest",
+                     "solar_cycle_observed",
+                     "solar_cycle_predicted",
+                     "planetary_k_minute"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("xray_flare_latest",
+                       "solar_cycle_observed",
+                       "solar_cycle_predicted"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(
+            status["caps"]["solar_cycle_page_cap"], 25)
+        sources = call("sources")
+        for action in ("xray_flare_latest",
+                       "solar_cycle_observed",
+                       "solar_cycle_predicted"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn("services.swpc.noaa.gov",
+                          sources["rungs"][action])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
 
 
 if __name__ == "__main__":
