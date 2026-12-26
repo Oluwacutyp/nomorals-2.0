@@ -756,6 +756,526 @@ def _doh_alert_digest(
             "text": "\n".join(lines)}
 
 
+
+#: Alert delivery seam: planning + an injected sender only.
+#: Nothing here sends externally by default — there is no
+#: built-in sender, no socket, no file write, no subprocess.
+#: A caller must (a) pass ``authorize=True`` as a strict bool
+#: and (b) inject a sender callable pre-bound to its recipient;
+#: the seam itself never stores or echoes a raw recipient ref
+#: (only its sha256[:16] hash), never sees a hostname/address/
+#: raw reason (the payload is built solely from the alert
+#: digest's closed-vocabulary fields), and never feeds a guard
+#: or alerting decision. Proof levels are distinct and ordered
+#: ``encoded`` < ``handed_off`` < ``received``: encoding a
+#: payload proves nothing was handed off, handing off proves
+#: nothing was received, and a delivery ack never means the
+#: underlying alert condition is fixed.
+_DOH_DELIVERY_CHANNELS = frozenset(
+    {"telegram", "whatsapp", "http", "file", "digest"})
+_DOH_DELIVERY_PROOF_LEVELS = ("encoded", "handed_off", "received")
+_DOH_DELIVERY_STATES = frozenset(
+    {"planned", "attempted", "acked", "failed", "dead_lettered"})
+_DOH_DELIVERY_SENDER_KINDS = frozenset({"injected", "fixture"})
+_DOH_DELIVERY_ERROR_KINDS = frozenset({
+    "sender_refused", "sender_raised", "sender_invalid_result",
+    "channel_unavailable", "recipient_unreachable",
+    "rate_limited", "timeout"})
+_DOH_DELIVERY_CHUNK_CHARS_MAX = 1000
+_DOH_DELIVERY_CHUNK_CHARS_MIN = 16
+_DOH_DELIVERY_CHUNKS_MAX = 8
+_DOH_DELIVERY_PAYLOAD_CHARS_MAX = 8000
+_DOH_DELIVERY_MAX_ATTEMPTS = 3
+_DOH_DELIVERY_BACKOFF_S = (0.0, 5.0, 30.0)
+_DOH_DELIVERY_COOLDOWN_S = 900.0
+_DOH_DELIVERIES_MAX = 32
+_DOH_DELIVERY_RECEIPTS_MAX = 64
+_DOH_DEAD_LETTERS_MAX = 32
+_DOH_DELIVERIES: list[dict[str, Any]] = []
+_DOH_DELIVERY_SEQ = 0
+_DOH_DELIVERY_RECEIPTS: list[dict[str, Any]] = []
+_DOH_DELIVERY_RECEIPT_SEQ = 0
+_DOH_DELIVERY_ANCHOR = hashlib.sha256(
+    b"doh-delivery-genesis").hexdigest()[:16]
+_DOH_DEAD_LETTERS: list[dict[str, Any]] = []
+_DOH_DELIVERY_COUNTERS = {
+    "planned": 0, "deduped": 0, "attempted": 0, "acked": 0,
+    "failed": 0, "dead_lettered": 0, "refused": 0}
+
+
+def _doh_delivery_refuse(error_kind: str) -> dict[str, Any]:
+    with _DOH_CACHE_LOCK:
+        _DOH_DELIVERY_COUNTERS["refused"] += 1
+    return {"ok": False, "error_kind": error_kind,
+            "external_send_performed": False,
+            "proof_level": "encoded", "fixed": False}
+
+
+def _doh_delivery_authorize(authorize: Any) -> str | None:
+    """Strict authorization: only the bool ``True`` authorizes.
+    ``1``, ``"true"`` and other truthy values refuse by name."""
+    if not isinstance(authorize, bool):
+        return "authorize_must_be_bool"
+    if authorize is not True:
+        return "delivery_not_authorized"
+    return None
+
+
+def _doh_delivery_receipt_locked(
+        delivery: dict[str, Any], receipt_kind: str,
+        moment: float) -> dict[str, Any]:
+    """Append one hash-chained delivery receipt. Caller holds
+    the lock. Receipts carry hashes and closed vocabulary
+    only — never a recipient ref, hostname, address or raw
+    reason/error text."""
+    global _DOH_DELIVERY_RECEIPT_SEQ, _DOH_DELIVERY_ANCHOR
+    prev_hash = (_DOH_DELIVERY_RECEIPTS[-1]["receipt_hash"]
+                 if _DOH_DELIVERY_RECEIPTS
+                 else _DOH_DELIVERY_ANCHOR)
+    _DOH_DELIVERY_RECEIPT_SEQ += 1
+    receipt_hash = hashlib.sha256(
+        f"{prev_hash}|{delivery['delivery_id']}|{receipt_kind}|"
+        f"{delivery['state']}|{delivery['proof_level']}|"
+        f"{delivery['attempts']}|{moment:.3f}|"
+        f"{_DOH_DELIVERY_RECEIPT_SEQ}".encode(
+            "utf-8")).hexdigest()[:16]
+    receipt = {
+        "seq": _DOH_DELIVERY_RECEIPT_SEQ,
+        "delivery_id": delivery["delivery_id"],
+        "alert_id": delivery["alert_id"],
+        "channel": delivery["channel"],
+        "recipient_hash": delivery["recipient_hash"],
+        "receipt_kind": receipt_kind,
+        "state": delivery["state"],
+        "proof_level": delivery["proof_level"],
+        "attempts": delivery["attempts"],
+        "sender_kind": delivery["sender_kind"],
+        "at_monotonic": round(moment, 3),
+        "prev_hash": prev_hash, "receipt_hash": receipt_hash,
+        "meaning": "delivery_receipt_not_fixed",
+        "fixed": False, "resolved": False}
+    _DOH_DELIVERY_RECEIPTS.append(receipt)
+    while len(_DOH_DELIVERY_RECEIPTS) > _DOH_DELIVERY_RECEIPTS_MAX:
+        _DOH_DELIVERY_ANCHOR = _DOH_DELIVERY_RECEIPTS.pop(
+            0)["receipt_hash"]
+    return dict(receipt)
+
+
+def _doh_delivery_chain_verify() -> bool:
+    """Recompute the delivery receipt hash chain from anchor."""
+    with _DOH_CACHE_LOCK:
+        prev_hash = _DOH_DELIVERY_ANCHOR
+        for receipt in _DOH_DELIVERY_RECEIPTS:
+            if receipt["prev_hash"] != prev_hash:
+                return False
+            expected = hashlib.sha256(
+                f"{prev_hash}|{receipt['delivery_id']}|"
+                f"{receipt['receipt_kind']}|{receipt['state']}|"
+                f"{receipt['proof_level']}|{receipt['attempts']}|"
+                f"{receipt['at_monotonic']:.3f}|"
+                f"{receipt['seq']}".encode(
+                    "utf-8")).hexdigest()[:16]
+            if receipt["receipt_hash"] != expected:
+                return False
+            prev_hash = receipt["receipt_hash"]
+        return True
+
+
+def _doh_delivery_public(delivery: dict[str, Any]
+                         ) -> dict[str, Any]:
+    """Public view: chunk hashes/counts, never chunk text in
+    status, never a raw recipient ref."""
+    return {
+        "delivery_id": delivery["delivery_id"],
+        "alert_id": delivery["alert_id"],
+        "rule_id": delivery["rule_id"],
+        "channel": delivery["channel"],
+        "recipient_hash": delivery["recipient_hash"],
+        "state": delivery["state"],
+        "proof_level": delivery["proof_level"],
+        "sender_kind": delivery["sender_kind"],
+        "attempts": delivery["attempts"],
+        "max_attempts": _DOH_DELIVERY_MAX_ATTEMPTS,
+        "retry_backoff_s": list(_DOH_DELIVERY_BACKOFF_S),
+        "next_retry_delay_s": delivery["next_retry_delay_s"],
+        "chunk_count": len(delivery["chunks"]),
+        "chunk_hashes": [chunk["chunk_hash"]
+                         for chunk in delivery["chunks"]],
+        "payload_chars": delivery["payload_chars"],
+        "payload_hash": delivery["payload_hash"],
+        "planned_at_monotonic": delivery["planned_at_monotonic"],
+        "cooldown_until_monotonic":
+            delivery["cooldown_until_monotonic"],
+        "last_error_kind": delivery["last_error_kind"],
+        "meaning": "delivery_receipt_not_fixed",
+        "fixed": False, "resolved": False}
+
+
+def _doh_delivery_plan(
+        alert_id: Any, channel: Any, recipient_ref: Any,
+        authorize: Any = False, now: float | None = None,
+        chunk_chars: Any = _DOH_DELIVERY_CHUNK_CHARS_MAX
+        ) -> dict[str, Any]:
+    """Plan one alert delivery; performs no external send.
+
+    Refusals are closed names and echo nothing supplied:
+    non-bool/false ``authorize``, a channel outside the closed
+    allowlist, an invalid recipient ref, an unknown alert, or
+    chunking over the named caps. The recipient ref is hashed
+    (sha256[:16]) and never stored or echoed. The payload is
+    the alert digest line for this alert alone — closed rule/
+    severity vocabulary, hashed hosts, closed reason kinds —
+    chunked at ``chunk_chars`` with chunk-count and payload
+    caps refusing by name. Dedupe is by
+    alert_id+channel+recipient_hash inside the delivery
+    cooldown: a repeat returns the existing plan deduped,
+    with no new receipt and no suppression of the alert."""
+    global _DOH_DELIVERY_SEQ
+    moment = float(time.monotonic() if now is None else now)
+    error = _doh_delivery_authorize(authorize)
+    if error:
+        return _doh_delivery_refuse(error)
+    if channel not in _DOH_DELIVERY_CHANNELS:
+        return _doh_delivery_refuse("unknown_channel")
+    if not (isinstance(recipient_ref, str)
+            and 0 < len(recipient_ref) <= 256):
+        return _doh_delivery_refuse("invalid_recipient_ref")
+    if (not isinstance(chunk_chars, int)
+            or isinstance(chunk_chars, bool)):
+        return _doh_delivery_refuse("chunk_chars_not_int")
+    if chunk_chars > _DOH_DELIVERY_CHUNK_CHARS_MAX:
+        return _doh_delivery_refuse("chunk_cap_exceeded")
+    if chunk_chars < _DOH_DELIVERY_CHUNK_CHARS_MIN:
+        return _doh_delivery_refuse("chunk_cap_below_minimum")
+    recipient_hash = hashlib.sha256(
+        recipient_ref.encode("utf-8")).hexdigest()[:16]
+    with _DOH_CACHE_LOCK:
+        alert = next(
+            (row for row in _DOH_ALERTS
+             if row["alert_id"] == alert_id), None)
+        if alert is None:
+            return _doh_delivery_refuse("unknown_alert")
+        dedupe_key = hashlib.sha256(
+            f"{alert_id}|{channel}|{recipient_hash}".encode(
+                "utf-8")).hexdigest()[:16]
+        existing = next(
+            (row for row in _DOH_DELIVERIES
+             if row["dedupe_key"] == dedupe_key
+             and moment < row["cooldown_until_monotonic"]), None)
+        if existing is not None:
+            _DOH_DELIVERY_COUNTERS["deduped"] += 1
+            return {"ok": True, "deduped": True,
+                    "delivery": _doh_delivery_public(existing),
+                    "external_send_performed": False,
+                    "proof_level": existing["proof_level"],
+                    "fixed": False}
+        payload = _doh_alert_digest(
+            status={"alerts": [dict(alert)]})["text"]
+        if len(payload) > _DOH_DELIVERY_PAYLOAD_CHARS_MAX:
+            return _doh_delivery_refuse("payload_cap_exceeded")
+        texts = [payload[start:start + chunk_chars]
+                 for start in range(0, len(payload), chunk_chars)]
+        if len(texts) > _DOH_DELIVERY_CHUNKS_MAX:
+            return _doh_delivery_refuse("chunk_count_cap_exceeded")
+        _DOH_DELIVERY_SEQ += 1
+        delivery_id = hashlib.sha256(
+            f"{dedupe_key}|{moment:.3f}|{_DOH_DELIVERY_SEQ}"
+            .encode("utf-8")).hexdigest()[:16]
+        delivery = {
+            "delivery_id": delivery_id, "dedupe_key": dedupe_key,
+            "alert_id": alert_id, "rule_id": alert["rule_id"],
+            "channel": channel, "recipient_hash": recipient_hash,
+            "state": "planned", "proof_level": "encoded",
+            "sender_kind": "injected", "attempts": 0,
+            "next_retry_delay_s": _DOH_DELIVERY_BACKOFF_S[0],
+            "chunks": [{
+                "index": index, "text": text,
+                "chars": len(text),
+                "chunk_hash": hashlib.sha256(
+                    text.encode("utf-8")).hexdigest()[:16]}
+                for index, text in enumerate(texts)],
+            "payload_chars": len(payload),
+            "payload_hash": hashlib.sha256(
+                payload.encode("utf-8")).hexdigest()[:16],
+            "planned_at_monotonic": round(moment, 3),
+            "cooldown_until_monotonic":
+                round(moment + _DOH_DELIVERY_COOLDOWN_S, 3),
+            "last_error_kind": None}
+        _DOH_DELIVERIES.append(delivery)
+        while len(_DOH_DELIVERIES) > _DOH_DELIVERIES_MAX:
+            _DOH_DELIVERIES.pop(0)
+        _DOH_DELIVERY_COUNTERS["planned"] += 1
+        receipt = _doh_delivery_receipt_locked(
+            delivery, "planned", moment)
+        return {"ok": True, "deduped": False,
+                "delivery": _doh_delivery_public(delivery),
+                "chunks": [dict(chunk)
+                           for chunk in delivery["chunks"]],
+                "receipt": receipt,
+                "external_send_performed": False,
+                "proof_level": "encoded", "fixed": False}
+
+
+def _doh_delivery_attempt(
+        delivery_id: Any, sender: Any = None,
+        authorize: Any = False, now: float | None = None,
+        sender_kind: Any = "injected",
+        sleeper: Any = None, clock: Any = None
+        ) -> dict[str, Any]:
+    """Attempt a planned delivery through an injected sender.
+
+    With no sender injected this refuses by name and sends
+    nothing — there is no default external send. The sender
+    is pre-bound to its recipient by the caller and is called
+    as ``sender(channel, chunk_text, chunk_index,
+    chunk_count)``; it must return a dict with strict-bool
+    ``ok`` and, on success, a ``proof_level`` of
+    ``handed_off`` or ``received`` (anything else, a raise, or
+    a non-closed error kind is recorded by closed name, never
+    raw text). A ``fixture`` sender is labelled fixture in
+    every receipt and can never advance proof to ``received``.
+    Retries are bounded at the named max attempts with the
+    named backoff plan: with an injected ``sleeper`` (and
+    optional ``clock``) retries run inside this call, sleeping
+    only through the injection; without one, one attempt runs
+    and the next delay is named plan-only. Exhaustion moves
+    the delivery to the receipted dead-letter queue."""
+    moment = float(clock() if clock is not None
+                   else (time.monotonic() if now is None else now))
+    error = _doh_delivery_authorize(authorize)
+    if error:
+        return _doh_delivery_refuse(error)
+    if sender_kind not in _DOH_DELIVERY_SENDER_KINDS:
+        return _doh_delivery_refuse("unknown_sender_kind")
+    if sender is None:
+        return _doh_delivery_refuse("no_sender_injected")
+    if not callable(sender):
+        return _doh_delivery_refuse("sender_not_callable")
+    if sleeper is not None and not callable(sleeper):
+        return _doh_delivery_refuse("sleeper_not_callable")
+    while True:
+        with _DOH_CACHE_LOCK:
+            delivery = next(
+                (row for row in _DOH_DELIVERIES
+                 if row["delivery_id"] == delivery_id), None)
+            if delivery is None:
+                return _doh_delivery_refuse("unknown_delivery")
+            if delivery["state"] in ("acked", "dead_lettered"):
+                return {"ok": True, "already_terminal": True,
+                        "delivery": _doh_delivery_public(delivery),
+                        "external_send_performed": False,
+                        "proof_level": delivery["proof_level"],
+                        "fixed": False}
+            if delivery["attempts"] >= _DOH_DELIVERY_MAX_ATTEMPTS:
+                return _doh_delivery_refuse("attempt_cap_exceeded")
+            delivery["sender_kind"] = sender_kind
+            delivery["attempts"] += 1
+            delivery["state"] = "attempted"
+            _DOH_DELIVERY_COUNTERS["attempted"] += 1
+            attempt_receipt = _doh_delivery_receipt_locked(
+                delivery, "attempted", moment)
+            chunks = [dict(chunk) for chunk in delivery["chunks"]]
+            channel = delivery["channel"]
+        result_ok = True
+        proof = "received"
+        error_kind = None
+        for chunk in chunks:
+            try:
+                outcome = sender(channel, chunk["text"],
+                                 chunk["index"], len(chunks))
+            except Exception:
+                result_ok, error_kind = False, "sender_raised"
+                break
+            if (not isinstance(outcome, dict)
+                    or not isinstance(outcome.get("ok"), bool)):
+                result_ok = False
+                error_kind = "sender_invalid_result"
+                break
+            if not outcome["ok"]:
+                result_ok = False
+                named = outcome.get("error_kind")
+                error_kind = (named if named
+                              in _DOH_DELIVERY_ERROR_KINDS
+                              else "sender_refused")
+                break
+            named_proof = outcome.get("proof_level", "handed_off")
+            if named_proof not in ("handed_off", "received"):
+                result_ok = False
+                error_kind = "sender_invalid_result"
+                break
+            if named_proof == "handed_off":
+                proof = "handed_off"
+        if result_ok and sender_kind == "fixture":
+            # A fixture proves the seam, never receipt.
+            proof = "encoded"
+        with _DOH_CACHE_LOCK:
+            delivery = next(
+                row for row in _DOH_DELIVERIES
+                if row["delivery_id"] == delivery_id)
+            if result_ok:
+                delivery["proof_level"] = proof
+                delivery["state"] = (
+                    "attempted" if sender_kind == "fixture"
+                    else "acked")
+                delivery["last_error_kind"] = None
+                delivery["next_retry_delay_s"] = None
+                if sender_kind != "fixture":
+                    _DOH_DELIVERY_COUNTERS["acked"] += 1
+                receipt = _doh_delivery_receipt_locked(
+                    delivery,
+                    "attempted" if sender_kind == "fixture"
+                    else "acked", moment)
+                return {
+                    "ok": True,
+                    "fixture": sender_kind == "fixture",
+                    "delivery": _doh_delivery_public(delivery),
+                    "attempt_receipt": attempt_receipt,
+                    "receipt": receipt,
+                    "external_send_performed":
+                        sender_kind != "fixture",
+                    "proof_level": proof, "fixed": False}
+            delivery["last_error_kind"] = error_kind
+            exhausted = (
+                delivery["attempts"] >= _DOH_DELIVERY_MAX_ATTEMPTS)
+            delivery["state"] = (
+                "dead_lettered" if exhausted else "failed")
+            delivery["next_retry_delay_s"] = (
+                None if exhausted else _DOH_DELIVERY_BACKOFF_S[
+                    delivery["attempts"]])
+            _DOH_DELIVERY_COUNTERS["failed"] += 1
+            receipt = _doh_delivery_receipt_locked(
+                delivery, "failed", moment)
+            if exhausted:
+                _DOH_DELIVERY_COUNTERS["dead_lettered"] += 1
+                _DOH_DEAD_LETTERS.append({
+                    "delivery_id": delivery["delivery_id"],
+                    "alert_id": delivery["alert_id"],
+                    "channel": delivery["channel"],
+                    "recipient_hash": delivery["recipient_hash"],
+                    "attempts": delivery["attempts"],
+                    "last_error_kind": error_kind,
+                    "dead_lettered_at_monotonic":
+                        round(moment, 3),
+                    "receipt_hash": receipt["receipt_hash"],
+                    "fixed": False})
+                while len(_DOH_DEAD_LETTERS) > _DOH_DEAD_LETTERS_MAX:
+                    _DOH_DEAD_LETTERS.pop(0)
+                return {"ok": False, "error_kind": error_kind,
+                        "dead_lettered": True,
+                        "delivery": _doh_delivery_public(delivery),
+                        "receipt": receipt,
+                        "external_send_performed":
+                            sender_kind != "fixture",
+                        "proof_level": delivery["proof_level"],
+                        "fixed": False}
+            delay = delivery["next_retry_delay_s"]
+            public = _doh_delivery_public(delivery)
+        if sleeper is None:
+            return {"ok": False, "error_kind": error_kind,
+                    "dead_lettered": False, "delivery": public,
+                    "receipt": receipt,
+                    "retry_plan": {
+                        "next_retry_delay_s": delay,
+                        "attempts_remaining":
+                            _DOH_DELIVERY_MAX_ATTEMPTS
+                            - public["attempts"],
+                        "mode": "plan_only_no_sleeper_injected"},
+                    "external_send_performed":
+                        sender_kind != "fixture",
+                    "proof_level": public["proof_level"],
+                    "fixed": False}
+        sleeper(delay)
+        moment = float(clock() if clock is not None
+                       else moment + delay)
+
+
+def _doh_delivery_ack(
+        delivery_id: Any, proof_level: Any,
+        authorize: Any = False, now: float | None = None
+        ) -> dict[str, Any]:
+    """Record an external delivery ack advancing proof to
+    ``handed_off`` or ``received`` (monotonic; never backwards,
+    never for a fixture delivery to ``received``). An ack is
+    a delivery receipt only: the alert stays unresolved and
+    ``fixed`` stays False."""
+    moment = float(time.monotonic() if now is None else now)
+    error = _doh_delivery_authorize(authorize)
+    if error:
+        return _doh_delivery_refuse(error)
+    if proof_level not in ("handed_off", "received"):
+        return _doh_delivery_refuse("unknown_proof_level")
+    with _DOH_CACHE_LOCK:
+        delivery = next(
+            (row for row in _DOH_DELIVERIES
+             if row["delivery_id"] == delivery_id), None)
+        if delivery is None:
+            return _doh_delivery_refuse("unknown_delivery")
+        if (delivery["sender_kind"] == "fixture"
+                and proof_level == "received"):
+            return _doh_delivery_refuse(
+                "fixture_cannot_prove_received")
+        current = _DOH_DELIVERY_PROOF_LEVELS.index(
+            delivery["proof_level"])
+        named = _DOH_DELIVERY_PROOF_LEVELS.index(proof_level)
+        if named < current:
+            return _doh_delivery_refuse("proof_level_regression")
+        if named == current and delivery["state"] == "acked":
+            return {"ok": True, "already_acked": True,
+                    "delivery": _doh_delivery_public(delivery),
+                    "external_send_performed": False,
+                    "proof_level": proof_level, "fixed": False}
+        delivery["proof_level"] = proof_level
+        delivery["state"] = "acked"
+        _DOH_DELIVERY_COUNTERS["acked"] += 1
+        receipt = _doh_delivery_receipt_locked(
+            delivery, "acked", moment)
+        return {"ok": True, "already_acked": False,
+                "delivery": _doh_delivery_public(delivery),
+                "receipt": receipt,
+                "external_send_performed": False,
+                "proof_level": proof_level, "fixed": False}
+
+
+def _doh_delivery_status(
+        now: float | None = None) -> dict[str, Any]:
+    """Delivery status surface beside ``doh_alerting``: closed
+    channels/caps/proof levels, planned deliveries (hashed
+    recipients, chunk hashes), hash-chained receipts, the
+    dead-letter queue and in-process counters. Reading status
+    sends nothing and feeds no guard/alerting decision."""
+    moment = float(time.monotonic() if now is None else now)
+    with _DOH_CACHE_LOCK:
+        return {
+            "default_send": "none_no_sender_injected_by_default",
+            "external_send_by_default": False,
+            "channels": sorted(_DOH_DELIVERY_CHANNELS),
+            "proof_levels": list(_DOH_DELIVERY_PROOF_LEVELS),
+            "states": sorted(_DOH_DELIVERY_STATES),
+            "caps": {
+                "chunk_chars_max": _DOH_DELIVERY_CHUNK_CHARS_MAX,
+                "chunk_chars_min": _DOH_DELIVERY_CHUNK_CHARS_MIN,
+                "chunks_max": _DOH_DELIVERY_CHUNKS_MAX,
+                "payload_chars_max":
+                    _DOH_DELIVERY_PAYLOAD_CHARS_MAX,
+                "max_attempts": _DOH_DELIVERY_MAX_ATTEMPTS,
+                "retry_backoff_s": list(_DOH_DELIVERY_BACKOFF_S),
+                "cooldown_s": _DOH_DELIVERY_COOLDOWN_S,
+                "deliveries_max": _DOH_DELIVERIES_MAX,
+                "receipts_max": _DOH_DELIVERY_RECEIPTS_MAX,
+                "dead_letters_max": _DOH_DEAD_LETTERS_MAX},
+            "deliveries": [_doh_delivery_public(row)
+                           for row in _DOH_DELIVERIES],
+            "receipts": [dict(row)
+                         for row in _DOH_DELIVERY_RECEIPTS],
+            "receipt_chain_valid": _doh_delivery_chain_verify(),
+            "dead_letters": [dict(row)
+                             for row in _DOH_DEAD_LETTERS],
+            "counters": dict(_DOH_DELIVERY_COUNTERS),
+            "evaluated_at_monotonic": round(moment, 3),
+            "meaning": "delivery_receipt_not_fixed",
+            "fixed": False}
+
+
 def _doh_cache_stats() -> dict[str, Any]:
     """Thread-safe snapshot of pin-cache size, caps and counters."""
     with _DOH_CACHE_LOCK:
@@ -774,6 +1294,8 @@ def _doh_cache_clear() -> None:
     seam; also an operator reset). Never called by the guard."""
     global _DOH_EVENTS_DROPPED, _DOH_EVENT_SEQ
     global _DOH_ALERT_SEQ, _DOH_ACK_SEQ, _DOH_ACK_ANCHOR
+    global _DOH_DELIVERY_SEQ, _DOH_DELIVERY_RECEIPT_SEQ
+    global _DOH_DELIVERY_ANCHOR
     with _DOH_CACHE_LOCK:
         _DOH_CACHE.clear()
         for key in _DOH_CACHE_STATS:
@@ -791,6 +1313,15 @@ def _doh_cache_clear() -> None:
         _DOH_ACK_ANCHOR = hashlib.sha256(
             b"doh-alert-ack-genesis").hexdigest()[:16]
         _DOH_ALERT_LAST_EVAL.clear()
+        _DOH_DELIVERIES.clear()
+        _DOH_DELIVERY_SEQ = 0
+        _DOH_DELIVERY_RECEIPTS.clear()
+        _DOH_DELIVERY_RECEIPT_SEQ = 0
+        _DOH_DELIVERY_ANCHOR = hashlib.sha256(
+            b"doh-delivery-genesis").hexdigest()[:16]
+        _DOH_DEAD_LETTERS.clear()
+        for key in _DOH_DELIVERY_COUNTERS:
+            _DOH_DELIVERY_COUNTERS[key] = 0
 
 
 def _doh_purge_expired_locked(now: float) -> None:
@@ -1690,6 +2221,7 @@ def parity_probes(action: str = "status", query: str = "",
                 "doh_cache": _doh_cache_stats(),
                 "doh_observability": _doh_cache_observability(),
                 "doh_alerting": _doh_alert_status(),
+                "doh_delivery": _doh_delivery_status(),
                 "claim": "every row names its rung; plans are "
                          "labelled plans, probes report elapsed ms"}
     if action == "download_plan":

@@ -14,6 +14,9 @@ from nomorals.tools.parity_probes import (
     _doh_alert_ack, _doh_alert_ack_chain_verify,
     _doh_alert_digest, _doh_alert_evaluate,
     _doh_alert_status, _doh_cache_clear,
+    _doh_delivery_ack, _doh_delivery_attempt,
+    _doh_delivery_chain_verify, _doh_delivery_plan,
+    _doh_delivery_status,
     _doh_cache_observability,
     _doh_cache_stats, _public_host,
     _public_host_detail, classify_url, download_plan,
@@ -1049,3 +1052,243 @@ class DohAlertingTests(unittest.TestCase):
         blob = json.dumps(out["doh_alerting"])
         self.assertNotIn("example.com", blob)
         self.assertNotIn("10.0.0.9", blob)
+
+
+class DohDeliveryTests(unittest.TestCase):
+    """DoH alert delivery seam: strict authorize + channel
+    allowlist, hashed recipients, digest-only payload,
+    chunking caps, hash-chained receipts, bounded retry,
+    dead letters, dedupe/cooldown, fixture never received.
+    Mirrored verbatim in the sibling organ's suite."""
+
+    def setUp(self):
+        _doh_cache_clear()
+        self.now = [2000.0]
+        self.recorded = [0]
+        result = _doh_alert_evaluate(
+            now=self.now[0], observability=self.snap([
+                self.event("private_reanswer",
+                           "private_reanswer")]))
+        self.alert_id = result["fired"][0]["alert_id"]
+
+    def event(self, kind, reason, host="secret-host.example"):
+        self.recorded[0] += 1
+        return {"seq": self.recorded[0], "kind": kind,
+                "host_hash": hashlib.sha256(
+                    host.encode()).hexdigest()[:16],
+                "families": [4], "reason_kind": reason,
+                "at_monotonic": self.now[0]}
+
+    def snap(self, events):
+        self.recorded[0] += 1
+        return {"events": events,
+                "events_recorded": self.recorded[0],
+                "hit_ratio_basis": {"hits": 0, "misses": 0,
+                                    "negative_hits": 0}}
+
+    def plan(self, **overrides):
+        kwargs = {"channel": "telegram",
+                  "recipient_ref": "chat-998877-secret",
+                  "authorize": True, "now": self.now[0]}
+        kwargs.update(overrides)
+        return _doh_delivery_plan(self.alert_id, **kwargs)
+
+    def test_strict_authorize_and_channel_allowlist(self):
+        for bad in (False, 1, "true", None):
+            out = self.plan(authorize=bad)
+            self.assertFalse(out["ok"], bad)
+            self.assertFalse(out["external_send_performed"])
+        self.assertEqual(self.plan(authorize=1)["error_kind"],
+                         "authorize_must_be_bool")
+        self.assertEqual(self.plan(authorize=False)["error_kind"],
+                         "delivery_not_authorized")
+        out = self.plan(channel="sms-pigeon")
+        self.assertEqual(out["error_kind"], "unknown_channel")
+        self.assertNotIn("sms-pigeon", json.dumps(out))
+        for channel in ("telegram", "whatsapp", "http", "file",
+                        "digest"):
+            _doh_cache_clear()
+            self.setUp()
+            self.assertTrue(self.plan(channel=channel)["ok"],
+                            channel)
+
+    def test_recipient_hashed_never_echoed_payload_closed(self):
+        out = self.plan()
+        self.assertTrue(out["ok"])
+        blob = json.dumps(out) + json.dumps(_doh_delivery_status(
+            now=self.now[0]))
+        self.assertNotIn("chat-998877-secret", blob)
+        self.assertNotIn("secret-host.example", blob)
+        self.assertEqual(
+            out["delivery"]["recipient_hash"],
+            hashlib.sha256(b"chat-998877-secret")
+            .hexdigest()[:16])
+        payload = "".join(c["text"] for c in out["chunks"])
+        self.assertIn("rule=private_reanswer", payload)
+        self.assertIn("fixed=false", payload)
+        self.assertEqual(out["proof_level"], "encoded")
+        self.assertEqual(out["receipt"]["receipt_kind"], "planned")
+        self.assertTrue(_doh_delivery_chain_verify())
+
+    def test_chunking_and_caps_refuse_named(self):
+        out = self.plan(chunk_chars=64)
+        self.assertTrue(out["ok"])
+        self.assertGreater(len(out["chunks"]), 1)
+        self.assertTrue(all(len(c["text"]) <= 64
+                            for c in out["chunks"]))
+        self.assertEqual(
+            "".join(c["text"] for c in out["chunks"]),
+            _doh_alert_digest(status={"alerts": [
+                _doh_alert_status(
+                    now=self.now[0])["alerts"][0]]})["text"])
+        _doh_cache_clear(); self.setUp()
+        self.assertEqual(self.plan(chunk_chars=1001)["error_kind"],
+                         "chunk_cap_exceeded")
+        self.assertEqual(self.plan(chunk_chars=8)["error_kind"],
+                         "chunk_cap_below_minimum")
+        self.assertEqual(self.plan(chunk_chars=16)["error_kind"],
+                         "chunk_count_cap_exceeded")
+        self.assertEqual(self.plan(chunk_chars=True)["error_kind"],
+                         "chunk_chars_not_int")
+
+    def test_no_sender_no_send_and_unknowns(self):
+        delivery_id = self.plan()["delivery"]["delivery_id"]
+        out = _doh_delivery_attempt(
+            delivery_id, authorize=True, now=self.now[0])
+        self.assertEqual(out["error_kind"], "no_sender_injected")
+        self.assertFalse(out["external_send_performed"])
+        out = _doh_delivery_attempt(
+            "0" * 16, sender=lambda *a: {"ok": True},
+            authorize=True, now=self.now[0])
+        self.assertEqual(out["error_kind"], "unknown_delivery")
+        self.assertEqual(
+            _doh_delivery_plan("0" * 16, "telegram", "x",
+                               authorize=True,
+                               now=self.now[0])["error_kind"],
+            "unknown_alert")
+
+    def test_injected_sender_proof_levels_ack_not_fixed(self):
+        delivery_id = self.plan()["delivery"]["delivery_id"]
+        seen = []
+
+        def sender(channel, text, index, count):
+            seen.append((channel, text, index, count))
+            return {"ok": True, "proof_level": "handed_off"}
+
+        out = _doh_delivery_attempt(
+            delivery_id, sender=sender, authorize=True,
+            now=self.now[0])
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["proof_level"], "handed_off")
+        self.assertEqual(out["delivery"]["state"], "acked")
+        self.assertFalse(out["fixed"])
+        self.assertNotIn("chat-998877-secret", json.dumps(seen))
+        ack = _doh_delivery_ack(
+            delivery_id, "received", authorize=True,
+            now=self.now[0] + 1)
+        self.assertTrue(ack["ok"])
+        self.assertEqual(ack["proof_level"], "received")
+        self.assertFalse(ack["fixed"])
+        self.assertEqual(
+            _doh_delivery_ack(delivery_id, "handed_off",
+                              authorize=True,
+                              now=self.now[0] + 2)["error_kind"],
+            "proof_level_regression")
+        status = _doh_alert_status(now=self.now[0] + 3)
+        self.assertFalse(status["alerts"][0]["fixed"])
+        self.assertFalse(status["alerts"][0]["resolved"])
+        self.assertTrue(_doh_delivery_chain_verify())
+
+    def test_fixture_sender_never_received(self):
+        delivery_id = self.plan()["delivery"]["delivery_id"]
+        out = _doh_delivery_attempt(
+            delivery_id,
+            sender=lambda *a: {"ok": True,
+                               "proof_level": "received"},
+            authorize=True, now=self.now[0],
+            sender_kind="fixture")
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["fixture"])
+        self.assertEqual(out["proof_level"], "encoded")
+        self.assertFalse(out["external_send_performed"])
+        self.assertEqual(out["receipt"]["sender_kind"], "fixture")
+        ack = _doh_delivery_ack(
+            delivery_id, "received", authorize=True,
+            now=self.now[0] + 1)
+        self.assertEqual(ack["error_kind"],
+                         "fixture_cannot_prove_received")
+
+    def test_retry_bounded_sleeper_and_dead_letter(self):
+        delivery_id = self.plan()["delivery"]["delivery_id"]
+        sleeps = []
+        calls = [0]
+
+        def failing(*args):
+            calls[0] += 1
+            return {"ok": False, "error_kind": "timeout",
+                    "detail": "raw secret detail"}
+
+        out = _doh_delivery_attempt(
+            delivery_id, sender=failing, authorize=True,
+            now=self.now[0], sleeper=sleeps.append)
+        self.assertFalse(out["ok"])
+        self.assertTrue(out["dead_lettered"])
+        self.assertEqual(calls[0], 3)
+        self.assertEqual(sleeps, [5.0, 30.0])
+        self.assertNotIn("raw secret detail", json.dumps(out))
+        status = _doh_delivery_status(now=self.now[0])
+        self.assertEqual(len(status["dead_letters"]), 1)
+        self.assertEqual(status["dead_letters"][0]
+                         ["last_error_kind"], "timeout")
+        self.assertTrue(status["receipt_chain_valid"])
+        kinds = [r["receipt_kind"] for r in status["receipts"]]
+        self.assertEqual(kinds, ["planned", "attempted", "failed",
+                                 "attempted", "failed",
+                                 "attempted", "failed"])
+
+    def test_retry_plan_only_without_sleeper(self):
+        delivery_id = self.plan()["delivery"]["delivery_id"]
+
+        def raiser(*args):
+            raise RuntimeError("secret-host.example exploded")
+
+        out = _doh_delivery_attempt(
+            delivery_id, sender=raiser, authorize=True,
+            now=self.now[0])
+        self.assertEqual(out["error_kind"], "sender_raised")
+        self.assertNotIn("secret-host", json.dumps(out))
+        self.assertEqual(out["retry_plan"]["next_retry_delay_s"],
+                         5.0)
+        self.assertEqual(out["retry_plan"]["attempts_remaining"],
+                         2)
+        self.assertEqual(out["delivery"]["attempts"], 1)
+
+    def test_dedupe_and_cooldown(self):
+        first = self.plan()
+        again = self.plan(now=self.now[0] + 10)
+        self.assertTrue(again["deduped"])
+        self.assertEqual(again["delivery"]["delivery_id"],
+                         first["delivery"]["delivery_id"])
+        other = self.plan(recipient_ref="other-chat",
+                          now=self.now[0] + 10)
+        self.assertFalse(other["deduped"])
+        after = self.plan(now=self.now[0] + 901)
+        self.assertFalse(after["deduped"])
+        self.assertNotEqual(after["delivery"]["delivery_id"],
+                            first["delivery"]["delivery_id"])
+        status = _doh_delivery_status(now=self.now[0] + 901)
+        self.assertEqual(status["counters"]["deduped"], 1)
+
+    def test_status_surface_and_clear_reset(self):
+        self.plan()
+        status = _doh_delivery_status(now=self.now[0])
+        self.assertFalse(status["external_send_by_default"])
+        self.assertEqual(status["proof_levels"],
+                         ["encoded", "handed_off", "received"])
+        self.assertIn("telegram", status["channels"])
+        self.assertTrue(status["receipt_chain_valid"])
+        _doh_cache_clear()
+        cleared = _doh_delivery_status(now=self.now[0])
+        self.assertEqual(cleared["deliveries"], [])
+        self.assertEqual(cleared["receipts"], [])
+        self.assertEqual(cleared["counters"]["planned"], 0)
