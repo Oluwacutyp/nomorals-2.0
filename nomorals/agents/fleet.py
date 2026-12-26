@@ -44,9 +44,12 @@ and can be re-dispatched.
 from __future__ import annotations
 
 import json
+import math
+import os
 import subprocess
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -112,19 +115,62 @@ def _git_ok(args: list[str], cwd: str | Path, *,
 def _resolve_revision(repo: str | Path, revision: str) -> str:
     # Option-injection guard (same as tools/git.py): a model-influenced
     # revision starting with "-" would be parsed as a git option.
-    if isinstance(revision, str) and revision.startswith("-") \
-            and revision != "-":
+    if not isinstance(revision, str) or not revision.strip():
+        raise FleetError("a base revision is required")
+    if revision.startswith("-") and revision != "-":
         raise FleetError(f"revision must not start with '-': {revision!r}")
     return _git_ok(["rev-parse", "--verify", revision], repo).strip()
+
+
+def _check_timeout(timeout: Any) -> float:
+    """A wait timeout is a finite, non-negative number of seconds.
+    Bool/NaN/inf would otherwise block the caller forever (a NaN
+    deadline never passes; inf never arrives)."""
+    if isinstance(timeout, bool) \
+            or not isinstance(timeout, (int, float)) \
+            or not math.isfinite(float(timeout)) \
+            or float(timeout) < 0:
+        raise FleetError(
+            "timeout must be a finite number of seconds >= 0")
+    return float(timeout)
+
+
+def _record_str(data: dict[str, Any], field_name: str, *,
+                required: bool = False) -> str:
+    value = data.get(field_name)
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str) or (required and not value):
+        raise ValueError(f"fleet record {field_name} is corrupt")
+    return value
+
+
+def _record_time(data: dict[str, Any], field_name: str) -> float:
+    value = data.get(field_name)
+    if value is None:
+        return 0.0
+    if isinstance(value, bool) \
+            or not isinstance(value, (int, float)) \
+            or not math.isfinite(float(value)):
+        raise ValueError(f"fleet record {field_name} is corrupt")
+    return float(value)
 
 
 def _atomic_write(path: Path, text: str) -> None:
     """Write a record atomically (temp file + rename) so a concurrent
     reader never sees a torn JSON file — the fleet board is read
     from these records while worker threads write them."""
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    # Unique temp name: two threads saving the same record (worker
+    # finishing while the board saves) must not share one tmp file
+    # and rename each other's half-written record into place.
+    tmp = path.with_name(
+        f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 # -- records ------------------------------------------------------------
@@ -144,11 +190,15 @@ class FleetRecord:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> FleetRecord:
-        return cls(fleet_id=str(data["fleet_id"]),
-                   name=str(data.get("name") or data["fleet_id"]),
-                   repo=str(data["repo"]),
-                   base_revision=str(data["base_revision"]),
-                   created_at=float(data.get("created_at") or 0.0))
+        if not isinstance(data, dict):
+            raise ValueError("fleet record is corrupt")
+        fleet_id = _record_str(data, "fleet_id", required=True)
+        return cls(fleet_id=fleet_id,
+                   name=_record_str(data, "name") or fleet_id,
+                   repo=_record_str(data, "repo", required=True),
+                   base_revision=_record_str(
+                       data, "base_revision", required=True),
+                   created_at=_record_time(data, "created_at"))
 
 
 @dataclass
@@ -178,19 +228,32 @@ class FleetTaskRecord:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> FleetTaskRecord:
+        if not isinstance(data, dict):
+            raise ValueError("fleet task record is corrupt")
+        task_id = _record_str(data, "task_id", required=True)
+        state = _record_str(data, "state") or STATE_QUEUED
+        if state not in STATES:
+            # An unknown state would sit on no board column and
+            # vanish from the rendered board — corrupt, not coerced.
+            raise ValueError("fleet task record state is corrupt")
+        result = data.get("result")
+        if result is None:
+            result = {}
+        if not isinstance(result, dict):
+            raise ValueError("fleet task record result is corrupt")
         return cls(
-            task_id=str(data["task_id"]),
-            fleet_id=str(data["fleet_id"]),
-            key=str(data.get("key") or data["task_id"]),
-            brief=str(data.get("brief") or ""),
-            state=str(data.get("state") or STATE_QUEUED),
-            worktree=str(data.get("worktree") or ""),
-            mechanism=str(data.get("mechanism") or ""),
-            base_revision=str(data.get("base_revision") or ""),
-            result=dict(data.get("result") or {}),
-            error=str(data.get("error") or ""),
-            created_at=float(data.get("created_at") or 0.0),
-            updated_at=float(data.get("updated_at") or 0.0))
+            task_id=task_id,
+            fleet_id=_record_str(data, "fleet_id", required=True),
+            key=_record_str(data, "key") or task_id,
+            brief=_record_str(data, "brief"),
+            state=state,
+            worktree=_record_str(data, "worktree"),
+            mechanism=_record_str(data, "mechanism"),
+            base_revision=_record_str(data, "base_revision"),
+            result=dict(result),
+            error=_record_str(data, "error"),
+            created_at=_record_time(data, "created_at"),
+            updated_at=_record_time(data, "updated_at"))
 
 
 @dataclass
@@ -255,11 +318,18 @@ class FleetStore:
 
     def __init__(self, root: str | Path, *,
                  context: Any = None) -> None:
+        if not isinstance(root, (str, Path)) or not str(root).strip():
+            raise FleetError("fleet home must be a directory path")
         self.root = Path(root).expanduser()
-        self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise FleetError(
+                f"fleet home unavailable: {self.root}: {exc}") from exc
         self.context = context
         self._lock = threading.RLock()
         self._live: dict[str, threading.Thread] = {}
+        self._approving: set[str] = set()
 
     # -- paths ----------------------------------------------------------
 
@@ -286,11 +356,14 @@ class FleetStore:
         try:
             data = json.loads(
                 self._fleet_file(fleet_id).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            record = FleetRecord.from_dict(data)
+        except (OSError, ValueError, KeyError, TypeError):
             return None
-        if not isinstance(data, dict):
+        if record.fleet_id != fleet_id:
+            # Record filed under another fleet's directory: corrupt,
+            # never served as that fleet (its tasks live elsewhere).
             return None
-        return FleetRecord.from_dict(data)
+        return record
 
     def _save_task(self, task: FleetTaskRecord) -> None:
         task.updated_at = time.time()
@@ -304,22 +377,31 @@ class FleetStore:
             data = json.loads(
                 self._task_file(fleet_id, task_id).read_text(
                     encoding="utf-8"))
-        except (OSError, ValueError):
+            record = FleetTaskRecord.from_dict(data)
+        except (OSError, ValueError, KeyError, TypeError):
             return None
-        if not isinstance(data, dict):
+        if record.task_id != task_id or record.fleet_id != fleet_id:
             return None
-        return FleetTaskRecord.from_dict(data)
+        return record
 
     # -- fleet lookup -------------------------------------------------------
 
     def resolve_fleet(self, ref: str) -> FleetRecord:
         """A fleet by id, id prefix, or name. Ambiguous refs refuse."""
+        if ref is not None and not isinstance(ref, str):
+            raise FleetError("a fleet id or name must be a string")
         ref = (ref or "").strip()
         if not ref:
             raise FleetError("a fleet id or name is required")
-        exact = self._load_fleet(ref)
-        if exact is not None:
-            return exact
+        # Exact-id load joins the ref into a path: only a single
+        # path component may take that route, so "../elsewhere"
+        # can never read a fleet.json outside the fleet home. A
+        # ref with separators still matches by name/prefix below.
+        if "/" not in ref and "\\" not in ref \
+                and ref not in (".", ".."):
+            exact = self._load_fleet(ref)
+            if exact is not None:
+                return exact
         found: list[FleetRecord] = []
         for path in sorted(self.root.glob("*/fleet.json")):
             fleet = self._load_fleet(path.parent.name)
@@ -349,10 +431,22 @@ class FleetStore:
                      base: str | None = None) -> dict[str, Any]:
         """Create a fleet over a git repo. The base revision is the
         fleet's shared starting point; every task worktrees from it."""
+        if name is not None and not isinstance(name, str):
+            raise FleetError("fleet name must be a string")
+        if not isinstance(repo, (str, Path)) or not str(repo).strip():
+            raise FleetError("create needs repo=<path>")
+        if base is not None and not isinstance(base, str):
+            raise FleetError("base revision must be a string")
         repo_path = Path(repo).expanduser().resolve()
         if not repo_path.is_dir():
             raise FleetError(f"not a directory: {repo}")
-        _git_ok(["rev-parse", "--git-dir"], repo_path)
+        # Canonicalise to the repo top level: a fleet created over
+        # a subdirectory would otherwise git-apply root-relative
+        # patch paths from that subdirectory on approve.
+        top = _git_ok(["rev-parse", "--show-toplevel"],
+                      repo_path).strip()
+        if top:
+            repo_path = Path(top).resolve()
         base_revision = _resolve_revision(
             repo_path, base or "HEAD")
         fleet = FleetRecord(
@@ -374,11 +468,14 @@ class FleetStore:
             task = self._load_task(fleet_id, path.stem)
             if task is not None:
                 out.append(task.to_dict())
-        out.sort(key=lambda t: t["created_at"])
+        # task_id tiebreak: tied timestamps page deterministically.
+        out.sort(key=lambda t: (t["created_at"], t["task_id"]))
         return out
 
     def resolve_task(self, ref: str) -> FleetTaskRecord:
         """A task by id or id prefix, across fleets. Ambiguous refs refuse."""
+        if ref is not None and not isinstance(ref, str):
+            raise FleetError("a task id must be a string")
         ref = (ref or "").strip()
         if not ref:
             raise FleetError("a task id is required")
@@ -412,6 +509,12 @@ class FleetStore:
         calling thread (CLI `--wait` / tests); otherwise the worker
         runs on a daemon thread and dispatch returns at once.
         """
+        if brief is not None and not isinstance(brief, str):
+            raise FleetError("a task brief must be a string")
+        if key is not None and not isinstance(key, str):
+            raise FleetError("a task key must be a string")
+        if worker is not None and not callable(worker):
+            raise FleetError("worker must be callable")
         brief = (brief or "").strip()
         if not brief:
             raise FleetError("a task brief is required")
@@ -456,8 +559,9 @@ class FleetStore:
             with self._lock:
                 self._live[task.task_id] = thread
             thread.start()
-        return self._load_task(fleet.fleet_id,
-                               task.task_id).to_dict()  # type: ignore[union-attr]
+        loaded = self._load_task(fleet.fleet_id, task.task_id)
+        return loaded.to_dict() if loaded is not None \
+            else task.to_dict()
 
     def _run_task(self, task_id: str,
                   worker: Callable[[Path, str], dict[str, Any]]) -> None:
@@ -485,6 +589,9 @@ class FleetStore:
             if not isinstance(result, dict):
                 result = {"ok": False, "output": str(result),
                           "error": "worker returned a non-dict result"}
+            # A result holding Paths/sets/etc must not kill the
+            # record save and strand the task in "running".
+            result = json.loads(json.dumps(result, default=str))
             with self._lock:
                 task = self._load_task(fleet_id, task_id)
                 if task is None:
@@ -525,7 +632,7 @@ class FleetStore:
         A timeout returns the current record with ``timed_out`` set —
         it never claims a state the task has not reached.
         """
-        deadline = time.monotonic() + max(float(timeout), 0.0)
+        deadline = time.monotonic() + _check_timeout(timeout)
         task = self.resolve_task(task_ref)
         while task.state in (STATE_QUEUED, STATE_RUNNING):
             if time.monotonic() >= deadline:
@@ -629,6 +736,21 @@ class FleetStore:
             raise FleetError(
                 f"task {task.task_id} is {task.state}, not review — "
                 "only a reviewed task can be approved")
+        # Exactly-once merge: a second approve racing the first
+        # (double tap, retried request) refuses instead of racing
+        # two git-apply runs at the same repo.
+        with self._lock:
+            if task.task_id in self._approving:
+                raise FleetError(
+                    f"task {task.task_id} is already being approved")
+            self._approving.add(task.task_id)
+        try:
+            return self._approve_once(task)
+        finally:
+            with self._lock:
+                self._approving.discard(task.task_id)
+
+    def _approve_once(self, task: FleetTaskRecord) -> dict[str, Any]:
         fleet = self.resolve_fleet(task.fleet_id)
         diff = self._diff(task)
         if not diff.strip():
@@ -646,11 +768,13 @@ class FleetStore:
             raise FleetError(task.error)
         _git_ok(["apply", "-"], fleet.repo, input_text=diff)
         stat = self._diff_stat(task)
-        remove_worktree(fleet.repo, task.worktree)
+        # Only forget the worktree when it is actually gone; if
+        # removal failed, cleanup can still find and retry it.
+        if remove_worktree(fleet.repo, task.worktree):
+            task.worktree = ""
         task.state = STATE_MERGED
         task.error = ""
         task.result = {**task.result, "merged_files": stat["files"]}
-        task.worktree = ""
         with self._lock:
             self._save_task(task)
         return task.to_dict()
@@ -669,9 +793,14 @@ class FleetStore:
             if task.state in (STATE_MERGED, STATE_FAILED):
                 if remove_worktree(fleet.repo, task.worktree):
                     removed += 1
-                task.worktree = ""
-                with self._lock:
-                    self._save_task(task)
+                    task.worktree = ""
+                    with self._lock:
+                        self._save_task(task)
+                else:
+                    # Still on disk: keep the pointer so a later
+                    # cleanup retries, and count it kept — never
+                    # report a removal that did not happen.
+                    kept += 1
             else:
                 kept += 1
         return {"fleet_id": fleet.fleet_id, "removed": removed,

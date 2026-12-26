@@ -501,6 +501,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/connectors", "devon_connectors"),
     ("GET", "/v1/devon/share", "devon_share"),
     ("POST", "/v1/devon/share", "devon_share"),
+    ("GET", "/v1/devon/fleet", "devon_fleet"),
+    ("POST", "/v1/devon/fleet", "devon_fleet"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -674,6 +676,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/connectors": "Connectors call + reads (JSON {action, name, params, limit, offset}; call POST-only so tokens never ride a query string, unknown/missing params refused before network, upstream failure named never faked)",
     "GET /v1/devon/share": "Share status/home/actions/expiries/list/show reads paged (?action=list&limit=2&offset=2 | ?action=show&share_id=<id> | ?action=expiries; live shares as metadata with links, never contents, provenance named)",
     "POST /v1/devon/share": "Share mint/revoke + reads (JSON {action, file, downloads, expire, share_id, filename, limit, offset}; mint/revoke POST-only, file paths confined to the workspace or blob:<sha256>, anyone holding a minted link can download until budget/expiry dies)",
+    "GET /v1/devon/fleet": "Fleet status/home/actions/states/list/board/tasks/show/review/wait reads paged (?action=list&limit=2&offset=2 | ?action=board&fleet=<id or name> | ?action=review&task=<id>; coding-agent fleets in isolated worktrees, provenance named)",
+    "POST /v1/devon/fleet": "Fleet create/dispatch/approve/cleanup/recover + reads (JSON {action, fleet, repo, name, brief, key, task, base, state, wait, limit, offset}; writes POST-only, repo confined to the workspace, approval only from review with a cleanly-applying patch, dispatch needs a live agent context and is unavailable here rather than faked)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6787,6 +6791,75 @@ class DevonEndpoints:
                                 or "share_failed"),
                             str(out.get("error")
                                 or "share failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_fleet(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 182: composed fleet query; GET reads only,
+        # create/dispatch/approve/cleanup/recover POST-only.
+        # Home is NM_HOME (same store the brain tool and
+        # `nm fleet` drive); repo paths confined to
+        # <NM_HOME>/workspace. This surface carries no agent
+        # context, so dispatch is honestly unavailable here —
+        # dispatch from chat/CLI where the coding agent lives.
+        from types import SimpleNamespace
+
+        from nomorals.tools.fleet import fleet_is_write, fleet_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        action = str(src.get("action") or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and fleet_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"fleet {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        raw_wait = src.get("wait")
+        if isinstance(raw_wait, bool):
+            raise HttpError(400, "bad_input",
+                            "wait must be a number of seconds")
+        try:
+            fields["wait"] = float(raw_wait) \
+                if raw_wait not in (None, "") else 0
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "wait must be a number of seconds") \
+                from None
+        for name_ in ("fleet", "repo", "name", "brief", "key",
+                      "task", "base", "state"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home=home,
+            workspace_dir=os.path.join(home, "workspace")))
+        out = fleet_query(action=action, home=home, context=context,
+                          **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "fleet_failed"),
+                            str(out.get("error")
+                                or "fleet failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:
