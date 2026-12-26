@@ -25,7 +25,7 @@ three families, plain words:
 Network safety: only http/https, host must resolve to public
 addresses (private/loopback/link-local/reserved refused, checked
 per redirect hop; fake-IP egress 198.18/15 only with DoH-verified
-global A/AAAA answers, never trusted by itself), response bodies capped, timeouts capped.
+global A/AAAA answers, never trusted by itself; verified answers are cache-pinned per host+family with bounded TTL, pin-mismatch/private/failure refusals are negative-cached by name, caps refuse by name), response bodies capped, timeouts capped.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ import json
 import re
 import socket
 import ssl
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -115,18 +116,96 @@ def _timeout(value: Any) -> float:
 #: from benchmarking space and route by hostname/SNI. That range is
 #: never public by itself: it may be used only when a trusted DoH
 #: resolver independently proves every A/AAAA answer is global.
+#:
+#: Cache pinning: a DoH-verified answer is pinned per (host, family)
+#: for a bounded TTL (answer TTL, at most _DOH_PIN_TTL_MAX). A fresh
+#: pin accepts without re-querying DoH; the local-resolution checks
+#: still run first on every call, so a pin never rescues a private,
+#: loopback, literal or local host. An expired pin must re-verify:
+#: a failed/private/empty re-answer, or a changed public set (pin
+#: mismatch), refuses and is negative-cached by name for
+#: _DOH_NEGATIVE_TTL. A mismatch candidate that is still the answer
+#: after the negative TTL is re-pinned by name, so lawful rotation
+#: is delayed and named, never silently trusted. Entry/address caps
+#: refuse by name; nothing is clamped or evicted silently (only
+#: expired entries are purged, and that is counted in the stats).
 _FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
 _DOH_URL = "https://dns.google/resolve"
 _HOST_RE = re.compile(
     r"(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
+_DOH_CACHE_MAX_ENTRIES = 256
+_DOH_PIN_MAX_ADDRS = 32
+_DOH_PIN_TTL_MAX = 300.0
+_DOH_PIN_TTL_DEFAULT = 60.0
+_DOH_NEGATIVE_TTL = 30.0
+_DOH_CACHE_LOCK = threading.Lock()
+#: (host, family) -> entry; family 4/6 positive, 0 = negative entry
+#: covering the host. Positive: {"addresses": tuple[str, ...],
+#: "expires": float, "ttl": float}. Negative: {"negative": reason,
+#: "expires": float, "candidate": {family: frozenset} | None}.
+_DOH_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
+_DOH_CACHE_STATS = {"hits": 0, "misses": 0, "negative_hits": 0,
+                    "expired_reverify": 0, "pin_mismatches": 0,
+                    "repins": 0, "cap_refusals": 0,
+                    "negative_stores": 0, "expired_purged": 0}
 
 
-def _doh_addresses(host: str, timeout: float) -> list[Any]:
-    """A+AAAA answers from dns.google over HTTPS (TLS-verified,
-    redirects refused, body capped). Raises ValueError on any
-    malformed, error-status, or empty answer — fail closed."""
-    addresses: list[Any] = []
+def _doh_cache_stats() -> dict[str, Any]:
+    """Thread-safe snapshot of pin-cache size, caps and counters."""
+    with _DOH_CACHE_LOCK:
+        positive = sum(1 for _host, family in _DOH_CACHE if family)
+        return {"entries": len(_DOH_CACHE), "positive": positive,
+                "negative": len(_DOH_CACHE) - positive,
+                "max_entries": _DOH_CACHE_MAX_ENTRIES,
+                "max_addrs_per_family": _DOH_PIN_MAX_ADDRS,
+                "pin_ttl_max_s": _DOH_PIN_TTL_MAX,
+                "negative_ttl_s": _DOH_NEGATIVE_TTL,
+                **_DOH_CACHE_STATS}
+
+
+def _doh_cache_clear() -> None:
+    """Drop every pin and counter (test seam; also an operator
+    reset). Never called by the guard itself."""
+    with _DOH_CACHE_LOCK:
+        _DOH_CACHE.clear()
+        for key in _DOH_CACHE_STATS:
+            _DOH_CACHE_STATS[key] = 0
+
+
+def _doh_purge_expired_locked(now: float) -> None:
+    expired = [key for key, entry in _DOH_CACHE.items()
+               if now >= entry["expires"]]
+    for key in expired:
+        del _DOH_CACHE[key]
+    _DOH_CACHE_STATS["expired_purged"] += len(expired)
+
+
+def _doh_store_negative(host: str, reason: str, now: float,
+                        candidate: Any = None) -> bool:
+    """Negative-cache a refusal by name. Returns False (named by the
+    caller) when the entry cap refuses the store; never evicts a
+    fresh entry to make room."""
+    with _DOH_CACHE_LOCK:
+        _doh_purge_expired_locked(now)
+        if ((host, 0) not in _DOH_CACHE
+                and len(_DOH_CACHE) >= _DOH_CACHE_MAX_ENTRIES):
+            _DOH_CACHE_STATS["cap_refusals"] += 1
+            return False
+        _DOH_CACHE[(host, 0)] = {
+            "negative": reason, "candidate": candidate,
+            "expires": now + _DOH_NEGATIVE_TTL}
+        _DOH_CACHE_STATS["negative_stores"] += 1
+        return True
+
+
+def _doh_answers(host: str,
+                 timeout: float) -> list[tuple[Any, float]]:
+    """(address, ttl) A+AAAA answers from dns.google over HTTPS
+    (TLS-verified, redirects refused, body capped). Raises
+    ValueError on any malformed, error-status, bad-TTL or empty
+    answer — fail closed."""
+    answers: list[tuple[Any, float]] = []
     for qtype, rtype in (("A", 1), ("AAAA", 28)):
         url = (_DOH_URL + "?name=" + urllib.parse.quote(host)
                + "&type=" + qtype)
@@ -159,49 +238,212 @@ def _doh_addresses(host: str, timeout: float) -> list[Any]:
                 or str(question[0].get("name", "")).rstrip(".").lower()
                 != host or question[0].get("type") != rtype):
             raise ValueError("DoH answer question mismatch")
-        answers = payload.get("Answer") or []
-        if not isinstance(answers, list) or len(answers) > 64:
+        records = payload.get("Answer") or []
+        if not isinstance(records, list) or len(records) > 64:
             raise ValueError("DoH answer shape invalid")
-        for answer in answers:
-            if not isinstance(answer, dict):
+        for record in records:
+            if not isinstance(record, dict):
                 raise ValueError("DoH answer shape invalid")
-            if answer.get("type") == rtype:
+            if record.get("type") == rtype:
+                ttl = record.get("TTL")
+                if (isinstance(ttl, bool)
+                        or not isinstance(ttl, (int, float))
+                        or not 0 < ttl <= 2_147_483_647):
+                    raise ValueError("DoH answer TTL invalid")
                 try:
-                    addresses.append(
-                        ipaddress.ip_address(str(answer.get("data"))))
+                    answers.append((
+                        ipaddress.ip_address(str(record.get("data"))),
+                        float(ttl)))
                 except ValueError as exc:
                     raise ValueError(
                         "DoH answer address invalid") from exc
-            elif answer.get("type") != 5:  # CNAME chain: A/AAAA decides
+            elif record.get("type") != 5:  # CNAME chain: A/AAAA decides
                 raise ValueError("DoH answer type unexpected")
-    if not addresses:
+    if not answers:
         raise ValueError("DoH returned no A/AAAA addresses")
-    return addresses
+    return answers
 
 
-def _public_host(host: str, timeout: float = 3.0,
-                 resolver: Any = None, doh: Any = None) -> str | None:
-    """SSRF guard. Normally every locally resolved address must be
-    global. Sole exception: a fake-IP egress proxy answers from
-    198.18.0.0/15; then (and only then) trusted DoH must prove
-    every public A/AAAA answer global. Any other non-public local
-    address, a literal non-public IP, or a failed/private DoH
-    answer refuses — the guard is never relaxed to the fake range.
-    ``resolver``/``doh`` are test seams returning IP strings."""
+def _doh_addresses(host: str, timeout: float) -> list[Any]:
+    """Addresses only; _doh_answers carries the TTLs for pinning."""
+    return [addr for addr, _ttl in _doh_answers(host, timeout)]
+
+
+def _doh_verify_pinned(
+        host: str, timeout: float, doh: Any,
+        now: float) -> tuple[str | None, dict[str, Any]]:
+    """Fake-IP path only: accept solely on a fresh DoH pin or a
+    fresh DoH verification that is then pinned. Returns (problem,
+    provenance); provenance names the cache decision either way."""
+    with _DOH_CACHE_LOCK:
+        negative = _DOH_CACHE.get((host, 0))
+        positives = {family: _DOH_CACHE[(host, family)]
+                     for family in (4, 6)
+                     if (host, family) in _DOH_CACHE}
+        if negative is not None and now < negative["expires"]:
+            _DOH_CACHE_STATS["negative_hits"] += 1
+            remaining = round(negative["expires"] - now, 1)
+            return ("host resolves via fake-IP egress and DoH "
+                    "negative cache pin refuses: "
+                    f"{negative['negative']} (negative cache, "
+                    f"expires in {remaining}s)",
+                    {"source": "doh-negative-cache", "host": host,
+                     "reason": negative["negative"],
+                     "expires_in_s": remaining})
+        if positives and all(now < entry["expires"]
+                             for entry in positives.values()):
+            _DOH_CACHE_STATS["hits"] += 1
+            return (None,
+                    {"source": "doh-cache-pin", "host": host,
+                     "families": sorted(positives),
+                     "addresses": sorted(
+                         addr for entry in positives.values()
+                         for addr in entry["addresses"]),
+                     "expires_in_s": round(min(
+                         entry["expires"] for entry in
+                         positives.values()) - now, 1)})
+        expired = bool(positives)
+        candidate = (negative or {}).get("candidate")
+        _DOH_CACHE_STATS["misses"] += 1
+        if expired:
+            _DOH_CACHE_STATS["expired_reverify"] += 1
+    # Network verification outside the lock; the store re-checks caps.
+    try:
+        raw = (doh(host, timeout) if doh is not None
+               else _doh_answers(host, timeout))
+        verified: dict[int, set[Any]] = {}
+        ttls: dict[int, float] = {}
+        for item in raw:
+            if isinstance(item, (tuple, list)):
+                addr = ipaddress.ip_address(str(item[0]))
+                ttl = float(item[1])
+                if not ttl > 0:
+                    raise ValueError("DoH answer TTL invalid")
+            else:  # test seam: bare address, default bounded TTL
+                addr = ipaddress.ip_address(str(item))
+                ttl = _DOH_PIN_TTL_DEFAULT
+            verified.setdefault(addr.version, set()).add(addr)
+            ttls[addr.version] = min(
+                ttls.get(addr.version, ttl), ttl)
+    except Exception as exc:
+        problem = ("host resolves via fake-IP egress and DoH public "
+                   f"verification failed: {exc}")
+        if not _doh_store_negative(host, problem, now):
+            problem += (" (negative cache cap reached; refusal "
+                        "not stored, cap refused not clamped)")
+        return problem, {"source": "doh-verification-failed",
+                         "host": host, "reason": problem}
+    if not verified:
+        problem = ("host resolves via fake-IP egress and DoH returned "
+                   "no public addresses")
+        _doh_store_negative(host, problem, now)
+        return problem, {"source": "doh-empty", "host": host,
+                         "reason": problem}
+    for family in sorted(verified):
+        for addr in sorted(verified[family], key=str):
+            if not addr.is_global:
+                problem = ("host resolves via fake-IP egress but DoH "
+                           f"answer is non-public address {addr}")
+                _doh_store_negative(host, problem, now)
+                return problem, {"source": "doh-private-reanswer",
+                                 "host": host, "reason": problem}
+        if len(verified[family]) > _DOH_PIN_MAX_ADDRS:
+            with _DOH_CACHE_LOCK:
+                _DOH_CACHE_STATS["cap_refusals"] += 1
+            problem = ("host resolves via fake-IP egress but DoH "
+                       f"answer has {len(verified[family])} IPv"
+                       f"{family} addresses, over the pin cap of "
+                       f"{_DOH_PIN_MAX_ADDRS}; refused, not clamped")
+            _doh_store_negative(host, problem, now)
+            return problem, {"source": "doh-pin-cap-refused",
+                             "host": host, "reason": problem}
+    new_pin = {family: frozenset(str(addr) for addr in addrs)
+               for family, addrs in verified.items()}
+    old_pin = {family: frozenset(entry["addresses"])
+               for family, entry in positives.items()}
+    repin = False
+    if old_pin != new_pin and (expired or candidate is not None):
+        if candidate is not None and candidate == new_pin:
+            repin = True  # stable mismatch: re-pin, named below
+        else:
+            with _DOH_CACHE_LOCK:
+                _DOH_CACHE_STATS["pin_mismatches"] += 1
+            problem = ("host resolves via fake-IP egress but DoH "
+                       "re-answer does not match the expired pin "
+                       "(pin mismatch: pinned families "
+                       f"{sorted(old_pin or candidate or {})}, "
+                       f"re-answer {sorted(new_pin)}); "
+                       "refused and negative-cached, candidate "
+                       "re-pins only if still the answer after "
+                       "the negative TTL")
+            _doh_store_negative(host, problem, now, candidate=new_pin)
+            return problem, {"source": "doh-pin-mismatch",
+                             "host": host, "reason": problem}
+    with _DOH_CACHE_LOCK:
+        _doh_purge_expired_locked(now)
+        _DOH_CACHE.pop((host, 0), None)
+        needed = sum(1 for family in new_pin
+                     if (host, family) not in _DOH_CACHE)
+        if len(_DOH_CACHE) + needed > _DOH_CACHE_MAX_ENTRIES:
+            _DOH_CACHE_STATS["cap_refusals"] += 1
+            problem = ("host resolves via fake-IP egress and DoH "
+                       "verified it public, but the pin cache cap "
+                       f"of {_DOH_CACHE_MAX_ENTRIES} entries is "
+                       "reached; refused, not clamped or evicted")
+            return problem, {"source": "doh-cache-cap-refused",
+                             "host": host, "reason": problem}
+        for family in (4, 6):
+            if family in new_pin:
+                ttl = min(ttls[family], _DOH_PIN_TTL_MAX)
+                _DOH_CACHE[(host, family)] = {
+                    "addresses": tuple(sorted(new_pin[family])),
+                    "expires": now + ttl, "ttl": ttl}
+            else:
+                _DOH_CACHE.pop((host, family), None)
+        if repin:
+            _DOH_CACHE_STATS["repins"] += 1
+    source = ("doh-repin-after-stable-mismatch" if repin
+              else "doh-reverify" if expired else "doh-verified")
+    return (None,
+            {"source": source, "host": host,
+             "families": sorted(new_pin),
+             "addresses": sorted(
+                 addr for addrs in new_pin.values() for addr in addrs),
+             "pin_ttl_s": {str(family): min(ttls[family],
+                                            _DOH_PIN_TTL_MAX)
+                           for family in sorted(new_pin)}})
+
+
+def _public_host_detail(
+        host: str, timeout: float = 3.0, resolver: Any = None,
+        doh: Any = None,
+        clock: Any = None) -> tuple[str | None, dict[str, Any]]:
+    """SSRF guard with named provenance. Normally every locally
+    resolved address must be global. Sole exception: a fake-IP
+    egress proxy answers from 198.18.0.0/15; then (and only then)
+    a fresh DoH pin, or trusted DoH proving every A/AAAA answer
+    global and pinning it, accepts. Any other non-public local
+    address, a literal non-public IP, a failed/private DoH answer,
+    a pin mismatch or a cap refusal refuses — the guard is never
+    relaxed to the fake range and a pin never rescues a local
+    refusal. ``resolver``/``doh``/``clock`` are test seams."""
     host = str(host or "").strip().lower().rstrip(".")
     if not host or len(host) > 253:
-        return "host missing or too long"
+        return "host missing or too long", {"source": "refused"}
     if host == "localhost" or host.endswith((".local", ".localhost")):
-        return "local hosts are refused"
+        return "local hosts are refused", {"source": "refused"}
     try:
         literal = ipaddress.ip_address(host)
     except ValueError:
         literal = None
     if literal is not None:
-        return (None if literal.is_global else
-                f"host resolves to non-public address {literal}")
+        if literal.is_global:
+            return None, {"source": "literal-global", "host": host}
+        return (f"host resolves to non-public address {literal}",
+                {"source": "refused", "host": host})
     if not _HOST_RE.fullmatch(host):
-        return "host is not a valid public hostname"
+        return ("host is not a valid public hostname",
+                {"source": "refused", "host": host})
     try:
         if resolver is not None:
             raw = list(resolver(host))
@@ -211,9 +453,11 @@ def _public_host(host: str, timeout: float = 3.0,
             raw = [info[4][0] for info in infos]
         local = [ipaddress.ip_address(str(addr)) for addr in raw]
     except (OSError, ValueError) as exc:
-        return f"dns resolution failed: {exc}"
+        return (f"dns resolution failed: {exc}",
+                {"source": "refused", "host": host})
     if not local:
-        return "dns resolution returned no addresses"
+        return ("dns resolution returned no addresses",
+                {"source": "refused", "host": host})
     fake = False
     for addr in local:
         if addr.is_global:
@@ -221,25 +465,20 @@ def _public_host(host: str, timeout: float = 3.0,
         if isinstance(addr, ipaddress.IPv4Address) and addr in _FAKE_IP_NET:
             fake = True
             continue
-        return f"host resolves to non-public address {addr}"
+        return (f"host resolves to non-public address {addr}",
+                {"source": "refused", "host": host})
     if not fake:
-        return None
-    try:
-        verified = [ipaddress.ip_address(str(addr)) for addr in
-                    (doh(host, timeout) if doh is not None
-                     else _doh_addresses(host, timeout))]
-    except Exception as exc:
-        return ("host resolves via fake-IP egress and DoH public "
-                f"verification failed: {exc}")
-    if not verified:
-        return ("host resolves via fake-IP egress and DoH returned "
-                "no public addresses")
-    for addr in verified:
-        if not addr.is_global:
-            return ("host resolves via fake-IP egress but DoH "
-                    f"answer is non-public address {addr}")
-    return None
+        return None, {"source": "local-global", "host": host}
+    now = float(clock() if clock is not None else time.monotonic())
+    return _doh_verify_pinned(host, timeout, doh, now)
 
+
+def _public_host(host: str, timeout: float = 3.0,
+                 resolver: Any = None, doh: Any = None,
+                 clock: Any = None) -> str | None:
+    """Problem string or None; see _public_host_detail for the
+    named pin-cache provenance behind the decision."""
+    return _public_host_detail(host, timeout, resolver, doh, clock)[0]
 
 def _fetch(url: str, timeout: float,
            fetcher: Fetcher | None = None) -> tuple[int, dict, bytes]:
@@ -783,6 +1022,7 @@ def parity_probes(action: str = "status", query: str = "",
                     "reliability": ["download_plan", "media_probe"],
                     "speed": ["dns", "ssl", "email", "subdomains",
                               "curl", "page"]},
+                "doh_cache": _doh_cache_stats(),
                 "claim": "every row names its rung; plans are "
                          "labelled plans, probes report elapsed ms"}
     if action == "download_plan":

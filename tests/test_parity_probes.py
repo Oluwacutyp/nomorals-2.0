@@ -5,10 +5,13 @@ tests assert provenance labelling, SSRF refusal shapes, plan-not-
 bytes honesty and elapsed reporting — never live third parties.
 """
 import json
+import threading
 import unittest
 
 from nomorals.tools.parity_probes import (
-    _public_host, classify_url, download_plan, parity_probes)
+    _doh_cache_clear, _doh_cache_stats, _public_host,
+    _public_host_detail, classify_url, download_plan,
+    parity_probes)
 
 
 def fetcher_for(payload, status=200, headers=None):
@@ -179,6 +182,7 @@ class SpeedTests(unittest.TestCase):
         out = parity_probes("status")
         self.assertEqual(set(out["families"]),
                          {"quality", "reliability", "speed"})
+        self.assertEqual(out["doh_cache"]["max_entries"], 256)
         self.assertFalse(parity_probes("nope")["ok"])
         self.assertFalse(parity_probes("dns", "x" * 3000)["ok"])
 
@@ -223,6 +227,9 @@ class LiveProofRegressionTests(unittest.TestCase):
 
 
 class DohGuardTests(unittest.TestCase):
+    def setUp(self):
+        _doh_cache_clear()
+
     """Fake-IP egress: 198.18/15 only with DoH-verified global."""
 
     def test_global_local_needs_no_doh(self):
@@ -265,3 +272,173 @@ class DohGuardTests(unittest.TestCase):
         self.assertIn("non-public", _public_host("198.18.192.219"))
         self.assertIn("non-public", _public_host("127.0.0.1"))
         self.assertIn("local", _public_host("localhost"))
+
+
+class DohPinTests(unittest.TestCase):
+    """Cache pinning over the DoH guard: fresh pin hits, expired
+    re-verify, mismatch/private/failure negative caching, caps
+    refused by name, pins never rescue local refusals. Mirrored
+    verbatim in the sibling organ's suite to pin parity."""
+
+    def setUp(self):
+        _doh_cache_clear()
+        self.now = [1000.0]
+        self.clock = lambda: self.now[0]
+        self.fake = lambda h: ["198.18.192.219"]
+        self.calls = [0]
+
+    def doh_returning(self, answers):
+        def doh(host, timeout):
+            self.calls[0] += 1
+            return list(answers)
+        return doh
+
+    def guard(self, host="example.com", doh=None, resolver=None):
+        return _public_host_detail(
+            host, resolver=resolver or self.fake, doh=doh,
+            clock=self.clock)
+
+    def test_pin_hit_skips_doh_and_names_provenance(self):
+        doh = self.doh_returning(
+            ["93.184.216.34", "2606:2800:21f:cb07::1"])
+        problem, prov = self.guard(doh=doh)
+        self.assertIsNone(problem)
+        self.assertEqual(prov["source"], "doh-verified")
+        self.assertEqual(prov["families"], [4, 6])
+
+        def forbidden(host, timeout):
+            raise AssertionError("fresh pin must not re-query DoH")
+
+        problem, prov = self.guard(doh=forbidden)
+        self.assertIsNone(problem)
+        self.assertEqual(prov["source"], "doh-cache-pin")
+        self.assertIn("93.184.216.34", prov["addresses"])
+        stats = _doh_cache_stats()
+        self.assertEqual(
+            (stats["hits"], stats["misses"], stats["entries"],
+             stats["positive"], stats["negative"]),
+            (1, 1, 2, 2, 0))
+
+    def test_expired_pin_reverifies_same_set(self):
+        doh = self.doh_returning(["93.184.216.34"])
+        self.assertIsNone(self.guard(doh=doh)[0])
+        self.now[0] += 61.0  # past the 60s default seam TTL
+        problem, prov = self.guard(doh=doh)
+        self.assertIsNone(problem)
+        self.assertEqual(prov["source"], "doh-reverify")
+        self.assertEqual(self.calls[0], 2)
+        self.assertEqual(_doh_cache_stats()["expired_reverify"], 1)
+
+    def test_mismatch_negative_cached_then_stable_repin(self):
+        self.assertIsNone(self.guard(
+            doh=self.doh_returning(["93.184.216.34"]))[0])
+        self.now[0] += 61.0
+        rotated = self.doh_returning(["93.184.216.35"])
+        problem, prov = self.guard(doh=rotated)
+        self.assertIn("pin mismatch", problem)
+        self.assertEqual(prov["source"], "doh-pin-mismatch")
+        calls = self.calls[0]
+
+        def forbidden(host, timeout):
+            raise AssertionError("negative cache must not re-query")
+
+        problem, prov = self.guard(doh=forbidden)
+        self.assertIn("negative cache", problem)
+        self.assertEqual(prov["source"], "doh-negative-cache")
+        self.assertEqual(self.calls[0], calls)
+        self.now[0] += 31.0  # past the 30s negative TTL
+        problem, prov = self.guard(doh=rotated)
+        self.assertIsNone(problem)
+        self.assertEqual(prov["source"],
+                         "doh-repin-after-stable-mismatch")
+        stats = _doh_cache_stats()
+        self.assertEqual(
+            (stats["pin_mismatches"], stats["repins"],
+             stats["negative_hits"]), (1, 1, 1))
+
+    def test_private_reanswer_refused_and_negative_cached(self):
+        self.assertIsNone(self.guard(
+            doh=self.doh_returning(["93.184.216.34"]))[0])
+        self.now[0] += 61.0
+        problem, prov = self.guard(
+            doh=self.doh_returning(["10.0.0.5"]))
+        self.assertIn("non-public", problem)
+        self.assertEqual(prov["source"], "doh-private-reanswer")
+        problem, prov = self.guard(
+            doh=self.doh_returning(["93.184.216.34"]))
+        self.assertIn("negative cache", problem)
+        self.assertEqual(prov["source"], "doh-negative-cache")
+
+    def test_doh_failure_negative_cached_then_recovers(self):
+        def broken(host, timeout):
+            self.calls[0] += 1
+            raise ValueError("DoH lookup failed: URLError")
+
+        problem, _prov = self.guard(doh=broken)
+        self.assertIn("verification failed", problem)
+        problem, prov = self.guard(doh=broken)
+        self.assertIn("negative cache", problem)
+        self.assertEqual(self.calls[0], 1)  # second call cached
+        self.now[0] += 31.0
+        problem, prov = self.guard(
+            doh=self.doh_returning(["93.184.216.34"]))
+        self.assertIsNone(problem)
+        self.assertEqual(prov["source"], "doh-verified")
+
+    def test_pin_never_rescues_private_local_or_literal(self):
+        self.assertIsNone(self.guard(
+            doh=self.doh_returning(["93.184.216.34"]))[0])
+        problem, _prov = self.guard(
+            doh=self.doh_returning(["93.184.216.34"]),
+            resolver=lambda h: ["192.168.1.10"])
+        self.assertIn("non-public", problem)
+        self.assertIn("non-public", _public_host("198.18.192.219"))
+        self.assertIn("local", _public_host("localhost"))
+
+    def test_caps_refuse_named_not_clamped(self):
+        many = [f"93.184.216.{n}" for n in range(1, 34)]  # 33 > 32
+        problem, prov = self.guard(doh=self.doh_returning(many))
+        self.assertIn("pin cap", problem)
+        self.assertIn("not clamped", problem)
+        self.assertEqual(prov["source"], "doh-pin-cap-refused")
+        _doh_cache_clear()
+        doh = self.doh_returning(
+            ["93.184.216.34", "2606:2800:21f:cb07::1"])
+        for n in range(128):  # 128 hosts x 2 families = 256 cap
+            self.assertIsNone(self.guard(
+                host=f"h{n}.example.com", doh=doh)[0])
+        problem, prov = self.guard(host="overflow.example.com",
+                                   doh=doh)
+        self.assertIn("pin cache cap", problem)
+        self.assertIn("not clamped or evicted", problem)
+        self.assertEqual(prov["source"], "doh-cache-cap-refused")
+        self.assertGreaterEqual(_doh_cache_stats()["cap_refusals"], 1)
+
+    def test_ttl_bounded_and_family_keyed(self):
+        doh = self.doh_returning(
+            [("93.184.216.34", 100_000), ("2606:2800:21f:cb07::1", 10)])
+        problem, prov = self.guard(doh=doh)
+        self.assertIsNone(problem)
+        self.assertEqual(prov["pin_ttl_s"], {"4": 300.0, "6": 10.0})
+        self.now[0] += 11.0  # IPv6 pin expired, IPv4 still fresh
+        problem, prov = self.guard(doh=doh)
+        self.assertIsNone(problem)
+        self.assertEqual(prov["source"], "doh-reverify")
+        self.assertEqual(self.calls[0], 2)
+
+    def test_thread_safe_concurrent_pin_hits(self):
+        self.assertIsNone(self.guard(
+            doh=self.doh_returning(["93.184.216.34"]))[0])
+        results = []
+
+        def hit():
+            results.append(self.guard(
+                doh=self.doh_returning(["93.184.216.34"]))[0])
+
+        threads = [threading.Thread(target=hit) for _ in range(16)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(results, [None] * 16)
+        self.assertEqual(_doh_cache_stats()["hits"], 16)
