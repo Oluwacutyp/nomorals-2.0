@@ -662,6 +662,8 @@ Hardening audit-watch delivery (stacked on #618): delivery+verify over PR618 aud
 
 Hardening delivery audit (stacked on #625): read-only audit+verify over PR625 delivery receipts on verify_fabric closing delivery -> delivery-audit -> audit-watch, hash recomputation, expected envelopes re-derived from hash-verified watch + sealed policy, ack/nack/partial/dead-letter completeness, dedupe/cooldown/retry forged-prior critical, fixture-as-live/ack-as-fixed/no_change-delivered critical even if rehashed, secret/path by code no echo, closed findings, plain-word + GET pure-read plan/deliver POST-only, verify re-derives refusing forged authority, no sender called, fixture!=live ack/watch!=fixed, unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven. Parallel proof chain and PR159/PR162 untouched.
 
+Hardening delivery-audit-watch (stacked on #638): one PR638 delivery-audit poll vs caller-owned previous receipt on verify_fabric closing delivery-audit -> audit-watch -> delivery, hash-verified strict under sealed thresholds (label, finding severities, finding growth), closed events baseline/no_change/new_finding/finding_resolved/finding_growth/fixture_as_live/ack_counted_as_fixed/recovered/rung_down, fixture/ack alarms every poll, ack never fixed, fixture never live, receipt-only no sender called no external send, plain-word + GET pure-read plan/deliver POST-only, verify re-derives refusing forged authority, secret no echo, unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven. Parallel proof chain and PR159/PR162 untouched.
+
 ---
 
 ## 13. Non-goals
