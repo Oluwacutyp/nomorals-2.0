@@ -51,7 +51,12 @@ on:
         description: "JSON array of deterministic file shards to run"
         type: string
         required: false
-        default: "[0, 1]"
+        default: "[0, 1, 2, 3, 4, 5, 6, 7]"
+      shard-count:
+        description: "Total deterministic file shards (must cover every value in shards)"
+        type: number
+        required: false
+        default: 8
       suite-timeout-minutes:
         description: "Timeout of the offline suite step, in minutes"
         type: number
@@ -71,7 +76,7 @@ jobs:
         # NOTE: pyproject.toml sets requires-python >= 3.11, so 3.10 is out.
         python-version: ${{ fromJSON(inputs.python-versions) }}
         # Deterministic file-level shards of the one pytest population
-        # (see the suite step): shard N takes every 2nd collected file.
+        # (see the suite step): shard N takes every shard-count-th file.
         shard: ${{ fromJSON(inputs.shards) }}
     steps:
       - name: Checkout
@@ -155,14 +160,26 @@ jobs:
           # A broken test import must fail fast, before the suite runs —
           # the stale `_confidence` import once hid for days behind a
           # runner that degraded import errors to a single failure line.
-          # The gate collects with the same runner that executes.
-          python3 -m pytest tests --collect-only -q
+          # The gate collects with the same runner that executes, and
+          # records the collected file list so the suite step does not
+          # pay a second full collection (~2.5 minutes per shard).
+          # pipefail is explicit: without it the pipeline's exit code
+          # is tee's, so a broken import would pass this gate green
+          # with a partial file list (silent-subset hole).
+          set -o pipefail
+          python3 -m pytest tests --collect-only -q | tee /tmp/collect_all.txt
+          grep -oE '^tests/[^:]+\.py' /tmp/collect_all.txt | sort -u \
+            > /tmp/all_files.txt || true
 
       - name: Offline unit suite (NM_RUN_INTEGRATION unset, shard ${{ matrix.shard }})
         if: ${{ !cancelled() }}
         # Budget: the full pytest population (TestCase classes AND plain
-        # functions) across 2 deterministic shards; re-measure on the
-        # first runs and record in docs/SUITE_RUNTIME.md.
+        # functions) across 8 deterministic shards per Python version.
+        # At 2 shards every shard timed out at this 90-minute step limit
+        # (PR24/PR25/PR26/PR27 runs, 2026-12-25/26) with no verdict:
+        # ~61k tests serially per Python version cannot fit 2x90
+        # minutes. Re-measure on the first runs and record in
+        # docs/SUITE_RUNTIME.md; do not raise the timeout to mask it.
         timeout-minutes: ${{ inputs.suite-timeout-minutes }}
         run: |
           if [ -n "${NM_RUN_INTEGRATION:-}" ]; then
@@ -170,16 +187,28 @@ jobs:
             exit 1
           fi
           # Deterministic shard selection: sort the collected test files
-          # and take every 2nd one (NR is 1-based; shard 0 takes even
-          # lines, shard 1 odd). Fall back to the plain file listing if
-          # the collect output shape ever changes under us.
-          python3 -m pytest tests --collect-only -q 2>/dev/null \
-            | grep -oE '^tests/[^:]+\.py' | sort -u > /tmp/all_files.txt || true
+          # and take every shard-count-th one (NR is 1-based, so
+          # NR % shard-count partitions the list exactly once across
+          # shards 0..shard-count-1). The collection gate already
+          # recorded the file list; only re-collect if it is missing,
+          # and fall back to the plain file listing if the collect
+          # output shape ever changes under us.
+          SHARD=${{ matrix.shard }}
+          SHARD_COUNT=${{ inputs.shard-count }}
+          if [ "$SHARD_COUNT" -lt 1 ] || [ "$SHARD" -lt 0 ] \
+              || [ "$SHARD" -ge "$SHARD_COUNT" ]; then
+            echo "invalid shard $SHARD of $SHARD_COUNT" >&2
+            exit 1
+          fi
+          if [ ! -s /tmp/all_files.txt ]; then
+            python3 -m pytest tests --collect-only -q 2>/dev/null \
+              | grep -oE '^tests/[^:]+\.py' | sort -u > /tmp/all_files.txt || true
+          fi
           if [ ! -s /tmp/all_files.txt ]; then
             ls tests/test_*.py | sort > /tmp/all_files.txt
           fi
-          awk -v s=${{ matrix.shard }} 'NR % 2 == s' /tmp/all_files.txt \
-            > /tmp/shard_files.txt
+          awk -v s="$SHARD" -v n="$SHARD_COUNT" 'NR % n == s' \
+            /tmp/all_files.txt > /tmp/shard_files.txt
           echo "shard ${{ matrix.shard }}: $(wc -l < /tmp/shard_files.txt) of $(wc -l < /tmp/all_files.txt) files"
           # Collected identity count for THIS shard, recorded so the
           # executed-vs-collected drift is visible in every run's log.
@@ -199,10 +228,13 @@ jobs:
           echo "collected (shard): $COLLECTED"
           # NB: GitHub runs this under `bash -e`; capture the exit code
           # with `||` so a failing suite doesn't skip the report below.
+          # --durations names the slowest tests in every run's log, so
+          # a future timeout is attributable instead of anonymous.
           python3 -m pytest $(cat /tmp/shard_files.txt) \
-            --junitxml=/tmp/junit.xml > /tmp/suite.log 2>&1 || CODE=$?
+            --junitxml=/tmp/junit.xml --durations=25 \
+            > /tmp/suite.log 2>&1 || CODE=$?
           echo "=== SUITE SUMMARY (shard ${{ matrix.shard }}) ==="
-          tail -2 /tmp/suite.log || true
+          tail -40 /tmp/suite.log || true
           # Capture the mismatch gate's exit code without aborting
           # the step (bash -e): the failures listing below still runs,
           # then the step exits with the mismatch code.

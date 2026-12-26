@@ -97,6 +97,28 @@ class CiConfigTests(unittest.TestCase):
         self.assertNotIn("unittest discover", text)
         self.assertIn("NM_RUN_INTEGRATION", text)
 
+    def test_collection_gate_pipefail_before_tee(self) -> None:
+        # The collection gate records the file list via
+        # `pytest --collect-only | tee`. Without pipefail the
+        # pipeline exit code is tee's, so a broken test import
+        # would pass the gate green with a partial file list and
+        # the suite would silently run a subset. Pin the explicit
+        # `set -o pipefail` ahead of the tee pipeline.
+        ci = self.jobs.get("ci", {})
+        gate_steps = [
+            step for step in ci.get("steps", [])
+            if "collection gate" in str(step.get("name", "")).lower()
+        ]
+        self.assertEqual(len(gate_steps), 1)
+        run = str(gate_steps[0].get("run", ""))
+        self.assertIn("| tee /tmp/collect_all.txt", run)
+        self.assertIn("set -o pipefail", run)
+        self.assertLess(
+            run.index("set -o pipefail"),
+            run.index("| tee /tmp/collect_all.txt"),
+            "pipefail must be set before the collect | tee pipeline",
+        )
+
     def test_secret_scan_is_a_real_gate(self) -> None:
         # Wave 8 reversed the pre-Wave-8 contract: the scan was advisory
         # by design (continue-on-error + explicit exit 0) and could never
