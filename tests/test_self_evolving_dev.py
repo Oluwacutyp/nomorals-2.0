@@ -98,6 +98,44 @@ def full_memory(count=500):
         previous = entry["lesson_hash"]
         lessons.append(entry)
     return lessons
+_PROPOSED = self_evolving_dev("propose", gap=GAP)
+RUNNER = {
+    "proposal_id": _PROPOSED["proposal"]["proposal_id"],
+    "proposal": _PROPOSED["proposal"],
+    "proposal_receipt": _PROPOSED["receipt"],
+    "head_sha": HEAD,
+    "experiment_id": "exp-run",
+    "proof_required": "local", "minimum_trials": 30,
+    "seed": "fixed-seed", "rounds": 1,
+    "candidate_exact_head_measured": True,
+    "candidate_head_sha": HEAD,
+    "baseline": {"name": "before", "rules": [], "default": False},
+    "candidate": {
+        "name": "after",
+        "rules": [{"field": "capability", "op": "eq",
+                   "value": "robotics.plan", "outcome": True}],
+        "default": False,
+    },
+    "cases": [
+        {"id": f"case-{i}",
+         "input": {"capability": "robotics.plan" if i < 24 else "other",
+                   "risk": i},
+         "expected": i < 24,
+         "regression": i < 5,
+         "breaker": i >= 28}
+        for i in range(30)
+    ],
+}
+
+EVIDENCE = {
+    "proposal_id": "prop1", "proof_required": "live",
+    "minimum_trials": 30,
+    "baseline": {"successes": 15, "trials": 30},
+    "candidate": {"successes": 24, "trials": 30,
+                  "regression_failures": 0, "breaker_failures": 0,
+                  "proof_level": "live",
+                  "exact_head_measured": True},
+}
 
 
 class SelfEvolvingDevTests(unittest.TestCase):
@@ -111,6 +149,8 @@ class SelfEvolvingDevTests(unittest.TestCase):
         self.assertEqual(
             out["bounds"]["minimum_trials_floor"]["live"], 30)
         self.assertFalse(out["provenance"]["signed"])
+        self.assertIn("run", out["actions"])
+        self.assertEqual(out["bounds"]["max_cases"], 200)
 
     def test_gap_discovery_ranks_missing_and_failed_first(self):
         out = self_evolving_dev("gaps", snapshot=SNAPSHOT, limit=50)
@@ -548,6 +588,126 @@ class SelfEvolvingDevTests(unittest.TestCase):
         self.assertTrue(self_evolving_dev(
             "recall", memory=[], surface="get")["ok"])
 
+    def test_experiment_runner_executes_and_evaluates(self):
+        out = self_evolving_dev("run", runner=RUNNER)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["run"]["trials_executed"], 60)
+        self.assertEqual(out["run"]["summary"]["baseline"]["successes"], 6)
+        self.assertEqual(out["run"]["summary"]["candidate"]["successes"], 30)
+        self.assertEqual(out["evaluation"]["verdict"],
+                         "promote_to_review")
+        self.assertTrue(out["gain_claimed"])
+        self.assertFalse(out["merge_authorized"])
+        self.assertEqual(len(out["trials"]), 60)
+        self.assertNotIn("input", out["trials"][0])
+        self.assertIn("input_hash", out["trials"][0])
+
+    def test_experiment_runner_deterministic_receipt(self):
+        one = self_evolving_dev("run", runner=copy.deepcopy(RUNNER))
+        two = self_evolving_dev("run", runner=copy.deepcopy(RUNNER))
+        self.assertEqual(one["receipt"], two["receipt"])
+        self.assertEqual(one["run"]["trial_head_hash"],
+                         two["run"]["trial_head_hash"])
+        verified = self_evolving_dev(
+            "verify", receipt=one["receipt"], evidence=one["run"])
+        self.assertTrue(verified["valid"], verified)
+
+    def test_experiment_runner_live_proof_not_claimed(self):
+        runner = copy.deepcopy(RUNNER)
+        runner["proof_required"] = "live"
+        out = self_evolving_dev("run", runner=runner)
+        self.assertEqual(out["run"]["proof_level"], "local")
+        self.assertEqual(out["evaluation"]["verdict"], "inconclusive")
+        self.assertIn("proof_level", out["evaluation"]["findings"])
+        self.assertFalse(out["gain_claimed"])
+
+    def test_experiment_runner_rejects_negative_candidate(self):
+        runner = copy.deepcopy(RUNNER)
+        runner["baseline"], runner["candidate"] = (
+            runner["candidate"], {"rules": [], "default": False})
+        runner["stop_on_regression"] = False
+        runner["stop_on_breaker"] = False
+        out = self_evolving_dev("run", runner=runner)
+        self.assertEqual(out["evaluation"]["verdict"], "reject")
+        self.assertLess(out["evaluation"]["success_rate_delta"], 0)
+
+    def test_experiment_runner_stops_on_candidate_regression(self):
+        runner = copy.deepcopy(RUNNER)
+        runner["candidate"] = {"rules": [], "default": False}
+        out = self_evolving_dev("run", runner=runner)
+        self.assertEqual(out["run"]["stopped_reason"],
+                         "candidate regression failure")
+        self.assertLess(out["run"]["trials_executed"], 60)
+        self.assertEqual(out["evaluation"]["verdict"], "inconclusive")
+
+    def test_experiment_runner_refuses_bad_specs(self):
+        bad_op = copy.deepcopy(RUNNER)
+        bad_op["candidate"]["rules"][0]["op"] = "eval"
+        self.assertFalse(self_evolving_dev("run", runner=bad_op)["ok"])
+        duplicate = copy.deepcopy(RUNNER)
+        duplicate["cases"][1]["id"] = duplicate["cases"][0]["id"]
+        self.assertFalse(self_evolving_dev("run", runner=duplicate)["ok"])
+        secret = copy.deepcopy(RUNNER)
+        secret["cases"][0]["input"]["api_key"] = "nope"
+        self.assertFalse(self_evolving_dev("run", runner=secret)["ok"])
+        bad_head = copy.deepcopy(RUNNER)
+        bad_head["candidate_head_sha"] = "abc"
+        self.assertFalse(self_evolving_dev("run", runner=bad_head)["ok"])
+        too_many = copy.deepcopy(RUNNER)
+        too_many["rounds"] = 10
+        too_many["cases"] = [
+            {"id": f"c{i}", "input": {}, "expected": False}
+            for i in range(101)]
+        self.assertFalse(self_evolving_dev("run", runner=too_many)["ok"])
+
+    def test_runner_unbound_proposal_not_promoted(self):
+        runner = copy.deepcopy(RUNNER)
+        del runner["proposal"], runner["proposal_receipt"]
+        del runner["head_sha"]
+        out = self_evolving_dev("run", runner=runner)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["evaluation"]["verdict"],
+                         "inconclusive")
+        self.assertIn("proposal_bound",
+                      out["evaluation"]["findings"])
+        self.assertIn("exact_head_bound",
+                      out["evaluation"]["findings"])
+        self.assertFalse(out["gain_claimed"])
+        self.assertFalse(
+            out["run"]["exact_head_measured_boolean_accepted"])
+
+    def test_runner_floor_and_proof_refusals(self):
+        low = copy.deepcopy(RUNNER)
+        low["minimum_trials"] = 5
+        self.assertFalse(self_evolving_dev("run", runner=low)["ok"])
+        live_low = copy.deepcopy(RUNNER)
+        live_low["proof_required"] = "live"
+        live_low["minimum_trials"] = 29
+        self.assertFalse(
+            self_evolving_dev("run", runner=live_low)["ok"])
+        unknown = copy.deepcopy(RUNNER)
+        unknown["proof_required"] = "vibes"
+        self.assertFalse(
+            self_evolving_dev("run", runner=unknown)["ok"])
+        bad_head = copy.deepcopy(RUNNER)
+        bad_head["head_sha"] = "abc"
+        self.assertFalse(
+            self_evolving_dev("run", runner=bad_head)["ok"])
+
+    def test_run_refused_on_get_surface(self):
+        out = self_evolving_dev("run", runner=RUNNER, surface="get")
+        self.assertFalse(out["ok"])
+        asked = self_evolving_dev(
+            "ask", text="run the experiment trials",
+            evidence=RUNNER, surface="get")
+        self.assertFalse(asked["ok"])
+
+    def test_plain_word_run_experiment(self):
+        out = self_evolving_dev(
+            "ask", text="run the experiment trials", evidence=RUNNER)
+        self.assertEqual(out["action"], "run")
+        self.assertTrue(out["ok"], out)
+
     def test_json_string_inputs(self):
         out = self_evolving_dev("gaps",
                                 snapshot=json.dumps(SNAPSHOT))
@@ -577,8 +737,8 @@ class SelfEvolvingDevEndpointTests(unittest.TestCase):
         status, _ctype, raw = self._call(
             "GET", {"action": "recall", "text": "robotics"})
         self.assertEqual(status, 200)
-        for action in ("gaps", "experiment", "propose", "evaluate",
-                       "verify", "remember"):
+        for action in ("gaps", "experiment", "run", "propose",
+                       "evaluate", "verify", "remember"):
             with self.assertRaises(HttpError) as caught:
                 self._call("GET", {"action": action})
             self.assertEqual(caught.exception.status, 400, action)
@@ -593,7 +753,7 @@ class SelfEvolvingDevEndpointTests(unittest.TestCase):
     def test_get_structured_params_refused(self):
         from nomorals.api.devon_endpoints import HttpError
         for key in ("snapshot", "gap", "evidence", "memory",
-                    "lesson", "receipt"):
+                    "lesson", "receipt", "runner"):
             with self.assertRaises(HttpError) as caught:
                 self._call("GET", {"action": "status", key: "{}"})
             self.assertEqual(caught.exception.status, 400, key)

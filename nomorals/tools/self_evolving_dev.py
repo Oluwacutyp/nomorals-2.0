@@ -60,13 +60,19 @@ from typing import Any
 __all__ = [
     "design_experiment", "discover_gaps", "evaluate_candidate",
     "propose_candidate", "recall_lessons", "remember_lesson",
-    "self_evolving_dev", "verify_receipt", "register",
+    "run_experiment", "self_evolving_dev", "verify_receipt",
+    "register",
 ]
 
 _MAX_TOOLS = 2000
 _MAX_GOALS = 200
 _MAX_FAILURES = 500
 _MAX_MEMORY = 500
+_MAX_CASES = 200
+_MAX_RULES = 64
+_MAX_ROUNDS = 10
+_MAX_VARIANT_TRIALS = 2000
+_RUN_OPS = ("eq", "ne", "in", "contains", "gte", "lte", "exists")
 _MAX_TEXT = 4000
 _MAX_JSON_CHARS = 262144
 _MAX_DEPTH = 32
@@ -870,6 +876,342 @@ def evaluate_candidate(evidence: Any) -> dict[str, Any]:
             "gain_claimed": evaluation["gain_claimed"]}
 
 
+def _variant(name: str, raw: Any) -> tuple[dict[str, Any] | None,
+                                           str | None]:
+    if not isinstance(raw, dict):
+        return None, f"{name} variant must be an object"
+    rules = raw.get("rules") or []
+    if not isinstance(rules, list) or len(rules) > _MAX_RULES:
+        return None, f"{name}.rules must be a list of <= {_MAX_RULES}"
+    if "default" not in raw:
+        return None, f"{name}.default outcome is required"
+    checked = []
+    for index, rule in enumerate(rules):
+        if not isinstance(rule, dict):
+            return None, f"{name}.rules[{index}] must be an object"
+        field_raw, op_raw = rule.get("field"), rule.get("op")
+        field = field_raw.strip() if isinstance(field_raw, str) else ""
+        op = op_raw.strip().lower() if isinstance(op_raw, str) else ""
+        if not field or len(field) > 240:
+            return None, f"{name}.rules[{index}].field is required"
+        if op not in _RUN_OPS:
+            return None, (f"{name}.rules[{index}].op must be one of "
+                          f"{_RUN_OPS}")
+        if op != "exists" and "value" not in rule:
+            return None, f"{name}.rules[{index}].value is required"
+        if "outcome" not in rule:
+            return None, f"{name}.rules[{index}].outcome is required"
+        checked.append({"field": field, "op": op,
+                        "value": rule.get("value"),
+                        "outcome": rule["outcome"]})
+    label_raw = raw.get("name", name)
+    if not isinstance(label_raw, str) \
+            or len(label_raw.strip()) > 120:
+        return None, (f"{name}.name must be a string of "
+                      "<= 120 chars, refused not truncated")
+    label = label_raw.strip() or name
+    return {"name": label, "rules": checked,
+            "default": raw["default"]}, None
+
+
+def _path_value(data: dict[str, Any], field: str) -> tuple[bool, Any]:
+    current: Any = data
+    for part in field.split("."):
+        if not isinstance(current, dict) or part not in current:
+            return False, None
+        current = current[part]
+    return True, current
+
+
+def _rule_matches(rule: dict[str, Any],
+                  data: dict[str, Any]) -> bool:
+    present, actual = _path_value(data, rule["field"])
+    op, expected = rule["op"], rule.get("value")
+    if op == "exists":
+        return present
+    if not present:
+        return False
+    if op == "eq":
+        return actual == expected
+    if op == "ne":
+        return actual != expected
+    if op == "in":
+        return isinstance(expected, list) and actual in expected
+    if op == "contains":
+        return (isinstance(actual, (list, tuple, set, str))
+                and expected in actual)
+    if op in ("gte", "lte"):
+        if isinstance(actual, bool) or isinstance(expected, bool):
+            return False
+        try:
+            left, right = float(actual), float(expected)
+        except (TypeError, ValueError):
+            return False
+        return left >= right if op == "gte" else left <= right
+    return False
+
+
+def _run_variant(variant: dict[str, Any],
+                 data: dict[str, Any]) -> tuple[Any, int, int | None]:
+    for index, rule in enumerate(variant["rules"]):
+        if _rule_matches(rule, data):
+            return rule["outcome"], index + 1, index
+    return variant["default"], len(variant["rules"]) + 1, None
+
+
+def _percentile(values: list[int], pct: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = min(len(ordered) - 1,
+                max(0, math.ceil(pct * len(ordered)) - 1))
+    return float(ordered[index])
+
+
+def _run_id(spec: dict[str, Any], field: str,
+            default: str) -> str:
+    value = spec.get(field, default)
+    return value.strip() if isinstance(value, str) else default
+
+
+def run_experiment(runner: Any) -> dict[str, Any]:
+    """Execute a bounded deterministic baseline-vs-candidate trial.
+
+    Variants are declarative rule sets, never caller code. Cases are
+    interleaved in seed-derived order, every trial is hash-chained,
+    and inputs/outcomes are represented by hashes in the receipt
+    trail. The runner emits evidence in exactly the shape
+    ``evaluate_candidate`` consumes; its own proof level is local,
+    so a live-proof requirement remains honestly unmet by this run.
+    """
+    spec, problem = _coerce(runner, "runner", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(spec, dict):
+        return _err("bad_input", "runner must be an object")
+    for field in ("proposal_id", "experiment_id"):
+        value = spec.get(field)
+        if value is not None and (
+                not isinstance(value, str)
+                or len(value.strip()) > 160
+                or (field == "proposal_id" and not value.strip())):
+            return _err(
+                "bad_input",
+                f"runner {field} must be a string of <= 160 "
+                "chars, refused not truncated")
+    baseline, problem = _variant("baseline", spec.get("baseline"))
+    if problem:
+        return _err("bad_input", problem)
+    candidate, problem = _variant("candidate", spec.get("candidate"))
+    if problem:
+        return _err("bad_input", problem)
+    assert baseline is not None and candidate is not None
+    cases_raw = spec.get("cases")
+    if not isinstance(cases_raw, list) \
+            or not 1 <= len(cases_raw) <= _MAX_CASES:
+        return _err("bad_input",
+                    f"cases must be a list of 1..{_MAX_CASES}")
+    rounds = spec.get("rounds", 1)
+    if not isinstance(rounds, int) or isinstance(rounds, bool) \
+            or not 1 <= rounds <= _MAX_ROUNDS:
+        return _err("bad_input",
+                    f"rounds must be an integer in 1..{_MAX_ROUNDS}")
+    if len(cases_raw) * rounds * 2 > _MAX_VARIANT_TRIALS:
+        return _err("bad_input",
+                    "variant trials exceed "
+                    f"{_MAX_VARIANT_TRIALS}; refused, not truncated")
+    seed_raw = spec.get("seed", "self-evolving-dev")
+    if not isinstance(seed_raw, str) or not seed_raw.strip() \
+            or len(seed_raw) > 160:
+        return _err("bad_input",
+                    "seed must be a string of 1..160 chars, "
+                    "refused not truncated")
+    seed = seed_raw.strip()
+    proof_required, problem = _proof(
+        spec.get("proof_required", "fixture"),
+        "runner proof_required")
+    if problem:
+        return _err("bad_input", problem)
+    assert proof_required is not None
+    floor = _TRIAL_FLOOR[proof_required]
+    minimum = spec.get("minimum_trials", floor)
+    if not _is_int(minimum) \
+            or not floor <= minimum <= _MAX_CASES * _MAX_ROUNDS:
+        return _err(
+            "bad_input",
+            f"minimum_trials must be an integer in "
+            f"{floor}..{_MAX_CASES * _MAX_ROUNDS}; the hard floor "
+            f"for proof_required={proof_required} may be raised, "
+            "never lowered")
+    exact_measured = spec.get("candidate_exact_head_measured", False)
+    if not isinstance(exact_measured, bool):
+        return _err("bad_input",
+                    "candidate_exact_head_measured must be boolean")
+    head_sha, problem = _head_sha(spec.get("candidate_head_sha"),
+                                  "candidate_head_sha")
+    if problem:
+        return _err("bad_input", problem)
+    if exact_measured and not head_sha:
+        return _err("bad_input",
+                    "candidate_head_sha must be a full 40-hex SHA "
+                    "when exact-head measurement is claimed")
+    expected_head, problem = _head_sha(spec.get("head_sha"),
+                                       "runner head_sha")
+    if problem:
+        return _err("bad_input", problem)
+    proposal = spec.get("proposal")
+    if proposal is not None and not isinstance(proposal, dict):
+        return _err("bad_input", "runner proposal must be an object")
+    proposal_receipt = spec.get("proposal_receipt")
+    cases: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for index, raw in enumerate(cases_raw):
+        if not isinstance(raw, dict) \
+                or not isinstance(raw.get("input"), dict) \
+                or "expected" not in raw:
+            return _err("bad_input",
+                        f"cases[{index}] needs input object and "
+                        "expected outcome")
+        for flag in ("regression", "breaker"):
+            if flag in raw and not isinstance(raw[flag], bool):
+                return _err("bad_input",
+                            f"cases[{index}].{flag} must be boolean")
+        raw_id = raw.get("id")
+        if raw_id is not None and (
+                not isinstance(raw_id, str)
+                or not raw_id.strip() or len(raw_id) > 160):
+            return _err("bad_input",
+                        f"cases[{index}].id must be a string of "
+                        "1..160 chars, refused not truncated")
+        case_id = raw_id.strip() if raw_id else _hash(raw)[:16]
+        if case_id in seen_ids:
+            return _err("bad_input", f"duplicate case id {case_id!r}")
+        seen_ids.add(case_id)
+        cases.append({"id": case_id, "input": raw["input"],
+                      "expected": raw["expected"],
+                      "regression": raw.get("regression") is True,
+                      "breaker": raw.get("breaker") is True})
+    variants = {"baseline": baseline, "candidate": candidate}
+    totals = {name: {"successes": 0, "trials": 0,
+                     "regression_failures": 0,
+                     "breaker_failures": 0, "ops": []}
+              for name in variants}
+    trials: list[dict[str, Any]] = []
+    previous = ""
+    stopped_reason = None
+    stop_regression = spec.get("stop_on_regression", True)
+    stop_breaker = spec.get("stop_on_breaker", True)
+    if not isinstance(stop_regression, bool) \
+            or not isinstance(stop_breaker, bool):
+        return _err("bad_input", "stop flags must be boolean")
+    for round_no in range(1, rounds + 1):
+        ordered = sorted(
+            cases,
+            key=lambda case: _hash(
+                {"seed": seed, "round": round_no,
+                 "case": case["id"]}))
+        for case in ordered:
+            order = ["baseline", "candidate"]
+            if int(_hash({"seed": seed, "round": round_no,
+                          "case": case["id"],
+                          "order": True})[:2], 16) % 2:
+                order.reverse()
+            for name in order:
+                outcome, ops, matched = _run_variant(
+                    variants[name], case["input"])
+                success = outcome == case["expected"]
+                total = totals[name]
+                total["trials"] += 1
+                total["successes"] += int(success)
+                total["ops"].append(ops)
+                if not success and case["regression"]:
+                    total["regression_failures"] += 1
+                if not success and case["breaker"]:
+                    total["breaker_failures"] += 1
+                core = {
+                    "round": round_no, "case_id": case["id"],
+                    "variant": name, "success": success,
+                    "ops": ops, "matched_rule": matched,
+                    "regression": case["regression"],
+                    "breaker": case["breaker"],
+                    "input_hash": _hash(case["input"]),
+                    "expected_hash": _hash(case["expected"]),
+                    "outcome_hash": _hash(outcome),
+                    "previous": previous,
+                }
+                core["trial_hash"] = _hash(core)
+                previous = core["trial_hash"]
+                trials.append(core)
+                if name == "candidate" and not success and (
+                        (case["regression"] and stop_regression)
+                        or (case["breaker"] and stop_breaker)):
+                    stopped_reason = (
+                        "candidate regression failure"
+                        if case["regression"]
+                        else "candidate breaker failure")
+                    # Finish the paired baseline trial for this case
+                    # before stopping, so the evidence stays paired.
+            if stopped_reason:
+                break
+        if stopped_reason:
+            break
+    summary = {}
+    for name, total in totals.items():
+        ops = total.pop("ops")
+        summary[name] = {
+            **total,
+            "success_rate": (round(total["successes"] / total["trials"], 6)
+                             if total["trials"] else None),
+            "mean_ops": (round(sum(ops) / len(ops), 6) if ops else 0.0),
+            "p95_ops": _percentile(ops, 0.95),
+            "cost_units": sum(ops),
+        }
+    run_core = {
+        "run_id": _hash({"spec": spec, "trials": previous})[:16],
+        "proposal_id": _run_id(spec, "proposal_id", "unknown"),
+        "experiment_id": _run_id(spec, "experiment_id", ""),
+        "seed": seed, "rounds_requested": rounds,
+        "cases": len(cases), "trials_executed": len(trials),
+        "stopped_reason": stopped_reason,
+        "variants": {name: variant["name"]
+                     for name, variant in variants.items()},
+        "summary": summary, "trial_head_hash": previous,
+        "proof_level": "local", "proof_required": proof_required,
+        "candidate_head_sha": head_sha or None,
+        "candidate_exact_head_measured": exact_measured,
+        "exact_head_measured_boolean_accepted": False,
+    }
+    evidence = {
+        "proposal_id": run_core["proposal_id"],
+        "proposal": proposal,
+        "proposal_receipt": proposal_receipt,
+        "head_sha": expected_head,
+        "proof_required": proof_required,
+        "minimum_trials": minimum,
+        "baseline": {key: summary["baseline"][key] for key in
+                     ("successes", "trials")},
+        "candidate": {
+            **{key: summary["candidate"][key] for key in
+               ("successes", "trials", "regression_failures",
+                "breaker_failures")},
+            "proof_level": "local",
+            "head_sha": head_sha,
+            "exact_head_measured": exact_measured,
+        },
+    }
+    evaluated = evaluate_candidate(evidence)
+    if not evaluated.get("ok"):
+        return evaluated
+    evaluation = evaluated["evaluation"]
+    return {"ok": True, "action": "run", "run": run_core,
+            "trials": trials, "evidence": evidence,
+            "evaluation": evaluation,
+            "receipt": _receipt("experiment-run", run_core),
+            "provenance": dict(_PROVENANCE),
+            "merge_authorized": False,
+            "gain_claimed": evaluation["gain_claimed"]}
+
+
 def _memory_list(memory: Any) -> tuple[list[dict[str, Any]] | None,
                                        str | None]:
     value, problem = _coerce(memory, "memory", [])
@@ -1083,6 +1425,9 @@ _ASK_ROUTES = (
         r"what did we learn)\b")),
     ("evaluate", re.compile(
         r"\b(evaluate|verdict|promote|did it work)\b")),
+    ("run", re.compile(
+        r"\brun\b[^.]*\bexperiment\b|"
+        r"\bexperiment\b[^.]*\btrials\b")),
     ("experiment", re.compile(
         r"\b(experiment|prove|test whether)\b")),
     ("gaps", re.compile(
@@ -1096,7 +1441,7 @@ _GET_ASK_ROUTES = ("recall", "gaps")
 
 def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
          memory: Any, lesson: Any, receipt: Any, limit: int,
-         surface: str) -> dict[str, Any]:
+         surface: str, runner: Any = None) -> dict[str, Any]:
     words = text.strip()
     if not words or len(words) > _MAX_TEXT:
         return _err("bad_input", f"text must be 1..{_MAX_TEXT} chars")
@@ -1120,6 +1465,9 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
         return remember_lesson(memory, lesson)
     if route == "recall":
         return recall_lessons(memory, words, limit)
+    if route == "run":
+        return run_experiment(runner if runner is not None
+                              else evidence)
     if route == "evaluate":
         return evaluate_candidate(evidence)
     if route == "experiment":
@@ -1133,11 +1481,12 @@ def self_evolving_dev(action: str = "status", text: str = "",
                       snapshot: Any = None, gap: Any = None,
                       evidence: Any = None, memory: Any = None,
                       lesson: Any = None, receipt: Any = None,
+                      runner: Any = None,
                       limit: int = 20, *,
                       surface: str = "full") -> dict[str, Any]:
     """Plain-word self-evolving Dev surface.
 
-    Actions: status|gaps|experiment|propose|evaluate|verify|
+    Actions: status|gaps|experiment|run|propose|evaluate|verify|
     remember|recall|ask. Structured inputs accept objects or JSON
     strings so brain, HTTP and plain-word callers share one organ.
     ``surface="get"`` (the HTTP GET route) carries only
@@ -1165,7 +1514,7 @@ def self_evolving_dev(action: str = "status", text: str = "",
     if action == "status":
         return {"ok": True, "action": "status",
                 "organ": "self_evolving_dev",
-                "actions": ["gaps", "experiment", "propose",
+                "actions": ["gaps", "experiment", "run", "propose",
                             "evaluate", "verify", "remember",
                             "recall", "ask"],
                 "get_actions": list(_GET_ACTIONS),
@@ -1177,7 +1526,10 @@ def self_evolving_dev(action: str = "status", text: str = "",
                            "max_failures": _MAX_FAILURES,
                            "max_memory": _MAX_MEMORY,
                            "max_depth": _MAX_DEPTH,
-                           "minimum_trials_floor": dict(_TRIAL_FLOOR)},
+                           "minimum_trials_floor": dict(_TRIAL_FLOOR),
+                           "max_cases": _MAX_CASES,
+                           "max_variant_trials":
+                               _MAX_VARIANT_TRIALS},
                 "provenance": dict(_PROVENANCE),
                 "merge_policy": "manual_review_only",
                 "silent_merge": False, "gain_claimed": False}
@@ -1185,6 +1537,9 @@ def self_evolving_dev(action: str = "status", text: str = "",
         return discover_gaps(snapshot, limit_i)
     if action == "experiment":
         return design_experiment(gap)
+    if action == "run":
+        return run_experiment(runner if runner is not None
+                              else evidence)
     if action == "propose":
         return propose_candidate(gap)
     if action == "evaluate":
@@ -1205,10 +1560,10 @@ def self_evolving_dev(action: str = "status", text: str = "",
         return recall_lessons(memory, text, limit_i)
     if action == "ask":
         return _ask(text, snapshot, gap, evidence, memory, lesson,
-                    receipt, limit_i, surface)
+                    receipt, limit_i, surface, runner)
     return _err("bad_input",
-                "action must be status|gaps|experiment|propose|"
-                "evaluate|verify|remember|recall|ask")
+                "action must be status|gaps|experiment|run|"
+                "propose|evaluate|verify|remember|recall|ask")
 
 
 def register(registry: Any) -> None:
@@ -1219,31 +1574,35 @@ def register(registry: Any) -> None:
         description=(
             "Self-evolving Dev: discover capability gaps from a "
             "registry/graph/proof snapshot, design falsifiable "
-            "experiments, propose candidate changes, evaluate "
+            "experiments, run bounded deterministic baseline-vs-"
+            "candidate trials, propose candidate changes, evaluate "
             "baseline-vs-candidate integer trial evidence (hard "
             "minimum-trials floor, proposal-receipt and exact-head "
             "SHA binding) with regression/breaker/proof gates, "
             "verify unsigned tamper-evidence receipts, and recall "
             "hash-chained learned lessons. Plain words: 'what "
             "capability gaps should we fix next', 'design an "
-            "experiment for this gap', 'propose a candidate fix', "
-            "'evaluate this evidence', 'what did we learn last "
-            "time'. Proposes and evaluates only -- never silently "
+            "experiment for this gap', 'run the experiment trials', "
+            "'propose a candidate fix', 'evaluate this evidence', "
+            "'what did we learn last time'. Proposes, runs bounded "
+            "local trials and evaluates only -- never silently "
             "merges and never claims unproven gains; strongest "
             "verdict is promote_to_review."),
         capability=Capability.AGENT_PLAN,
         action_capabilities={
             name: Capability.AGENT_PLAN for name in (
-                "status", "gaps", "experiment", "propose",
+                "status", "gaps", "experiment", "run", "propose",
                 "evaluate", "verify", "remember", "recall", "ask")
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
             "inputs": ["registry.snapshot", "graph.declarations",
-                       "proof.evidence", "memory.lessons"],
+                       "experiment.spec", "proof.evidence",
+                       "memory.lessons"],
             "outputs": ["capability.gap-report",
                         "experiment.design",
+                        "experiment.run-receipt",
                         "candidate.proposal",
                         "evaluation.receipt",
                         "memory.lessons"],
@@ -1252,7 +1611,7 @@ def register(registry: Any) -> None:
             "surfaces": ["brain", "http"],
         }},
         parameters={
-            "action": "str — status|gaps|experiment|propose|"
+            "action": "str — status|gaps|experiment|run|propose|"
                       "evaluate|verify|remember|recall|ask",
             "text": "str — plain-word request or recall query",
             "snapshot": "object|JSON — {tools, goals, "
@@ -1270,11 +1629,18 @@ def register(registry: Any) -> None:
                       "evaluation_receipt, gap_kind, subject, "
                       "capabilities}",
             "receipt": "object|JSON — receipt to verify",
+            "runner": "object|JSON — {proposal_id, proposal, "
+                      "proposal_receipt, head_sha, baseline, "
+                      "candidate, cases, rounds, seed, "
+                      "proof_required, minimum_trials>=floor, "
+                      "candidate_head_sha} declarative rule "
+                      "variants; never caller code",
             "limit": "int — gaps/lessons returned, 1..50",
         },
         examples=[
             "what capability gaps should we fix next",
             "design an experiment for this gap",
+            "run the experiment trials",
             "propose a candidate fix",
             "evaluate this evidence",
             "what did we learn last time",
@@ -1286,8 +1652,9 @@ def register(registry: Any) -> None:
                                memory: Any = None,
                                lesson: Any = None,
                                receipt: Any = None,
+                               runner: Any = None,
                                limit: int = 20) -> dict[str, Any]:
         return self_evolving_dev(
             action=action, text=text, snapshot=snapshot, gap=gap,
             evidence=evidence, memory=memory, lesson=lesson,
-            receipt=receipt, limit=limit)
+            receipt=receipt, runner=runner, limit=limit)

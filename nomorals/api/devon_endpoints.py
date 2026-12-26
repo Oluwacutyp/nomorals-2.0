@@ -586,7 +586,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/self-evolving-dev": "Self-evolving Dev status/ask/recall only (?action=ask&text=what+capability+gaps+should+we+fix+next&limit=20; structured evidence requires POST)",
-    "POST /v1/devon/self-evolving-dev": "Self-evolving Dev gaps/experiment/propose/evaluate/verify/remember/recall (JSON {action, text, snapshot, gap, evidence, memory, lesson, receipt, limit}; strongest verdict promote_to_review, never silent merge)",
+    "POST /v1/devon/self-evolving-dev": "Self-evolving Dev gaps/experiment/run/propose/evaluate/verify/remember/recall (JSON {action, text, snapshot, gap, evidence, memory, lesson, receipt, runner, limit}; runner executes bounded declarative baseline-vs-candidate trials, strongest verdict promote_to_review, never silent merge)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2481,7 +2481,7 @@ class DevonEndpoints:
 
         # GET carries status/ask/recall only, with plain text and
         # limit in the query string; structured snapshot/gap/
-        # evidence/memory/lesson/receipt objects ride POST JSON
+        # evidence/memory/lesson/receipt/runner objects ride POST JSON
         # only, so evidence never lands in a query string or log.
         # The organ proposes and evaluates only: no route here can
         # merge, deploy or claim an unproven gain.
@@ -2490,7 +2490,7 @@ class DevonEndpoints:
             params = dict(request.query)
             structured = sorted(
                 {"snapshot", "gap", "evidence", "memory",
-                 "lesson", "receipt"} & set(params))
+                 "lesson", "receipt", "runner"} & set(params))
             if structured:
                 raise HttpError(
                     400, "bad_input",
@@ -2532,6 +2532,7 @@ class DevonEndpoints:
             memory=params.get("memory"),
             lesson=params.get("lesson"),
             receipt=params.get("receipt"),
+            runner=params.get("runner"),
             limit=limit,
             surface="get" if method == "GET" else "full")
         if not out.get("ok"):
