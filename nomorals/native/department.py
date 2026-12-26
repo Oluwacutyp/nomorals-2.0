@@ -95,6 +95,13 @@ __all__ = [
 ]
 
 DEPARTMENT = "native"
+
+CAPABILITIES = (
+    "vecsim_topk", "mlp_train", "bpe", "memextract", "biometric",
+    "parallel_build", "compiler_provision", "parity_verification",
+    "quarantine_recovery", "batch_lanes", "fallback_reference",
+    "parity_query", "learning", "metrics", "doctor",
+)
 _log = logging.getLogger(__name__)
 
 #: The corporation: sub-department -> (module, responsibility).
@@ -133,6 +140,16 @@ SPECIALISTS: dict[str, dict[str, str]] = {
         "responsibility": "pure-Python reference implementations: "
                           "the parity oracle and the always-available "
                           "answer when no library is built"},
+    "parity_query": {"module": "nomorals.native.query",
+                     "responsibility": "one validated parity "
+                                       "surface: catalog counts "
+                                       "create nothing, vector/"
+                                       "text content tenant+owner "
+                                       "scoped, corrupt/symlinked "
+                                       "store refused never "
+                                       "emptied; build/quarantine "
+                                       "stay on build/recovery "
+                                       "surfaces"},
     "corporation": {
         "module": "nomorals.native.department",
         "responsibility": "specialists registry, parallel batch "
@@ -304,6 +321,17 @@ def record_outcome(department: str, action: str, success: bool, *,
     (no compiler) = ``denied``, unverified = ``pending``,
     permission alone never success.  Fail-open always.
     """
+    if not isinstance(department, str) or not department.strip() \
+            or not isinstance(action, str) or not action.strip():
+        raise ValueError("department/action must be non-empty strings")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or not math.isfinite(float(latency_ms))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
     _count(action, success, latency_ms,
            error="" if success else detail, status=status)
     if _suppressed.get():
@@ -393,8 +421,17 @@ def topk_batch(matrix: Sequence[Sequence[float]] | bytes
     GIL, lanes truly parallel), reference otherwise — same answers.
     """
     nat = _native()
+    if isinstance(k, bool) or not isinstance(k, int) or k < 0:
+        raise ValueError("topk_batch: k must be a whole number >= 0")
+    if isinstance(matrix, (str, dict)) \
+            or isinstance(queries, (str, bytes, dict)):
+        raise ValueError(
+            "topk_batch: matrix/queries must be row lists "
+            "(a bare string is never char-split)")
     queries = list(queries)
-    if k <= 0 or not queries:
+    if any(isinstance(q, (str, dict)) for q in queries):
+        raise ValueError("topk_batch: each query must be a vector")
+    if k == 0 or not queries:
         return [[] for _ in queries]
     if isinstance(matrix, (bytes, bytearray, memoryview)):
         packed = bytes(matrix)
@@ -411,6 +448,10 @@ def topk_batch(matrix: Sequence[Sequence[float]] | bytes
         if dim is None:
             dim = len(nat._to_f32(queries[0]))
     else:
+        if any(isinstance(row, (str, bytes, dict))
+               for row in matrix):
+            raise ValueError(
+                "topk_batch: each matrix row must be a vector")
         rows = [list(row) for row in matrix]
         if not rows:
             return [[] for _ in queries]
@@ -435,8 +476,14 @@ def dot_batch(pairs: Sequence[tuple[Any, Any]], *,
               workers: int | None = None) -> list[float]:
     """Dot products for many pairs, parallel lanes, input order."""
     nat = _native()
+    if isinstance(pairs, (str, bytes, dict)):
+        raise ValueError("dot_batch: pairs must be a list of pairs")
+    pairs = list(pairs)
+    if any(isinstance(pair, (str, bytes, dict))
+           or len(pair) != 2 for pair in pairs):
+        raise ValueError("dot_batch: each pair must be [a, b]")
     return _parallel_map(lambda pair: nat.dot(pair[0], pair[1]),
-                         list(pairs), workers=workers,
+                         pairs, workers=workers,
                          prefix="native-dot")
 
 
@@ -444,7 +491,14 @@ def normalize_batch(vectors: Sequence[Sequence[float]], *,
                     workers: int | None = None) -> list[list[float]]:
     """L2-normalize many vectors, parallel lanes, input order."""
     nat = _native()
-    return _parallel_map(nat.normalize, list(vectors),
+    if isinstance(vectors, (str, bytes, dict)):
+        raise ValueError(
+            "normalize_batch: vectors must be a list of vectors")
+    vectors = list(vectors)
+    if any(isinstance(v, (str, bytes, dict)) for v in vectors):
+        raise ValueError(
+            "normalize_batch: each vector must be a number list")
+    return _parallel_map(nat.normalize, vectors,
                          workers=workers, prefix="native-normalize")
 
 
@@ -457,6 +511,11 @@ def bpe_encode_batch(words: Sequence[str], stream: array.array, *,
     or stream malformed) — the caller runs its reference for those.
     """
     nat = _native()
+    if isinstance(words, (str, bytes, dict)) or any(
+            not isinstance(w, str) for w in words):
+        raise ValueError(
+            "bpe_encode_batch: words must be a list of strings "
+            "(a bare string is never char-split)")
     return _parallel_map(
         lambda w: nat.bpe_encode_word(w, stream), list(words),
         workers=workers, prefix="native-bpe")
@@ -470,6 +529,11 @@ def mem_batch(texts: Sequence[str], *,
     ``None`` entries mean kernel absent/refused — reference path.
     """
     nat = _native()
+    if isinstance(texts, (str, bytes, dict)) or any(
+            not isinstance(x, str) for x in texts):
+        raise ValueError(
+            "mem_batch: texts must be a list of strings "
+            "(a bare string is never char-split)")
     return _parallel_map(nat.mem_heuristic, list(texts),
                          workers=workers, prefix="native-mem")
 
@@ -649,6 +713,15 @@ def verify_kernels(*, workers: int | None = None,
 def verification_summary(kernels: dict[str, dict[str, Any]],
                          ) -> dict[str, Any]:
     """One honest verdict over per-kernel verification results."""
+    if not isinstance(kernels, dict) or any(
+            not isinstance(r, dict)
+            or not isinstance(r.get("verified"), bool)
+            or ("ok" in r and r["ok"] is not None
+                and not isinstance(r["ok"], bool))
+            for r in kernels.values()):
+        raise ValueError(
+            "kernels must map slot -> {verified: bool, ok: bool} "
+            "('false' is never a verdict)")
     verified = [r for r in kernels.values() if r.get("verified")]
     failed = [r for r in verified if not r.get("ok")]
     if failed:
@@ -898,6 +971,30 @@ def register_tool(registry: Any) -> Any:
 
     def native_department(action: str = "health",
                           **kwargs: Any) -> dict[str, Any]:
+        if not isinstance(action, str):
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "action must be a string"}
+        act = action.strip().lower().replace("-", "_")
+        if act in ("verify", "benchmark", "proof", "qa",
+                   "health", "metrics", "learning") \
+                and not kwargs:
+            pass  # legacy shapes below, unchanged
+        elif act not in ("build", "ensure", "quarantine",
+                         "reset"):
+            from .query import NATIVE_QUERY_ACTIONS, native_query
+            if act in NATIVE_QUERY_ACTIONS:
+                kwargs.setdefault("tenant_id", "local-tool")
+                kwargs.setdefault("owner_id", "owner")
+                return native_query(act, **kwargs)
+            if kwargs:
+                return {"ok": False,
+                        "error": f"unknown action {action!r}",
+                        "actions": list(TOOL_SPEC["actions"])
+                        + list(NATIVE_QUERY_ACTIONS)}
+        for flag in ("verify", "force"):
+            if flag in kwargs and not isinstance(kwargs[flag], bool):
+                return {"ok": False, "error_kind": "bad_input",
+                        "error": f"{flag} must be a boolean"}
         if action == "health":
             return {"ok": True, "health": health(
                 verify=bool(kwargs.get("verify")))}
@@ -931,8 +1028,10 @@ def register_tool(registry: Any) -> Any:
         if action == "reset":
             return {"ok": True, **nat.reset_kernel(
                 str(kwargs.get("slot", "")))}
+        from .query import NATIVE_QUERY_ACTIONS
         return {"ok": False, "error": f"unknown action {action!r}",
-                "actions": list(TOOL_SPEC["actions"])}
+                "actions": list(TOOL_SPEC["actions"])
+                + list(NATIVE_QUERY_ACTIONS)}
 
     register = getattr(registry, "register", None)
     if register is None:

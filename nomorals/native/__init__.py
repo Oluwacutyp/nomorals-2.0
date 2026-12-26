@@ -201,6 +201,10 @@ def resolve_workers(workers: int | None = None, *,
     Capability invariant: every profile runs every kernel and every
     parity check; only width adapts — never design down.
     """
+    for label, val in (("workers", workers), ("items", items)):
+        if val is not None and (isinstance(val, bool)
+                                or not isinstance(val, int)):
+            raise ValueError(f"{label} must be a whole number")
     chosen: int | None = workers
     if chosen is None:
         raw = (os.environ.get("NM_NATIVE_WORKERS") or "").strip()
@@ -774,8 +778,9 @@ def quarantine_kernel(slot: str, reason: str = "") -> dict[str, Any]:
     forced rebuild.  Never a moral gate — a correctness circuit
     breaker with an owner reset.
     """
-    if slot not in _SLOT_STEMS:
-        raise ValueError(f"unknown native kernel slot {slot!r}; "
+    if not isinstance(slot, str) or slot not in _SLOT_STEMS \
+            or not isinstance(reason, str):
+        raise ValueError("unknown native kernel slot; "
                          f"use one of {sorted(_SLOT_STEMS)}")
     with _LOAD_LOCK:
         _QUARANTINE[slot] = reason or "quarantined by owner/department"
@@ -790,8 +795,8 @@ def quarantine_kernel(slot: str, reason: str = "") -> dict[str, Any]:
 
 def reset_kernel(slot: str) -> dict[str, Any]:
     """Owner override: clear quarantine/cache so the next load re-probes."""
-    if slot not in _SLOT_STEMS:
-        raise ValueError(f"unknown native kernel slot {slot!r}; "
+    if not isinstance(slot, str) or slot not in _SLOT_STEMS:
+        raise ValueError("unknown native kernel slot; "
                          f"use one of {sorted(_SLOT_STEMS)}")
     with _LOAD_LOCK:
         _QUARANTINE.pop(slot, None)
@@ -1286,14 +1291,34 @@ def _to_f32(values: Sequence[float] | bytes, *,
         view = memoryview(values).cast("B")
         data.frombytes(view[: len(view) // 4 * 4])
         return data
-    return array.array("f", (float(v) for v in values))
+    if isinstance(values, (str, dict)):
+        raise ValueError(
+            "vector must be a number sequence (a bare string "
+            "is never char-split into a vector)")
+
+    def _num(v: Any) -> float:
+        if isinstance(v, bool) or isinstance(v, (str, bytes, dict)):
+            raise ValueError(
+                "vector elements must be numbers (bool/'false' "
+                "is never a number)")
+        return float(v)
+
+    return array.array("f", (_num(v) for v in values))
 
 
 # ── pure-Python reference (also the fallback) ────────────────────────────────
 
 def python_dot(a: Sequence[float], b: Sequence[float]) -> float:
+    if isinstance(a, (str, bytes, dict)) \
+            or isinstance(b, (str, bytes, dict)):
+        raise ValueError("python_dot: vectors must be number lists")
     acc = 0.0
     for x, y in zip(a, b):
+        if isinstance(x, bool) or isinstance(y, bool) \
+                or isinstance(x, (str, bytes, dict)) \
+                or isinstance(y, (str, bytes, dict)):
+            raise ValueError(
+                "python_dot: elements must be numbers")
         acc += x * y
     return acc
 
@@ -1636,9 +1661,12 @@ def benchmark(n: int = 2000, dim: int = 128) -> dict[str, Any]:
     pre-packed float32 buffer (VectorStore packs once at load, so the
     native path has no per-search flattening).  Deterministic seed so the
     numbers are comparable across runs."""
-    if n <= 0 or dim <= 0:
+    if isinstance(n, bool) or isinstance(dim, bool) \
+            or not isinstance(n, int) or not isinstance(dim, int) \
+            or n <= 0 or dim <= 0:
         raise ValueError(
-            f"benchmark: n/dim must be positive, got n={n} dim={dim}")
+            "benchmark: n/dim must be positive whole numbers "
+            "(0 is named, never defaulted)")
     import random as _random
 
     rng = _random.Random(1234)

@@ -1,4 +1,4 @@
-"""native_department tool surface (wave 12). Corporation: nomorals.native.department."""
+"""native_department tool surface (wave 12; parity wave 287). Corporation: nomorals.native.department."""
 from __future__ import annotations
 from typing import Any
 __all__ = ["register"]
