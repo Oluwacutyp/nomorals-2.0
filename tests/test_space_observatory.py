@@ -88,7 +88,36 @@ ALERTS = [{"product_id": "EF3A",
                       "Serial Number: 3793\r\n"
                       "Issue Time: 2026 Dec 26 0501 UTC\r\n\r\n"
                       "CONTINUED ALERT: Electron 2MeV Integral "
-                      "Flux exceeded 1,000pfu\r\n"}]
+                      "Flux exceeded 1,000pfu\r\n"
+                      "Continuation of Serial Number: 3792\n"
+                      "Begin Time: 2026 Dec 24 1830 UTC"},
+          {"product_id": "K06W",
+           "issue_datetime": "2026-12-26 04:00:00.000",
+           "message": "Space Weather Message Code: WARK06\n"
+                      "Serial Number: 12\n"
+                      "Issue Time: 2026 Dec 26 0400 UTC\n\n"
+                      "WARNING: Geomagnetic K-index of 6 "
+                      "expected\n"
+                      "Valid From: 2026 Dec 26 0600 UTC\n"
+                      "Valid To: 2026 Dec 26 1200 UTC\n"
+                      "Warning Condition: Onset\n"
+                      "Noaa Scale: G2 - Moderate\n"
+                      "Active Warning: YES"},
+          {"product_id": "WATA20",
+           "issue_datetime": "2026-12-25 20:00:00.000",
+           "message": "Space Weather Message Code: WATA20\n"
+                      "Serial Number: 99\n"
+                      "Issue Time: 2026 Dec 25 2000 UTC\n\n"
+                      "WATCH: Geomagnetic Storm Category G3 "
+                      "Predicted\n"
+                      "Noaa Scale: G3 - Strong"},
+          {"product_id": "SUMS01",
+           "issue_datetime": "2026-12-01 00:00:00.000",
+           "message": "Space Weather Message Code: SUMS01\n"
+                      "Serial Number: 7\n"
+                      "Issue Time: 2026 Dec 01 0000 UTC\n\n"
+                      "SUMMARY: old event outside window"},
+          {"product_id": "BROKEN"}]
 EXOPLANETS = [
     {"pl_name": "TRAPPIST-1 e", "hostname": "TRAPPIST-1",
      "disc_year": 2017, "discoverymethod": "Transit",
@@ -204,6 +233,83 @@ STATIONS = {"count": 2, "next": None, "results": [
      "description": "station"},
 ]}
 
+COMETS = {"signature": {"source": "NASA/JPL SBDB Close "
+                                   "Approach Data API",
+                        "version": "1.5"},
+          "count": 2, "total": 2,
+          "fields": ["des", "orbit_id", "jd", "cd", "dist",
+                     "dist_min", "dist_max", "v_rel", "v_inf",
+                     "t_sigma_f", "h", "fullname"],
+          "data": [
+              ["2020 G1", "11", "2461436.445",
+               "2027-Jan-30 22:41", "0.4660401",
+               "0.4596295", "0.4726676", "23.0633",
+               "23.0631", "3_04:06", None,
+               "     P/2020 G1 (Pimentel)"],
+              ["C/2026 A1", "4", "2461405.5",
+               "2026-Dec-31 00:00", "0.1000000",
+               "0.0990000", "0.1010000", "31.5", "31.4",
+               "00:12", "18.5", "C/2026 A1 (Example)"],
+              ["malformed-row"],
+          ]}
+LAUNCH_WINDOWS = {"count": 469, "next": None, "results": [
+    {"id": "win-open", "name": "Electron | Example",
+     "status": {"name": "Go for Launch"},
+     "net": "2026-12-26T06:30:00Z",
+     "net_precision": {"name": "Minute"},
+     "window_start": "2026-12-26T05:00:00Z",
+     "window_end": "2026-12-26T07:00:00Z",
+     "probability": 80,
+     "weather_concerns": "Cumulus cloud rule",
+     "holdreason": "", "failreason": "", "inhold": False,
+     "tbdtime": False, "tbddate": False,
+     "launch_service_provider": {"name": "Rocket Lab",
+                                 "type": "Commercial"},
+     "rocket": {"configuration": {
+         "name": "Electron", "full_name": "Electron"}},
+     "mission": {"name": "Example", "type": "Earth Science",
+                 "orbit": {"name": "SSO"}},
+     "pad": {"name": "LC-1", "latitude": "-39.26",
+             "longitude": "177.86",
+             "location": {"name": "Mahia",
+                          "country_code": "NZL"}}},
+    {"id": "win-inst", "name": "Falcon 9 | Starlink",
+     "status": {"name": "Go for Launch"},
+     "net": "2026-12-27T01:00:00Z",
+     "net_precision": {"name": "Second"},
+     "window_start": "2026-12-27T01:00:00Z",
+     "window_end": "2026-12-27T01:00:00Z",
+     "probability": None, "weather_concerns": None,
+     "holdreason": None, "failreason": None,
+     "inhold": False, "tbdtime": False, "tbddate": False,
+     "launch_service_provider": {"name": "SpaceX",
+                                 "type": "Commercial"},
+     "rocket": {"configuration": {
+         "name": "Falcon 9", "full_name": "Falcon 9 Block 5"}},
+     "mission": {"name": "Starlink",
+                 "type": "Communications",
+                 "orbit": {"name": "LEO"}},
+     "pad": {"name": "SLC-40", "latitude": "28.56",
+             "longitude": "-80.58",
+             "location": {"name": "Cape Canaveral",
+                          "country_code": "USA"}}},
+    {"id": "win-coarse", "name": "Ariane 6 | TBD Payload",
+     "status": {"name": "TBD"},
+     "net": "2027-01-15T00:00:00Z",
+     "net_precision": {"name": "Month"},
+     "window_start": "2027-01-01T00:00:00Z",
+     "window_end": "2027-01-31T00:00:00Z",
+     "probability": None, "weather_concerns": None,
+     "tbdtime": True, "tbddate": True,
+     "launch_service_provider": {"name": "Arianespace"},
+     "rocket": {"configuration": {"name": "Ariane 6"}},
+     "mission": {"name": "TBD Payload"},
+     "pad": {"name": "ELA-4",
+             "location": {"name": "Kourou",
+                          "country_code": "GUF"}}},
+    {"id": "win-nameless", "name": None},
+]}
+
 
 def fetch(url):
     if "celestrak.org" in url:
@@ -218,6 +324,9 @@ def fetch(url):
         return PEOPLE
     if "ll.thespacedevs.com" in url and "/spacestation/" in url:
         return STATIONS
+    if "ll.thespacedevs.com" in url and "upcoming" in url \
+            and "mode=detailed" in url:
+        return LAUNCH_WINDOWS
     if "ll.thespacedevs.com" in url and "/launch/" in url \
             and "upcoming" not in url:
         return LAUNCH_DETAIL
@@ -225,6 +334,8 @@ def fetch(url):
         return ISS_FIX
     if "ll.thespacedevs.com" in url:
         return LAUNCHES
+    if "ssd-api.jpl.nasa.gov" in url and "kind=c" in url:
+        return COMETS
     if "ssd-api.jpl.nasa.gov" in url:
         return NEO
     if "noaa-planetary-k-index-forecast" in url:
@@ -468,7 +579,7 @@ class SpaceObservatoryTests(unittest.TestCase):
         self.assertEqual(parse_ask("space weather")["action"],
                          "solar")
         self.assertEqual(parse_ask("aurora tonight")["action"],
-                         "solar")
+                         "aurora")
         parsed = parse_ask("exoplanets for TRAPPIST-1")
         self.assertEqual(parsed["query"], "trappist-1")
         self.assertEqual(parse_ask("sky brief at 6.45, 3.39")
@@ -781,7 +892,7 @@ class SpaceObservatorySuccessorTests(unittest.TestCase):
         self.assertEqual(parse_ask("where is the iss")["action"],
                          "iss")
         self.assertEqual(parse_ask("aurora tonight")["action"],
-                         "solar")
+                         "aurora")
         self.assertEqual(parse_ask("next launches")["action"],
                          "launches")
         out = call("ask", text="where is hubble")
@@ -1086,7 +1197,7 @@ class SpaceObservatoryPlanetsEclipsesStarsTests(unittest.TestCase):
         self.assertEqual(parse_ask("where is the iss")["action"],
                          "iss")
         self.assertEqual(parse_ask("aurora tonight")["action"],
-                         "solar")
+                         "aurora")
         self.assertEqual(parse_ask("moon phase")["action"],
                          "moon")
         self.assertEqual(
@@ -1441,7 +1552,7 @@ class SpaceObservatorySkyCatalogSunSeasonsTests(unittest.TestCase):
         self.assertEqual(parse_ask("where is jupiter")
                          ["action"], "planets")
         self.assertEqual(parse_ask("aurora tonight")["action"],
-                         "solar")
+                         "aurora")
         self.assertEqual(
             parse_ask("meteor showers next 60 days")["action"],
             "meteors")
@@ -1780,3 +1891,261 @@ class SpaceObservatoryPeopleStationsConjunctionsPlanTests(
              "exoplanetarchive.ipac.caltech.edu",
              "ll.thespacedevs.com", "services.swpc.noaa.gov",
              "ssd-api.jpl.nasa.gov"])
+
+
+class SpaceObservatoryCometsAuroraAlertsWindowsTests(
+        unittest.TestCase):
+    """comets / aurora / alerts / launch_windows slice."""
+
+    def test_comets_rows_uncertainty_no_diameter(self):
+        out = call("comets", days=180, limit=10,
+                   max_dist_au=0.5, sort="dist")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["count"], 2)
+        self.assertEqual(out["total_in_window"], 2)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["closest"]["designation"],
+                         "C/2026 A1")
+        pimentel = out["approaches"][0]
+        self.assertEqual(pimentel["fullname"],
+                         "P/2020 G1 (Pimentel)")
+        self.assertEqual(pimentel["close_approach_utc"],
+                         "2027-01-30T22:41:00Z")
+        self.assertAlmostEqual(
+            pimentel["distance_uncertainty_width_au"],
+            0.0130381, places=6)
+        self.assertGreater(
+            pimentel["distance_uncertainty_width_km"], 0)
+        self.assertIsNone(pimentel["absolute_magnitude_h"])
+        self.assertIsNone(pimentel["diameter_estimate"])
+        self.assertIn("does not apply",
+                      pimentel["diameter_note"])
+        self.assertEqual(pimentel["provenance"]["evidence"],
+                         "injected_fixture")
+        self.assertIn("not perihelion", out["note"])
+
+    def test_comets_query_zero_and_caps(self):
+        out = call("comets", query="pimentel", days=180,
+                   max_dist_au=0.5)
+        self.assertEqual([r["designation"]
+                          for r in out["approaches"]],
+                         ["2020 G1"])
+        out = call("comets", query="halley", days=180,
+                   max_dist_au=0.5)
+        self.assertTrue(out["zero_results_named"])
+        self.assertFalse(call("comets", days=367)["ok"])
+        self.assertFalse(call("comets", days=0)["ok"])
+        self.assertFalse(
+            call("comets", max_dist_au=0.6)["ok"])
+        self.assertFalse(call("comets", sort="size")["ok"])
+        self.assertFalse(
+            call("comets", query="x" * 201)["ok"])
+
+    def test_aurora_blocks_observer_verdicts(self):
+        out = call("aurora", hours=48, latitude=64.1,
+                   longitude=-21.9)
+        self.assertTrue(out["ok"])
+        # Observed 03:00 block excluded; two forecast blocks.
+        self.assertEqual(out["count"], 2)
+        first = out["blocks"][0]
+        self.assertEqual(first["kp"], 5.33)
+        self.assertEqual(first["noaa_scale_as_published"],
+                         "G1")
+        self.assertEqual(first["g_scale_derived"], "G1 storm")
+        self.assertEqual(out["storm_blocks_kp_ge_5"], 1)
+        self.assertEqual(out["peak_kp_block"]["kp"], 5.33)
+        obs = first["observer"]
+        self.assertGreater(obs["latitude_margin_deg_approx"],
+                           5)
+        self.assertLess(
+            obs["sun_elevation_at_midpoint_deg_approx"], -12)
+        self.assertIn("plausible", obs["verdict_heuristic"])
+        self.assertEqual(first["provenance"]["evidence"],
+                         "injected_fixture")
+        self.assertIn("never guaranteed", out["note"])
+        # Low latitude in daylight: bright-sky verdict named.
+        out = call("aurora", hours=48, latitude=6.45,
+                   longitude=3.39)
+        verdict = out["blocks"][0]["observer"][
+            "verdict_heuristic"]
+        self.assertIn("too bright", verdict)
+        # No observer: still answers, no verdict invented.
+        out = call("aurora", hours=48)
+        self.assertTrue(out["ok"])
+        self.assertNotIn("observer", out["blocks"][0])
+
+    def test_aurora_caps_and_stale_rung_named(self):
+        self.assertFalse(call("aurora", hours=73)["ok"])
+        self.assertFalse(call("aurora", hours=0)["ok"])
+        self.assertFalse(
+            call("aurora", latitude=64.1)["ok"])
+        stale = [{"time_tag": "2026-12-20T00:00:00",
+                  "kp": 3.0, "observed": "predicted",
+                  "noaa_scale": None}]
+        out = space_observatory(
+            "aurora", _fetch=lambda url: stale,
+            _now=lambda: NOW)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "rung_failed")
+        self.assertIn("stale", out["error"])
+
+    def test_alerts_parse_classes_scales_window(self):
+        out = call("space_weather_alerts", days=7, limit=10)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["count"], 3)
+        self.assertEqual(out["outside_window_named"], 1)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["active_warning_yes_count"], 1)
+        self.assertEqual(
+            out["counts_by_noaa_scale"], {"G2": 1, "G3": 1})
+        continued, warning, watch = out["alerts"]
+        self.assertEqual(continued["message_class"],
+                         "Continued Alert")
+        self.assertTrue(continued["continued"])
+        self.assertEqual(continued["serial_number"], "3793")
+        self.assertEqual(
+            continued["continuation_of_serial"], "3792")
+        self.assertEqual(warning["message_class"], "Warning")
+        self.assertEqual(warning["noaa_scale"], "G2")
+        self.assertEqual(warning["valid_from_raw"],
+                         "2026 Dec 26 0600 UTC")
+        self.assertEqual(watch["message_class"], "Watch")
+        self.assertEqual(
+            continued["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_alerts_filters_zero_and_caps(self):
+        out = call("space_weather_alerts", query="g", days=7)
+        self.assertEqual(out["count"], 2)
+        out = call("space_weather_alerts", query="warning",
+                   days=7)
+        self.assertEqual([r["product_id"]
+                          for r in out["alerts"]], ["K06W"])
+        out = call("space_weather_alerts", query="r", days=7)
+        self.assertTrue(out["zero_results_named"])
+        self.assertFalse(
+            call("space_weather_alerts", days=31)["ok"])
+        self.assertFalse(
+            call("space_weather_alerts",
+                 query="everything")["ok"])
+
+    def test_launch_windows_states_precision_probability(self):
+        out = call("launch_windows", limit=10)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["count"], 3)
+        self.assertEqual(out["skipped_nameless_rows"], 1)
+        self.assertEqual(out["open_now_count"], 1)
+        self.assertEqual(out["instantaneous_count"], 1)
+        self.assertEqual(out["with_probability_count"], 1)
+        self.assertEqual(
+            out["with_weather_concerns_count"], 1)
+        self.assertTrue(out["more_named"])
+        electron, falcon, ariane = out["windows"]
+        self.assertEqual(electron["window_state"],
+                         "open_now_as_published")
+        self.assertEqual(
+            electron["window_duration_minutes"], 120.0)
+        self.assertTrue(electron["net_inside_window"])
+        self.assertEqual(electron["probability_percent"], 80)
+        self.assertEqual(
+            electron["weather_concerns"]["text"],
+            "Cumulus cloud rule")
+        self.assertIsNone(electron["hold_reason"])
+        self.assertEqual(electron["pad_latitude"], -39.26)
+        self.assertTrue(falcon["instantaneous_window"])
+        self.assertIsNone(falcon["probability_percent"])
+        self.assertIsNone(falcon["precision_note"])
+        self.assertIn("coarser", ariane["precision_note"])
+        self.assertTrue(ariane["tbd_date"])
+        self.assertEqual(out["next_window"]["name"],
+                         "Falcon 9 | Starlink")
+        self.assertEqual(
+            electron["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_launch_windows_query_zero_and_caps(self):
+        out = call("launch_windows", query="spacex")
+        self.assertEqual([r["name"] for r in out["windows"]],
+                         ["Falcon 9 | Starlink"])
+        out = call("launch_windows", query="kourou")
+        self.assertEqual(out["count"], 1)
+        out = call("launch_windows", query="atlantis")
+        self.assertTrue(out["zero_results_named"])
+        self.assertFalse(
+            call("launch_windows", query="x" * 201)["ok"])
+        self.assertFalse(call("launch_windows", limit=26)["ok"])
+
+    def test_ask_comets_aurora_alerts_windows(self):
+        parsed = parse_ask("comets near earth next 180 days")
+        self.assertEqual(
+            (parsed["action"], parsed["days"],
+             parsed["max_dist_au"]), ("comets", 180, 0.5))
+        parsed = parse_ask("aurora tonight at 64.1, -21.9")
+        self.assertEqual(parsed["action"], "aurora")
+        self.assertEqual(parsed["latitude"], 64.1)
+        self.assertEqual(
+            parse_ask("northern lights next 48 hours")
+            ["action"], "aurora")
+        self.assertEqual(
+            parse_ask("space weather alerts")["action"],
+            "space_weather_alerts")
+        parsed = parse_ask("geomagnetic warnings")
+        self.assertEqual(
+            (parsed["action"], parsed["query"]),
+            ("space_weather_alerts", "g"))
+        parsed = parse_ask("launch windows for spacex")
+        self.assertEqual(
+            (parsed["action"], parsed["query"]),
+            ("launch_windows", "spacex"))
+        # Predecessor routes unshadowed.
+        self.assertEqual(parse_ask("space weather")["action"],
+                         "solar")
+        self.assertEqual(parse_ask("next launches")["action"],
+                         "launches")
+        self.assertEqual(
+            parse_ask("asteroids near earth next 14 days")
+            ["action"], "neo")
+        self.assertEqual(
+            parse_ask("meteor showers next 60 days")["action"],
+            "meteors")
+        self.assertEqual(parse_ask("who is in space")["action"],
+                         "people_in_space")
+        out = call("ask",
+                   text="comets near earth next 180 days")
+        self.assertTrue(out["ok"])
+        out = call("ask", text="space weather alerts")
+        self.assertTrue(out["ok"])
+
+    def test_sky_brief_includes_comets_and_aurora(self):
+        out = call("sky_brief", latitude=64.1,
+                   longitude=-21.9)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["comets"]["ok"])
+        self.assertTrue(out["aurora"]["ok"])
+        self.assertNotIn("comets", out["rungs_failed"])
+        self.assertNotIn("aurora", out["rungs_failed"])
+
+    def test_status_sources_register_new_surface(self):
+        out = call("status")
+        for action in ("comets", "aurora",
+                       "space_weather_alerts",
+                       "launch_windows"):
+            self.assertIn(action, out["actions"])
+        self.assertEqual(out["caps"]["comet_days"], "1..366")
+        self.assertEqual(out["caps"]["aurora_hours"], "1..72")
+        self.assertEqual(out["caps"]["alert_days"], "1..30")
+        out = call("sources")
+        for action in ("comets", "aurora",
+                       "space_weather_alerts",
+                       "launch_windows"):
+            self.assertIn(action, out["sources"])
+            self.assertNotIn(
+                action, out["local_actions_no_network"])
+        # No new hosts: same allowlist as predecessor.
+        self.assertEqual(
+            sorted(out["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com", "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        self.assertIn("comets", ACTIONS)

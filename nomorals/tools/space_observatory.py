@@ -108,6 +108,33 @@ on every row, rung-down named, never invented:
   window, brightness proxy, Moon-interference penalty; every
   component published). Weather, light pollution and horizon
   obstruction are not assessed, named.
+- ``comets`` — NASA/JPL SBDB close approaches restricted to
+  comets (``kind=c``, fullname): designation/full name, date,
+  distance (AU/km/lunar) with published min/max uncertainty
+  width, relative/infinity velocity, timing sigma. Comet H is
+  a total magnitude, so no asteroid albedo diameter estimate
+  is derived from it — named, never invented. Close approach
+  is not perihelion and not a brightness/visibility forecast.
+- ``aurora`` — NOAA SWPC planetary Kp forecast blocks in a
+  bounded horizon: Kp, published NOAA scale, derived G-scale,
+  a labelled Kp-to-latitude aurora heuristic (geographic
+  latitude stands in for geomagnetic, named), and with an
+  observer point the local Sun elevation/darkness at each
+  block midpoint plus a transparent plausibility verdict.
+  Cloud, Moon and light pollution are not assessed, named;
+  a heuristic is never presented as a sighting guarantee.
+- ``space_weather_alerts`` — NOAA SWPC alert/watch/warning
+  messages parsed in depth: message code, serial and
+  continuation chain, class, NOAA R/S/G scale, validity /
+  threshold / synoptic fields as published, age, counts by
+  class and scale. Issued messages, not a guarantee of
+  current conditions; malformed rows skipped and counted.
+- ``launch_windows`` — Launch Library 2 upcoming launches in
+  detailed mode, window-first: window start/end/duration/
+  state (open now / upcoming / closed as published),
+  instantaneous windows, NET inside its window, NET
+  precision honesty, probability and weather concerns as
+  published (nulls named, never filled), pad coordinates.
 - ``launch_detail`` — one Launch Library 2 launch by UUID:
   rocket configuration, mission description, pad coordinates,
   probability/weather/hold fields when the rung publishes them,
@@ -126,6 +153,10 @@ on every row, rung-down named, never invented:
   "who is in space", "people in space", "space stations",
   "conjunctions next 90 days", "jupiter conjunctions",
   "observing plan at 6.45, 3.39",
+  "comets near earth next 180 days", "aurora tonight at
+  64.1, -21.9", "northern lights next 48 hours",
+  "space weather alerts", "geomagnetic warnings",
+  "launch windows", "launch windows for spacex",
   "what can i see tonight at 6.45, 3.39",
   "asteroids near earth next 14 days", "space weather",
   "exoplanets for TRAPPIST-1", "sky brief at 6.45, 3.39".
@@ -162,8 +193,13 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "moon", "meteors", "launch_detail", "planets",
            "eclipses", "stars", "constellations", "deep_sky",
            "sun", "seasons", "people_in_space", "stations",
-           "conjunctions", "observing_plan", "ask")
+           "conjunctions", "observing_plan", "comets",
+           "aurora", "space_weather_alerts",
+           "launch_windows", "ask")
 MAX_CONJUNCTION_DAYS = 366
+MAX_COMET_DAYS = 366
+MAX_AURORA_HOURS = 72
+MAX_ALERT_DAYS = 30
 MAX_LIMIT = 25
 MAX_QUERY = 200
 MAX_NEO_DAYS = 60
@@ -259,6 +295,17 @@ _SOURCES = {
                       "stars/deep_sky/constellations + "
                       "Sun-darkness window (no network; "
                       "ranking heuristic published)",
+    "comets": "NASA/JPL SBDB Close Approach Data API, "
+              "comets only (kind=c, keyless)",
+    "aurora": "NOAA SWPC planetary Kp forecast (keyless) + "
+              "local Sun-darkness computation; Kp-latitude "
+              "aurora rule is a labelled heuristic",
+    "space_weather_alerts": "NOAA SWPC alerts product "
+                            "(keyless); issued messages "
+                            "parsed, validity as published",
+    "launch_windows": "Launch Library 2 upcoming launches, "
+                      "detailed mode (thespacedevs, keyless; "
+                      "anonymous tier is rate-limited)",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -291,6 +338,13 @@ _RUNGS = {
     "stations": "ll.thespacedevs.com/2.2.0/spacestation/",
     "conjunctions": None,
     "observing_plan": None,
+    "comets": "ssd-api.jpl.nasa.gov/cad.api?kind=c",
+    "aurora": "services.swpc.noaa.gov/products/"
+              "noaa-planetary-k-index-forecast.json",
+    "space_weather_alerts": "services.swpc.noaa.gov/"
+                            "products/alerts.json",
+    "launch_windows": "ll.thespacedevs.com/2.2.0/launch/"
+                      "upcoming/?mode=detailed",
 }
 
 
@@ -3700,6 +3754,605 @@ def _observing_plan(kind_filter: str, limit: int, lat: float,
 
 # ------------------------------------------------------------------ ask
 
+# ------------------------------------------------- comets / aurora /
+# --------------------------------------- alerts / launch windows
+#
+# Successor-6 actions. Every rung is keyless and on a host the
+# organ already allowlists (JPL SBDB, NOAA SWPC, Launch
+# Library 2) — no new hosts, no keys. Provenance on every row;
+# evidence is "live" only via the default fetcher.
+
+def _parse_utc(value: Any) -> datetime | None:
+    """Parse the timestamp spellings the rungs publish, or None.
+
+    ISO-8601 with Z/offset, SWPC ``YYYY-MM-DD HH:MM:SS.fff``
+    (UTC, no offset published), and JPL CAD ``YYYY-Mon-DD
+    HH:MM``. Naive results are read as UTC — that is what
+    those rungs publish, named here rather than assumed
+    silently. Unparseable stays None; callers keep the raw.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        parsed = datetime.fromisoformat(
+            text.replace("Z", "+00:00"))
+    except ValueError:
+        parsed = None
+        for fmt in ("%Y-%b-%d %H:%M", "%Y-%b-%d %H:%M:%S"):
+            try:
+                parsed = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+        if parsed is None:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _comets(query: str, days: int, limit: int,
+            max_dist_au: float, sort: str, fetch: Callable,
+            now: float, evidence: str) -> dict:
+    start = datetime.fromtimestamp(now, timezone.utc).date()
+    end = start + timedelta(days=days)
+    qs = urllib.parse.urlencode({
+        "date-min": str(start), "date-max": str(end),
+        "dist-max": max_dist_au, "kind": "c",
+        "fullname": "true",
+        "sort": "date" if sort == "date" else "dist",
+        "limit": MAX_LIMIT})
+    data = fetch(f"https://ssd-api.jpl.nasa.gov/cad.api?{qs}")
+    if not isinstance(data, dict):
+        raise ValueError("comet rung returned non-object JSON")
+    fields = data.get("fields") or []
+    needle = query.strip().lower()
+    rows = []
+    skipped_malformed = 0
+    for raw in data.get("data") or []:
+        if not isinstance(raw, list) or len(raw) != len(fields):
+            skipped_malformed += 1
+            continue
+        rec = dict(zip(fields, raw))
+        dist_au = _to_float(rec.get("dist"))
+        dist_min = _to_float(rec.get("dist_min"))
+        dist_max = _to_float(rec.get("dist_max"))
+        width_au = (round(dist_max - dist_min, 8)
+                    if dist_min is not None
+                    and dist_max is not None else None)
+        fullname = rec.get("fullname")
+        fullname = (fullname.strip()
+                    if isinstance(fullname, str)
+                    and fullname.strip() else None)
+        when = _parse_utc(rec.get("cd"))
+        row = {
+            "designation": rec.get("des"),
+            "fullname": fullname,
+            "orbit_id": rec.get("orbit_id"),
+            "close_approach_utc_raw": rec.get("cd"),
+            "close_approach_utc": (
+                when.strftime("%Y-%m-%dT%H:%M:%SZ")
+                if when else None),
+            "julian_date": _to_float(rec.get("jd")),
+            "distance_au": dist_au,
+            "distance_km": (round(dist_au * AU_KM)
+                            if dist_au is not None else None),
+            "distance_lunar": (
+                round(dist_au * AU_KM / LUNAR_KM, 2)
+                if dist_au is not None else None),
+            "distance_min_au": dist_min,
+            "distance_max_au": dist_max,
+            "distance_uncertainty_width_au": width_au,
+            "distance_uncertainty_width_km": (
+                round(width_au * AU_KM)
+                if width_au is not None else None),
+            "relative_velocity_km_s": _to_float(
+                rec.get("v_rel")),
+            "velocity_at_infinity_km_s": _to_float(
+                rec.get("v_inf")),
+            "timing_sigma_raw": rec.get("t_sigma_f"),
+            "absolute_magnitude_h": _to_float(rec.get("h")),
+            "diameter_estimate": None,
+            "diameter_note": "comet H is a total magnitude; "
+                             "the asteroid albedo formula "
+                             "does not apply, so no diameter "
+                             "is estimated",
+            "provenance": _prov("comets", now, evidence),
+        }
+        if needle and needle not in " ".join(
+                str(row[k] or "") for k in
+                ("designation", "fullname")).lower():
+            continue
+        rows.append(row)
+    matched = len(rows)
+    rows = rows[:limit]
+    closest = min(
+        (r for r in rows if r["distance_au"] is not None),
+        key=lambda r: r["distance_au"], default=None)
+    total = _to_float(data.get("total"))
+    return {"ok": True, "action": "comets",
+            "query": query or None,
+            "window": {"start": str(start), "end": str(end),
+                       "days": days,
+                       "max_dist_au": max_dist_au},
+            "sort": sort, "count": len(rows),
+            "matched_in_page": matched,
+            "total_in_window": total,
+            "page_cap": MAX_LIMIT,
+            "more_named": bool(
+                (total is not None and total > len(rows))
+                or matched > len(rows)),
+            "zero_results_named": len(rows) == 0,
+            "skipped_malformed_rows": skipped_malformed,
+            "closest": closest, "approaches": rows,
+            "note": "Earth close approaches of comets only "
+                    "(kind=c); a close approach is not "
+                    "perihelion, and no brightness or "
+                    "visibility forecast is derived — a "
+                    "distant approach can still be the "
+                    "bright one and vice versa; query "
+                    "filters the fetched page only; nulls "
+                    "are unpublished, never filled",
+            "provenance": _prov("comets", now, evidence)}
+
+
+# Kp -> approximate geomagnetic latitude poleward of which
+# aurora is typically seen overhead/nearby. A published-rule
+# heuristic table, linearly interpolated; geographic latitude
+# stands in for geomagnetic at the observer, named in output.
+_KP_AURORA_LAT = ((0.0, 66.0), (1.0, 64.0), (2.0, 62.0),
+                  (3.0, 60.0), (4.0, 58.0), (5.0, 55.0),
+                  (6.0, 52.0), (7.0, 48.0), (8.0, 44.0),
+                  (9.0, 40.0))
+
+
+def _kp_aurora_latitude(kp: float) -> float:
+    if kp <= _KP_AURORA_LAT[0][0]:
+        return _KP_AURORA_LAT[0][1]
+    for (k0, l0), (k1, l1) in zip(_KP_AURORA_LAT,
+                                  _KP_AURORA_LAT[1:]):
+        if kp <= k1:
+            return round(l0 + (l1 - l0) * (kp - k0)
+                         / (k1 - k0), 1)
+    return _KP_AURORA_LAT[-1][1]
+
+
+def _aurora(hours: int, limit: int, lat: float | None,
+            lon: float | None, fetch: Callable, now: float,
+            evidence: str) -> dict:
+    data = fetch("https://services.swpc.noaa.gov/products/"
+                 "noaa-planetary-k-index-forecast.json")
+    if not isinstance(data, list):
+        raise ValueError("aurora rung returned non-array JSON")
+    horizon_end = now + hours * 3600.0
+    rows = []
+    skipped = 0
+    latest_block_start = None
+    for rec in data:
+        if not isinstance(rec, dict):
+            skipped += 1
+            continue
+        when = _parse_utc(rec.get("time_tag"))
+        kp = _to_float(rec.get("kp"))
+        if when is None or kp is None:
+            skipped += 1
+            continue
+        start_ts = when.timestamp()
+        if latest_block_start is None \
+                or start_ts > latest_block_start:
+            latest_block_start = start_ts
+        # 3-hour blocks: keep the block containing now and
+        # every block starting inside the horizon. Observed
+        # blocks are history, not forecast, and are excluded
+        # by the published kind, named in the note.
+        if str(rec.get("observed", "")).lower() == "observed":
+            continue
+        if start_ts + 3 * 3600.0 <= now \
+                or start_ts > horizon_end:
+            continue
+        threshold_lat = _kp_aurora_latitude(kp)
+        row: dict[str, Any] = {
+            "block_start_utc": when.strftime(
+                "%Y-%m-%dT%H:%M:%SZ"),
+            "block_end_utc": (when + timedelta(hours=3)
+                              ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "kp": kp,
+            "kind_as_published": rec.get("observed"),
+            "noaa_scale_as_published": rec.get("noaa_scale"),
+            "g_scale_derived": _g_scale(kp),
+            "aurora_heuristic": _aurora_heuristic(kp),
+            "typical_aurora_latitude_deg_approx":
+                threshold_lat,
+            "provenance": _prov("aurora", now, evidence),
+        }
+        if lat is not None and lon is not None:
+            midpoint = when + timedelta(minutes=90)
+            sun_elev = _sun_elevation_deg(midpoint, lat, lon)
+            margin = round(abs(lat) - threshold_lat, 1)
+            dark = sun_elev < -12.0
+            if margin >= 0 and dark:
+                verdict = ("plausible by the Kp-latitude "
+                           "heuristic and dark at block "
+                           "midpoint (not a guarantee)")
+            elif margin >= -5.0 and sun_elev < -6.0:
+                verdict = ("possible low on the poleward "
+                           "horizon by the heuristic, "
+                           "twilight/dark permitting")
+            elif sun_elev >= -6.0:
+                verdict = ("not assessable as visible: "
+                           "sky too bright at block "
+                           "midpoint whatever Kp does")
+            else:
+                verdict = ("unlikely at this latitude by "
+                           "the Kp-latitude heuristic")
+            row["observer"] = {
+                "latitude": lat, "longitude": lon,
+                "abs_latitude_deg": abs(lat),
+                "latitude_margin_deg_approx": margin,
+                "sun_elevation_at_midpoint_deg_approx":
+                    round(sun_elev, 2),
+                "darkness_at_midpoint": _darkness(sun_elev),
+                "verdict_heuristic": verdict,
+            }
+        rows.append(row)
+    if latest_block_start is not None \
+            and latest_block_start + 3 * 3600.0 <= now:
+        raise ValueError(
+            "Kp forecast rung is stale: latest block starts "
+            + datetime.fromtimestamp(
+                latest_block_start, timezone.utc).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ")
+            + ", before now; refusing to present it as a "
+              "forecast")
+    rows.sort(key=lambda r: r["block_start_utc"])
+    matched = len(rows)
+    rows = rows[:limit]
+    peak = max(rows, key=lambda r: r["kp"], default=None)
+    dark_rows = [r for r in rows
+                 if r.get("observer", {}).get(
+                     "sun_elevation_at_midpoint_deg_approx",
+                     0.0) < -12.0]
+    best = (max(dark_rows, key=lambda r: r["kp"])
+            if dark_rows else peak)
+    return {"ok": True, "action": "aurora",
+            "horizon_hours": hours,
+            "observer": ({"latitude": lat, "longitude": lon}
+                         if lat is not None else None),
+            "count": len(rows), "matched_in_horizon": matched,
+            "more_named": matched > len(rows),
+            "zero_results_named": len(rows) == 0,
+            "skipped_malformed_rows": skipped,
+            "peak_kp_block": peak,
+            "best_block": best,
+            "best_block_basis": (
+                "highest Kp among blocks dark at the "
+                "observer (Sun below -12 deg at midpoint)"
+                if dark_rows else
+                "highest Kp in horizon (no observer point, "
+                "or no dark block in horizon)"),
+            "storm_blocks_kp_ge_5": sum(
+                1 for r in rows if r["kp"] >= 5.0),
+            "blocks": rows,
+            "note": "Kp forecast blocks are 3-hour planetary "
+                    "values as published; observed blocks "
+                    "are excluded; the Kp-to-latitude rule "
+                    "is a heuristic and geographic latitude "
+                    "stands in for geomagnetic latitude "
+                    "(the offset can be several degrees); "
+                    "cloud, Moon phase, light pollution "
+                    "and local horizon are not assessed; "
+                    "aurora is never guaranteed by Kp alone",
+            "provenance": _prov("aurora", now, evidence)}
+
+
+_ALERT_CLASSES = ("ALERT", "WARNING", "WATCH", "SUMMARY",
+                  "EXTENDED WARNING", "CONTINUED ALERT",
+                  "CONTINUED WARNING", "CONTINUED WATCH")
+_ALERT_FILTERS = ("", "alert", "warning", "watch", "summary",
+                  "g", "r", "s")
+
+
+def _alert_field(lines: list, label: str) -> str | None:
+    prefix = label.lower() + ":"
+    for line in lines:
+        if line.lower().startswith(prefix):
+            value = line[len(prefix):].strip()
+            return value or None
+    return None
+
+
+def _space_weather_alerts(query: str, days: int, limit: int,
+                          fetch: Callable, now: float,
+                          evidence: str) -> dict:
+    data = fetch("https://services.swpc.noaa.gov/products/"
+                 "alerts.json")
+    if not isinstance(data, list):
+        raise ValueError("alerts rung returned non-array JSON")
+    cutoff = now - days * 86400.0
+    rows = []
+    skipped_malformed = 0
+    outside_window = 0
+    for rec in data:
+        if not isinstance(rec, dict) \
+                or not isinstance(rec.get("message"), str):
+            skipped_malformed += 1
+            continue
+        issued = _parse_utc(rec.get("issue_datetime"))
+        if issued is not None \
+                and issued.timestamp() < cutoff:
+            outside_window += 1
+            continue
+        lines = [ln.strip() for ln in
+                 rec["message"].replace("\r", "").splitlines()
+                 if ln.strip()]
+        headline = next(
+            (ln for ln in lines
+             if "Space Weather Message Code" not in ln
+             and not ln.startswith("Serial Number")
+             and not ln.startswith("Issue Time")), "")
+        message_class = None
+        continued = False
+        for candidate in _ALERT_CLASSES:
+            if headline.upper().startswith(candidate + ":"):
+                message_class = candidate.title()
+                continued = candidate.startswith("CONTINUED")
+                break
+        scale_match = re.search(
+            r"\b([GRS][1-5])\b",
+            " ".join(lines))
+        continuation = _alert_field(
+            lines, "Continuation of Serial Number")
+        serial = _alert_field(lines, "Serial Number")
+        row = {
+            "product_id": rec.get("product_id"),
+            "message_code": _alert_field(
+                lines, "Space Weather Message Code"),
+            "serial_number": serial,
+            "continuation_of_serial": continuation,
+            "continued": continued,
+            "message_class": message_class,
+            "headline": headline[:240],
+            "headline_truncated_named": len(headline) > 240,
+            "noaa_scale": (scale_match.group(1)
+                           if scale_match else None),
+            "issue_datetime_utc_raw":
+                rec.get("issue_datetime"),
+            "issue_datetime_utc": (
+                issued.strftime("%Y-%m-%dT%H:%M:%SZ")
+                if issued else None),
+            "age_hours_approx": (
+                round((now - issued.timestamp()) / 3600.0, 2)
+                if issued else None),
+            "valid_from_raw": _alert_field(lines, "Valid From"),
+            "valid_to_raw": _alert_field(lines, "Valid To"),
+            "begin_time_raw": _alert_field(lines, "Begin Time"),
+            "threshold_reached_raw": _alert_field(
+                lines, "Threshold Reached"),
+            "synoptic_period_raw": _alert_field(
+                lines, "Synoptic Period"),
+            "active_warning_raw": _alert_field(
+                lines, "Active Warning"),
+            "provenance": _prov("space_weather_alerts", now,
+                                evidence),
+        }
+        if query:
+            if query in ("g", "r", "s"):
+                if not (row["noaa_scale"] or "").lower(
+                ).startswith(query):
+                    continue
+            elif query not in (row["message_class"]
+                               or "").lower():
+                continue
+        rows.append(row)
+    rows.sort(key=lambda r: r["issue_datetime_utc"] or "",
+              reverse=True)
+    matched = len(rows)
+    by_class: dict[str, int] = {}
+    by_scale: dict[str, int] = {}
+    for row in rows:
+        key = row["message_class"] or "unclassified"
+        by_class[key] = by_class.get(key, 0) + 1
+        if row["noaa_scale"]:
+            by_scale[row["noaa_scale"]] = (
+                by_scale.get(row["noaa_scale"], 0) + 1)
+    active_warnings = sum(
+        1 for r in rows
+        if (r["active_warning_raw"] or "").upper() == "YES")
+    rows = rows[:limit]
+    return {"ok": True, "action": "space_weather_alerts",
+            "query": query or None, "window_days": days,
+            "count": len(rows), "matched_in_window": matched,
+            "total_in_rung": len(data),
+            "outside_window_named": outside_window,
+            "more_named": matched > len(rows),
+            "zero_results_named": len(rows) == 0,
+            "skipped_malformed_rows": skipped_malformed,
+            "counts_by_class": by_class,
+            "counts_by_noaa_scale": by_scale,
+            "active_warning_yes_count": active_warnings,
+            "alerts": rows,
+            "note": "issued SWPC messages as published, "
+                    "newest first; an alert in the window "
+                    "is not a guarantee the condition is "
+                    "still active — validity fields are "
+                    "raw as published and null where the "
+                    "message does not state them; query "
+                    "filters class (alert|warning|watch|"
+                    "summary) or NOAA scale family (g|r|s)",
+            "provenance": _prov("space_weather_alerts", now,
+                                evidence)}
+
+
+def _launch_windows(query: str, limit: int, fetch: Callable,
+                    now: float, evidence: str) -> dict:
+    qs = urllib.parse.urlencode(
+        {"limit": MAX_LIMIT, "mode": "detailed",
+         "ordering": "net"})
+    data = fetch("https://ll.thespacedevs.com/2.2.0/launch/"
+                 f"upcoming/?{qs}")
+    if not isinstance(data, dict) \
+            or not isinstance(data.get("results"), list):
+        raise ValueError("launch windows rung returned no "
+                         "results list")
+    needle = query.strip().lower()
+    rows = []
+    skipped_nameless = 0
+    for item in data["results"]:
+        if not isinstance(item, dict) or not item.get("name"):
+            skipped_nameless += 1
+            continue
+        net = _parse_utc(item.get("net"))
+        win_start = _parse_utc(item.get("window_start"))
+        win_end = _parse_utc(item.get("window_end"))
+        duration_minutes = None
+        if win_start and win_end \
+                and win_end >= win_start:
+            duration_minutes = round(
+                (win_end - win_start).total_seconds() / 60.0,
+                2)
+        if win_start and win_end:
+            if win_start.timestamp() <= now \
+                    <= win_end.timestamp():
+                window_state = "open_now_as_published"
+            elif now < win_start.timestamp():
+                window_state = "upcoming"
+            else:
+                window_state = "closed_as_published"
+        else:
+            window_state = "unknown_unpublished_window"
+        precision = _name_of(item.get("net_precision"))
+        provider = _name_of(
+            item.get("launch_service_provider")) \
+            or item.get("lsp_name")
+        pad_name = _name_of(item.get("pad")) \
+            or (item.get("pad")
+                if isinstance(item.get("pad"), str) else None)
+        location = _nested(item, "pad", "location", "name") \
+            or (item.get("location")
+                if isinstance(item.get("location"), str)
+                else None)
+        rocket = _nested(item, "rocket", "configuration",
+                         "full_name") or _nested(
+                             item, "rocket", "configuration",
+                             "name")
+        weather = item.get("weather_concerns")
+        row = {
+            "id": item.get("id"),
+            "name": item.get("name"),
+            "net_utc": item.get("net"),
+            "countdown_seconds": (
+                int(net.timestamp() - now) if net else None),
+            "net_precision": precision,
+            "precision_note": (
+                "NET precision is coarser than a minute; "
+                "do not read the countdown or window as "
+                "exact to the second"
+                if (precision or "").lower() not in
+                ("second", "minute") else None),
+            "status": _name_of(item.get("status")),
+            "provider": provider,
+            "rocket": rocket,
+            "mission": _nested(item, "mission", "name")
+                       or (item.get("mission")
+                           if isinstance(item.get("mission"),
+                                         str) else None),
+            "mission_type": _nested(item, "mission", "type")
+                            or item.get("mission_type"),
+            "orbit": _nested(item, "mission", "orbit",
+                             "name") or item.get("orbit"),
+            "pad": pad_name,
+            "pad_latitude": _to_float(
+                _nested(item, "pad", "latitude")),
+            "pad_longitude": _to_float(
+                _nested(item, "pad", "longitude")),
+            "location": location,
+            "country_code": _nested(
+                item, "pad", "location", "country_code"),
+            "window_start_utc": item.get("window_start"),
+            "window_end_utc": item.get("window_end"),
+            "window_duration_minutes": duration_minutes,
+            "instantaneous_window": (
+                duration_minutes == 0.0
+                if duration_minutes is not None else None),
+            "window_state": window_state,
+            "seconds_to_window_start": (
+                int(win_start.timestamp() - now)
+                if win_start else None),
+            "seconds_to_window_end": (
+                int(win_end.timestamp() - now)
+                if win_end else None),
+            "net_inside_window": (
+                bool(win_start <= net <= win_end)
+                if net and win_start and win_end else None),
+            "probability_percent": _to_float(
+                item.get("probability")),
+            "weather_concerns": _truncated(weather, 300),
+            "hold_reason": (item.get("holdreason")
+                            or None),
+            "fail_reason": (item.get("failreason")
+                            or None),
+            "in_hold": item.get("inhold"),
+            "tbd_time": item.get("tbdtime"),
+            "tbd_date": item.get("tbddate"),
+            "provenance": _prov("launch_windows", now,
+                                evidence),
+        }
+        if needle and needle not in " ".join(
+                str(row[k] or "") for k in
+                ("name", "provider", "pad", "location",
+                 "rocket", "mission")).lower():
+            continue
+        rows.append(row)
+    matched = len(rows)
+    rows = rows[:limit]
+    total = data.get("count")
+    upcoming_starts = [
+        r for r in rows
+        if r["seconds_to_window_start"] is not None
+        and r["seconds_to_window_start"] > 0]
+    return {"ok": True, "action": "launch_windows",
+            "query": query or None,
+            "count": len(rows), "matched_in_page": matched,
+            "total_upcoming_as_published": total,
+            "page_cap": MAX_LIMIT,
+            "more_named": bool(
+                (isinstance(total, int)
+                 and total > len(rows))
+                or matched > len(rows)),
+            "zero_results_named": len(rows) == 0,
+            "skipped_nameless_rows": skipped_nameless,
+            "open_now_count": sum(
+                1 for r in rows
+                if r["window_state"]
+                == "open_now_as_published"),
+            "instantaneous_count": sum(
+                1 for r in rows
+                if r["instantaneous_window"]),
+            "with_probability_count": sum(
+                1 for r in rows
+                if r["probability_percent"] is not None),
+            "with_weather_concerns_count": sum(
+                1 for r in rows
+                if r["weather_concerns"] is not None),
+            "next_window": (min(
+                upcoming_starts,
+                key=lambda r: r["seconds_to_window_start"])
+                if upcoming_starts else None),
+            "windows": rows,
+            "note": "detailed-mode upcoming page only "
+                    "(page cap named); probability and "
+                    "weather_concerns are as published by "
+                    "the rung, not a local forecast model; "
+                    "empty hold/fail reasons are normalised "
+                    "to null; nulls are unpublished, never "
+                    "filled; query filters the fetched "
+                    "page only",
+            "provenance": _prov("launch_windows", now,
+                                evidence)}
+
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -3757,6 +4410,43 @@ def parse_ask(text: str) -> dict[str, Any]:
                     "planets": "planet", "stars": "star",
                     "moon": "moon"}[kind]
                 break
+        return out
+    if re.search(r"\bcomets?\b", low):
+        out = {"action": "comets", "days": 180,
+               "max_dist_au": 0.5, **point}
+        m = re.search(r"(?:next|for)\s+(\d+)\s+days?", low)
+        if m:
+            out["days"] = int(m.group(1))
+        if "closest" in low:
+            out["sort"] = "dist"
+        return out
+    if re.search(r"\b(aurora|northern lights|"
+                 r"southern lights)\b", low):
+        out = {"action": "aurora", "hours": 48, **point}
+        m = re.search(r"(?:next|for)\s+(\d+)\s+hours?", low)
+        if m:
+            out["hours"] = int(m.group(1))
+        return out
+    if re.search(r"\b(space weather (alerts?|warnings?|"
+                 r"watches)|swpc alerts?|geomagnetic "
+                 r"(alerts?|warnings?))\b", low):
+        out = {"action": "space_weather_alerts", "days": 7}
+        if "geomagnetic" in low:
+            out["query"] = "g"
+        elif "warning" in low:
+            out["query"] = "warning"
+        elif "watch" in low:
+            out["query"] = "watch"
+        m = re.search(r"(?:next|for|last)\s+(\d+)\s+days?",
+                      low)
+        if m:
+            out["days"] = int(m.group(1))
+        return out
+    if re.search(r"\blaunch windows?\b", low):
+        out = {"action": "launch_windows"}
+        m = re.search(r"launch windows?\s+for\s+(.+)$", low)
+        if m:
+            out["query"] = m.group(1).strip()
         return out
     m = re.search(r"launch detail\s+([0-9a-fA-F-]{36})\b", low)
     if m:
@@ -3914,6 +4604,10 @@ def parse_ask(text: str) -> dict[str, Any]:
                 "solstice', 'who is in space', 'space "
                 "stations', 'conjunctions next 90 days', "
                 "'observing plan at 6.45, 3.39', "
+                "'comets near earth next 180 days', "
+                "'aurora tonight at 64.1, -21.9', "
+                "'space weather alerts', "
+                "'launch windows', "
                 "'asteroids near earth next 14 "
                 "days', 'space weather', 'exoplanets for "
                 "TRAPPIST-1', 'sky brief at 6.45, 3.39'")
@@ -3948,6 +4642,7 @@ def space_observatory(
         hours = parsed.get("hours", hours)
         sort = parsed.get("sort", sort)
         query = parsed.get("query", query)
+        max_dist_au = parsed.get("max_dist_au", max_dist_au)
         norad_id = parsed.get("norad_id", norad_id)
         launch_id = parsed.get("launch_id", launch_id)
     now = _now()
@@ -3972,6 +4667,11 @@ def space_observatory(
                              f"1..{MAX_SEASON_DAYS}",
                          "conjunction_days":
                              f"1..{MAX_CONJUNCTION_DAYS}",
+                         "comet_days": f"1..{MAX_COMET_DAYS}",
+                         "aurora_hours":
+                             f"1..{MAX_AURORA_HOURS}",
+                         "alert_days": f"1..{MAX_ALERT_DAYS}",
+                         "launch_window_page_cap": MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -4198,6 +4898,55 @@ def space_observatory(
                     f"of {_PLAN_KINDS}, got {query!r}")
             return _observing_plan(kind_filter, limit_v,
                                    point[0], point[1], now)
+        if action == "comets":
+            days_v = _int("days", days, 1, MAX_COMET_DAYS)
+            if isinstance(days_v, dict):
+                return days_v
+            dist_v = _num("max_dist_au", max_dist_au,
+                          0.001, 0.5)
+            if isinstance(dist_v, dict):
+                return dist_v
+            if sort not in ("date", "dist"):
+                return _bad(f"sort must be 'date' or 'dist', "
+                            f"got {sort!r}")
+            if query and (not isinstance(query, str)
+                          or len(query.strip()) > MAX_QUERY):
+                return _bad(f"query must be a string "
+                            f"<= {MAX_QUERY} chars")
+            return _comets(query or "", days_v, limit_v,
+                           dist_v, sort, fetch, now, evidence)
+        if action == "aurora":
+            point = _point(latitude, longitude,
+                           required=False)
+            if isinstance(point, dict):
+                return point
+            hours_v = _int("hours", hours, 1,
+                           MAX_AURORA_HOURS)
+            if isinstance(hours_v, dict):
+                return hours_v
+            return _aurora(hours_v, limit_v, point[0],
+                           point[1], fetch, now, evidence)
+        if action == "space_weather_alerts":
+            days_v = _int("days", days, 1, MAX_ALERT_DAYS)
+            if isinstance(days_v, dict):
+                return days_v
+            kind_filter = (query or "").strip().lower() \
+                if isinstance(query, str) else None
+            if kind_filter not in _ALERT_FILTERS:
+                return _bad(
+                    "space_weather_alerts query must be '' "
+                    "or one of alert|warning|watch|summary|"
+                    f"g|r|s, got {query!r}")
+            return _space_weather_alerts(
+                kind_filter, days_v, limit_v, fetch, now,
+                evidence)
+        if action == "launch_windows":
+            if query and (not isinstance(query, str)
+                          or len(query.strip()) > MAX_QUERY):
+                return _bad(f"query must be a string "
+                            f"<= {MAX_QUERY} chars")
+            return _launch_windows(query or "", limit_v,
+                                   fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -4242,6 +4991,12 @@ def space_observatory(
                                      fetch, now, evidence)),
                 ("launches", lambda: _launches(3, fetch, now,
                                                evidence)),
+                ("comets", lambda: _comets(
+                    "", 180, 3, 0.5, "dist", fetch, now,
+                    evidence)),
+                ("aurora", lambda: _aurora(
+                    48, 8, point[0], point[1], fetch, now,
+                    evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -4317,6 +5072,13 @@ def register(registry: Any) -> None:
             "people currently in space and space stations "
             "(Launch Library 2), planet/Moon/Sun conjunction "
             "scan, ranked observing plan for tonight, "
+            "comet close approaches (NASA/JPL SBDB kind=c), "
+            "aurora Kp-forecast blocks with observer "
+            "darkness (NOAA SWPC, heuristic named), space "
+            "weather alert/watch/warning messages parsed "
+            "(NOAA SWPC), launch windows with probability/"
+            "weather as published (Launch Library 2 "
+            "detailed), "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -4332,14 +5094,17 @@ def register(registry: Any) -> None:
             "'sunrise at 6.45, 3.39', 'next solstice', "
             "'who is in space', 'space stations', "
             "'conjunctions next 90 days', 'observing plan "
-            "at 6.45, 3.39', "
+            "at 6.45, 3.39', 'comets near earth next 180 "
+            "days', 'aurora tonight at 64.1, -21.9', "
+            "'space weather alerts', 'launch windows', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
             "satellite|moon|meteors|launch_detail|planets|"
             "eclipses|stars|constellations|deep_sky|sun|"
             "seasons|people_in_space|stations|conjunctions|"
-            "observing_plan|ask."),
+            "observing_plan|comets|aurora|"
+            "space_weather_alerts|launch_windows|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -4365,6 +5130,10 @@ def register(registry: Any) -> None:
             "stations": Capability.NET_OUT,
             "conjunctions": Capability.MEM_READ,
             "observing_plan": Capability.MEM_READ,
+            "comets": Capability.NET_OUT,
+            "aurora": Capability.NET_OUT,
+            "space_weather_alerts": Capability.NET_OUT,
+            "launch_windows": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -4383,7 +5152,10 @@ def register(registry: Any) -> None:
                         "space.people_in_space",
                         "space.stations",
                         "space.conjunctions",
-                        "space.observing_plan"],
+                        "space.observing_plan",
+                        "space.comets", "space.aurora",
+                        "space.space_weather_alerts",
+                        "space.launch_windows"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -4396,28 +5168,34 @@ def register(registry: Any) -> None:
                       "eclipses|stars|constellations|"
                       "deep_sky|sun|seasons|people_in_space|"
                       "stations|conjunctions|observing_plan|"
-                      "ask",
+                      "comets|aurora|space_weather_alerts|"
+                      "launch_windows|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
                      "deep-sky search, season kind "
                      "equinox|solstice|perihelion|aphelion, "
                      "people/station page filter, conjunction "
-                     "kind planet|moon|sun or planet name, or "
+                     "kind planet|moon|sun or planet name, "
                      "observing-plan kind planet|moon|star|"
-                     "deep_sky|constellation (<=200 chars)",
+                     "deep_sky|constellation, comet "
+                     "designation/fullname filter, alert "
+                     "class alert|warning|watch|summary or "
+                     "scale family g|r|s, or launch-window "
+                     "page filter (<=200 chars)",
             "text": "str — plain words for ask",
             "latitude": "float — observer -90..90",
             "longitude": "float — observer -180..180",
             "days": "int — NEO window 1..60, meteors/"
-                    "conjunctions 1..366, eclipses/seasons "
-                    "1..1095",
+                    "conjunctions/comets 1..366, alerts "
+                    "1..30, eclipses/seasons 1..1095",
             "limit": "int — page size 1..25",
-            "hours": "int — pass window 1..72",
+            "hours": "int — pass/aurora horizon 1..72",
             "min_elevation": "float — pass elevation floor 0..80",
-            "max_dist_au": "float — NEO distance cap 0.001..0.5",
-            "sort": "str — neo/conjunctions sort date|dist "
-                    "(dist = closest separation)",
+            "max_dist_au": "float — NEO/comet distance cap "
+                           "0.001..0.5",
+            "sort": "str — neo/comets/conjunctions sort "
+                    "date|dist (dist = closest)",
             "norad_id": "int — satellite NORAD id 1..999999",
             "launch_id": "str — Launch Library launch UUID",
         },
@@ -4441,6 +5219,10 @@ def register(registry: Any) -> None:
                   "space stations",
                   "conjunctions next 90 days",
                   "observing plan at 6.45, 3.39",
+                  "comets near earth next 180 days",
+                  "aurora tonight at 64.1, -21.9",
+                  "space weather alerts",
+                  "launch windows",
                   "next launches",
                   "asteroids near earth next 14 days",
                   "space weather",
