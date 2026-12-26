@@ -27,6 +27,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
+from .errors import CloudCamError
 from .protocol import CloudCamPoint
 
 __all__ = [
@@ -81,12 +82,32 @@ class StagedFrame:
         }
 
 
+def _strict_grid(width, height):
+    for value in (width, height):
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or value < 1:
+            raise CloudCamError(
+                "stage grid width/height must be integers >= 1",
+                kind="bad_grid")
+    return width, height
+
+
+def _strict_points(points):
+    if isinstance(points, (str, bytes)) or not isinstance(
+            points, (list, tuple)) or any(
+            not isinstance(pt, CloudCamPoint) for pt in points):
+        raise CloudCamError(
+            "staging takes a list of CloudCamPoint values",
+            kind="bad_frame")
+    return list(points)
+
+
 def stage_frame(points: list[CloudCamPoint], width: int,
                 height: int) -> StagedFrame:
     """Pack points into the position + colour buffers."""
-    cells = int(width) * int(height)
-    if cells < 1:
-        raise ValueError("stage grid must have at least one cell")
+    width, height = _strict_grid(width, height)
+    points = _strict_points(points)
+    cells = width * height
     packed = min(len(points), cells)
     dropped = len(points) - packed
     positions = bytearray(cells * 4 * 4)
@@ -104,7 +125,7 @@ def stage_frame(points: list[CloudCamPoint], width: int,
                          HIDDEN_POSITION, HIDDEN_POSITION,
                          HIDDEN_POSITION, 1.0)
         # colours stay zero: alpha 0 hides the texel.
-    return StagedFrame(width=int(width), height=int(height),
+    return StagedFrame(width=width, height=height,
                        positions=bytes(positions), colors=bytes(colors),
                        packed=packed, hidden=cells - packed,
                        dropped=dropped, placeholder=False,
@@ -115,24 +136,23 @@ def placeholder_grid(width: int, height: int) -> StagedFrame:
     """The flat gradient plane the clone renders until the first
     frame arrives: x ramps -500..500 across, y ramps -500..500
     down, z = 0; colours ramp red across, green down, alpha 10."""
-    cells = int(width) * int(height)
-    if cells < 1:
-        raise ValueError("stage grid must have at least one cell")
+    width, height = _strict_grid(width, height)
+    cells = width * height
     positions = bytearray(cells * 4 * 4)
     colors = bytearray(cells * 4)
-    for y in range(int(height)):
-        for x in range(int(width)):
-            i = x + y * int(width)
+    for y in range(height):
+        for x in range(width):
+            i = x + y * width
             struct.pack_into(
                 "<ffff", positions, i * 16,
-                float(x) / int(width) * 1000 - 500,
-                float(y) / int(height) * 1000 - 500,
+                float(x) / width * 1000 - 500,
+                float(y) / height * 1000 - 500,
                 0.0, 1.0)
             colors[i * 4 + 0] = 0
-            colors[i * 4 + 1] = int(float(y) / int(height) * 255)
-            colors[i * 4 + 2] = int(float(x) / int(width) * 255)
+            colors[i * 4 + 1] = int(float(y) / height * 255)
+            colors[i * 4 + 2] = int(float(x) / width * 255)
             colors[i * 4 + 3] = 10
-    return StagedFrame(width=int(width), height=int(height),
+    return StagedFrame(width=width, height=height,
                        positions=bytes(positions), colors=bytes(colors),
                        packed=0, hidden=cells, dropped=0,
                        placeholder=True, point_count=0)
@@ -142,6 +162,7 @@ def frame_bounds(points: list[CloudCamPoint]) -> dict:
     """Min/max/centroid of a frame, millimetres. Empty frames
     report zeros, not an error — a frame with no points is a
     fact, not a failure."""
+    points = _strict_points(points)
     if not points:
         return {"count": 0,
                 "min": [0.0, 0.0, 0.0], "max": [0.0, 0.0, 0.0],

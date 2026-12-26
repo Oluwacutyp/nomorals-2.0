@@ -23,10 +23,13 @@ from .protocol import (
     encode_length_packet,
 )
 from .registry import (
+    drop_session,
     get_session,
     list_sessions,
     load_session,
+    peek_session,
     reset_sessions,
+    sessions_snapshot,
 )
 from .render import render_projection, write_ply
 from .ring import PointCloudFrame, RingBuffer
@@ -63,15 +66,18 @@ __all__ = [
     "decode_data_packet",
     "decode_length_packet",
     "depth_shade",
+    "drop_session",
     "encode_data_packet",
     "encode_length_packet",
     "frame_bounds",
     "get_session",
     "list_sessions",
     "load_session",
+    "peek_session",
     "placeholder_grid",
     "render_projection",
     "reset_sessions",
+    "sessions_snapshot",
     "stage_frame",
     "write_ply",
 ]

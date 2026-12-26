@@ -663,7 +663,7 @@ def mocap_query(action: str = "status", *, query: str = "",
     unknown = sorted(set(args) - allowed_params)
     if unknown:
         return _mc_err(
-            f"{action} does not take params: "
+            f"{action} does not take params (unknown keys): "
             f"{', '.join(unknown)}", action=action)
     err = _check_params(action, args)
     if err:

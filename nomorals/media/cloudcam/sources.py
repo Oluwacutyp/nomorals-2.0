@@ -66,6 +66,23 @@ def depth_shade(points: list[tuple[float, float, float]]
     depth (near = blue, far = red, mid green), alpha 255 — the
     colour is derived from the only signal a depth frame has,
     and it is named as derived wherever it is used."""
+    if isinstance(points, (str, bytes)) or not isinstance(
+            points, (list, tuple)):
+        raise CloudCamError(
+            "depth shading takes a list of [x, y, z] points",
+            kind="bad_point")
+    cleaned = []
+    for item in points:
+        if isinstance(item, (str, bytes)) or not isinstance(
+                item, (list, tuple)) or len(item) != 3 or any(
+                isinstance(v, bool) or not isinstance(
+                    v, (int, float)) for v in item):
+            raise CloudCamError(
+                "depth points must be [x, y, z] numbers",
+                kind="bad_point")
+        cleaned.append((float(item[0]), float(item[1]),
+                        float(item[2])))
+    points = cleaned
     if not points:
         return []
     depths = [p[2] for p in points]
@@ -104,6 +121,10 @@ class CallableSource(FrameSource):
         if not callable(fn):
             raise CloudCamError("callable source needs a callable",
                                 kind="bad_source")
+        if not isinstance(source, str) or not source.strip():
+            raise CloudCamError(
+                "callable source label must be a string",
+                kind="bad_source")
         self._fn = fn
         # The label IS the kind: an idle session reports "idle",
         # not the class name — status must name the source the
@@ -126,6 +147,16 @@ class ZmqSource(FrameSource):
 
     def __init__(self, endpoint: str = DEFAULT_ENDPOINT, *,
                  bind: bool = True) -> None:
+        if not isinstance(endpoint, str) or not endpoint.strip() \
+                or "\x00" in endpoint:
+            raise CloudCamError(
+                "ZeroMQ endpoint must be a string",
+                kind="bad_source")
+        if not isinstance(bind, bool):
+            raise CloudCamError(
+                "ZeroMQ bind must be true or false",
+                kind="bad_source")
+        endpoint = endpoint.strip()
         try:
             import zmq
         except ImportError as exc:
@@ -145,9 +176,11 @@ class ZmqSource(FrameSource):
                 self._socket.connect(endpoint)
         except zmq.ZMQError as exc:
             self._socket.close()
+            # The endpoint is never echoed: it may carry
+            # credentials in a tcp://user:pass@host form.
             raise CloudCamError(
                 f"ZeroMQ cannot {'bind' if bind else 'connect to'} "
-                f"{endpoint}: {exc}",
+                f"that endpoint: {exc}",
                 kind="zmq_bind") from exc
 
     def poll(self) -> list[FrameEvent]:
@@ -182,6 +215,9 @@ class StoreSource(FrameSource):
     kind = "store"
 
     def __init__(self, store: Any, *, channel: str = "pointcloud") -> None:
+        if not isinstance(channel, str) or not channel.strip():
+            raise CloudCamError(
+                "store channel must be a string", kind="bad_source")
         if store is None:
             raise CloudCamError(
                 "store source needs a mocap store — the cloudcam "
@@ -233,10 +269,22 @@ class FileSource(FrameSource):
     kind = "file"
 
     def __init__(self, path: str | Path) -> None:
+        if not isinstance(path, (str, Path)) or not str(path).strip() \
+                or "\x00" in str(path):
+            raise CloudCamError(
+                "file source needs a path string", kind="bad_source")
         target = Path(path).expanduser()
-        if not target.exists():
-            raise CloudCamError(f"no cloudcam file at {target}",
-                                kind="missing_file")
+        if target.is_symlink():
+            raise CloudCamError(
+                "cloudcam file is a symlink — refusing to read "
+                "through it", kind="symlink_file")
+        if target.is_dir():
+            raise CloudCamError(
+                "cloudcam file path is a directory",
+                kind="bad_file")
+        if not target.is_file():
+            raise CloudCamError(
+                "no such cloudcam file", kind="missing_file")
         self.path = target
         self._frames: list[list[CloudCamPoint]] = []
         self._index = 0
@@ -248,14 +296,14 @@ class FileSource(FrameSource):
                 self._load_ply(target)
             else:
                 raise CloudCamError(
-                    f"cloudcam file {target} must be .json or .ply, "
-                    f"got {suffix or 'no suffix'}",
+                    "cloudcam file must be .json or .ply, got "
+                    f"{suffix or 'no suffix'}",
                     kind="bad_file")
         except CloudCamError:
             raise
         except (ValueError, OSError) as exc:
             raise CloudCamError(
-                f"cloudcam file {target} is unreadable: {exc}",
+                "cloudcam file is unreadable or damaged",
                 kind="bad_file") from exc
 
     def _load_json(self, target: Path) -> None:
@@ -263,7 +311,7 @@ class FileSource(FrameSource):
         frames = blob.get("frames") if isinstance(blob, dict) else None
         if not isinstance(frames, list):
             raise CloudCamError(
-                f"cloudcam JSON {target} needs a 'frames' list",
+                "cloudcam JSON needs a 'frames' list",
                 kind="bad_file")
         for raw_frame in frames:
             self._frames.append(_coerce_points(raw_frame))
@@ -283,13 +331,18 @@ class FileSource(FrameSource):
 def _payload_points(payload: Any) -> list[CloudCamPoint]:
     """A pointcloud-channel payload → shaded points. A payload
     without points yields ``[]`` (nothing to stream)."""
+    if payload is None:
+        return []
     if not isinstance(payload, dict):
-        return []
+        raise CloudCamError(
+            "pointcloud payload must be an object",
+            kind="bad_frame")
     raw = payload.get("points")
-    if not raw:
+    if raw is None or raw == []:
         return []
-    return depth_shade([(float(p[0]), float(p[1]), float(p[2]))
-                        for p in raw])
+    # depth_shade validates every point by name; a garbage
+    # payload is recorded by the poller, never half-streamed.
+    return depth_shade(raw)
 
 
 def _coerce_points(raw: Any) -> list[CloudCamPoint]:
@@ -303,34 +356,66 @@ def _coerce_points(raw: Any) -> list[CloudCamPoint]:
             f"{type(raw).__name__}",
             kind="bad_frame")
     points: list[CloudCamPoint] = []
+
+    def _num(value: Any) -> float:
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float)):
+            raise CloudCamError(
+                "point coordinates must be numbers",
+                kind="bad_point")
+        return float(value)
+
+    def _byte(value: Any) -> int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise CloudCamError(
+                "point colours must be integers 0-255",
+                kind="bad_point")
+        return value
+
     for item in raw:
         if isinstance(item, CloudCamPoint):
             points.append(item)
-        elif isinstance(item, dict):
+        elif all(hasattr(item, axis) for axis in ("x", "y", "z")):
+            # Duck-typed points (the ingest organ's Point)
+            # convert through the same validation.
             points.append(CloudCamPoint(
-                x=float(item["x"]), y=float(item["y"]),
-                z=float(item["z"]),
-                r=int(item.get("r", 255)), g=int(item.get("g", 255)),
-                b=int(item.get("b", 255)), a=int(item.get("a", 255))))
-        elif isinstance(item, (list, tuple)) and len(item) in (3, 4, 7):
+                x=_num(item.x), y=_num(item.y), z=_num(item.z),
+                r=_byte(getattr(item, "r", 255)),
+                g=_byte(getattr(item, "g", 255)),
+                b=_byte(getattr(item, "b", 255)),
+                a=_byte(getattr(item, "a", 255))))
+        elif isinstance(item, dict):
+            if not {"x", "y", "z"} <= set(item):
+                raise CloudCamError(
+                    "a point object needs x, y and z",
+                    kind="bad_point")
+            points.append(CloudCamPoint(
+                x=_num(item["x"]), y=_num(item["y"]),
+                z=_num(item["z"]),
+                r=_byte(item.get("r", 255)),
+                g=_byte(item.get("g", 255)),
+                b=_byte(item.get("b", 255)),
+                a=_byte(item.get("a", 255))))
+        elif isinstance(item, (list, tuple)) \
+                and len(item) in (3, 4, 7):
             if len(item) == 3:
                 points.append(CloudCamPoint(
-                    x=float(item[0]), y=float(item[1]),
-                    z=float(item[2])))
+                    x=_num(item[0]), y=_num(item[1]),
+                    z=_num(item[2])))
             elif len(item) == 4:
                 points.append(CloudCamPoint(
-                    x=float(item[0]), y=float(item[1]),
-                    z=float(item[2]), a=int(item[3])))
+                    x=_num(item[0]), y=_num(item[1]),
+                    z=_num(item[2]), a=_byte(item[3])))
             else:
                 points.append(CloudCamPoint(
-                    x=float(item[0]), y=float(item[1]),
-                    z=float(item[2]), r=int(item[3]),
-                    g=int(item[4]), b=int(item[5]),
-                    a=int(item[6])))
+                    x=_num(item[0]), y=_num(item[1]),
+                    z=_num(item[2]), r=_byte(item[3]),
+                    g=_byte(item[4]), b=_byte(item[5]),
+                    a=_byte(item[6])))
         else:
             raise CloudCamError(
-                f"unreadable point {item!r} — use [x, y, z], "
-                f"[x, y, z, r, g, b, a], or an object with x/y/z",
+                "unreadable point — use [x, y, z], "
+                "[x, y, z, r, g, b, a], or an object with x/y/z",
                 kind="bad_point")
     return points
 
@@ -341,12 +426,12 @@ def _parse_ply(text: str, target: Path) -> list[CloudCamPoint]:
     refused by name — it needs a real parser, not a guess."""
     lines = text.splitlines()
     if not lines or lines[0].strip() != "ply":
-        raise CloudCamError(f"PLY {target} does not start with 'ply'",
+        raise CloudCamError("PLY file does not start with 'ply'",
                             kind="bad_file")
     if len(lines) < 2 or lines[1].strip() != "format ascii 1.0":
         raise CloudCamError(
-            f"PLY {target} must be 'format ascii 1.0' — binary PLY "
-            f"is refused, not guessed",
+            "PLY file must be 'format ascii 1.0' — binary PLY "
+            "is refused, not guessed",
             kind="bad_file")
     count = 0
     props: list[str] = []
@@ -357,38 +442,69 @@ def _parse_ply(text: str, target: Path) -> list[CloudCamPoint]:
         if not parts:
             continue
         if parts[0] == "element":
+            if len(parts) != 3:
+                raise CloudCamError(
+                    "PLY element line is damaged", kind="bad_file")
             in_vertex = parts[1] == "vertex"
             if in_vertex:
-                count = int(parts[2])
+                try:
+                    count = int(parts[2])
+                except ValueError:
+                    raise CloudCamError(
+                        "PLY vertex count is damaged",
+                        kind="bad_file") from None
+                if count < 0 or str(count) != parts[2].lstrip("+"):
+                    raise CloudCamError(
+                        "PLY vertex count must be >= 0",
+                        kind="bad_file")
             continue
         if parts[0] == "property" and in_vertex:
+            if len(parts) < 3 or parts[-1] in props:
+                raise CloudCamError(
+                    "PLY property lines are damaged",
+                    kind="bad_file")
             props.append(parts[-1])
             continue
         if parts[0] == "end_header":
             header_end = i
             break
     if header_end is None:
-        raise CloudCamError(f"PLY {target} has no end_header",
+        raise CloudCamError("PLY file has no end_header",
                             kind="bad_file")
     if "x" not in props or "y" not in props or "z" not in props:
         raise CloudCamError(
-            f"PLY {target} has no x/y/z vertex properties",
+            "PLY file has no x/y/z vertex properties",
             kind="bad_file")
     idx = {name: props.index(name) for name in props}
     rows = lines[header_end + 1:header_end + 1 + count]
     if len(rows) < count:
         raise CloudCamError(
-            f"PLY {target} declares {count} vertices but holds "
+            f"PLY file declares {count} vertices but holds "
             f"{len(rows)} rows",
             kind="bad_file")
     points: list[CloudCamPoint] = []
     for row in rows:
         vals = row.split()
-        points.append(CloudCamPoint(
-            x=float(vals[idx["x"]]), y=float(vals[idx["y"]]),
-            z=float(vals[idx["z"]]),
-            r=int(float(vals[idx["red"]])) if "red" in idx else 255,
-            g=int(float(vals[idx["green"]])) if "green" in idx else 255,
-            b=int(float(vals[idx["blue"]])) if "blue" in idx else 255,
-            a=int(float(vals[idx["alpha"]])) if "alpha" in idx else 255))
+        if len(vals) < len(props):
+            raise CloudCamError(
+                "PLY vertex row is short — the file is damaged",
+                kind="bad_file")
+        try:
+            points.append(CloudCamPoint(
+                x=float(vals[idx["x"]]), y=float(vals[idx["y"]]),
+                z=float(vals[idx["z"]]),
+                r=int(float(vals[idx["red"]]))
+                if "red" in idx else 255,
+                g=int(float(vals[idx["green"]]))
+                if "green" in idx else 255,
+                b=int(float(vals[idx["blue"]]))
+                if "blue" in idx else 255,
+                a=int(float(vals[idx["alpha"]]))
+                if "alpha" in idx else 255))
+        except CloudCamError:
+            raise
+        except (ValueError, OverflowError):
+            raise CloudCamError(
+                "PLY vertex row is damaged", kind="bad_file"
+            ) from None
     return points

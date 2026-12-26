@@ -39,19 +39,28 @@ class CloudCamSession:
                  width: int = DEFAULT_WIDTH,
                  height: int = DEFAULT_HEIGHT,
                  capacity: int = DEFAULT_CAPACITY) -> None:
-        name = (name or "").strip()
-        if not name:
-            raise CloudCamError("session name must not be empty",
-                                kind="bad_session")
-        if width < 1 or height < 1:
+        if not isinstance(name, str) or not name.strip() \
+                or "/" in name or "\\" in name or "\x00" in name \
+                or name.strip() in (".", ".."):
             raise CloudCamError(
-                f"stage grid must be at least 1x1, got "
-                f"{width}x{height}",
-                kind="bad_grid")
+                "session name must be a plain name (no path "
+                "separators)", kind="bad_session")
+        name = name.strip()
+        if not isinstance(source, FrameSource):
+            raise CloudCamError(
+                "session source must be a frame source",
+                kind="bad_source")
+        for value in (width, height):
+            if isinstance(value, bool) or not isinstance(
+                    value, int) or value < 1:
+                raise CloudCamError(
+                    "stage grid width/height must be integers "
+                    ">= 1 (0 is refused, never widened)",
+                    kind="bad_grid")
         self.name = name
         self.source = source
-        self.width = int(width)
-        self.height = int(height)
+        self.width = width
+        self.height = height
         self.ring = RingBuffer(capacity=capacity)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -99,6 +108,16 @@ class CloudCamSession:
         self._thread = None
         return self.status()
 
+    def close(self) -> dict[str, Any]:
+        """Stop the poller and release the source (socket/file).
+        A replaced or dropped session never leaves its socket
+        bound behind it (wave 212)."""
+        result = self.stop()
+        close = getattr(self.source, "close", None)
+        if callable(close):
+            close()
+        return result
+
     def _poll_loop(self) -> None:
         """Poll the source, apply events to the ring. Errors are
         recorded and backed off, never fatal to the loop."""
@@ -115,7 +134,22 @@ class CloudCamSession:
                 self._error_count += 1
                 self._stop.wait(0.5)
                 continue
-            for is_begin, points in events:
+            if isinstance(events, (str, bytes)) or not isinstance(
+                    events, (list, tuple)):
+                self._last_error = "bad_frame: source poll " \
+                    "returned garbage, not frame events"
+                self._error_count += 1
+                self._stop.wait(0.5)
+                continue
+            for event in events:
+                if not isinstance(event, (list, tuple)) \
+                        or len(event) != 2 \
+                        or not isinstance(event[0], bool):
+                    self._last_error = "bad_frame: source " \
+                        "returned a damaged frame event"
+                    self._error_count += 1
+                    continue
+                is_begin, points = event
                 try:
                     if is_begin:
                         self.ring.new_frame(points,

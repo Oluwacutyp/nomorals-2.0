@@ -29,6 +29,18 @@ from .protocol import CloudCamPoint
 
 __all__ = ["PointCloudFrame", "RingBuffer"]
 
+
+def _strict_points(points):
+    """A frame is a list of points — a bare string is never
+    char-split into a frame, garbage never stored (wave 212)."""
+    if isinstance(points, (str, bytes)) or not isinstance(
+            points, (list, tuple)) or any(
+            not isinstance(pt, CloudCamPoint) for pt in points):
+        raise CloudCamError(
+            "a frame must be a list of CloudCamPoint values",
+            kind="bad_frame")
+    return list(points)
+
 DEFAULT_CAPACITY = 10
 
 
@@ -57,10 +69,12 @@ class RingBuffer:
     """
 
     def __init__(self, capacity: int = DEFAULT_CAPACITY) -> None:
-        capacity = int(capacity)
-        if capacity < 1:
+        # No int() laundering: True/"10"/2.5 are not a capacity,
+        # and 0 is refused, never silently widened (wave 212).
+        if isinstance(capacity, bool) or not isinstance(
+                capacity, int) or capacity < 1:
             raise CloudCamError(
-                f"ring capacity must be at least 1, got {capacity}",
+                "ring capacity must be an integer >= 1",
                 kind="bad_capacity")
         self._capacity = capacity
         # RLock: append_to_frame opens a frame via new_frame while
@@ -101,6 +115,10 @@ class RingBuffer:
                   *, source: str = "") -> int:
         """Open a new frame, advancing the write index. A slot
         holding a frame no reader ever saw counts as dropped."""
+        points = _strict_points(points)
+        if not isinstance(source, str):
+            raise CloudCamError(
+                "frame source must be a string", kind="bad_frame")
         _frame_cap = max_points_per_frame()
         if _frame_cap and len(points) > _frame_cap:
             raise CloudCamError(
@@ -125,6 +143,10 @@ class RingBuffer:
         """Append points to the frame in progress. With no frame
         open yet, this opens one (a sender that never sends
         command 2 still produces frames)."""
+        points = _strict_points(points)
+        if not isinstance(source, str):
+            raise CloudCamError(
+                "frame source must be a string", kind="bad_frame")
         with self._lock:
             current = self._slots[self._read_index]
             if current is None:

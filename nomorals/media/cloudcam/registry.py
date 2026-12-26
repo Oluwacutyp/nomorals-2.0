@@ -13,11 +13,22 @@ Sources by name: ``idle`` (nothing ever arrives — the
 placeholder), ``zmq`` (ZeroMQ PULL, CloudCam wire),
 ``store`` (the mocap store's pointcloud channel), ``file``
 (a JSON frames file or an ASCII PLY file).
+
+Wave 212: ``peek_session``/``sessions_snapshot`` are the read
+path — they create nothing, so a status/list read never
+materialises the default (the legacy ``get_session``/
+``list_sessions`` keep their create-on-first-use shape for the
+brain/CLI/chat surfaces that have always had it). A replace
+builds and validates the new session BEFORE the old poller is
+stopped, so a damaged file or a failed bind leaves the old
+stream running instead of half-replaced; the old source is
+closed on swap so its socket never stays bound.
 """
 
 from __future__ import annotations
 
 import contextlib
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -32,23 +43,49 @@ from .sources import (
 )
 
 __all__ = [
+    "drop_session",
     "get_session",
     "list_sessions",
     "load_session",
+    "peek_session",
     "reset_sessions",
+    "sessions_snapshot",
 ]
 
 _SESSIONS: dict[str, CloudCamSession] = {}
+_LOCK = threading.RLock()
+
+SOURCE_KINDS = ("idle", "zmq", "store", "file")
+
+
+def _strict_name(name: Any) -> str:
+    if not isinstance(name, str) or not name.strip() \
+            or "/" in name or "\\" in name or "\x00" in name \
+            or name.strip() in (".", ".."):
+        raise CloudCamError(
+            "session name must be a plain name (no path "
+            "separators)", kind="bad_session")
+    return name.strip()
 
 
 def _build_source(source: str, *, endpoint: str | None = None,
                   path: str | Path | None = None,
                   store: Any = None) -> FrameSource:
     """Name → a live source. Unknown names are refused by name."""
-    kind = (source or "").strip().lower() or "idle"
+    if not isinstance(source, str) or not source.strip():
+        raise CloudCamError(
+            "cloudcam source must be one of idle|zmq|store|file",
+            kind="bad_source")
+    kind = source.strip().lower()
     if kind == "idle":
         return CallableSource(lambda: None, source="idle")
     if kind == "zmq":
+        if endpoint is not None and (
+                not isinstance(endpoint, str)
+                or not endpoint.strip()):
+            raise CloudCamError(
+                "ZeroMQ endpoint must be a string",
+                kind="bad_source")
         return ZmqSource(endpoint or "tcp://*:8888")
     if kind == "store":
         return StoreSource(store)
@@ -59,8 +96,7 @@ def _build_source(source: str, *, endpoint: str | None = None,
                 kind="bad_source")
         return FileSource(path)
     raise CloudCamError(
-        f"unknown cloudcam source {source!r} — use one of "
-        f"idle|zmq|store|file",
+        "unknown cloudcam source — use one of idle|zmq|store|file",
         kind="bad_source")
 
 
@@ -70,53 +106,92 @@ def load_session(name: str, *, source: str = "idle",
                  store: Any = None,
                  width: int = 256, height: int = 256,
                  capacity: int = 10) -> CloudCamSession:
-    """Load (or replace) a named session. A replaced session's
-    poller is stopped first — a load never leaves two pollers
-    on one name."""
-    name = (name or "").strip()
-    if not name:
-        raise CloudCamError("session name must not be empty",
-                            kind="bad_session")
-    old = _SESSIONS.get(name)
-    if old is not None and old.running:
-        old.stop()
+    """Load (or replace) a named session. The new source and
+    session are built and validated first; only then is the old
+    poller stopped and its source closed — a failed load leaves
+    the old stream exactly as it was (wave 212 partial-replace
+    fix), and a load never leaves two pollers on one name."""
+    name = _strict_name(name)
     built = _build_source(source, endpoint=endpoint, path=path,
                           store=store)
-    session = CloudCamSession(name, built, width=width,
-                              height=height, capacity=capacity)
-    _SESSIONS[name] = session
+    try:
+        session = CloudCamSession(name, built, width=width,
+                                  height=height,
+                                  capacity=capacity)
+    except BaseException:
+        with contextlib.suppress(Exception):
+            built.close()
+        raise
+    with _LOCK:
+        old = _SESSIONS.get(name)
+        _SESSIONS[name] = session
+    if old is not None and old is not session:
+        with contextlib.suppress(Exception):
+            old.close()
     return session
+
+
+def peek_session(name: str = "default") -> CloudCamSession | None:
+    """The named session if loaded, else ``None`` — creates
+    nothing (the composed query's read path, wave 212)."""
+    name = _strict_name(name)
+    with _LOCK:
+        return _SESSIONS.get(name)
+
+
+def sessions_snapshot() -> list[dict[str, Any]]:
+    """Every loaded session, in load order — creates nothing."""
+    with _LOCK:
+        items = list(_SESSIONS.items())
+    return [dict({"name": name}, **session.to_dict())
+            for name, session in items]
+
+
+def drop_session(name: str) -> dict[str, Any]:
+    """Stop, close and forget a session. Unknown names are
+    refused by name; nothing is created to drop it."""
+    name = _strict_name(name)
+    with _LOCK:
+        session = _SESSIONS.pop(name, None)
+    if session is None:
+        raise CloudCamError(
+            "no cloudcam session by that name — nothing dropped",
+            kind="unknown_session")
+    session.close()
+    return {"name": name, "dropped": True}
 
 
 def get_session(name: str = "default") -> CloudCamSession:
     """The named session — the default is created on first use
     (idle source, placeholder grid). An unknown name is refused
     by name."""
-    name = (name or "").strip() or "default"
-    session = _SESSIONS.get(name)
+    if name is None or (isinstance(name, str) and not name.strip()):
+        name = "default"
+    name = _strict_name(name)
+    session = peek_session(name)
     if session is None:
         if name == "default":
-            session = load_session("default")
-            return session
+            return load_session("default")
         raise CloudCamError(
-            f"no cloudcam session {name!r} — load it first "
-            f"(cloudcam start / nm cloudcam start)",
+            "no cloudcam session by that name — load it first "
+            "(cloudcam start / nm cloudcam start)",
             kind="unknown_session")
     return session
 
 
 def list_sessions() -> list[dict[str, Any]]:
-    """Every loaded session, in load order."""
-    if "default" not in _SESSIONS:
+    """Every loaded session, in load order (legacy shape: the
+    default is created on first use)."""
+    if peek_session("default") is None:
         get_session("default")
-    return [dict({"name": name}, **session.to_dict())
-            for name, session in _SESSIONS.items()]
+    return sessions_snapshot()
 
 
 def reset_sessions() -> None:
     """Stop every poller and drop every session (tests)."""
-    for session in list(_SESSIONS.values()):
-        if session.running:
-            with contextlib.suppress(CloudCamError):
-                session.stop()
-    _SESSIONS.clear()
+    with _LOCK:
+        sessions = list(_SESSIONS.values())
+        _SESSIONS.clear()
+    for session in sessions:
+        with contextlib.suppress(Exception):
+            session.close()

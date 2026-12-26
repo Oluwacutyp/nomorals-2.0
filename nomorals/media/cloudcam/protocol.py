@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 import struct
 from dataclasses import dataclass
+from typing import Any
 
 from ..caps import max_points_per_packet
 from .errors import CloudCamError
@@ -72,15 +73,19 @@ class CloudCamPoint:
     def __post_init__(self) -> None:
         for name in ("x", "y", "z"):
             value = getattr(self, name)
-            if not isinstance(value, (int, float)) or not math.isfinite(value):
+            # bool is an int subclass: True must never launder
+            # into the coordinate 1.0 (wave 212 sibling fix).
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float)) or not math.isfinite(value):
                 raise CloudCamError(
-                    f"point {name} must be a finite number, got {value!r}",
+                    f"point {name} must be a finite number",
                     kind="bad_point")
         for name in ("r", "g", "b", "a"):
             value = getattr(self, name)
-            if not isinstance(value, int) or not 0 <= value <= 255:
+            if isinstance(value, bool) or not isinstance(
+                    value, int) or not 0 <= value <= 255:
                 raise CloudCamError(
-                    f"point {name} must be a byte 0-255, got {value!r}",
+                    f"point {name} must be a byte 0-255",
                     kind="bad_point")
 
     def as_tuple(self) -> tuple[float, float, float, int, int, int, int]:
@@ -89,9 +94,33 @@ class CloudCamPoint:
                 self.r, self.g, self.b, self.a)
 
 
+def _strict_command(command: Any) -> int:
+    if isinstance(command, bool) or not isinstance(command, int) \
+            or not -(2 ** 31) <= command < 2 ** 31:
+        raise CloudCamError(
+            "packet command must be a 32-bit integer",
+            kind="bad_packet")
+    return command
+
+
 def encode_data_packet(points: list[CloudCamPoint], *,
                        command: int = COMMAND_BEGIN) -> bytes:
     """One data packet: 8-byte header + the points, packed."""
+    command = _strict_command(command)
+    if isinstance(points, (str, bytes)) or not isinstance(
+            points, (list, tuple)):
+        raise CloudCamError(
+            "a packet carries a list of points",
+            kind="bad_packet")
+    # Duck-typed points (the ingest organ's Point) encode too —
+    # validated through CloudCamPoint, never trusted raw.
+    points = [p if isinstance(p, CloudCamPoint) else
+              CloudCamPoint(
+                  x=getattr(p, "x", None), y=getattr(p, "y", None),
+                  z=getattr(p, "z", None),
+                  r=getattr(p, "r", 255), g=getattr(p, "g", 255),
+                  b=getattr(p, "b", 255), a=getattr(p, "a", 255))
+              for p in points]
     _packet_cap = max_points_per_packet()
     if _packet_cap and len(points) > _packet_cap:
         raise CloudCamError(
@@ -102,12 +131,16 @@ def encode_data_packet(points: list[CloudCamPoint], *,
     body = b"".join(_POINT_STRUCT.pack(
         float(p.x), float(p.y), float(p.z), p.r, p.g, p.b, p.a)
         for p in points)
-    return _HEADER_STRUCT.pack(int(command), len(points)) + body
+    return _HEADER_STRUCT.pack(command, len(points)) + body
 
 
 def decode_data_packet(data: bytes) -> tuple[int, list[CloudCamPoint]]:
     """Parse one data packet. Refuses short, mismatched, negative,
     or over-cap packets by name."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise CloudCamError(
+            "a data packet must be bytes", kind="bad_packet")
+    data = bytes(data)
     if len(data) < _HEADER_STRUCT.size:
         raise CloudCamError(
             f"data packet is {len(data)} bytes, shorter than the "
@@ -142,11 +175,21 @@ def decode_data_packet(data: bytes) -> tuple[int, list[CloudCamPoint]]:
 
 def encode_length_packet(command: int, length: int) -> bytes:
     """A pre-announcement packet: command + the point count."""
-    return _HEADER_STRUCT.pack(int(command), int(length))
+    command = _strict_command(command)
+    if isinstance(length, bool) or not isinstance(length, int) \
+            or length < 0 or length >= 2 ** 31:
+        raise CloudCamError(
+            "length packet count must be a non-negative integer",
+            kind="bad_packet")
+    return _HEADER_STRUCT.pack(command, length)
 
 
 def decode_length_packet(data: bytes) -> tuple[int, int]:
     """Parse a pre-announcement packet. Exactly 8 bytes."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise CloudCamError(
+            "a length packet must be bytes", kind="bad_packet")
+    data = bytes(data)
     if len(data) != _HEADER_STRUCT.size:
         raise CloudCamError(
             f"length packet is {len(data)} bytes, must be exactly "

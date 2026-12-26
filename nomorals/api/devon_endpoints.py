@@ -561,6 +561,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/camwall", "devon_camwall"),
     ("GET", "/v1/devon/mocap", "devon_mocap"),
     ("POST", "/v1/devon/mocap", "devon_mocap"),
+    ("GET", "/v1/devon/cloudcam", "devon_cloudcam"),
+    ("POST", "/v1/devon/cloudcam", "devon_cloudcam"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -794,6 +796,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/camwall": "Camwall load/start/stop/drop/tick/pause/resume/focus/wall/server/rows/add/snapshot/export/serve/unserve + reads (JSON {action, query, name, camera, path, output, config, camera_entry, rows, server, host, port, title, overwrite, wait, limit, offset}; writes POST-only so a cameras config with camera passwords, a config/output path and a camera entry never ride a query string, rows 0 refused and port 0 picks a free port, wait/overwrite must be real booleans, a damaged config leaves the old wall running, no config/wall/camera/frame/export 404, damaged config/symlinked output or non-empty export 403, unwritable snapshot 503, camera fetch failure 502)",
     "GET /v1/devon/mocap": "Mocap status/home/actions/channels/engines/categories/subscribers/route/read/snapshot/rig_list/rig_status/ingest_status/mvn_status/mvn_names/kinect_status reads paged (?action=channels&limit=2&offset=2 | ?action=read&name=<channel> | ?action=route&value=<category>; registry reads create no channel, engine or session and materialise no rig default, no channel/engine/category/session 404, provenance the owner's own takes, recordings and captures and the shared process store/registries)",
     "POST /v1/devon/mocap": "Mocap register/publish/claim/release/subscribe/poll/unsubscribe/bvh_write/bvh_read/kinect_fixture/kinect_record/kinect_playback/save/load/rig_load/rig_pose/rig_render/rig_drive/rig_export/ingest_start/ingest_stop/ingest_tick/ingest_publish/mvn_listen/mvn_send/mvn_replay/mvn_stop/mvn_decode + reads (JSON {action, query, name, value, path, output, params, limit, offset}; writes POST-only so a publish/subscriber payload, a rig frame/face/text, a path/output and recording tags never ride a query string, falsy payloads 0/false/empty are real and fps/width/port 0 refused while count/pace/avatar 0 honoured, booleans must be real booleans, a damaged store load leaves the live store running and load restores into the same shared store, duplicate ingest/MVN starts open no device and bind no socket, no channel/engine/session/file/take/device 404, ownership/duplicate/damaged-store/symlinked-output 403, missing Pillow/pyzmq/SDK or unwritable output 503, organ failure 502)",
+    "GET /v1/devon/cloudcam": "Cloudcam status/home/actions/sources/sessions/session/points/bounds/latest reads paged (?action=sessions&limit=2&offset=2 | ?action=points&name=<session> | ?action=status&name=<session>; registry reads create no session and materialise no default, dropped frames counted, no session/latest 404, provenance the owner's own stream and the shared process registry)",
+    "POST /v1/devon/cloudcam": "Cloudcam start/stop/tick/stage/export/render/drop + reads (JSON {action, query, name, source, endpoint, path, output, view, width, height, capacity, limit, offset}; writes POST-only so a frames-file path, a ZeroMQ endpoint and an output path never ride a query string, width/height/capacity 0 refused and never widened, a failed load leaves the old stream running and export/render write atomically, no session/file 404, no frame/damaged file/symlinked input or output 403, missing pyzmq/Pillow or unwritable output 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -9156,6 +9160,97 @@ class DevonEndpoints:
                                 or "mocap_failed"),
                             str(out.get("error")
                                 or "mocap failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_cloudcam(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 212: composed cloudcam query; GET reads only
+        # (status/home/actions/sources/sessions/session/points/
+        # bounds/latest), start/stop/tick/stage/export/render/
+        # drop POST-only so a frames-file path, a ZeroMQ
+        # endpoint and an output path never ride a query string.
+        # Home = NM_HOME or ~/.nomorals; sessions are the shared
+        # process registry. Validation runs before any session,
+        # socket, file or thread is touched.
+        from types import SimpleNamespace
+        from nomorals.tools.cloudcam import (
+            cloudcam_is_write, cloudcam_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "name", "source",
+                   "endpoint", "path", "output", "view", "width",
+                   "height", "capacity", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and cloudcam_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"cloudcam {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "name", "limit",
+                                         "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("width", None), ("height", None),
+                               ("capacity", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("query", "name", "source", "endpoint",
+                      "path", "output", "view"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = cloudcam_query(
+            action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "cloudcam_failed"),
+                            str(out.get("error")
+                                or "cloudcam failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

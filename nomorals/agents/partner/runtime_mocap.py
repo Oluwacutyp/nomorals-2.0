@@ -578,31 +578,62 @@ class RuntimeMocapMixin:
         /cloudcam tick [name]               stage the latest frame
         /cloudcam export [name]             latest frame as PLY
         /cloudcam render [name]             latest frame as a PNG
+        /cloudcam points [name]             latest frame, counted
+        /cloudcam bounds [name]             latest frame bounds
+        /cloudcam sources                   frame sources
+        /cloudcam actions                   every cloudcam action
+        /cloudcam drop [name]               stop + forget a session
+
+        Wave 212: every verb delegates to the composed
+        cloudcam_query (the brain/CLI/endpoint organ), legacy
+        reply shapes kept; list/status still materialise the
+        default session, as they always have.
         """
-        from ...media.cloudcam import (
-            get_session,
-            list_sessions,
-            load_session,
-            render_projection,
-            write_ply,
-        )
-        from ...media.cloudcam.errors import CloudCamError
+        from ...media.cloudcam import get_session
+        from ...tools.cloudcam import cloudcam_query
 
         parts = (tail or "").split()
         if not parts:
             return self._control_cloudcam_help()
-        verb = parts[0]
+        verb = parts[0].lower()
         rest = parts[1:]
+        if verb not in ("start", "stop", "status", "list",
+                        "sessions", "tick", "stage", "export",
+                        "render", "points", "bounds", "sources",
+                        "actions", "home", "latest", "drop"):
+            return self._control_cloudcam_help()
         name = "default"
-        if verb in ("start", "stop", "status", "tick", "export",
-                    "render") and rest:
+        if verb in ("start", "stop", "status", "tick", "stage",
+                    "export", "render", "points", "bounds",
+                    "drop") and rest:
             name = rest[0]
             rest = rest[1:]
         try:
-            if verb == "list":
-                sessions = list_sessions()
+            if verb in ("list", "sessions", "status"):
+                get_session("default")
+            kwargs: dict[str, Any] = {"limit": 100}
+            if verb == "start":
+                kwargs["source"] = (
+                    rest[0] if rest else "idle").strip().lower()
+            if verb in ("export", "render"):
+                kwargs["output"] = (
+                    f"cloudcam-{name}.ply" if verb == "export"
+                    else f"cloudcam-{name}.png")
+            result = cloudcam_query(
+                verb, name=name if verb not in (
+                    "list", "sessions", "sources", "actions",
+                    "home", "latest") else "", **kwargs)
+            if not result.get("ok"):
+                error = str(result.get("error")
+                            or "cloudcam failed")
+                if "staged no frame" in error:
+                    return (f"cloudcam {name} has staged no "
+                            f"frame yet — start a source and "
+                            f"tick first")
+                return f"cloudcam: {error}"
+            if verb in ("list", "sessions"):
                 lines = ["cloudcam sessions:"]
-                for entry in sessions:
+                for entry in result["sessions"]:
                     lines.append(
                         f"  {entry['name']}: {entry['source']} "
                         f"{'running' if entry['running'] else 'stopped'} "
@@ -610,56 +641,17 @@ class RuntimeMocapMixin:
                         f"{entry['ring_dropped_frames']} dropped, "
                         f"last frame {entry['latest_points']} points)")
                 return "\n".join(lines)
-            if verb == "start":
-                source = (rest[0] if rest else "idle").strip().lower()
-                store = None
-                if source == "store":
-                    from ...tools.mocap import _STORE
-                    store = _STORE
-                session = load_session(name, source=source, store=store)
-                info = session.start()
-                return (f"cloudcam {name} streaming from "
-                        f"{info['source']} "
-                        f"({info['grid']}, ring {info['ring_capacity']})")
-            if verb == "stop":
-                session = get_session(name)
-                session.stop()
-                return f"cloudcam {name} stopped"
             if verb == "status":
-                return json.dumps(get_session(name).status(), indent=2)
-            if verb in ("tick", "stage"):
-                receipt = get_session(name).tick()
-                if receipt["placeholder"]:
-                    return (f"cloudcam {name}: no frame yet — "
-                            f"placeholder grid "
-                            f"({receipt['width']}x{receipt['height']})")
-                return (f"cloudcam {name}: frame {receipt['frame_seq']} "
-                        f"staged — {receipt['packed']} points, "
-                        f"{receipt['hidden']} hidden, "
-                        f"{receipt['dropped']} dropped "
-                        f"({receipt['ring_dropped_frames']} dropped in "
-                        f"the ring)")
-            if verb in ("export", "render"):
-                session = get_session(name)
-                points = session.latest_points()
-                if not points:
-                    return (f"cloudcam {name} has staged no frame yet "
-                            f"— start a source and tick first")
-                if verb == "export":
-                    result = write_ply(points, f"cloudcam-{name}.ply")
-                    return (f"exported {result['points']} points to "
-                            f"{result['path']}")
-                result = render_projection(points,
-                                           f"cloudcam-{name}.png")
-                return (f"rendered {result['plotted']} points to "
-                        f"{result['path']} ({result['view']} view)")
-        except CloudCamError as exc:
-            record_failure(
-                "runtime_mocap.RuntimeMocapMixin._control_cloudcam", exc)
-            return f"cloudcam: {exc}"
+                return json.dumps(result["session"], indent=2)
+            if verb in ("start", "stop", "tick", "stage",
+                        "export", "render", "points", "bounds",
+                        "sources", "actions", "home", "latest",
+                        "drop"):
+                return result.get("reply") or "cloudcam: done"
         except Exception as exc:  # noqa: BLE001 - chat never dies
             record_failure(
-                "runtime_mocap.RuntimeMocapMixin._control_cloudcam", exc)
+                "runtime_mocap.RuntimeMocapMixin._control_cloudcam",
+                exc)
             return f"cloudcam failed: {exc}"
         return self._control_cloudcam_help()
 
@@ -667,7 +659,8 @@ class RuntimeMocapMixin:
         return (
             "/cloudcam start [name] [source zmq|store|file|idle] | "
             "stop [name] | status [name] | list | tick [name] | "
-            "export [name] | render [name]")
+            "export [name] | render [name] | points [name] | "
+            "bounds [name] | sources | actions | drop [name]")
 
     # ── facemcap: /facemcap ───────────────────────────────────────
     def _control_facemcap(self, tail: str, chat_key: str,
