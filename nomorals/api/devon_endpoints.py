@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/plain-word", "devon_plain_word"),
+    ("POST", "/v1/devon/plain-word", "devon_plain_word"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -580,6 +582,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
+    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted)",
+    "POST /v1/devon/plain-word": "Plain-word intent compiler (JSON {action, text, surface, max_candidates, answers})",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2423,6 +2427,40 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "radio failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_plain_word(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import plain_word as plain_tool
+
+        # Same words, every surface: GET query or POST JSON compile
+        # to the identical plan receipt; surface only changes the
+        # rendering. Caps/ambiguity live in the organ, named there.
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: v if isinstance(v, (bool, int, dict))
+                           else str(v) for k, v in body.items()})
+        raw_limit = params.get("max_candidates")
+        try:
+            limit = int(raw_limit) if raw_limit not in (None, "") else 5
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "max_candidates must be an integer, got "
+                            f"{raw_limit!r}") from None
+        answers = params.get("answers")
+        out = plain_tool.plain_word(
+            action=str(params.get("action") or "status").strip(),
+            text=str(params.get("text") or params.get("q")
+                     or "").strip(),
+            surface=str(params.get("surface") or "http").strip(),
+            max_candidates=limit,
+            answers=answers if isinstance(answers, dict) else None)
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(str(out.get("error_kind")),
+                                            502)
+            code = "bad_input" if status == 400 else "plain_word_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "compile failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_card_arena(self, request: Request) -> tuple[int, str, bytes]:
