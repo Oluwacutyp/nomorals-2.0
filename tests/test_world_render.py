@@ -16872,3 +16872,392 @@ class TestGalleryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatc
                     "gallery_watch_delivery_authorize":
                         "true"}))
         self.assertEqual(caught.exception.status, 400)
+
+
+class TestG715DeliveryAuditAuditWatch(unittest.TestCase):
+    """Delivery audit+audit-watch successor stacked on #715.
+
+    Internal test class name abbreviated like _g715_*;
+    public action/parameter names follow the chain.
+    """
+
+    AUDIT = "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit"
+    AUDIT_VERIFY = "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify"
+    WATCH = "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch"
+    WATCH_VERIFY = "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify"
+    REPORT_PARAM = "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report"
+    RECEIPT_PARAM = "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"
+    AUDIT_PARAM = "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"
+    PREFIX = "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_"
+    PREV = "previous_gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch"
+
+    def _base(self):
+        return TestGalleryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDelivery()  # noqa: E501
+
+    def _report(self, sender=None, **kw):
+        base = self._base()
+        watch = base._watch_receipt()
+        kw.setdefault("gallery_watch_delivery_authorize",
+                      True)
+        kw.setdefault("gallery_watch_delivery_now",
+                      1_700_000_000)
+        if sender is not None:
+            kw["delivery_sender"] = sender
+            kw["delivery_clock"] = lambda: 1_700_000_000
+        report = base._deliver(watch, **kw)
+        self.assertTrue(report["ok"], report)
+        return base, watch, report
+
+    def _audit(self, report, base=None, watch=None):
+        kw = {}
+        if watch is not None:
+            kw[self.RECEIPT_PARAM] = watch["watch_receipt"]
+            kw["gallery_watch_delivery_policy"] = \
+                base._policy()
+        return world_render(
+            action=self.AUDIT,
+            **{self.REPORT_PARAM: report}, **kw)
+
+    def _watch(self, audit=None, report=None, **kw):
+        return world_render(
+            action=self.WATCH,
+            **{self.AUDIT_PARAM: audit,
+               self.REPORT_PARAM: report}, **kw)
+
+    def test_audit_encode_only_recount_and_verify(self):
+        base, watch, report = self._report()
+        audit = self._audit(report, base, watch)
+        self.assertTrue(audit["ok"], audit)
+        self.assertEqual(audit["outcome_counts"],
+                         report["outcome_counts"])
+        self.assertEqual(audit["envelopes_total"], 2)
+        self.assertIn("suppressed_present",
+                      audit["finding_codes"])
+        self.assertFalse(audit["deployed"])
+        self.assertFalse(audit["published"])
+        self.assertTrue(audit["ack_is_not_fixed"])
+        verified = world_render(
+            action=self.AUDIT_VERIFY,
+            **{self.AUDIT_PARAM: audit,
+               self.REPORT_PARAM: report,
+               self.RECEIPT_PARAM: watch["watch_receipt"]},
+            gallery_watch_delivery_policy=base._policy())
+        self.assertTrue(verified["valid"], verified)
+        self.assertFalse(verified["deployed"])
+        self.assertFalse(verified["published"])
+
+    def test_audit_acked_live_cleanish_ack_not_fixed(self):
+        def sender(envelope):
+            return {"status": "acked",
+                    "evidence_label": "live",
+                    "provider_ref": "prov-9"}
+        base, watch, report = self._report(sender=sender)
+        audit = self._audit(report, base, watch)
+        self.assertTrue(audit["clean"], audit["findings"])
+        self.assertEqual(audit["acked"], 2)
+        self.assertEqual(audit["ack_rate"], 1.0)
+        self.assertEqual(audit["live_acks"], 2)
+        self.assertTrue(audit["ack_is_not_fixed"])
+
+    def test_audit_tampered_hash_and_forged_claims(self):
+        _base, _watch, report = self._report()
+        forged = json.loads(json.dumps(
+            report["delivery_report"]))
+        forged["deployed"] = True
+        forged["published"] = True
+        forged["outcome_counts"] = {"acked": 99}
+        audit = self._audit(forged)
+        codes = audit["finding_codes"]
+        self.assertIn("report_hash_mismatch", codes)
+        self.assertIn("deployed_claim_forged", codes)
+        self.assertIn("published_claim_forged", codes)
+        self.assertIn("outcome_counts_mismatch", codes)
+        self.assertFalse(audit["clean"])
+        self.assertFalse(audit["deployed"])
+        self.assertFalse(audit["published"])
+
+    def test_audit_fixture_as_live_critical(self):
+        def sender(envelope):
+            return {"status": "acked",
+                    "evidence_label": "fixture"}
+        base = self._base()
+        watch = base._watch_receipt()
+        policy = base._policy(fixture=True)
+        report = base._deliver(
+            watch, gallery_watch_delivery_policy=policy,
+            gallery_watch_delivery_authorize=True,
+            delivery_sender=sender,
+            delivery_clock=lambda: 1_700_000_000)
+        audit = self._audit(report)
+        self.assertEqual(audit["fixture_acks"], 2)
+        self.assertEqual(audit["live_acks"], 0)
+        self.assertNotIn("fixture_as_live",
+                         audit["finding_codes"])
+        forged = json.loads(json.dumps(
+            report["delivery_report"]))
+        for row in forged["receipts"]:
+            if row["status"] == "acked":
+                row["live"] = True
+        dirty = self._audit(forged)
+        self.assertIn("fixture_as_live",
+                      dirty["finding_codes"])
+        watch_out = self._watch(dirty)
+        self.assertIn("fixture_as_live",
+                      watch_out["event_names"])
+        again = self._watch(
+            dirty, **{self.PREV: watch_out})
+        self.assertIn("fixture_as_live",
+                      again["event_names"])
+
+    def test_audit_secret_refusal_no_echo_and_caps(self):
+        _base, _watch, report = self._report()
+        forged = json.loads(json.dumps(
+            report["delivery_report"]))
+        forged["note"] = "token=supersecretvalue123"
+        audit = self._audit(forged)
+        self.assertIn("secret_or_path_present",
+                      audit["finding_codes"])
+        self.assertNotIn("supersecretvalue123",
+                         json.dumps(audit))
+        capped = json.loads(json.dumps(
+            report["delivery_report"]))
+        capped["receipts"] = capped["receipts"] * 200
+        refused = self._audit(capped)
+        self.assertFalse(refused["ok"])
+        self.assertIn("cap", refused["error"])
+        self.assertIn("never clamped", refused["error"])
+        bad = self._audit({"kind": "nope"})
+        self.assertFalse(bad["ok"])
+        self.assertIn("PR715", bad["error"])
+
+    def test_audit_dead_letter_partial_findings(self):
+        def sender(envelope):
+            if envelope["channel"] == "email":
+                return {"status": "failed",
+                        "evidence_label": "live"}
+            return {"status": "acked",
+                    "evidence_label": "live"}
+        _base, _watch, report = self._report(sender=sender)
+        audit = self._audit(report)
+        self.assertGreaterEqual(
+            audit["dead_letter_count"], 1)
+        self.assertIn("dead_letter_present",
+                      audit["finding_codes"])
+        self.assertTrue(audit["partial_delivery"])
+        self.assertIn("partial_delivery_present",
+                      audit["finding_codes"])
+
+    def test_audit_verify_refuses_forgery(self):
+        _base, _watch, report = self._report()
+        audit = self._audit(report)
+        forged = json.loads(json.dumps(
+            audit["audit_receipt"]))
+        forged["clean"] = True
+        forged["findings"] = []
+        forged["finding_codes"] = []
+        verified = world_render(
+            action=self.AUDIT_VERIFY,
+            **{self.AUDIT_PARAM: forged})
+        self.assertFalse(verified["valid"])
+        self.assertIn("audit_hash_mismatch",
+                      verified["findings"])
+        secret = json.loads(json.dumps(
+            audit["audit_receipt"]))
+        secret["api_key"] = "supersecretvalue123"
+        refused = world_render(
+            action=self.AUDIT_VERIFY,
+            **{self.AUDIT_PARAM: secret})
+        self.assertFalse(refused["ok"])
+        self.assertNotIn("supersecretvalue123",
+                         json.dumps(refused))
+
+    def test_watch_baseline_no_change_and_verify(self):
+        _base, _watch, report = self._report()
+        audit = self._audit(report)
+        first = self._watch(audit)
+        self.assertTrue(first["ok"], first)
+        self.assertEqual(first["event_names"], ["baseline"])
+        self.assertEqual(
+            first["delivery"],
+            "receipt_only_no_external_send")
+        self.assertFalse(first["deployed"])
+        self.assertFalse(first["published"])
+        second = self._watch(audit, **{self.PREV: first})
+        self.assertEqual(second["event_names"],
+                         ["no_change"])
+        verified = world_render(
+            action=self.WATCH_VERIFY,
+            **{self.RECEIPT_PARAM: second})
+        self.assertTrue(verified["valid"], verified)
+        from_report = self._watch(report=report)
+        self.assertEqual(from_report["event_names"],
+                         ["baseline"])
+
+    def test_watch_new_finding_resolved_and_rates(self):
+        def ack(envelope):
+            return {"status": "acked",
+                    "evidence_label": "live"}
+
+        def fail(envelope):
+            return {"status": "failed",
+                    "evidence_label": "live"}
+        _b, _w, clean_report = self._report(sender=ack)
+        clean = self._audit(clean_report)
+        first = self._watch(clean)
+        _b, _w, dirty_report = self._report(sender=fail)
+        dirty = self._audit(dirty_report)
+        second = self._watch(dirty, **{self.PREV: first})
+        self.assertIn("new_finding", second["event_names"])
+        self.assertIn("dead_letter_growth",
+                      second["event_names"])
+        self.assertIn("ack_rate_drop",
+                      second["event_names"])
+        third = self._watch(clean, **{self.PREV: second})
+        self.assertIn("finding_resolved",
+                      third["event_names"])
+
+    def test_watch_rung_down_recovered_forged_previous(self):
+        rung = self._watch()
+        self.assertEqual(rung["event_names"], ["rung_down"])
+        self.assertTrue(rung["rung_down"])
+        self.assertFalse(rung["deployed"])
+        _base, _watch, report = self._report()
+        audit = self._audit(report)
+        recovered = self._watch(audit, **{self.PREV: rung})
+        self.assertIn("recovered", recovered["event_names"])
+        forged = json.loads(json.dumps(
+            recovered["watch_receipt"]))
+        forged["snapshot"]["acked"] = 99
+        out = self._watch(audit, **{self.PREV: forged})
+        self.assertIn("rung_down", out["event_names"])
+        verified = world_render(
+            action=self.WATCH_VERIFY,
+            **{self.RECEIPT_PARAM: forged})
+        self.assertFalse(verified["valid"])
+
+    def test_watch_spec_caps_refuse_named(self):
+        _base, _watch, report = self._report()
+        audit = self._audit(report)
+        for kw in (
+                {self.PREFIX + "label": "x" * 81},
+                {self.PREFIX + "finding_severities":
+                 "critical,bogus"},
+                {self.PREFIX + "ack_rate_floor": 2},
+                {self.PREFIX + "ack_rate_drop": True},
+                {self.PREFIX + "dead_letter_growth": -1}):
+            refused = self._watch(audit, **kw)
+            self.assertFalse(refused["ok"], kw)
+            self.assertIn("refused", refused["error"])
+
+    def test_plain_word_audit_watch_verify(self):
+        phrase = self.AUDIT.rsplit("_audit", 1)[0].replace(
+            "_", " ")
+        self.assertEqual(
+            parse_ask("audit " + phrase)["action"],
+            self.AUDIT)
+        self.assertEqual(
+            parse_ask("verify audit " + phrase)["action"],
+            self.AUDIT_VERIFY)
+        self.assertEqual(
+            parse_ask("watch " + phrase + " audit")
+            ["action"], self.WATCH)
+        self.assertEqual(
+            parse_ask("verify watch " + phrase + " audit")
+            ["action"], self.WATCH_VERIFY)
+        described = world_render(action="describe")
+        for action in (self.AUDIT, self.AUDIT_VERIFY,
+                       self.WATCH, self.WATCH_VERIFY):
+            self.assertIn(action, described["actions"])
+
+    def test_endpoint_get_post_parity(self):
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        handler = DevonEndpoints.__new__(DevonEndpoints)
+
+        class FakeRequest:
+            def __init__(self, command, query, body=None):
+                self.query = query
+                self.handler = type(
+                    "H", (), {"command": command})
+                self._body = body or {}
+
+            def json(self):
+                return self._body
+
+        base, watch, report = self._report()
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action": self.AUDIT,
+                    self.REPORT_PARAM:
+                        report["delivery_report"]}))
+        self.assertEqual(status, 200)
+        audit = json.loads(payload)
+        self.assertTrue(audit["ok"], audit)
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action": self.WATCH,
+                    self.AUDIT_PARAM:
+                        audit["audit_receipt"]}))
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(payload)
+                         ["event_names"], ["baseline"])
+        # GET audit/watch/verify pure-read: payload
+        # POST-only named 400, never 405.
+        for action, param in (
+                (self.AUDIT, self.REPORT_PARAM),
+                (self.AUDIT_VERIFY, self.AUDIT_PARAM),
+                (self.WATCH, self.AUDIT_PARAM),
+                (self.WATCH_VERIFY, self.RECEIPT_PARAM)):
+            with self.assertRaises(HttpError) as caught:
+                handler.h_devon_world_render(FakeRequest(
+                    "GET", {"action": action, param: "{}"}))
+            self.assertEqual(caught.exception.status, 400,
+                             action)
+            self.assertIn("POST-only",
+                          caught.exception.message)
+        # GET delivery stays 405.
+        with self.assertRaises(HttpError) as caught:
+            handler.h_devon_world_render(FakeRequest(
+                "GET", {"action": self.AUDIT.rsplit(
+                    "_audit", 1)[0]}))
+        self.assertEqual(caught.exception.status, 405)
+
+    def test_register_capabilities_mem_read(self):
+        import enum
+        import sys
+        import types
+        captured = {}
+
+        class Registry:
+            def register(self, name, **kw):
+                captured.update(kw)
+
+                def deco(fn):
+                    return fn
+                return deco
+        policy_mod = types.ModuleType("nomorals.core.policy")
+        policy_mod.Capability = enum.Enum(
+            "Capability", ["MEDIA", "MEM_READ"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy_mod
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy_mod
+        try:
+            kernel.register(Registry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        for action in (self.AUDIT, self.AUDIT_VERIFY,
+                       self.WATCH, self.WATCH_VERIFY):
+            self.assertEqual(
+                captured["action_capabilities"][action].name,
+                "MEM_READ")
+        self.assertIn("stacked on #715",
+                      captured["description"])

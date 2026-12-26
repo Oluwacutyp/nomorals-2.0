@@ -609,7 +609,35 @@ ACTIONS = ("describe", "validate", "simulate", "render",
            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify",
            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
-           "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify")
+           "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
+           "gallery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit",
+           "gallery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_verify",
+           "gallery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch",
+           "gallery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_verify")
 ANIMATION_FORMATS = ("animated_svg", "ascii_filmstrip",
                      "json_manifest", "gif", "png_sequence",
                      "avi", "wav", "webm", "mp4")
@@ -28190,6 +28218,775 @@ def _g688_delivery_verify(
                      "host receipt this organ cannot issue"}
 
 
+# ------------------------------------------------------------------
+# Gallery delivery audit + audit-watch successor (stacked on
+# PR #715): read-only audit, receipt-only audit-watch and
+# verify over PR715 delivery receipts, closing delivery ->
+# delivery-audit -> audit-watch. Hash recount (report, policy
+# seal, receipt chain/head, envelopes, outcome/live/fixture
+# counts), closed findings and closed events, secret/path
+# refusal by code only never echoed, caps refuse named never
+# clamp, fixture != live, ack/watch != fixed, deployed/
+# published always False, receipt-only, no sender called, no
+# external send claimed. Audit/audit-watch/verify are GET
+# pure-read with payloads POST-only; delivery stays POST-only
+# GET 405. Unkeyed sha256 is consistency, not authenticity.
+# Internal identifiers abbreviate (_g715_*) and parameter
+# slots reuse the PR688/PR715 cycle names, following the
+# PR715 deviation; public action names extend the chain.
+# Canonical PR162 chain and PR159 untouched; PR715 is
+# duplicate-chain, successor only, do not close/reconcile.
+# ------------------------------------------------------------------
+
+_G715_DELIVER_ACTION = (
+    "gallery_audit_watch_delivery_audit_watch_"
+    "delivery_audit_watch_delivery_audit_watch_"
+    "delivery_audit_watch_delivery_audit_watch_"
+    "delivery_audit_watch_delivery_audit_watch_"
+    "delivery_audit_watch_delivery_audit_watch_"
+    "delivery_audit_watch_delivery_audit_watch_"
+    "delivery")
+_G715_AUDIT_ACTION = _G715_DELIVER_ACTION + "_audit"
+_G715_AUDIT_VERIFY_ACTION = (
+    _G715_DELIVER_ACTION + "_audit_verify")
+_G715_WATCH_ACTION = _G715_DELIVER_ACTION + "_audit_watch"
+_G715_WATCH_VERIFY_ACTION = (
+    _G715_DELIVER_ACTION + "_audit_watch_verify")
+_G715_AUDIT_FORMAT = _G688_DELIVERY_FORMAT.replace(
+    "/1", "-audit/1")
+_G715_WATCH_FORMAT = _G688_DELIVERY_FORMAT.replace(
+    "/1", "-audit-watch/1")
+_G715_FINDINGS = {
+    "secret_or_path_present": "critical",
+    "report_hash_mismatch": "critical",
+    "deployed_claim_forged": "critical",
+    "published_claim_forged": "critical",
+    "external_send_claim_forged": "critical",
+    "live_delivery_claim_forged": "critical",
+    "scheduler_claim_forged": "critical",
+    "persistence_claim_forged": "critical",
+    "publish_status_claim_forged": "high",
+    "ack_counted_as_fixed": "critical",
+    "policy_spec_seal_mismatch": "high",
+    "fixture_as_live": "critical",
+    "receipt_chain_broken": "critical",
+    "chain_head_mismatch": "critical",
+    "receipt_count_mismatch": "high",
+    "envelopes_total_mismatch": "high",
+    "envelope_hash_mismatch": "high",
+    "channel_outside_allowlist": "high",
+    "raw_target_in_report": "critical",
+    "masked_target_missing": "high",
+    "outcome_counts_mismatch": "high",
+    "outcome_status_outside_vocabulary": "high",
+    "partial_delivery_mismatch": "medium",
+    "live_acks_mismatch": "high",
+    "fixture_acks_mismatch": "high",
+    "encode_only_mismatch": "high",
+    "authorize_claim_mismatch": "high",
+    "sender_called_mismatch": "high",
+    "duplicate_acked_delivery": "critical",
+    "duplicate_envelope": "high",
+    "receipt_without_envelope": "high",
+    "envelope_without_outcome": "high",
+    "outcome_without_receipt": "high",
+    "proof_level_mismatch": "high",
+    "delivery_verify_invalid": "high",
+    "dead_letter_present": "high",
+    "partial_delivery_present": "medium",
+    "suppressed_present": "low",
+    "nacked_present": "medium",
+    "failed_present": "medium",
+}
+_G715_EVENTS = {
+    "baseline": "low", "no_change": "low",
+    "new_finding": "high", "finding_resolved": "low",
+    "dead_letter_growth": "high",
+    "ack_rate_drop": "high", "fixture_as_live": "critical",
+    "recovered": "low", "rung_down": "medium",
+}
+_G715_SEVERITIES = ("critical", "high", "medium", "low")
+
+
+def _g715_finding(findings, code, envelope=None,
+                  channel=None):
+    findings.append({
+        "code": code,
+        "severity": _G715_FINDINGS[code],
+        "envelope_hash": envelope if isinstance(
+            envelope, str) and re.fullmatch(
+                r"[0-9a-f]{64}", envelope) else None,
+        "channel": channel if channel in
+        GALLERY_WATCH_DELIVERY_CHANNELS else None})
+
+
+def _g715_audit(report, watch_receipt=None, policy=None):
+    """Audit a PR715 delivery report; read-only, no sender."""
+    report, problem = _audit_unwrap(
+        report, "delivery_report")
+    if problem:
+        return _bad(problem)
+    if isinstance(report, dict) and isinstance(
+            report.get("delivery_report"), dict):
+        report = report["delivery_report"]
+    if not isinstance(report, dict) or report.get(
+            "kind") != _G688_DELIVERY_FORMAT:
+        return _bad(
+            "delivery_report must be a PR715 delivery "
+            "report (POST-only); the audit invents no "
+            "report and calls no sender")
+    for key, cap in (
+            ("receipts", MAX_GALLERY_DELIVERY_RECEIPTS),
+            ("envelopes", MAX_GALLERY_DELIVERY_ENVELOPES),
+            ("outcomes", MAX_GALLERY_DELIVERY_ENVELOPES),
+            ("decisions", MAX_GALLERY_DELIVERY_ENVELOPES)):
+        value = report.get(key)
+        if isinstance(value, list) and len(value) > cap:
+            return _bad(
+                f"delivery_report.{key} exceeds cap {cap}; "
+                "refused named, never clamped")
+    findings = []
+
+    def find(code, **kw):
+        _g715_finding(findings, code, **kw)
+
+    if _audit_secret_field(report, "delivery_report") or \
+            re.search(r"(?i)\btoken\s*[:=]\s*\S{8,}",
+                      json.dumps(report, default=str)):
+        find("secret_or_path_present")
+    core = {k: v for k, v in report.items()
+            if k not in ("report_hash", "ok", "digest",
+                         "delivery_report")}
+    if _hash(core) != report.get("report_hash"):
+        find("report_hash_mismatch")
+    for claim, code in (
+            ("deployed", "deployed_claim_forged"),
+            ("published", "published_claim_forged"),
+            ("external_send_claimed",
+             "external_send_claim_forged"),
+            ("live_delivery_claimed",
+             "live_delivery_claim_forged"),
+            ("scheduler_claimed", "scheduler_claim_forged"),
+            ("persistence_claimed",
+             "persistence_claim_forged")):
+        if report.get(claim) is not False:
+            find(code)
+    if report.get("publish_status") != "not_published":
+        find("publish_status_claim_forged")
+    if report.get("ack_is_not_fixed") is not True:
+        find("ack_counted_as_fixed")
+    if report.get("policy_spec_hash") != _hash(
+            report.get("policy")):
+        find("policy_spec_seal_mismatch")
+    raw_receipts = report.get("receipts")
+    if isinstance(raw_receipts, list):
+        for row in raw_receipts:
+            if not isinstance(row, dict):
+                continue
+            env = row.get("envelope_hash")
+            chan = row.get("channel")
+            if row.get("fixture") and row.get("live"):
+                find("fixture_as_live", envelope=env,
+                     channel=chan)
+            if row.get("deployed") is not False:
+                find("deployed_claim_forged", envelope=env,
+                     channel=chan)
+            if row.get("published") is not False:
+                find("published_claim_forged", envelope=env,
+                     channel=chan)
+            if row.get("ack_is_not_fixed") is not True:
+                find("ack_counted_as_fixed", envelope=env,
+                     channel=chan)
+            proof = row.get("proof")
+            if not isinstance(proof, dict) or \
+                    proof.get("encoded") is not True or \
+                    proof.get("level") not in (
+                        "encoded", "handed_off",
+                        "received", "acked"):
+                find("proof_level_mismatch", envelope=env,
+                     channel=chan)
+            elif row.get("status") == "acked" and \
+                    proof.get("level") != "acked":
+                find("proof_level_mismatch", envelope=env,
+                     channel=chan)
+    try:
+        chain = _g688_verify_chain(report.get("receipts"))
+    except ValueError:
+        chain = []
+        find("receipt_chain_broken")
+    if chain and report.get("chain_head_hash") != \
+            chain[-1]["receipt_hash"]:
+        find("chain_head_mismatch")
+    prior_count = report.get("prior_receipts")
+    new_count = report.get("new_receipts")
+    if not isinstance(prior_count, int) or isinstance(
+            prior_count, bool) or not isinstance(
+            new_count, int) or isinstance(new_count, bool) \
+            or prior_count < 0 or new_count < 0 \
+            or prior_count + new_count != len(chain):
+        find("receipt_count_mismatch")
+        prior_count = 0
+    envelopes = report.get("envelopes")
+    if not isinstance(envelopes, list):
+        envelopes = []
+        find("envelopes_total_mismatch")
+    if report.get("envelopes_total") != len(envelopes):
+        find("envelopes_total_mismatch")
+    envelope_hashes = []
+    for envelope in envelopes:
+        if not isinstance(envelope, dict):
+            find("envelope_hash_mismatch")
+            continue
+        envelope_hashes.append(
+            envelope.get("envelope_hash"))
+        body = {k: v for k, v in envelope.items()
+                if k not in ("envelope_hash", "rendered")}
+        if envelope.get("envelope_hash") != _hash(body) \
+                or envelope.get("rendered_hash") != _hash(
+                    envelope.get("rendered")):
+            find("envelope_hash_mismatch",
+                 envelope=envelope.get("envelope_hash"),
+                 channel=envelope.get("channel"))
+        if envelope.get("channel") not in \
+                GALLERY_WATCH_DELIVERY_CHANNELS:
+            find("channel_outside_allowlist",
+                 envelope=envelope.get("envelope_hash"))
+        if "target" in envelope or "_target" in envelope:
+            find("raw_target_in_report",
+                 envelope=envelope.get("envelope_hash"),
+                 channel=envelope.get("channel"))
+        masked = envelope.get("target_masked")
+        if not isinstance(masked, str) or \
+                "***" not in masked:
+            find("masked_target_missing",
+                 envelope=envelope.get("envelope_hash"),
+                 channel=envelope.get("channel"))
+        if envelope.get("fixture") and envelope.get("live"):
+            find("fixture_as_live",
+                 envelope=envelope.get("envelope_hash"),
+                 channel=envelope.get("channel"))
+    if len(set(envelope_hashes)) != len(envelope_hashes):
+        find("duplicate_envelope")
+    outcomes = report.get("outcomes")
+    if not isinstance(outcomes, list):
+        outcomes = []
+        find("outcome_counts_mismatch")
+    counts = {}
+    chain_hashes = {r.get("receipt_hash") for r in chain}
+    acked_keys = set()
+    for outcome in outcomes:
+        if not isinstance(outcome, dict) or outcome.get(
+                "final_status") not in \
+                GALLERY_WATCH_DELIVERY_STATUSES:
+            find("outcome_status_outside_vocabulary")
+            continue
+        status = outcome["final_status"]
+        counts[status] = counts.get(status, 0) + 1
+        if outcome.get("envelope_hash") not in \
+                envelope_hashes:
+            find("receipt_without_envelope",
+                 envelope=outcome.get("envelope_hash"),
+                 channel=outcome.get("channel"))
+        if outcome.get("receipt_hash") not in chain_hashes:
+            find("outcome_without_receipt",
+                 envelope=outcome.get("envelope_hash"),
+                 channel=outcome.get("channel"))
+        if status == "acked":
+            key = outcome.get("envelope_hash")
+            if key in acked_keys:
+                find("duplicate_acked_delivery",
+                     envelope=key,
+                     channel=outcome.get("channel"))
+            acked_keys.add(key)
+            if outcome.get("fixture") and \
+                    outcome.get("live"):
+                find("fixture_as_live",
+                     envelope=key,
+                     channel=outcome.get("channel"))
+    outcome_envs = [o.get("envelope_hash")
+                    for o in outcomes
+                    if isinstance(o, dict)]
+    for env_hash in envelope_hashes:
+        if env_hash not in outcome_envs:
+            find("envelope_without_outcome",
+                 envelope=env_hash)
+    if report.get("outcome_counts") != counts:
+        find("outcome_counts_mismatch")
+    delivered = sum(counts.get(s, 0) for s in
+                    ("acked", "received", "handed_off"))
+    partial = bool(delivered and delivered < len(outcomes))
+    if report.get("partial_delivery") is not partial:
+        find("partial_delivery_mismatch")
+    live_acks = sum(
+        1 for o in outcomes if isinstance(o, dict)
+        and o.get("final_status") == "acked"
+        and o.get("live"))
+    fixture_acks = sum(
+        1 for o in outcomes if isinstance(o, dict)
+        and o.get("final_status") == "acked"
+        and o.get("fixture"))
+    if report.get("live_acks") != live_acks:
+        find("live_acks_mismatch")
+    if report.get("fixture_acks") != fixture_acks:
+        find("fixture_acks_mismatch")
+    # Encode-only reports plan/suppress only: an attempted
+    # receipt there, or sender_called disagreeing with the
+    # chain recount, is a named mismatch. A sender that
+    # only suppressed (unauthorized) never attempted.
+    attempted = any(
+        r.get("status") == "attempted"
+        for r in chain[prior_count:]
+        if isinstance(r, dict))
+    if report.get("sender_called") is not attempted:
+        find("sender_called_mismatch")
+    if report.get("encode_only") and attempted:
+        find("encode_only_mismatch")
+    if report.get("encode_only") is not bool(
+            not report.get("sender_injected")):
+        find("encode_only_mismatch")
+    if not isinstance(report.get("authorize"), bool):
+        find("authorize_claim_mismatch")
+    if report.get("authorize") is False and attempted:
+        find("authorize_claim_mismatch")
+    verify_findings = []
+    if watch_receipt not in (None, "") or \
+            policy not in (None, ""):
+        verified = _g688_delivery_verify(
+            report, watch_receipt, policy)
+        if not verified.get("ok") or \
+                not verified.get("valid"):
+            verify_findings = list(
+                verified.get("findings") or
+                ["rederive_inputs_refused"])
+            find("delivery_verify_invalid")
+    if counts.get("dead_letter"):
+        find("dead_letter_present")
+    if partial:
+        find("partial_delivery_present")
+    if counts.get("suppressed"):
+        find("suppressed_present")
+    if counts.get("nacked"):
+        find("nacked_present")
+    if counts.get("failed"):
+        find("failed_present")
+    severity_counts = {}
+    for finding in findings:
+        sev = finding["severity"]
+        severity_counts[sev] = \
+            severity_counts.get(sev, 0) + 1
+    acked = counts.get("acked", 0)
+    audit_core = {
+        "kind": _G715_AUDIT_FORMAT,
+        "action": _G715_AUDIT_ACTION,
+        "report_hash": report.get("report_hash"),
+        "watch_hash": report.get("watch_hash"),
+        "chain_head_hash": report.get("chain_head_hash"),
+        "findings": findings,
+        "finding_codes": sorted(
+            {f["code"] for f in findings}),
+        "severity_counts": severity_counts,
+        "clean": not findings,
+        "outcome_counts": counts,
+        "outcomes_total": len(outcomes),
+        "envelopes_total": len(envelopes),
+        "receipts_total": len(chain),
+        "acked": acked,
+        "ack_rate": (acked / len(outcomes)
+                     if outcomes else None),
+        "dead_letter_count": counts.get("dead_letter", 0),
+        "live_acks": live_acks,
+        "fixture_acks": fixture_acks,
+        "fixture": bool(report.get("fixture")),
+        "partial_delivery": partial,
+        "encode_only": bool(report.get("encode_only")),
+        "sender_called": attempted,
+        "verify_findings": verify_findings,
+        "ack_is_not_fixed": True,
+        "deployed": False, "published": False,
+        "publish_status": "not_published",
+        "external_send_claimed": False,
+        "live_delivery_claimed": False,
+        "proof": "PR715 delivery receipts audited "
+                 "read-only; ack/watch is not fixed, "
+                 "fixture is not live, no sender called, "
+                 "deployment requires a host receipt "
+                 "this organ cannot issue",
+    }
+    audit_hash = _hash(audit_core)
+    receipt = {**audit_core, "audit_hash": audit_hash}
+    return {"ok": True, **audit_core,
+            "audit_hash": audit_hash,
+            "audit_receipt": receipt}
+
+
+def _g715_audit_unwrap(value):
+    value, problem = _audit_unwrap(value, "audit_receipt")
+    if problem:
+        return None, problem
+    if isinstance(value, dict) and isinstance(
+            value.get("audit_receipt"), dict):
+        value = value["audit_receipt"]
+    if not isinstance(value, dict) or value.get(
+            "kind") != _G715_AUDIT_FORMAT:
+        return None, ("audit_receipt must be a PR715 "
+                      "delivery-audit receipt (POST-only)")
+    return value, None
+
+
+def _g715_audit_verify(audit_receipt, report=None,
+                       watch_receipt=None, policy=None):
+    receipt, problem = _g715_audit_unwrap(audit_receipt)
+    if problem:
+        return _bad(problem)
+    if _audit_secret_field(receipt, "audit_receipt"):
+        return _bad(
+            "audit_receipt carries a secret or filesystem "
+            "path; verify refuses and never echoes it")
+    findings = []
+    core = {k: v for k, v in receipt.items()
+            if k not in ("audit_hash", "ok",
+                         "audit_receipt")}
+    if _hash(core) != receipt.get("audit_hash"):
+        findings.append("audit_hash_mismatch")
+    for claim in ("deployed", "published",
+                  "external_send_claimed",
+                  "live_delivery_claimed"):
+        if receipt.get(claim) is not False:
+            findings.append(f"{claim}_forged")
+    if receipt.get("publish_status") != "not_published":
+        findings.append("publish_status_claim_forged")
+    if receipt.get("ack_is_not_fixed") is not True:
+        findings.append("ack_counted_as_fixed")
+    rows = receipt.get("findings")
+    if not isinstance(rows, list):
+        findings.append("findings_not_a_list")
+        rows = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get(
+                "code") not in _G715_FINDINGS or \
+                row.get("severity") != _G715_FINDINGS.get(
+                    row.get("code")):
+            findings.append("finding_outside_vocabulary")
+    if receipt.get("finding_codes") != sorted(
+            {r["code"] for r in rows
+             if isinstance(r, dict)
+             and r.get("code") in _G715_FINDINGS}):
+        findings.append("finding_codes_mismatch")
+    if receipt.get("clean") is not (not rows):
+        findings.append("clean_claim_mismatch")
+    if report not in (None, ""):
+        derived = _g715_audit(report, watch_receipt,
+                              policy)
+        if not derived.get("ok"):
+            findings.append("report_refused")
+        elif derived.get("audit_hash") != \
+                receipt.get("audit_hash"):
+            findings.append("audit_does_not_rederive")
+    return {"ok": True, "action": _G715_AUDIT_VERIFY_ACTION,
+            "valid": not findings, "findings": findings,
+            "audit_hash": receipt.get("audit_hash"),
+            "clean": receipt.get("clean"),
+            "finding_codes": receipt.get("finding_codes"),
+            "ack_is_not_fixed": True,
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "proof": "delivery-audit receipt re-derived; "
+                     "ack/watch is not fixed, fixture is "
+                     "not live"}
+
+
+def _g715_watch_spec(label, severities, ack_rate_floor,
+                     ack_rate_drop, dead_letter_growth):
+    if label in (None, ""):
+        label = "gallery-delivery-audit-watch"
+    if not isinstance(label, str) or len(label) > 80:
+        return None, ("watch label must be a string of "
+                      "at most 80 chars; refused named, "
+                      "never clamped")
+    if _audit_secret_field(label, "label"):
+        return None, ("watch label carries a secret or "
+                      "path; refused, never echoed")
+    if severities in (None, ""):
+        sev = list(_G715_SEVERITIES)
+    elif isinstance(severities, str):
+        sev = [s.strip() for s in severities.split(",")
+               if s.strip()]
+    elif isinstance(severities, list):
+        sev = list(severities)
+    else:
+        return None, "finding severities must be a list"
+    if not sev or any(s not in _G715_SEVERITIES
+                      for s in sev):
+        return None, ("finding severities must be a "
+                      "non-empty subset of critical/high/"
+                      "medium/low; refused named")
+    spec = {"label": label, "severities": sev}
+    for name, value, default in (
+            ("ack_rate_floor", ack_rate_floor, 0.0),
+            ("ack_rate_drop", ack_rate_drop, 0.25)):
+        if value in (None, ""):
+            value = default
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float)) or \
+                not 0 <= float(value) <= 1:
+            return None, (f"{name} must be a number in "
+                          "0..1; refused named, never "
+                          "clamped")
+        spec[name] = float(value)
+    if dead_letter_growth in (None, ""):
+        dead_letter_growth = 0
+    if isinstance(dead_letter_growth, bool) or \
+            not isinstance(dead_letter_growth, int) or \
+            not 0 <= dead_letter_growth <= \
+            MAX_GALLERY_DELIVERY_RECEIPTS:
+        return None, ("dead_letter_growth must be an int "
+                      "in 0..512; refused named, never "
+                      "clamped")
+    spec["dead_letter_growth"] = dead_letter_growth
+    return spec, None
+
+
+def _g715_snapshot(receipt):
+    return {
+        "audit_hash": receipt.get("audit_hash"),
+        "report_hash": receipt.get("report_hash"),
+        "finding_codes": list(
+            receipt.get("finding_codes") or []),
+        "severity_counts": dict(
+            receipt.get("severity_counts") or {}),
+        "clean": bool(receipt.get("clean")),
+        "acked": receipt.get("acked"),
+        "outcomes_total": receipt.get("outcomes_total"),
+        "ack_rate": receipt.get("ack_rate"),
+        "dead_letter_count":
+            receipt.get("dead_letter_count"),
+        "fixture_as_live": "fixture_as_live" in (
+            receipt.get("finding_codes") or []),
+    }
+
+
+def _g715_watch(audit_receipt=None, report=None,
+                watch_receipt=None, policy=None,
+                previous=None, label=None, severities=None,
+                ack_rate_floor=None, ack_rate_drop=None,
+                dead_letter_growth=None):
+    """Watch successive PR715 delivery audits; receipt-only."""
+    spec, problem = _g715_watch_spec(
+        label, severities, ack_rate_floor, ack_rate_drop,
+        dead_letter_growth)
+    if problem:
+        return _bad(problem)
+    current = None
+    rung_reason = None
+    if audit_receipt not in (None, ""):
+        verified = _g715_audit_verify(audit_receipt)
+        if verified.get("ok") and verified.get("valid"):
+            current, _p = _g715_audit_unwrap(audit_receipt)
+        else:
+            rung_reason = "audit_receipt_unverifiable"
+    elif report not in (None, ""):
+        derived = _g715_audit(report, watch_receipt,
+                              policy)
+        if derived.get("ok"):
+            current = derived["audit_receipt"]
+        else:
+            rung_reason = "delivery_report_refused"
+    else:
+        rung_reason = "no_audit_or_report_supplied"
+    prev_snapshot = None
+    prev_hash = None
+    prev_rung = False
+    if previous not in (None, ""):
+        prev, problem = _audit_unwrap(
+            previous, "previous")
+        if not problem and isinstance(prev, dict) and \
+                isinstance(prev.get("watch_receipt"), dict):
+            prev = prev["watch_receipt"]
+        if not problem and isinstance(prev, dict) and \
+                prev.get("kind") == _G715_AUDIT_FORMAT:
+            check = _g715_audit_verify(prev)
+            if check.get("valid"):
+                prev_snapshot = _g715_snapshot(prev)
+                prev_hash = prev.get("audit_hash")
+            else:
+                rung_reason = rung_reason or \
+                    "previous_unverifiable"
+        elif not problem and isinstance(prev, dict) and \
+                prev.get("kind") == _G715_WATCH_FORMAT:
+            check = _g715_watch_verify(prev)
+            if check.get("valid"):
+                prev_snapshot = prev.get("snapshot")
+                prev_hash = prev.get("watch_hash")
+                prev_rung = bool(prev.get("rung_down"))
+            else:
+                rung_reason = rung_reason or \
+                    "previous_unverifiable"
+        else:
+            rung_reason = rung_reason or \
+                "previous_unverifiable"
+    snapshot = _g715_snapshot(current) if current else None
+    events = []
+
+    def event(name):
+        if name not in [e["event"] for e in events]:
+            events.append({
+                "event": name,
+                "severity": _G715_EVENTS[name]})
+
+    if current is None:
+        event("rung_down")
+    else:
+        if prev_rung:
+            event("recovered")
+        if prev_snapshot is None and not prev_rung:
+            if previous in (None, ""):
+                event("baseline")
+            elif rung_reason:
+                event("rung_down")
+        elif prev_snapshot is not None:
+            watched = set(spec["severities"])
+            cur_codes = {
+                c for c in snapshot["finding_codes"]
+                if _G715_FINDINGS.get(c) in watched}
+            prev_codes = {
+                c for c in prev_snapshot.get(
+                    "finding_codes") or []
+                if _G715_FINDINGS.get(c) in watched}
+            if cur_codes - prev_codes:
+                event("new_finding")
+            if prev_codes - cur_codes:
+                event("finding_resolved")
+            cur_dead = snapshot["dead_letter_count"] or 0
+            prev_dead = prev_snapshot.get(
+                "dead_letter_count") or 0
+            if cur_dead - prev_dead > \
+                    spec["dead_letter_growth"]:
+                event("dead_letter_growth")
+            cur_rate = snapshot["ack_rate"]
+            prev_rate = prev_snapshot.get("ack_rate")
+            if cur_rate is not None and (
+                    cur_rate < spec["ack_rate_floor"] or
+                    (prev_rate is not None and
+                     prev_rate - cur_rate >
+                     spec["ack_rate_drop"])):
+                event("ack_rate_drop")
+            if not events or events == [{
+                    "event": "recovered",
+                    "severity": "low"}]:
+                if cur_codes == prev_codes and \
+                        cur_dead == prev_dead and \
+                        cur_rate == prev_rate:
+                    event("no_change")
+        if snapshot["fixture_as_live"]:
+            # Alarms every poll, never deduped away.
+            event("fixture_as_live")
+        if not events:
+            event("no_change")
+    rung_down = current is None or \
+        "rung_down" in [e["event"] for e in events]
+    watch_core = {
+        "kind": _G715_WATCH_FORMAT,
+        "action": _G715_WATCH_ACTION,
+        "spec": spec,
+        "spec_hash": _hash(spec),
+        "snapshot": snapshot,
+        "previous_watch_hash": prev_hash,
+        "events": events,
+        "event_names": [e["event"] for e in events],
+        "rung_down": rung_down,
+        "rung_reason": rung_reason if rung_down else None,
+        "delivery": "receipt_only_no_external_send",
+        "ack_is_not_fixed": True,
+        "deployed": False, "published": False,
+        "publish_status": "not_published",
+        "external_send_claimed": False,
+        "live_delivery_claimed": False,
+        "proof": "delivery-audit watch receipt only; "
+                 "ack/watch is not fixed, fixture is "
+                 "not live, no sender called",
+    }
+    watch_hash = _hash(watch_core)
+    receipt = {**watch_core, "watch_hash": watch_hash}
+    return {"ok": True, **watch_core,
+            "watch_hash": watch_hash,
+            "watch_receipt": receipt}
+
+
+def _g715_watch_verify(watch_receipt):
+    value, problem = _audit_unwrap(
+        watch_receipt, "watch_receipt")
+    if problem:
+        return _bad(problem)
+    if isinstance(value, dict) and isinstance(
+            value.get("watch_receipt"), dict):
+        value = value["watch_receipt"]
+    if not isinstance(value, dict) or value.get(
+            "kind") != _G715_WATCH_FORMAT:
+        return _bad(
+            "watch_receipt must be a PR715 delivery "
+            "audit-watch receipt (POST-only)")
+    if _audit_secret_field(value, "watch_receipt"):
+        return _bad(
+            "watch_receipt carries a secret or filesystem "
+            "path; verify refuses and never echoes it")
+    findings = []
+    core = {k: v for k, v in value.items()
+            if k not in ("watch_hash", "ok",
+                         "watch_receipt")}
+    if _hash(core) != value.get("watch_hash"):
+        findings.append("watch_hash_mismatch")
+    if value.get("spec_hash") != _hash(value.get("spec")):
+        findings.append("spec_seal_mismatch")
+    for claim in ("deployed", "published",
+                  "external_send_claimed",
+                  "live_delivery_claimed"):
+        if value.get(claim) is not False:
+            findings.append(f"{claim}_forged")
+    if value.get("publish_status") != "not_published":
+        findings.append("publish_status_claim_forged")
+    if value.get("ack_is_not_fixed") is not True:
+        findings.append("ack_counted_as_fixed")
+    if value.get("delivery") != \
+            "receipt_only_no_external_send":
+        findings.append("delivery_claim_forged")
+    rows = value.get("events")
+    if not isinstance(rows, list) or not rows:
+        findings.append("events_not_a_list")
+        rows = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get(
+                "event") not in _G715_EVENTS or \
+                row.get("severity") != _G715_EVENTS.get(
+                    row.get("event")):
+            findings.append("event_outside_vocabulary")
+    if value.get("event_names") != [
+            r.get("event") for r in rows
+            if isinstance(r, dict)]:
+        findings.append("event_names_mismatch")
+    snapshot = value.get("snapshot")
+    if isinstance(snapshot, dict) and snapshot.get(
+            "fixture_as_live") and \
+            "fixture_as_live" not in (
+                value.get("event_names") or []):
+        findings.append("fixture_as_live_event_missing")
+    if value.get("rung_down") is not (
+            "rung_down" in (value.get("event_names")
+                            or [])):
+        findings.append("rung_down_claim_mismatch")
+    return {"ok": True,
+            "action": _G715_WATCH_VERIFY_ACTION,
+            "valid": not findings, "findings": findings,
+            "watch_hash": value.get("watch_hash"),
+            "event_names": value.get("event_names"),
+            "ack_is_not_fixed": True,
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "proof": "delivery audit-watch receipt "
+                     "re-derived; ack/watch is not "
+                     "fixed, fixture is not live"}
+
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     if not isinstance(text, str):
         return _bad("ask text must be a string")
@@ -28202,6 +28999,18 @@ def parse_ask(text: str) -> dict[str, Any]:
     if low in ("describe world kernel", "world kernel contracts",
                "what can world render do"):
         return {"action": "describe"}
+    if re.search(r"^(?:verify |recompute )?watch\b", low) and "gallery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit" in low and not re.search(r"\b(deliver|send|notify)\b", low):  # noqa: E501
+        # PR715 delivery audit-watch plain words:
+        # receipt-only, no sender/authorize/publish.
+        if re.search(r"\b(verify|recompute)\b", low):
+            return {"action": _G715_WATCH_VERIFY_ACTION}
+        return {"action": _G715_WATCH_ACTION}
+    if re.search(r"^(?:verify |recompute )?audit\b", low) and "gallery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery" in low and not re.search(r"\b(deliver|send|notify)\b", low):  # noqa: E501
+        # PR715 delivery audit plain words: read-only
+        # over a caller-held report, delivery POST-only.
+        if re.search(r"\b(verify|recompute)\b", low):
+            return {"action": _G715_AUDIT_VERIFY_ACTION}
+        return {"action": _G715_AUDIT_ACTION}
     if "gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch" in low and re.search(
             r"\b(deliver|send|notify|verify|recompute)\b",
             low):
@@ -29748,6 +30557,25 @@ def world_render(action: str = "describe", scene: Any = None,
         return _g688_delivery(gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt, gallery_watch_delivery_policy, gallery_watch_delivery_authorize, gallery_watch_delivery_prior, gallery_watch_delivery_now, sender=delivery_sender, clock=delivery_clock)
     if action == "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify":
         return _g688_delivery_verify(gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt, gallery_watch_delivery_policy)
+    if action == _G715_AUDIT_ACTION:
+        return _g715_audit(
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt,
+            gallery_watch_delivery_policy)
+    if action == _G715_AUDIT_VERIFY_ACTION:
+        return _g715_audit_verify(
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt,
+            gallery_watch_delivery_policy)
+    if action == _G715_WATCH_ACTION:
+        return _g715_watch(
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt,
+            gallery_watch_delivery_policy, previous_gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch,
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label,
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities,
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor,
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop,
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth)
+    if action == _G715_WATCH_VERIFY_ACTION:
+        return _g715_watch_verify(gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt)
     if action == "describe":
         return {"ok": True, "engine": ENGINE_VERSION,
                 "actions": list(ACTIONS), "presets": list(PRESETS),
@@ -32692,7 +33520,7 @@ def register(registry: Any) -> None:
             "recomputed, completeness, dedupe/cooldown, "
             "fixture-as-live critical, secret/path no "
             "echo, closed findings, audit receipt + "
-            "verify, deployed/published always False. "
+            "verify, deployed/published always False. Gallery delivery audit+audit-watch (stacked on #715): read-only audit + receipt-only audit-watch + verify over PR715 delivery receipts, hash recount, closed findings/events, secret refusal no echo, caps refuse named, plain-word + GET pure-read payloads POST-only delivery POST-only GET 405, fixture!=live ack/watch!=fixed, deployed/published always False. "
             "Plain words: 'audit publish packet', 'watch "
             "gallery audit', 'deliver gallery audit "
             "watch' (encode-only), 'watch gallery "
@@ -33119,6 +33947,10 @@ def register(registry: Any) -> None:
             "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify": Capability.MEM_READ,
             "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery": Capability.MEDIA,
             "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify": Capability.MEM_READ,
+            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit": Capability.MEM_READ,
+            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify": Capability.MEM_READ,
+            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch": Capability.MEM_READ,
+            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify": Capability.MEM_READ,
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
