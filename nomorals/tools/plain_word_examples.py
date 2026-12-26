@@ -70,13 +70,16 @@ examples should be retired in the same change that proves it.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections import Counter
 from itertools import combinations
 
 __all__ = ["PLAIN_WORD_EXAMPLES", "examples_for",
-           "merge_examples", "paraphrase_diversity",
-           "utterance_form"]
+           "merge_examples", "overlay_audit",
+           "paraphrase_diversity", "utterance_form",
+           "verify_overlay_audit"]
 
 PLAIN_WORD_EXAMPLES: dict[str, tuple[str, ...]] = {
     "api_call": ("call the weather connector through the external api framework", "run that connector with these parameters", "can you invoke that external connector endpoint for me", "connector request with this payload please"),
@@ -382,3 +385,152 @@ def paraphrase_diversity(examples: object) -> dict:
         "near_duplicate_pairs": near_duplicates,
         "flags": flags,
     }
+
+
+_OVERLAY_AUDIT_MAX_TOOLS = 1024
+_OVERLAY_AUDIT_MAX_PER_TOOL = 32
+_OVERLAY_AUDIT_MAX_COLLISIONS = 64
+
+
+def _overlay_audit_refuse(error_kind):
+    return {"ok": False, "status": "refused",
+            "error_kind": error_kind,
+            "external_send_performed": False,
+            "census_credit": "none_overlay_audit_only"}
+
+
+def overlay_audit(examples=None, *, max_tools=512,
+                  max_utterances_per_tool=16):
+    """Deterministic audit receipt over the curated overlay.
+
+    Pure and read-only: counts tools/utterances, surface-form
+    mix, per-tool diversity flags (via paraphrase_diversity),
+    exact normalized-utterance collisions across tools
+    (reported as hashes, never as a ranking claim), and
+    overlap statistics. Caps refuse by name, never clamp.
+    The audit earns no census credit: overlay examples are
+    excluded from census scoring by design, and this receipt
+    proves only the declared overlay shape at audit time --
+    not live human phrasing, not reachability, and not that
+    any utterance ranks first for its tool. ``audit_id`` is
+    an unkeyed sha256 over the canonical core, so a forged
+    receipt is caught by re-derivation, not by authority.
+    """
+    for value, cap, kind in (
+            (max_tools, _OVERLAY_AUDIT_MAX_TOOLS,
+             "max_tools_cap_exceeded"),
+            (max_utterances_per_tool,
+             _OVERLAY_AUDIT_MAX_PER_TOOL,
+             "max_utterances_per_tool_cap_exceeded")):
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or value < 1:
+            return _overlay_audit_refuse(
+                "audit_cap_not_positive_int")
+        if value > cap:
+            return _overlay_audit_refuse(kind)
+    source = PLAIN_WORD_EXAMPLES if examples is None else examples
+    if not isinstance(source, dict):
+        return _overlay_audit_refuse("examples_not_mapping")
+    if len(source) > max_tools:
+        return _overlay_audit_refuse("tool_count_cap_exceeded")
+    forms = Counter()
+    flagged = []
+    overlaps = []
+    seen = {}
+    utterance_total = 0
+    invalid = 0
+    for name in sorted(source, key=lambda v: str(v)):
+        texts = source[name]
+        if not isinstance(name, str) or not name.strip() \
+                or not isinstance(texts, (list, tuple)):
+            invalid += 1
+            continue
+        if len(texts) > max_utterances_per_tool:
+            return _overlay_audit_refuse(
+                "utterances_per_tool_cap_exceeded")
+        clean = [t.strip() for t in texts
+                 if isinstance(t, str) and t.strip()]
+        if len(clean) != len(texts) or not clean:
+            invalid += 1
+        utterance_total += len(clean)
+        for text in clean:
+            forms[utterance_form(text)] += 1
+            key = " ".join(text.lower().split())
+            seen.setdefault(key, []).append(name)
+        diversity = paraphrase_diversity(clean)
+        if diversity["mean_pairwise_overlap"] is not None:
+            overlaps.append(
+                (diversity["mean_pairwise_overlap"], name))
+        if diversity["flags"]:
+            flagged.append({"tool": name,
+                            "flags": diversity["flags"]})
+    collisions = [
+        {"utterance_hash": hashlib.sha256(
+            key.encode("utf-8")).hexdigest(),
+         "tools": sorted(set(names))}
+        for key, names in sorted(seen.items())
+        if len(set(names)) > 1]
+    core = {
+        "tools": len(source) - invalid,
+        "invalid_entries": invalid,
+        "utterances": utterance_total,
+        "forms": dict(sorted(forms.items())),
+        "flagged_tools": flagged,
+        "flagged_tool_count": len(flagged),
+        "collision_count": len(collisions),
+        "collisions": collisions[:_OVERLAY_AUDIT_MAX_COLLISIONS],
+        "collisions_truncated": max(
+            0, len(collisions) - _OVERLAY_AUDIT_MAX_COLLISIONS),
+        "mean_overlap": round(
+            sum(v for v, _ in overlaps) / len(overlaps), 4)
+        if overlaps else None,
+        "worst_overlap": [
+            {"tool": name, "mean_pairwise_overlap": value}
+            for value, name in sorted(
+                overlaps, key=lambda row: (-row[0], row[1]))[:10]],
+        "caps": {"max_tools": max_tools,
+                 "max_utterances_per_tool":
+                     max_utterances_per_tool},
+        "census_credit": "none_overlay_audit_only",
+        "external_send_performed": False,
+    }
+    status = "clean" if not flagged and not collisions \
+        and not invalid else "attention"
+    audit_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8")).hexdigest()
+    return {"ok": status == "clean", "status": status,
+            "audit_id": audit_id, **core}
+
+
+def verify_overlay_audit(receipt, examples=None):
+    """Re-derive an overlay audit and compare byte-for-byte.
+
+    Forged counts, softened flags, unknown keys, or claimed
+    census credit / external send refuse by name. With no
+    ``examples`` the live overlay is the source, so a stale
+    receipt from an older overlay does not pass as current.
+    """
+    reasons = []
+    if not isinstance(receipt, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["receipt_not_mapping"]}
+    caps = receipt.get("caps") if isinstance(
+        receipt.get("caps"), dict) else {}
+    fresh = overlay_audit(
+        examples,
+        max_tools=caps.get("max_tools", 512),
+        max_utterances_per_tool=caps.get(
+            "max_utterances_per_tool", 16))
+    if fresh.get("status") == "refused":
+        return {"ok": False, "status": "refused",
+                "reasons": [fresh["error_kind"]]}
+    if set(receipt) != set(fresh):
+        reasons.append("receipt_keys_mismatch")
+    for key in sorted(set(fresh) & set(receipt)):
+        if receipt[key] != fresh[key]:
+            reasons.append(f"{key}_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": reasons,
+            "audit_id": fresh["audit_id"]}
