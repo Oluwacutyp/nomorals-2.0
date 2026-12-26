@@ -242,6 +242,27 @@ func (b *bridge) fail(cc *clientConn, id string, err error) {
 	b.reply(cc, id, map[string]any{"ok": false, "error": err.Error()})
 }
 
+// scrubSecrets mirrors core.logging_setup.scrub_secrets for
+// error text that leaves the bridge in a reply (e.g. the
+// degraded partial-success note): token-bearing URLs and
+// credential shapes are redacted, the rest stays readable.
+var scrubPatterns = []struct {
+	re   *regexp.Regexp
+	repl string
+}{
+	{regexp.MustCompile(`bot(\d+):[A-Za-z0-9_-]{20,}`), "bot$1:***"},
+	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._\-+/=]{8,}`), "[REDACTED_AUTH]"},
+	{regexp.MustCompile(`\b(sk|hf|pk|ghp|gho|ghs|github_pat)_[A-Za-z0-9_-]{12,}\b`), "[REDACTED_KEY]"},
+	{regexp.MustCompile(`(?i)\b(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|client[_-]?secret)\b\s*[:=]\s*\S{6,}`), "$1=[REDACTED]"},
+}
+
+func scrubSecrets(text string) string {
+	for _, p := range scrubPatterns {
+		text = p.re.ReplaceAllString(text, p.repl)
+	}
+	return text
+}
+
 // ── text / media extraction from an E2E message ───────────────────
 
 // textOf mirrors the old bridge: button/list taps re-enter as the
@@ -2954,7 +2975,7 @@ func (b *bridge) cmdSendMedia(ctx context.Context, cc *clientConn, id string, re
 			// retry to duplicate it — reply ok with the
 			// degradation named instead.
 			degraded := "caption/buttons follow-up failed " +
-				"after media landed: " + err.Error() +
+				"after media landed: " + scrubSecrets(err.Error()) +
 				"; dropped " +
 				strconv.Itoa(len([]rune(follow))) + " chars"
 			if len(flat) > 0 {

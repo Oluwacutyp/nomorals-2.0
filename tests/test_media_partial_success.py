@@ -26,13 +26,18 @@ class _Adapter(ChatAdapter):
     name = "telegram-bot"
 
     def __init__(self, *, text_ok: bool = True,
-                 media_type_error: bool = False) -> None:
+                 media_type_error: bool = False,
+                 text_error: str = "caption piece rejected",
+                 media_error: str = "boom inside adapter "
+                                    "after dispatch") -> None:
         super().__init__()
         self.texts: list[str] = []
         self.media: list[tuple[str, str]] = []
         self.media_kwargs: list[dict] = []
         self.text_ok = text_ok
         self.media_type_error = media_type_error
+        self.text_error = text_error
+        self.media_error = media_error
 
     def run(self, handler):  # pragma: no cover - unused
         pass
@@ -41,7 +46,7 @@ class _Adapter(ChatAdapter):
         self.texts.append(text)
         if not self.text_ok:
             return SendResult(ok=False, platform=self.name,
-                              error="caption piece rejected")
+                              error=self.text_error)
         return SendResult(ok=True, platform=self.name,
                           message_id="t1")
 
@@ -51,7 +56,7 @@ class _Adapter(ChatAdapter):
         # discovered via TypeError after it.
         self.media.append((media.path, caption))
         if self.media_type_error:
-            raise TypeError("boom inside adapter after dispatch")
+            raise TypeError(self.media_error)
         return SendResult(ok=True, platform=self.name,
                           message_id="m1")
 
@@ -158,6 +163,45 @@ class TypeErrorNoRedispatchTests(unittest.TestCase):
         self.assertEqual(len(adapter.media), 1)
         self.assertIn("buttons", adapter.media_kwargs[0])
         self.assertIn("origin_command", adapter.media_kwargs[0])
+
+
+# Synthetic secret shape only — never a real credential.
+_FAKE_BOT = "bot123456:" + "A" * 35
+
+
+class SecretEchoTests(unittest.TestCase):
+    """New error paths must scrub secret-shaped text at
+    construction: exception/error strings may carry
+    token-bearing request URLs into result.error and logs."""
+
+    def test_type_error_secret_scrubbed(self):
+        adapter = _Adapter(
+            media_type_error=True,
+            media_error=f"boom {_FAKE_BOT} tail")
+        gw, chat, path = _gateway(self, adapter)
+        result = gw.send_file("telegram-bot", chat, path,
+                              caption="hi")
+        self.assertFalse(result.ok)
+        self.assertTrue(result.delivery_unknown)
+        self.assertNotIn("A" * 35, result.error)
+        self.assertIn("bot123456:***", result.error)
+        self.assertEqual(len(adapter.media), 1)
+
+    def test_caption_degraded_secret_scrubbed_result_and_log(
+            self):
+        adapter = _Adapter(
+            text_ok=False,
+            text_error=("POST https://api.telegram.org/"
+                        f"{_FAKE_BOT}/sendMessage failed"))
+        gw, chat, path = _gateway(self, adapter)
+        with self.assertLogs(level="WARNING") as logs:
+            result = gw.send_file("telegram-bot", chat, path,
+                                  caption="x" * 3000)
+        self.assertTrue(result.ok)
+        self.assertTrue(result.delivery_degraded)
+        self.assertNotIn("A" * 35, result.error)
+        self.assertIn("bot123456:***", result.error)
+        self.assertNotIn("A" * 35, "\n".join(logs.output))
 
 
 if __name__ == "__main__":

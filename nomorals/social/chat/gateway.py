@@ -217,8 +217,10 @@ def _caption_degraded(
     The verdict stays ok — reporting whole-send failure invites
     the outbox/caller retry to re-send the landed media — with
     the degradation named on the result, never silent."""
+    # scrub_secrets: the piece error may carry a token-bearing
+    # request URL; the note lands in result.error AND the log.
     note = ("caption remainder failed after media landed: "
-            f"{error or 'send failed'}; dropped "
+            f"{scrub_secrets(error or 'send failed')}; dropped "
             f"{dropped_chars} chars in {dropped_pieces} "
             "caption piece(s)")
     _log.warning("gateway: %s (platform %s, message %s)",
@@ -1800,7 +1802,7 @@ class ChatGateway:
                     ok=False, platform=chat.platform,
                     error=("TypeError inside send_media, media "
                            "not re-dispatched: "
-                           f"{exc}"),
+                           f"{scrub_secrets(str(exc))}"),
                     delivery_unknown=True)
             if result.ok:
                 self.touch(chat)

@@ -43,7 +43,7 @@ from typing import Any
 from ...core.errors import ValidationError
 from ...core.http import tls_cafile
 from ...core.limits import cap_value, register_cap
-from ...core.logging_setup import get_logger
+from ...core.logging_setup import get_logger, scrub_secrets
 from ...core.text import safe_filename
 from .action_schema import BUTTON_STYLES
 from .base import ChatAdapter, ChatKind, ChatMessage, ChatRef, IncomingHandler, MediaRef, SendResult, contact_shape_error, location_shape_error, search_shape_error
@@ -3904,7 +3904,7 @@ class TelegramAdapter(ChatAdapter):
             return SendResult(
                 ok=False, platform=self.name,
                 error=("TypeError inside send_file, media not "
-                       f"re-dispatched: {exc}"),
+                       f"re-dispatched: {scrub_secrets(str(exc))}"),
                 delivery_unknown=True,
                 seconds=time.perf_counter() - started)
         except Exception as exc:  # noqa: BLE001

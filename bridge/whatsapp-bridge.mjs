@@ -2178,11 +2178,22 @@ async function cmdSendMedia(req) {
   // throws into an ok:false for a delivered media, which would
   // invite the caller's retry to duplicate it. The degradation
   // rides the reply as `degraded`, named, never silent.
+  // Mirror of core.logging_setup.scrub_secrets: bridge error
+  // text may carry token-bearing URLs; `degraded` leaves the
+  // bridge in the reply, so scrub at construction.
+  const scrubSecrets = (text) => String(text ?? '')
+    .replace(/bot(\d+):[A-Za-z0-9_-]{20,}/g, 'bot$1:***')
+    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._\-+/=]{8,}/gi,
+      '[REDACTED_AUTH]')
+    .replace(/\b(sk|hf|pk|ghp|gho|ghs|github_pat)_[A-Za-z0-9_-]{12,}\b/g,
+      '[REDACTED_KEY]')
+    .replace(/\b(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|client[_-]?secret)\b\s*[:=]\s*\S{6,}/gi,
+      '$1=[REDACTED]');
   const degradedFollow = (sent, form, err, pages = 1,
                           detail = '') => {
     if (sent) {
       sent.degraded = 'caption/buttons follow-up failed after '
-        + `media landed: ${err?.message || err}${detail}`;
+        + `media landed: ${scrubSecrets(err?.message || err)}${detail}`;
     }
     // Report the INTENDED page count, never a hardcoded 1:
     // a failed continuation/list follow-up underreported the
@@ -2414,7 +2425,7 @@ async function cmdSendMedia(req) {
       } catch (err) {
         // B1: caption follow-up failed, media landed.
         sent.degraded = 'caption follow-up failed after '
-          + `media landed: ${err?.message || err}; dropped `
+          + `media landed: ${scrubSecrets(err?.message || err)}; dropped `
           + `${follow.join('\n').length} chars`;
       }
     }
