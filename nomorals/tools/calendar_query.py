@@ -7,9 +7,10 @@ stack (``integrations/calendar_integration.py``) re-implements
 Google with its own token/sync store; the household shared
 calendar is a separate member-visible list; and chat
 ``/calendar`` is the *content* calendar, not personal events.
-The brain tool and HTTP door delegate here; there is still no
-CLI or chat delegation — plain-word "what's on my calendar
-tomorrow" reaches this composition, not the generic bridge.
+The brain tool, HTTP door and CLI door delegate here; there
+is still no chat delegation — plain-word "what's on my
+calendar tomorrow" reaches this composition, not the
+generic bridge.
 
 First slice, mirroring the places/weather parity compositions:
 ONE composed, read-only query surface over the canonical
@@ -67,7 +68,8 @@ STACKS = (
              "confirm-gated writes",
      "doors": ("chat /gcal", "service bridge service_call",
                    "HTTP GET /v1/devon/calendar",
-                   "brain tool personal_calendar")},
+                   "brain tool personal_calendar",
+                   "CLI nm calendar")},
     {"id": "integrations.calendar_integration",
      "canonical": False,
      "what": "second async Google stack, own token/sync store; "
@@ -171,11 +173,11 @@ def _status(action: str) -> dict[str, Any]:
         "actions": list(ACTIONS),
         "writes": "write_gate — create/update/delete need the "
                   "connector confirm/checkpoint claim",
-        "doors": "HTTP GET /v1/devon/calendar and brain tool "
-                 "personal_calendar wired; CLI and chat "
-                 "delegation are follow-on claims; chat /gcal "
-                 "and the generic service bridge also reach "
-                 "the personal calendar",
+        "doors": "HTTP GET /v1/devon/calendar, brain tool "
+                 "personal_calendar and CLI nm calendar "
+                 "wired; chat delegation is a follow-on "
+                 "claim; chat /gcal and the generic service "
+                 "bridge also reach the personal calendar",
     }
 
 

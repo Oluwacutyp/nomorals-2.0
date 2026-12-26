@@ -36,6 +36,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "_cmd_briefing": ("briefing", "_cmd_briefing"),
     "_cmd_build": ("builders", "_cmd_build"),
     "_cmd_burn": ("burn", "_cmd_burn"),
+    "_cmd_calendar": ("calendar", "_cmd_calendar"),
     "_cmd_captcha": ("captcha", "_cmd_captcha"),
     "_cmd_cards": ("cards", "_cmd_cards"),
     "_cmd_cipher": ("security", "_cmd_cipher"),

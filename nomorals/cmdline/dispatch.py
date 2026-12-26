@@ -102,6 +102,7 @@ _LAZY_HANDLERS: dict[str, tuple[str, str]] = {
     "_cmd_build": ("commands.builders", "_cmd_build"),
     "_cmd_burn": ("commands.burn", "_cmd_burn"),
     "_cmd_camwall": ("commands.camwall", "_cmd_camwall"),
+    "_cmd_calendar": ("commands.calendar", "_cmd_calendar"),
     "_cmd_captcha": ("commands.captcha", "_cmd_captcha"),
     "_cmd_cards": ("commands.cards", "_cmd_cards"),
     "_cmd_characters": ("commands.characters", "_cmd_characters"),
@@ -1376,6 +1377,9 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "craft": _CommandSpec("_cmd_craft"),
     "webgame": _CommandSpec("_cmd_webgame"),
     "weather": _CommandSpec("_cmd_weather", needs_context=False),
+    # Calendar needs context: the vault resolves from it
+    # exactly as the service bridge / brain door resolve it.
+    "calendar": _CommandSpec("_cmd_calendar"),
     "why": _CommandSpec("_cmd_why"),
     "agency": _CommandSpec("_cmd_agency"),
     "vision": _CommandSpec("_cmd_vision"),

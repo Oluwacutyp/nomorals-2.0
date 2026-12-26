@@ -21,7 +21,7 @@ shard records its executed-vs-collected counts.
 - **Tool census:** 1188 tools (1187 measured live 2026-12-23
   wave-29 integrator, isolated venv, + personal_calendar;
   recount owed at its retarget/merge): 1188 names, 0 failed
-  modules, 83 needs-brain; 254 `nm` CLI
+  modules, 83 needs-brain; 255 `nm` CLI
   commands / 131 aliases; 1016 chat commands (566 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is

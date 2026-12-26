@@ -1,6 +1,6 @@
 # Cmdline department
 
-The `nm` surface: 253 commands + 131 aliases, lazy everything.
+The `nm` surface: 255 commands + 131 aliases, lazy everything.
 
 | Specialist | Module | Responsibility |
 |---|---|---|
