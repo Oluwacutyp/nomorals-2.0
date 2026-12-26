@@ -371,6 +371,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/plain-word", "devon_plain_word"),
     ("GET", "/v1/devon/team-os", "devon_team_os"),
     ("POST", "/v1/devon/team-os", "devon_team_os"),
+    ("GET", "/v1/devon/route-place-chem", "devon_route_place_chem"),
+    ("POST", "/v1/devon/route-place-chem", "devon_route_place_chem"),
     ("GET", "/v1/devon/search-everything", "devon_search_everything"),
     ("POST", "/v1/devon/search-everything", "devon_search_everything"),
     ("GET", "/v1/devon/septorch", "devon_septorch"),
@@ -785,6 +787,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions (?action=snapshot|train|verify; reads sweep nothing, generate nothing and save nothing — the writing status board is POST-only)",
     "POST /v1/devon/team-os": "Team OS mutations + writing status board (JSON {action, member, actor, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, query}; member required, register update actor required, lane owner unless override=true recorded, blocked/landed lanes emit successor lanes)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=places&category=pharmacy&latitude=6.52&longitude=3.38 | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
+    "POST /v1/devon/route-place-chem": "Routing/places/chemistry/constants (JSON {action, q, text, latitude, longitude, category, radius_m, limit, profile, points, origins, destinations, origin, destination, formula, value, from_unit, to_unit, zoom})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2997,6 +3001,53 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "team os failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_route_place_chem(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import route_place_chem as rpc_tool
+
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update({k: str(v) for k, v in request.json().items()})
+
+        def _num(name, cast, default):
+            raw = params.get(name)
+            if raw in (None, ""):
+                return default
+            try:
+                return cast(raw)
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a number, got {raw!r}") from None
+
+        out = rpc_tool.route_place_chem(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query")
+                   or "").strip(),
+            text=(params.get("text") or "").strip(),
+            latitude=_num("latitude", float, None),
+            longitude=_num("longitude", float, None),
+            category=(params.get("category") or "").strip(),
+            radius_m=_num("radius_m", int, 2000),
+            limit=_num("limit", int, 10),
+            profile=(params.get("profile") or "car").strip(),
+            points=(params.get("points") or "").strip(),
+            origins=(params.get("origins") or "").strip(),
+            destinations=(params.get("destinations") or "").strip(),
+            origin=(params.get("origin") or "").strip(),
+            destination=(params.get("destination") or "").strip(),
+            formula=(params.get("formula") or "").strip(),
+            value=_num("value", float, None),
+            from_unit=(params.get("from_unit") or "").strip(),
+            to_unit=(params.get("to_unit") or "").strip(),
+            zoom=_num("zoom", int, 14))
+        if not out.get("ok"):
+            status = 400 if out.get("error_kind") == "bad_input" else 502
+            code = "bad_input" if status == 400 else "route_place_chem_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "route place chem failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_plain_word(self, request: Request) -> tuple[int, str, bytes]:

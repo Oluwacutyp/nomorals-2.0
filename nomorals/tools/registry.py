@@ -4014,6 +4014,7 @@ class ToolRegistry:
             "temp_comms",  # disposable tempmail inbox + public tempnumber SMS (Wave-1 parity)
             "sports",  # football/cricket live scores, fixtures, tables (Wave-1 parity)
             "card_arena",  # native anime card game: packs/collection/trades/profile (Wave-1 shoob parity)
+            "route_place_chem",  # routing/places depth + chemistry/constants (universal expansion)
             "federated_search",  # federated search + retrieval spine brain tools
             "plain_word",  # universal plain-word intent compiler over registry/graph, surface parity
             "search_everything",  # federated search Devon plain-word surface, provenance per hit
