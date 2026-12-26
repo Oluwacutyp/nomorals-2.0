@@ -3543,6 +3543,124 @@ class TeamOSTests(unittest.TestCase):
         self.assertFalse(result["ok"], result)
 
 
+    def _awd_audit(self, path, out, **kw):
+        kw.setdefault("now", self.now + 702000)
+        return team_os(action="delivery_retention_watch_delivery_audit_watch_delivery_audit",
+                       audit_watch_delivery=out,
+                       path=path, **kw)
+
+    def _awd_out(self, path, sender=None, **kw):
+        delivered, audit = self._retention_audit_watch_setup(path)
+        if sender is not None:
+            kw["delivery_sender"] = {"file": sender}
+        out = self._retention_audit_watch_delivery(path, audit, delivered, **kw)
+        self.assertTrue(out["ok"], out)
+        return delivered, audit, out
+
+    def test_retention_audit_watch_delivery_audit_fixture(self):
+        path, _envelope = self._live_delivered_board()
+        _d, _a, out = self._awd_out(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-9"})
+        audit = self._awd_audit(path, out)
+        self.assertTrue(audit["ok"], audit)
+        kinds = [f["kind"] for f in audit["findings"]]
+        self.assertIn("fixture_handed_off_not_live", kinds)
+        self.assertNotIn("audit_watch_delivery_hash_mismatch",
+                         kinds)
+        self.assertNotIn("fixture_as_live", kinds)
+        self.assertEqual(audit["verdict"],
+                         "audit_watch_delivery_audit_ok")
+        self.assertFalse(audit["fixed_claimed"])
+        self.assertFalse(audit["external_send_performed"])
+        self.assertIn("cleared != fixed", audit["proof_note"])
+        self.assertFalse(audit["purge_performed"])
+        self.assertIn("purge_performed=false",
+                      audit["proof_note"] + json.dumps(audit))
+        for finding in audit["findings"]:
+            self.assertIn(finding["kind"],
+                          audit["finding_kinds_vocabulary"])
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_retention_watch_delivery_audit_watch_delivery_audit"))
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_retention_watch_delivery_audit_watch_delivery_audit_watch"))
+
+    def test_retention_audit_watch_delivery_audit_critical(self):
+        path, _envelope = self._live_delivered_board()
+        _d, _a, out = self._awd_out(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-9"})
+        forged = json.loads(json.dumps(out))
+        forged["fixed_claimed"] = True
+        forged["verdict"] = "audit_watch_delivery_none_sent"
+        forged["outcomes"][0]["outcome"] = "handed_off_live"
+        forged["payload"]["records"] = [{"raw": 1}]
+        audit = self._awd_audit(path, forged)
+        self.assertTrue(audit["ok"], audit)
+        critical = {f["kind"] for f in audit["findings"]
+                    if f["severity"] == "critical"}
+        self.assertIn("fixed_claimed_mismatch", critical)
+        self.assertIn("payload_raw_leak", critical)
+        self.assertIn("fixture_as_live", critical)
+        self.assertEqual(audit["verdict"],
+                         "audit_watch_delivery_audit_alert")
+        self.assertFalse(audit["fixed_claimed"])
+
+    def test_retention_audit_watch_delivery_audit_watch(self):
+        path, _envelope = self._live_delivered_board()
+        _d, _a, none_sent = self._awd_out(path)
+        first = self._awd_audit(path, none_sent)
+        self.assertIn("sender_not_injected_named",
+                      [f["kind"] for f in first["findings"]])
+        _d2, _a2, out = self._awd_out(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-9"})
+        watch = team_os(
+            action="delivery_retention_watch_delivery_audit_watch_delivery_audit_watch", audit=first,
+            audit_watch_delivery=out, path=path,
+            now=self.now + 702100)
+        self.assertTrue(watch["ok"], watch)
+        events = [e["event"] for e in watch["events"]]
+        self.assertIn("finding_cleared_named", events)
+        self.assertIn("handed_off_increased", events)
+        self.assertFalse(watch["fixed_claimed"])
+        forged = {**first,
+                  "verdict": "audit_watch_delivery_audit_alert"}
+        bad = team_os(action="delivery_retention_watch_delivery_audit_watch_delivery_audit_watch", audit=forged,
+                      audit_watch_delivery=out, path=path,
+                      now=self.now + 702200)
+        self.assertFalse(bad["ok"], bad)
+        plain = team_os(
+            action="plain", query="audit sync delivery retention watch delivery audit watch delivery",
+            audit_watch_delivery=out, path=path,
+            now=self.now + 702300)
+        self.assertTrue(plain["ok"], plain)
+        self.assertEqual(
+            plain["verdict"], "audit_watch_delivery_audit_ok")
+
+    def test_retention_audit_watch_delivery_audit_secret_cap(self):
+        path, _envelope = self._live_delivered_board()
+        _d, _a, out = self._awd_out(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-9"})
+        secret = json.loads(json.dumps(out))
+        secret["payload"]["note"] = "api_key=sk-live-1234567890abcdef"
+        result = self._awd_audit(path, secret)
+        self.assertFalse(result["ok"], result)
+        self.assertNotIn("sk-live", json.dumps(result))
+        capped = json.loads(json.dumps(out))
+        capped["outcomes"] = capped["outcomes"] * 600
+        result = self._awd_audit(path, capped)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("512", json.dumps(result))
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("delivery_retention_watch_delivery_audit_watch_delivery_audit", endpoint)
+        self.assertIn("delivery_retention_watch_delivery_audit_watch_delivery_audit_watch", endpoint)
+
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 
