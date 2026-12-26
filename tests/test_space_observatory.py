@@ -990,7 +990,44 @@ MAGNETOMETER_6HOUR = [
     "malformed",
 ]
 
+ELECTRON_FLUX_6HOUR = [
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 19,
+     "flux": 1777.6, "energy": ">=2 MeV"},
+    {"time_tag": "2026-12-26T04:05:00Z", "satellite": 19,
+     "flux": 850.0, "energy": ">=2 MeV"},
+    {"time_tag": "2026-12-26T04:10:00Z", "satellite": "x",
+     "flux": None, "energy": None},
+    "malformed",
+]
+DIFFERENTIAL_ELECTRON_6HOUR = [
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 19,
+     "flux": 15234.2, "energy": "134 keV"},
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 19,
+     "flux": 900.0, "energy": "275 keV"},
+    {"time_tag": "2026-12-26T04:01:00Z", "satellite": None,
+     "flux": None, "energy": None},
+    "malformed",
+]
+DIFFERENTIAL_PROTON_6HOUR = [
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 18,
+     "flux": 0.0024, "energy": "1020-1860 keV",
+     "yaw_flip": 0, "channel": "P1"},
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 18,
+     "flux": 0.0011, "energy": "1900-2300 keV",
+     "yaw_flip": 1, "channel": "P2"},
+    {"time_tag": "2026-12-26T04:01:00Z", "satellite": "x",
+     "flux": None, "energy": None, "yaw_flip": "yes",
+     "channel": None},
+    "malformed",
+]
+
 def fetch(url):
+    if "primary/integral-electrons-6-hour" in url:
+        return ELECTRON_FLUX_6HOUR
+    if "primary/differential-electrons-6-hour" in url:
+        return DIFFERENTIAL_ELECTRON_6HOUR
+    if "primary/differential-protons-6-hour" in url:
+        return DIFFERENTIAL_PROTON_6HOUR
     if "primary/xrays-6-hour" in url:
         return XRAY_FLUX_6HOUR
     if "primary/integral-protons-6-hour" in url:
@@ -3159,6 +3196,152 @@ class SpaceObservatorySuccessor13Tests(unittest.TestCase):
         for action in ("xray_flare_latest",
                        "solar_cycle_observed",
                        "solar_cycle_predicted"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn("services.swpc.noaa.gov",
+                          sources["rungs"][action])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+
+
+class SpaceObservatorySuccessor23Tests(unittest.TestCase):
+    """Electron/differential 6-hour GOES primary.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from services.swpc.noaa.gov/json/
+    goes/primary/integral-electrons-6-hour.json,
+    differential-electrons-6-hour.json and
+    differential-protons-6-hour.json; injected
+    evidence must read injected_fixture, never
+    live. Same tool, same hosts, no keys, census
+    delta zero. RTSW wind/mag 1m and NHATS exceed
+    the sealed 1MB rung cap live and are not
+    claimed; cap not raised. LL2 launch_windows
+    intermittent 429 debt named in the PR packet,
+    no UUID guessed.
+    """
+
+    def test_electron_flux_6hour(self):
+        out = call("electron_flux_6hour", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["max_flux_derived"], 1777.6)
+        self.assertEqual(
+            out["rows_ge_1000_pfu_derived"], 1)
+        self.assertIn("not assessed", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        full = call("electron_flux_6hour", limit=3)
+        self.assertIsNone(full["rows"][2]["flux"])
+        self.assertIsNone(full["rows"][2]["satellite"])
+
+    def test_differential_electron_flux_6hour(self):
+        out = call("differential_electron_flux_6hour",
+                   limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["max_flux_derived"], 15234.2)
+        self.assertEqual(out["energies_derived"],
+                         ["134 keV", "275 keV"])
+        self.assertIn("not integral", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        full = call("differential_electron_flux_6hour",
+                    limit=3)
+        self.assertIsNone(full["rows"][2]["flux"])
+
+    def test_differential_proton_flux_6hour(self):
+        out = call("differential_proton_flux_6hour",
+                   limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["max_flux_derived"], 0.0024)
+        self.assertEqual(out["channels_derived"],
+                         ["P1", "P2"])
+        self.assertIn("not integral", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        full = call("differential_proton_flux_6hour",
+                    limit=3)
+        self.assertIsNone(full["rows"][2]["flux"])
+        self.assertIsNone(full["rows"][2]["yaw_flip"])
+        self.assertIsNone(full["rows"][2]["channel"])
+
+    def test_successor23_caps_guard(self):
+        self.assertFalse(call(
+            "electron_flux_6hour", limit=26)["ok"])
+        self.assertFalse(call(
+            "differential_electron_flux_6hour",
+            limit=0)["ok"])
+        self.assertFalse(call(
+            "differential_proton_flux_6hour",
+            limit=True)["ok"])
+
+    def test_ask_parity_successor23(self):
+        self.assertEqual(
+            parse_ask("electron flux 6 hour 5 rows"),
+            {"action": "electron_flux_6hour", "limit": 5})
+        self.assertEqual(
+            parse_ask("differential electron flux 6 hour"),
+            {"action": "differential_electron_flux_6hour",
+             "limit": 10})
+        self.assertEqual(
+            parse_ask("differential proton flux 6 hour"),
+            {"action": "differential_proton_flux_6hour",
+             "limit": 10})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("xray flux 6 hour")["action"],
+            "xray_flux_6hour")
+        self.assertEqual(
+            parse_ask("electron flux 3 day")["action"],
+            "electron_flux_3day")
+        self.assertEqual(
+            parse_ask(
+                "differential electron flux 3 day")["action"],
+            "differential_electron_flux_3day")
+        self.assertEqual(
+            parse_ask(
+                "secondary differential proton flux")["action"],
+            "differential_proton_flux_secondary")
+        out = call("ask", text="electron flux 6 hour")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor23_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("electron_flux_6hour",
+                     "differential_electron_flux_6hour",
+                     "differential_proton_flux_6hour",
+                     "magnetometer_6hour"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("electron_flux_6hour",
+                       "differential_electron_flux_6hour",
+                       "differential_proton_flux_6hour"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(
+            status["caps"]["electron_flux_6hour_page_cap"],
+            25)
+        sources = call("sources")
+        for action in ("electron_flux_6hour",
+                       "differential_electron_flux_6hour",
+                       "differential_proton_flux_6hour"):
             self.assertIn(action, sources["sources"])
             self.assertIn("services.swpc.noaa.gov",
                           sources["rungs"][action])
