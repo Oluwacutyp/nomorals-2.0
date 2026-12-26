@@ -35,7 +35,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from .extraction import Paper
+from .extraction import (Paper, _int_or_none, _str_list,
+                         _str_list_or_empty, _str_or_empty)
 
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -51,6 +52,25 @@ class InclusionCriteria:
     keywords_exclude: list[str] = field(default_factory=list)
     require_doi: bool = False
 
+    def __post_init__(self) -> None:
+        # Garbage criteria are named, never laundered: a string
+        # keywords field char-split into one-letter keywords
+        # excluded the whole corpus, a string year crashed the
+        # comparison, "yes" silently meant True.
+        for name in ("min_year", "max_year"):
+            value = getattr(self, name)
+            if value is not None and (
+                    isinstance(value, bool)
+                    or not isinstance(value, int)):
+                raise TypeError(f"{name} must be an integer year")
+        for name in ("require_abstract", "require_doi"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be true or false")
+        self.keywords_include = _str_list(
+            self.keywords_include, "keywords_include")
+        self.keywords_exclude = _str_list(
+            self.keywords_exclude, "keywords_exclude")
+
     def to_dict(self) -> dict[str, Any]:
         return {"min_year": self.min_year, "max_year": self.max_year,
                 "require_abstract": self.require_abstract,
@@ -60,14 +80,20 @@ class InclusionCriteria:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> InclusionCriteria:
-        return cls(min_year=data.get("min_year"),
-                   max_year=data.get("max_year"),
-                   require_abstract=data.get("require_abstract", True),
-                   keywords_include=list(
-                       data.get("keywords_include") or []),
-                   keywords_exclude=list(
-                       data.get("keywords_exclude") or []),
-                   require_doi=data.get("require_doi", False))
+        if not isinstance(data, dict):
+            data = {}
+        require_abstract = data.get("require_abstract", True)
+        require_doi = data.get("require_doi", False)
+        return cls(min_year=_int_or_none(data.get("min_year")),
+                   max_year=_int_or_none(data.get("max_year")),
+                   require_abstract=(require_abstract if isinstance(
+                       require_abstract, bool) else True),
+                   keywords_include=_str_list_or_empty(
+                       data.get("keywords_include")),
+                   keywords_exclude=_str_list_or_empty(
+                       data.get("keywords_exclude")),
+                   require_doi=(require_doi if isinstance(
+                       require_doi, bool) else False))
 
 
 @dataclass(frozen=True)
@@ -79,16 +105,23 @@ class ScreenDecision:
     criterion: str
     reason: str
 
+    def __post_init__(self) -> None:
+        for name in ("paper_id", "decision", "criterion", "reason"):
+            if not isinstance(getattr(self, name), str):
+                raise TypeError(f"{name} must be a string")
+
     def to_dict(self) -> dict[str, Any]:
         return {"paper_id": self.paper_id, "decision": self.decision,
                 "criterion": self.criterion, "reason": self.reason}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ScreenDecision:
-        return cls(paper_id=data.get("paper_id", ""),
-                   decision=data.get("decision", ""),
-                   criterion=data.get("criterion", ""),
-                   reason=data.get("reason", ""))
+        if not isinstance(data, dict):
+            data = {}
+        return cls(paper_id=_str_or_empty(data.get("paper_id")),
+                   decision=_str_or_empty(data.get("decision")),
+                   criterion=_str_or_empty(data.get("criterion")),
+                   reason=_str_or_empty(data.get("reason")))
 
 
 def _words(text: str) -> set[str]:
@@ -160,6 +193,16 @@ def screen_papers(papers: list[Paper],
     NM_RESEARCH_WORKERS wins without limit, workers=1 forces serial.
     An inverted year window is a caller bug and raises instead of
     excluding every paper one by one."""
+    if not isinstance(criteria, InclusionCriteria):
+        raise TypeError("criteria must be InclusionCriteria")
+    if isinstance(papers, (str, bytes)) or not isinstance(
+            papers, (list, tuple)) or not all(
+            isinstance(paper, Paper) for paper in papers):
+        raise TypeError("papers must be a list of Paper")
+    if workers is not None and (isinstance(workers, bool)
+                                 or not isinstance(workers, int)
+                                 or workers < 1):
+        raise TypeError("workers must be a positive integer")
     if (criteria.min_year is not None and criteria.max_year is not None
             and criteria.min_year > criteria.max_year):
         raise ValueError(
@@ -186,6 +229,13 @@ class ScreenSession:
 
     def __init__(self, decisions: list[ScreenDecision],
                  papers: list[Paper]) -> None:
+        if not isinstance(decisions, (list, tuple)) or not all(
+                isinstance(d, ScreenDecision) for d in decisions):
+            raise TypeError(
+                "decisions must be a list of ScreenDecision")
+        if not isinstance(papers, (list, tuple)) or not all(
+                isinstance(paper, Paper) for paper in papers):
+            raise TypeError("papers must be a list of Paper")
         self.decisions = list(decisions)
         self._papers = {p.id: p for p in papers}
 

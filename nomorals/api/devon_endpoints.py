@@ -521,6 +521,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/datatools", "devon_datatools"),
     ("GET", "/v1/devon/parsers", "devon_parsers"),
     ("POST", "/v1/devon/parsers", "devon_parsers"),
+    ("GET", "/v1/devon/evidence", "devon_evidence"),
+    ("POST", "/v1/devon/evidence", "devon_evidence"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -714,6 +716,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/datatools": "Datatools detect/validate/beautify/minify/fix/convert + reads (JSON {action, text, format, from_format, to_format, name, query, limit, offset}; text-bearing actions POST-only so pasted text never rides a query string, validate answers valid=false with located diagnostics, unsupported conversion pair is 403, undetectable/unknown format 404, missing yaml/prettier rung 503, prettier timeout 502)",
     "GET /v1/devon/parsers": "Parsers status/home/actions/formats/kinds/detect/parse/lines/meta/head reads paged (?action=formats&limit=2&offset=2 | ?action=detect&path=doc.pdf | ?action=lines&path=notes.txt&limit=20&offset=20; stdlib local parsers offline, kind by magic bytes first, path confined to the workspace, max_chars caps text with 0 = unlimited and truncation named)",
     "POST /v1/devon/parsers": "Parsers reads with a JSON body (JSON {action, path, query, max_chars, limit, offset}; every action is a read so nothing is POST-only, path confined to the workspace, missing file 404, escape 403, unparseable document 502)",
+    "GET /v1/devon/evidence": "Evidence status/home/actions/sources/columns/criteria/reviews/review/latest/papers/cells/decisions/synthesis reads paged (?action=reviews&limit=2&offset=2 | ?action=papers&review_id=<id> | ?action=sources; stored reviews only, reads create nothing and check no scholarly source, every cell quotes its paper, unknown review is 404 never invented, provenance named)",
+    "POST /v1/devon/evidence": "Evidence ask/table/ris + reads (JSON {action, question, review_id, query, max_papers, limit, offset}; ask/table/ris POST-only so the research question never rides a query string, ask retrieves from OpenAlex/Semantic Scholar/arXiv and records the review, max_papers 0 = unlimited, no papers 404, every source down or corrupt/unwritable review store 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -7407,6 +7411,82 @@ class DevonEndpoints:
                                 or "parsers_failed"),
                             str(out.get("error")
                                 or "parsers failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+
+    def h_devon_evidence(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 192: composed evidence query; GET reads only
+        # (status/home/actions/sources/columns/criteria/reviews/
+        # review/latest/papers/cells/decisions/synthesis — the
+        # organ catalogues and stored reviews), ask/table/ris
+        # POST-only so the research question never rides a
+        # query string. The home is NM_HOME, the same store the
+        # brain evidence tool and nm evidence drive.
+        from nomorals.tools.evidence import (evidence_is_write,
+                                             evidence_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and evidence_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"evidence {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        # Read-safe fields may ride a query string; the research
+        # question and its paper cap are POST-body only.
+        for name_ in ("review_id", "query"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        raw_question = src.get("question") if is_post else None
+        if raw_question is not None \
+                and not isinstance(raw_question, str):
+            raise HttpError(400, "bad_input",
+                            "question must be a string")
+        fields["question"] = raw_question or ""
+        raw_max = src.get("max_papers") if is_post else None
+        if isinstance(raw_max, bool) or isinstance(raw_max, float):
+            raise HttpError(400, "bad_input",
+                            "max_papers must be an integer")
+        try:
+            fields["max_papers"] = int(raw_max) \
+                if raw_max not in (None, "") else None
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "max_papers must be an integer") from None
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = evidence_query(action=action, home=home, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "evidence_failed"),
+                            str(out.get("error")
+                                or "evidence failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_datatools(
