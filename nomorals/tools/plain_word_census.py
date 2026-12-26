@@ -47,6 +47,13 @@ Method, enforced in code (Striker Breaker PR57 findings 1-11):
   required, simulation estimates the ceiling, and a tool
   with no distinguishing declared words is named
   human-authoring-required rather than drafted.
+* ``paraphrase`` scores every curated overlay utterance
+  (tranche 2: four per tool, question/indirect plus
+  synonym-led forms) with the examples field excluded and
+  name tokens stripped, and reports form/verb/overlap
+  diversity per tool. A paraphrase earns no credit from
+  the overlay it lives in; overlay tools missing from the
+  supplied specs are named, never silently dropped.
 * Caps refuse by name at organ and audit level; single-tool
   actions audit one tool against the full index instead of
   running the full quadratic census. Plans/audit only.
@@ -62,9 +69,15 @@ from collections import Counter
 from typing import Any
 
 from . import plain_word as _pw
-from .plain_word_examples import merge_examples
+from .plain_word_examples import (
+    PLAIN_WORD_EXAMPLES,
+    merge_examples,
+    paraphrase_diversity,
+    utterance_form,
+)
 
-__all__ = ["audit_specs", "paydown_specs", "plain_word_census",
+__all__ = ["audit_specs", "paraphrase_specs",
+           "paydown_specs", "plain_word_census",
            "register"]
 
 _MAX_TOOLS = 5000
@@ -605,6 +618,105 @@ def paydown_specs(specs: Any, only: str = "", klass: str = "",
     }
 
 
+
+def paraphrase_specs(specs: Any, only: str = "",
+                     offset: int = 0,
+                     limit: int = 50) -> dict[str, Any]:
+    """Paraphrase-diversity audit over the curated overlay.
+
+    Every overlay utterance is scored independently
+    (examples field excluded for every row, name tokens
+    stripped) so it cannot grade itself through the
+    overlay; diversity metrics come from
+    ``paraphrase_diversity``. Rows sort worst-first by
+    worst utterance class, then mean overlap. Pure;
+    raises ValueError on malformed input like audit_specs.
+    """
+    if not isinstance(specs, (list, tuple)):
+        raise ValueError(
+            f"specs must be a list of tool specs, got "
+            f"{type(specs).__name__}; refused, never coerced")
+    if len(specs) > _MAX_TOOLS:
+        raise ValueError(
+            f"spec count {len(specs)} exceeds cap {_MAX_TOOLS}; "
+            "refused, never truncated")
+    spec_by_name: dict[str, Any] = {}
+    for spec in specs:
+        name = str(_pw._spec_field(spec, "name", "") or "")
+        if name and not name.startswith("__") \
+                and name not in spec_by_name:
+            spec_by_name[name] = spec
+    rows_index, doc_freq = _pw._candidate_index(
+        [spec_by_name[n] for n in sorted(spec_by_name)])
+    if only:
+        targets = [only] if only in spec_by_name else []
+        missing = [] if only in spec_by_name else [only]
+    else:
+        targets = sorted(n for n in PLAIN_WORD_EXAMPLES
+                         if n in spec_by_name)
+        missing = sorted(n for n in PLAIN_WORD_EXAMPLES
+                         if n not in spec_by_name)
+    audited: list[dict[str, Any]] = []
+    utterance_counts = {klass: 0 for klass in _CLASSES}
+    for name in targets:
+        utterances = merge_examples(
+            name, _pw._spec_field(spec_by_name[name],
+                                  "examples", []))
+        scored_rows = []
+        for text in utterances:
+            result = _evaluate(name, text, rows_index, doc_freq,
+                               strip_name=True,
+                               probe_source="example")
+            klass = result["class"] if result else "unknown"
+            utterance_counts[klass] += 1
+            scored_rows.append({
+                "text": _pw.extract_entities(text)["text"],
+                "form": utterance_form(text),
+                "class": klass,
+                "rank": result["rank"] if result else None,
+                "score": result["score"] if result else None,
+                "margin": result["margin"] if result else None,
+                "rival": result["rival"] if result else None,
+            })
+        diversity = paraphrase_diversity(utterances)
+        worst = max((r["class"] for r in scored_rows),
+                    key=lambda k: _SEVERITY[k], default="unknown")
+        audited.append({
+            "tool": name,
+            "in_overlay": name in PLAIN_WORD_EXAMPLES,
+            "utterances": scored_rows,
+            "worst_class": worst,
+            "reachable_utterances": sum(
+                1 for r in scored_rows
+                if r["class"] == "reachable"),
+            "diversity": diversity,
+        })
+    audited.sort(key=lambda r: (
+        _SEVERITY[r["worst_class"]],
+        -(r["diversity"]["mean_pairwise_overlap"] or 0),
+        r["tool"]))
+    page = audited[offset:offset + limit]
+    receipt = _sha({"rows": audited,
+                    "utterance_counts": utterance_counts,
+                    "missing_overlay_tools": missing})
+    return {
+        "total": len(spec_by_name),
+        "overlay_tools": len(PLAIN_WORD_EXAMPLES),
+        "audited_tools": len(audited),
+        "missing_overlay_tools": missing,
+        "utterance_counts": utterance_counts,
+        "tools_all_reachable": sum(
+            1 for r in audited if r["utterances"] and
+            r["reachable_utterances"] == len(r["utterances"])),
+        "tools_any_reachable": sum(
+            1 for r in audited if r["reachable_utterances"]),
+        "diversity_flagged": sum(
+            1 for r in audited if r["diversity"]["flags"]),
+        "rows": page,
+        "receipt_hash": receipt,
+    }
+
+
 def _validate_page(offset: Any, limit: Any) -> str:
     if not isinstance(offset, int) or isinstance(offset, bool) \
             or offset < 0:
@@ -622,10 +734,12 @@ def plain_word_census(action: str = "status", tool: str = "",
                       specs_source: str = "") -> dict[str, Any]:
     act = str(action or "status").strip().lower()
     if act not in {"status", "census", "tool", "gaps",
-                   "parity", "handoff", "paydown"}:
+                   "parity", "handoff", "paydown",
+                   "paraphrase"}:
         return _err("bad_input",
                     "action must be status|census|tool|gaps|"
-                    f"parity|handoff|paydown, got {act!r}")
+                    "parity|handoff|paydown|paraphrase, "
+                    f"got {act!r}")
     page_error = _validate_page(offset, limit)
     if page_error:
         return _err("bad_input", page_error)
@@ -637,6 +751,9 @@ def plain_word_census(action: str = "status", tool: str = "",
         return {"ok": True, "action": "status",
                 "classes": list(_CLASSES),
                 "paydown_causes": list(_CAUSES),
+                "paraphrase_forms": ["question", "indirect",
+                                     "imperative"],
+                "overlay_tools": len(PLAIN_WORD_EXAMPLES),
                 "surface_parity": list(_SURFACE_PARITY),
                 "caps": {"tools": _MAX_TOOLS, "rows": _MAX_ROWS,
                          "probes_per_tool": _MAX_PROBES},
@@ -703,6 +820,41 @@ def plain_word_census(action: str = "status", tool: str = "",
                         "metadata only; authoring required, "
                         "simulation is a ceiling estimate, "
                         "nothing auto-applied"}
+    if act == "paraphrase":
+        try:
+            para = paraphrase_specs(
+                spec_list, only=name, offset=offset,
+                limit=limit)
+        except ValueError as exc:
+            return _err("bad_input", str(exc))
+        if name and not para["rows"] and offset == 0:
+            return _err("bad_input",
+                        f"tool {name!r} is not in the supplied "
+                        "specs; no paraphrase row invented")
+        return {"ok": True, "action": act,
+                "total": para["total"],
+                "overlay_tools": para["overlay_tools"],
+                "audited_tools": para["audited_tools"],
+                "missing_overlay_tools":
+                    para["missing_overlay_tools"],
+                "utterance_counts": para["utterance_counts"],
+                "tools_all_reachable":
+                    para["tools_all_reachable"],
+                "tools_any_reachable":
+                    para["tools_any_reachable"],
+                "diversity_flagged": para["diversity_flagged"],
+                "specs_source": source,
+                "receipt_hash": para["receipt_hash"],
+                "offset": offset, "limit": limit,
+                "rows": para["rows"],
+                "next_offset": offset + limit
+                if offset + limit < para["audited_tools"]
+                else None,
+                "executed": False,
+                "note": "every utterance scored with the "
+                        "examples field excluded and name "
+                        "tokens stripped; overlay membership "
+                        "earns no independent credit"}
     try:
         audit = audit_specs(
             spec_list,
@@ -816,13 +968,15 @@ def register(registry: Any) -> None:
             "parity": Capability.AGENT_PLAN,
             "handoff": Capability.AGENT_PLAN,
             "paydown": Capability.AGENT_PLAN,
+            "paraphrase": Capability.AGENT_PLAN,
         },
         needs_brain=False,
         annotations={"idempotent": True, "read_only": True,
                      "open_world": False},
         metadata={"graph": {
             "inputs": ["registry.specs", "graph.declarations"],
-            "outputs": ["census.receipt", "intent.gaps"],
+            "outputs": ["census.receipt", "intent.gaps",
+                            "paraphrase.receipt"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -832,7 +986,7 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — status|census|tool|gaps|parity|"
-                      "handoff|paydown",
+                      "handoff|paydown|paraphrase",
             "tool": "str — tool name for tool|handoff",
             "klass": "str — optional class filter for gaps",
             "offset": "int — row offset >= 0",
@@ -841,7 +995,8 @@ def register(registry: Any) -> None:
         examples=["which tools can I not reach by plain words",
                   "audit plain word reachability",
                   "is card arena reachable on whatsapp",
-                  "show the description paydown queue"],
+                  "show the description paydown queue",
+                  "audit paraphrase diversity for weak tools"],
     )
     def plain_word_census_tool(action: str = "status",
                                tool: str = "", klass: str = "",

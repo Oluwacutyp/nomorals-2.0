@@ -62,8 +62,8 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(len(PLAIN_WORD_EXAMPLES), 65)
         self.assertFalse(NON_TOOLS & set(PLAIN_WORD_EXAMPLES))
         for name, examples in PLAIN_WORD_EXAMPLES.items():
-            self.assertEqual(len(examples), 2, name)
-            self.assertEqual(len(set(examples)), 2, name)
+            self.assertEqual(len(examples), 4, name)
+            self.assertEqual(len(set(examples)), 4, name)
             for example in examples:
                 self.assertGreaterEqual(len(example.split()), 4,
                                         (name, example))
@@ -73,7 +73,7 @@ class OverlayTests(unittest.TestCase):
                 "my own site example"]
         merged = merge_examples("git_commit", site)
         self.assertEqual(merged[:2], site)
-        self.assertEqual(len(merged), 3)
+        self.assertEqual(len(merged), 5)
         self.assertEqual(merge_examples("no_such_tool", site), site)
         self.assertEqual(examples_for("no_such_tool"), ())
 
