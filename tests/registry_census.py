@@ -257,16 +257,22 @@ GRAPH_UNKNOWN_CEILING = {
 #: exemption with a recorded reason is declared in
 #: metadata["schema_handler"]. Measured by
 #: nomorals/tools/schema_handler_guard.py in the measurement gate;
-#: findings ride the registry-measurement.txt artifact.
+#: findings ride the registry-measurement.txt artifact. Pinned
+#: exactly from head f22c8a4, runs 51862709524 + 51862711898,
+#: artifacts 17889742943 + 17888914887 (identical census,
+#: tools 1187, status clean 829 / flagged 333 / unknown 25,
+#: category params rejected 6, undeclared_accepted 45,
+#: undeclared_consumed 98, required_mismatch 384, rest 0).
+#: Ceilings are per-category TOOL counts; only shrink from here.
 SCHEMA_HANDLER_CEILING = {
-    "rejected": None,
-    "variadic_schema": None,
-    "undeclared_accepted": None,
-    "undeclared_consumed": None,
-    "swallowed_unconsumed": None,
-    "required_mismatch": None,
-    "unreachable_required": None,
-    "unknown": None,
+    "rejected": 3,
+    "variadic_schema": 0,
+    "undeclared_accepted": 40,
+    "undeclared_consumed": 12,
+    "swallowed_unconsumed": 0,
+    "required_mismatch": 288,
+    "unreachable_required": 0,
+    "unknown": 25,
 }
 
 CONTROL_COMMAND_CENSUS = 1016
