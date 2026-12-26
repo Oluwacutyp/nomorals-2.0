@@ -88,6 +88,11 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                 "responsibility": "one dispatcher for chat/tool/CLI"},
     "tool": {"module": "nomorals.files.tools",
              "responsibility": "brain tool surface"},
+    "parity_query": {"module": "nomorals.files.query",
+                    "responsibility": "one validated parity surface: catalog "
+                                      "counts create nothing, refs/writes "
+                                      "tenant+owner scoped, corrupt/symlinked "
+                                      "index refused, never emptied"},
     "corporation": {"module": "nomorals.files.department",
                     "responsibility": "lanes, metrics, health, learning, "
                                       "QA, standalone proof"},
@@ -137,6 +142,10 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
     as incompetence or success). Lazy optional import of the shared
     contract; fail-open — learning never breaks file work.
     """
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
     _count(action, success, latency_ms)
     if _suppressed.get():
         return {"department": DEPARTMENT, "action": action,

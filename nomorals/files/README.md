@@ -52,3 +52,27 @@ python -m nomorals.files          # demo proof + speed proof
 python -m nomorals.files doctor   # QA gate + health
 python -m nomorals.files json     # machine-readable proof
 ```
+
+## Parity surface (wave 276)
+
+`GET/POST /v1/devon/files` (the file-class organ, not
+`/v1/devon/filesystem`), `python -m nomorals.files <action>`
+(legacy demo/doctor/health/json preserved), `nm file <action>`
+and chat `/files` (legacy verbs preserved) and the existing
+`file` brain tool (new parity verbs delegate) delegate to
+`nomorals.files.query` — catalog reads paged and
+create-nothing (counts only, no store opened), refs/filters
+and writes POST-only behind tenant+owner,
+garbage/`"false"`/bare-string/falsy-zero types named
+(latency_ms 0 honoured, workers 0 = sized to the work,
+refs/extensions never char-split), absolute path/tenant/
+filter identity stripped, missing store
+(`<home>/data/files`) reads empty labelled missing and reads
+create nothing (search scans in memory, never persists),
+symlinked/corrupt index refused/unavailable and never
+emptied or overwritten (scoped `store` names the damage),
+send needs a live tool caller refused in words, kind
+registry process-local named not persisted.
+
+Tests: `tests/test_files_query.py` (wave 276) plus the files
+department suite.

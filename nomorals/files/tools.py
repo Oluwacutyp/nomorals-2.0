@@ -77,10 +77,20 @@ def register(registry: Any) -> None:
         # tool sees the caller's context either way.
         effective = context if context is not None \
             else getattr(registry, "context", None)
+        if isinstance(refs, str):
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "refs must be a list of strings, "
+                             "never a bare string"}
+        if workers is not None and (isinstance(workers, bool)
+                                    or not isinstance(workers, int)):
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "workers must be an integer"}
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "limit must be an integer"}
         return file_action(
             effective, action, ref=ref,
             refs=tuple(refs or ()), dest=dest, shelf=shelf,
             title=title, container=container, platform=platform,
             chat_id=chat_id, caption=caption, query=query, kind=kind,
-            workers=(int(workers) if workers is not None else None),
-            limit=int(limit or 0))
+            workers=workers, limit=limit)

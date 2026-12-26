@@ -102,6 +102,21 @@ def _cmd_file(args: argparse.Namespace, context: Any) -> int:
         return _emit(file_action(
             context, verb,
             workers=int(workers) if workers else None))
+    if verb in ("home", "actions", "help", "specialists",
+                "capabilities", "catalog", "department",
+                "metrics", "learning", "qa", "store",
+                "doctor", "shelves", "downloads"):
+        # Wave 276 parity verbs; legacy verbs above/below keep
+        # their exact shapes.
+        from ...files.query import files_query, format_files_query
+
+        out = files_query(verb, context=context,
+                          tenant_id="local-cli", owner_id="owner")
+        if as_json:
+            print(json.dumps(out, indent=2, default=str))
+        else:
+            print(format_files_query(out))
+        return 0 if out.get("ok") else 1
     if verb == "search":
         return _emit(file_action(
             context, "search", query=" ".join(argv),

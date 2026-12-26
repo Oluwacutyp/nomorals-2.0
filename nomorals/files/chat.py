@@ -62,7 +62,45 @@ def file_action(context: Any, action: str, *, ref: str = "",
     """
     from .department import record_outcome, suppress_learning
 
+    if action is not None and not isinstance(action, str):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "action must be a string"}
+    for _key, _val in (("ref", ref), ("dest", dest),
+                       ("shelf", shelf), ("query", query),
+                       ("kind", kind)):
+        if _val is not None and not isinstance(_val, str):
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": f"{_key} must be a string"}
+    if isinstance(refs, str) or (
+            refs is not None and not isinstance(refs, (list, tuple))):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "refs must be a list of strings, "
+                         "never a bare string"}
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "workers must be an integer"}
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "limit must be an integer"}
     act = (action or "").strip().lower() or "list"
+    # Wave 276 parity verbs delegate to the one query; legacy
+    # verb shapes below are preserved exactly.
+    if act in ("home", "actions", "help",
+               "specialists", "capabilities", "catalog",
+               "department", "metrics", "learning", "qa",
+               "store", "doctor", "shelves", "downloads",
+               "command", "dispatch", "outcome_record",
+               "proof", "kind_register", "kind_unregister"):
+        from .query import files_query
+
+        return files_query(
+            act, context=context, ref=ref, refs=list(refs or ()),
+            dest=dest, shelf=shelf, title=title,
+            container=container, platform=platform,
+            chat_id=chat_id, caption=caption, query=query,
+            kind=kind, workers=workers,
+            tenant_id="local-tool", owner_id="owner")
     started = time.perf_counter()
     try:
         with suppress_learning():
@@ -394,4 +432,14 @@ def control_files(tail: str, context: Any = None, chat: Any = None,
                          f"{entry.get('kind')} · "
                          f"{entry.get('size', 0):,} B")
         return "\n".join(lines)
+    if verb in ("status", "home", "actions", "help",
+                "specialists", "capabilities", "catalog",
+                "department", "metrics", "learning", "qa",
+                "store", "doctor", "shelves", "downloads"):
+        # Wave 276 plain-words parity (TG/WA chat twin).
+        from .query import files_query, format_files_query
+
+        return format_files_query(files_query(
+            verb, context=context,
+            tenant_id="local-chat", owner_id="owner"))
     return _USAGE
