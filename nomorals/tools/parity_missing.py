@@ -1420,6 +1420,173 @@ def _doh_delivery_audit_verify(receipt, now=None):
             "reasons": reasons, "audit_id": fresh["audit_id"]}
 
 
+_DOH_DELIVERY_AUDIT_WATCH_EVENTS = frozenset({
+    "new_finding", "resolved_finding",
+    "dead_letters_increased", "stale_increased",
+    "encoded_stale_increased", "fixture_increased",
+    "deliveries_changed", "receipt_chain_broke",
+    "receipt_chain_restored"})
+_DOH_DELIVERY_AUDIT_WATCH_ALERT_EVENTS = frozenset({
+    "new_finding", "dead_letters_increased",
+    "receipt_chain_broke"})
+_DOH_DELIVERY_AUDIT_KEYS = frozenset({
+    "ok", "status", "audit_id", "deliveries", "receipts",
+    "dead_letters", "by_state", "by_proof_level",
+    "by_channel", "receipt_chain_valid", "stale_after_s",
+    "stale_delivery_ids", "encoded_stale_delivery_ids",
+    "fixture_delivery_ids", "counters", "findings",
+    "meaning", "fixed", "resolved",
+    "external_send_performed"})
+
+
+def _doh_delivery_audit_watch_refuse(error_kind):
+    return {"ok": False, "status": "refused",
+            "error_kind": error_kind,
+            "external_send_performed": False,
+            "fixed": False, "resolved": False}
+
+
+def _doh_delivery_audit_receipt_intact(receipt):
+    """Hash/closed-shape check only; values never echoed."""
+    if not isinstance(receipt, dict) \
+            or set(receipt) != _DOH_DELIVERY_AUDIT_KEYS:
+        return False
+    if receipt.get("meaning") != "delivery_audit_not_fixed" \
+            or receipt.get("fixed") is not False \
+            or receipt.get("resolved") is not False \
+            or receipt.get("external_send_performed") is not False \
+            or receipt.get("status") not in ("clean", "attention") \
+            or not isinstance(receipt.get("findings"), list) \
+            or not set(receipt["findings"]) <= \
+            _DOH_DELIVERY_AUDIT_FINDINGS:
+        return False
+    core = {k: receipt[k] for k in receipt
+            if k not in ("ok", "status", "audit_id")}
+    try:
+        digest = hashlib.sha256(json.dumps(
+            core, sort_keys=True, separators=(",", ":"),
+            default=str).encode("utf-8")).hexdigest()[:16]
+    except (TypeError, ValueError):
+        return False
+    return digest == receipt.get("audit_id")
+
+
+def _doh_delivery_audit_watch(previous_receipt, now=None):
+    """Watch a fresh delivery audit against a previous one.
+
+    Read-only; sends nothing. The previous receipt is
+    hash-verified first -- tamper, unknown keys (secret-shaped
+    or not, never echoed), unknown findings, or a claimed
+    fixed/resolved/external-send refuse named
+    ``previous_receipt_tampered`` with no watch built. The
+    current audit re-derives at ``now`` under the previous
+    receipt's stale bound. Events are a closed vocabulary;
+    ``alert`` means a new finding, more dead letters, or a
+    receipt chain that broke, ``changed`` any other movement,
+    ``quiet`` none. Counts and closed findings only -- never
+    a recipient ref, hostname, chunk text or raw error.
+    ``watch_id`` is an unkeyed hash over the canonical core.
+    Watch is not fixed and the alert stays unresolved; a
+    resolved finding is movement, not repair proof.
+    Point-in-time in-process state only.
+    """
+    if not _doh_delivery_audit_receipt_intact(previous_receipt):
+        return _doh_delivery_audit_watch_refuse(
+            "previous_receipt_tampered")
+    current = _doh_delivery_audit(
+        now=now,
+        stale_after_s=previous_receipt.get("stale_after_s", 900.0))
+    if current.get("status") == "refused":
+        return _doh_delivery_audit_watch_refuse(
+            current["error_kind"])
+    prev_findings = list(previous_receipt["findings"])
+    cur_findings = list(current["findings"])
+    new_findings = sorted(set(cur_findings) - set(prev_findings))
+    resolved_findings = sorted(
+        set(prev_findings) - set(cur_findings))
+    events = []
+    if new_findings:
+        events.append("new_finding")
+    if resolved_findings:
+        events.append("resolved_finding")
+    if current["dead_letters"] > previous_receipt["dead_letters"]:
+        events.append("dead_letters_increased")
+    if len(current["stale_delivery_ids"]) > len(
+            previous_receipt["stale_delivery_ids"]):
+        events.append("stale_increased")
+    if len(current["encoded_stale_delivery_ids"]) > len(
+            previous_receipt["encoded_stale_delivery_ids"]):
+        events.append("encoded_stale_increased")
+    if len(current["fixture_delivery_ids"]) > len(
+            previous_receipt["fixture_delivery_ids"]):
+        events.append("fixture_increased")
+    if current["deliveries"] != previous_receipt["deliveries"]:
+        events.append("deliveries_changed")
+    if previous_receipt["receipt_chain_valid"] \
+            and not current["receipt_chain_valid"]:
+        events.append("receipt_chain_broke")
+    if not previous_receipt["receipt_chain_valid"] \
+            and current["receipt_chain_valid"]:
+        events.append("receipt_chain_restored")
+    assert set(events) <= _DOH_DELIVERY_AUDIT_WATCH_EVENTS
+    status = "alert" if set(events) & \
+        _DOH_DELIVERY_AUDIT_WATCH_ALERT_EVENTS else \
+        "changed" if events else "quiet"
+    core = {
+        "previous_audit_id": previous_receipt["audit_id"],
+        "current_audit_id": current["audit_id"],
+        "previous_status": previous_receipt["status"],
+        "current_status": current["status"],
+        "events": events,
+        "new_findings": new_findings,
+        "resolved_findings": resolved_findings,
+        "deliveries_delta": current["deliveries"]
+        - previous_receipt["deliveries"],
+        "dead_letters_delta": current["dead_letters"]
+        - previous_receipt["dead_letters"],
+        "stale_delta": len(current["stale_delivery_ids"])
+        - len(previous_receipt["stale_delivery_ids"]),
+        "fixture_delta": len(current["fixture_delivery_ids"])
+        - len(previous_receipt["fixture_delivery_ids"]),
+        "current_audit": current,
+        "meaning": "delivery_audit_watch_not_fixed",
+        "fixed": False, "resolved": False,
+        "external_send_performed": False,
+    }
+    watch_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True, separators=(",", ":"),
+        default=str).encode("utf-8")).hexdigest()[:16]
+    return {"ok": status == "quiet", "status": status,
+            "watch_id": watch_id, **core}
+
+
+def _doh_delivery_audit_watch_verify(receipt, previous_receipt,
+                                     now=None):
+    """Re-derive a delivery audit watch and compare exactly.
+
+    Softened events/findings, a forged fixed/resolved/
+    external-send claim, unknown keys, or state that moved
+    since the watch refuse by name. ``now`` must match the
+    watch moment for age-bound findings to re-derive.
+    """
+    if not isinstance(receipt, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["receipt_not_mapping"]}
+    fresh = _doh_delivery_audit_watch(previous_receipt, now=now)
+    if fresh.get("status") == "refused":
+        return {"ok": False, "status": "refused",
+                "reasons": [fresh["error_kind"]]}
+    reasons = []
+    if set(receipt) != set(fresh):
+        reasons.append("receipt_keys_mismatch")
+    for key in sorted(set(fresh) & set(receipt)):
+        if receipt[key] != fresh[key]:
+            reasons.append(f"{key}_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": reasons, "watch_id": fresh["watch_id"]}
+
+
 def _doh_cache_stats() -> dict[str, Any]:
     """Thread-safe snapshot of pin-cache size, caps and counters."""
     with _DOH_CACHE_LOCK:

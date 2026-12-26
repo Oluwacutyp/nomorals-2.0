@@ -17,6 +17,8 @@ from nomorals.tools.parity_missing import (
     _doh_delivery_ack, _doh_delivery_attempt,
     _doh_delivery_chain_verify, _doh_delivery_plan,
     _doh_delivery_audit, _doh_delivery_audit_verify,
+    _doh_delivery_audit_watch,
+    _doh_delivery_audit_watch_verify,
     _doh_delivery_status,
     _doh_cache_observability,
     _doh_cache_stats, _public_host,
@@ -1414,6 +1416,169 @@ class DohDeliveryAuditTests(unittest.TestCase):
         self.plan()
         before = _doh_delivery_status(now=self.now[0])
         _doh_delivery_audit(now=self.now[0] + 5000)
+        after = _doh_delivery_status(now=self.now[0])
+        self.assertEqual(before["deliveries"],
+                         after["deliveries"])
+        self.assertEqual(before["receipts"], after["receipts"])
+        self.assertEqual(before["counters"], after["counters"])
+
+
+class DohDeliveryAuditWatchTests(unittest.TestCase):
+    """DoH delivery audit watch: previous receipt hash-
+    verified, fresh audit re-derived, closed movement events,
+    alert/changed/quiet, verify re-derives. Mirrored verbatim
+    in the sibling organ's suite."""
+
+    def setUp(self):
+        _doh_cache_clear()
+        self.now = [4000.0]
+        self.recorded = [0]
+        result = _doh_alert_evaluate(
+            now=self.now[0], observability=self.snap([
+                self.event("private_reanswer",
+                           "private_reanswer")]))
+        self.alert_id = result["fired"][0]["alert_id"]
+
+    def event(self, kind, reason, host="watch-secret.example"):
+        self.recorded[0] += 1
+        return {"seq": self.recorded[0], "kind": kind,
+                "host_hash": hashlib.sha256(
+                    host.encode()).hexdigest()[:16],
+                "families": [4], "reason_kind": reason,
+                "at_monotonic": self.now[0]}
+
+    def snap(self, events):
+        self.recorded[0] += 1
+        return {"events": events,
+                "events_recorded": self.recorded[0],
+                "hit_ratio_basis": {"hits": 0, "misses": 0,
+                                    "negative_hits": 0}}
+
+    def plan(self, **overrides):
+        kwargs = {"channel": "telegram",
+                  "recipient_ref": "chat-watch-secret",
+                  "authorize": True, "now": self.now[0]}
+        kwargs.update(overrides)
+        return _doh_delivery_plan(self.alert_id, **kwargs)
+
+    def test_quiet_watch_and_verify(self):
+        self.plan()
+        prev = _doh_delivery_audit(now=self.now[0])
+        out = _doh_delivery_audit_watch(prev, now=self.now[0])
+        self.assertEqual(out["status"], "quiet", out)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["events"], [])
+        self.assertFalse(out["fixed"])
+        self.assertFalse(out["resolved"])
+        self.assertTrue(_doh_delivery_audit_watch_verify(
+            out, prev, now=self.now[0])["ok"])
+
+    def test_stale_movement_alerts_no_leakage(self):
+        self.plan()
+        prev = _doh_delivery_audit(now=self.now[0])
+        out = _doh_delivery_audit_watch(
+            prev, now=self.now[0] + 5000)
+        self.assertEqual(out["status"], "alert", out)
+        self.assertIn("new_finding", out["events"])
+        self.assertIn("delivery_stale", out["new_findings"])
+        self.assertIn("stale_increased", out["events"])
+        blob = json.dumps(out)
+        self.assertNotIn("chat-watch-secret", blob)
+        self.assertNotIn("watch-secret.example", blob)
+        self.assertTrue(_doh_delivery_audit_watch_verify(
+            out, prev, now=self.now[0] + 5000)["ok"])
+
+    def test_new_delivery_is_changed_not_alert(self):
+        prev = _doh_delivery_audit(now=self.now[0])
+        self.plan()
+        out = _doh_delivery_audit_watch(prev, now=self.now[0])
+        self.assertEqual(out["status"], "changed", out)
+        self.assertEqual(out["events"], ["deliveries_changed"])
+        self.assertEqual(out["deliveries_delta"], 1)
+
+    def test_dead_letter_increase_alerts(self):
+        planned = self.plan()
+        prev = _doh_delivery_audit(now=self.now[0])
+        _doh_delivery_attempt(
+            planned["delivery"]["delivery_id"], authorize=True,
+            now=self.now[0], sleeper=lambda seconds: None,
+            sender=lambda *a: {"ok": False,
+                               "error_kind": "timeout"})
+        out = _doh_delivery_audit_watch(
+            prev, now=self.now[0] + 60)
+        self.assertEqual(out["status"], "alert", out)
+        self.assertIn("dead_letters_increased", out["events"])
+        self.assertIn("dead_letter_present",
+                      out["new_findings"])
+        self.assertGreaterEqual(out["dead_letters_delta"], 1)
+
+    def test_fixture_increase_labelled_not_live(self):
+        planned = self.plan()
+        prev = _doh_delivery_audit(now=self.now[0])
+        _doh_delivery_attempt(
+            planned["delivery"]["delivery_id"], authorize=True,
+            now=self.now[0], sender_kind="fixture",
+            sender=lambda *a: {"ok": True,
+                               "proof_level": "handed_off"})
+        out = _doh_delivery_audit_watch(prev, now=self.now[0])
+        self.assertIn("fixture_increased", out["events"])
+        self.assertIn("fixture_delivery_present",
+                      out["new_findings"])
+        self.assertFalse(out["external_send_performed"])
+
+    def test_tampered_previous_refused_no_echo(self):
+        self.plan()
+        prev = _doh_delivery_audit(now=self.now[0])
+        for mutate in (
+                lambda r: r.update(deliveries=99),
+                lambda r: r.update(fixed=True),
+                lambda r: r.update(findings=["surprise_finding"]),
+                lambda r: r.update(
+                    secret_token="hunter2-secret-value"),
+                lambda r: r.update(audit_id="0" * 16)):
+            forged = dict(prev)
+            mutate(forged)
+            out = _doh_delivery_audit_watch(
+                forged, now=self.now[0])
+            self.assertEqual(out["status"], "refused", out)
+            self.assertEqual(
+                out["error_kind"], "previous_receipt_tampered")
+            self.assertNotIn("hunter2-secret-value",
+                             json.dumps(out))
+        self.assertEqual(_doh_delivery_audit_watch(
+            "nope", now=self.now[0])["error_kind"],
+            "previous_receipt_tampered")
+
+    def test_verify_tamper_and_stale(self):
+        self.plan()
+        prev = _doh_delivery_audit(now=self.now[0])
+        out = _doh_delivery_audit_watch(
+            prev, now=self.now[0] + 5000)
+        for mutate in (
+                lambda r: r.update(events=[]),
+                lambda r: r.update(status="quiet"),
+                lambda r: r.update(new_findings=[]),
+                lambda r: r.update(fixed=True),
+                lambda r: r.update(resolved=True),
+                lambda r: r.update(
+                    external_send_performed=True),
+                lambda r: r.update(watch_id="0" * 16),
+                lambda r: r.update(surprise=1)):
+            forged = dict(out)
+            mutate(forged)
+            self.assertFalse(_doh_delivery_audit_watch_verify(
+                forged, prev, now=self.now[0] + 5000)["ok"],
+                forged)
+        self.assertFalse(_doh_delivery_audit_watch_verify(
+            out, prev, now=self.now[0])["ok"])
+        self.assertFalse(_doh_delivery_audit_watch_verify(
+            "nope", prev, now=self.now[0])["ok"])
+
+    def test_watch_read_only(self):
+        self.plan()
+        prev = _doh_delivery_audit(now=self.now[0])
+        before = _doh_delivery_status(now=self.now[0])
+        _doh_delivery_audit_watch(prev, now=self.now[0] + 5000)
         after = _doh_delivery_status(now=self.now[0])
         self.assertEqual(before["deliveries"],
                          after["deliveries"])
