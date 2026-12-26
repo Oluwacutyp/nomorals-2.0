@@ -830,7 +830,10 @@ def run_missions_department(action: str = "health", *,
                             runner: Any = None,
                             store: Any = None) -> dict[str, Any]:
     """Dispatch one department action (tool/CLI surface seam)."""
-    key = str(action or "health").strip().lower()
+    if not isinstance(action, str) or not action.strip():
+        return {"ok": False, "error": "action must be a non-empty string",
+                "actions": TOOL_SPEC["actions"]}
+    key = action.strip().lower()
     if key == "health":
         result = health(runner, store)
     elif key == "metrics":
@@ -852,7 +855,7 @@ def run_missions_department(action: str = "health", *,
     elif key == "fairness":
         result = fairness_proof()
     else:
-        return {"ok": False, "error": f"unknown action {action!r}",
+        return {"ok": False, "error": "unknown missions department action",
                 "actions": TOOL_SPEC["actions"]}
     record_mission_outcome(f"department_{key}",
                            bool(result.get("ok", True)),

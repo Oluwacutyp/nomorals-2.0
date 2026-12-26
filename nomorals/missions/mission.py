@@ -241,15 +241,25 @@ class Mission:
     parent_id: str = ""
 
     def __post_init__(self) -> None:
-        if not self.goal or not self.goal.strip():
+        # Strict types (wave 243 sibling): garbage is named, never
+        # coerced — a bare-string tags value must not explode into
+        # per-character tags, "false"/True must not become priority.
+        if not isinstance(self.goal, str) or not self.goal.strip():
             raise ValidationError("a mission needs a goal", field="goal")
+        if not isinstance(self.name, str):
+            raise ValidationError("mission name must be a string", field="name")
         self.name = self.name or self.goal[:60]
-        try:
-            self.priority = int(self.priority or 0)
-        except (TypeError, ValueError):
-            self.priority = 0
-        self.tags = [str(t) for t in (self.tags or []) if str(t or "").strip()]
-        self.parent_id = str(self.parent_id or "")
+        if isinstance(self.priority, bool) or not isinstance(self.priority, int):
+            raise ValidationError("mission priority must be an integer",
+                                  field="priority")
+        if isinstance(self.tags, str) or not isinstance(self.tags, (list, tuple)) \
+                or any(not isinstance(t, str) for t in self.tags):
+            raise ValidationError("mission tags must be a list of strings",
+                                  field="tags")
+        self.tags = [t for t in self.tags if t.strip()]
+        if not isinstance(self.parent_id, str):
+            raise ValidationError("mission parent_id must be a string",
+                                  field="parent_id")
 
     @property
     def terminal(self) -> bool:

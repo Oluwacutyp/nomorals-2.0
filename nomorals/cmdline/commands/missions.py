@@ -60,20 +60,28 @@ def _cmd_missions(args: argparse.Namespace, context: Any) -> int:
         return 0
 
     if args.pause:
-        try:
-            mission = store.set_status(args.pause, "paused", "paused from the CLI")
-        except (KeyError, ValueError, NoMoralsError) as exc:
-            print(f"missions: {exc}", file=sys.stderr)
+        # Wave 243: delegate to the parity query (same store).
+        from ...missions.query import missions_query
+        out = missions_query("pause", context=context,
+                             mission_id=args.pause,
+                             note="paused from the CLI")
+        if not out.get("ok"):
+            print(f"missions: {out.get('error', 'failed')}", file=sys.stderr)
             return 2
+        mission = store.get(args.pause)
         _emit(args, mission.to_dict(), f"paused {mission.id} — {mission.name}")
         return 0
 
     if args.cancel:
-        try:
-            mission = store.set_status(args.cancel, "cancelled", "cancelled from the CLI")
-        except (KeyError, ValueError, NoMoralsError) as exc:
-            print(f"missions: {exc}", file=sys.stderr)
+        # Wave 243: delegate to the parity query (same store).
+        from ...missions.query import missions_query
+        out = missions_query("cancel", context=context,
+                             mission_id=args.cancel,
+                             note="cancelled from the CLI")
+        if not out.get("ok"):
+            print(f"missions: {out.get('error', 'failed')}", file=sys.stderr)
             return 2
+        mission = store.get(args.cancel)
         _emit(args, mission.to_dict(), f"cancelled {mission.id} — {mission.name}")
         return 0
 

@@ -120,6 +120,8 @@ from .runner import (
     render_plan_text,
 )
 from .wiring import mission_acceptance, preview_mission, set_acceptance, wired_runner
+from .query import (MISSIONS_QUERY_ACTIONS, format_missions_query,
+                    missions_is_write, missions_query)
 
 __all__ = [
     "ACCEPTANCE_STATE_KEY",
@@ -209,6 +211,8 @@ __all__ = [
     "set_acceptance",
     "step_idempotency_key",
     "wired_runner",
+    "MISSIONS_QUERY_ACTIONS", "missions_query", "missions_is_write",
+    "format_missions_query",
     "PlanVerdict",
     "VerdictStep",
     "execute_verdict",
