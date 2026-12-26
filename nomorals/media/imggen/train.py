@@ -231,7 +231,7 @@ def train_text_conditional(unet: nn.Module, text_encoder: nn.Module,
                "layers": len(text_encoder.transformer.layers),
                "heads": text_encoder.transformer.layers[0].self_attn.num_heads}
     ckpt = result["final_checkpoint"]
-    payload = torch.load(ckpt, map_location="cpu", weights_only=False)
+    payload = torch.load(ckpt, map_location="cpu", weights_only=True)
     # State dict already carries unet.* / text_encoder.* prefixes from
     # the _JointModel wrapper — just record the encoder config.
     payload["text_encoder_config"] = enc_cfg
@@ -278,7 +278,7 @@ def load_checkpoint(path: str, model: nn.Module,
     if not os.path.exists(path):
         raise ImgGenError(f"checkpoint not found: {path}")
     try:
-        payload = torch.load(path, map_location=device, weights_only=False)
+        payload = torch.load(path, map_location=device, weights_only=True)
     except Exception as exc:
         raise ImgGenError(f"could not read checkpoint {path}: {exc}") from exc
     if not isinstance(payload, dict) or payload.get("format") != "devon-imggen-1":

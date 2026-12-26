@@ -1230,8 +1230,8 @@ class Studio:
 
         path = self._resolve_run(path_or_run)
         payload = torch.load(path, map_location="cpu",
-                             weights_only=False)
-        if payload.get("format") != "devon-imggen-1":
+                             weights_only=True)
+        if not isinstance(payload, dict) or payload.get("format") != "devon-imggen-1":
             raise ImgGenError(f"not a Devon checkpoint: {path}")
         hist = payload.get("loss_history", [])
         return {
@@ -1268,8 +1268,8 @@ def merge_checkpoints(base_path: str, other_path: str,
         raise ImgGenError("alpha must be in [0, 1]")
     if not TORCH_AVAILABLE:
         raise ImgGenError("merging needs torch")
-    a = torch.load(base_path, map_location="cpu", weights_only=False)
-    b = torch.load(other_path, map_location="cpu", weights_only=False)
+    a = torch.load(base_path, map_location="cpu", weights_only=True)
+    b = torch.load(other_path, map_location="cpu", weights_only=True)
     for name, p in (("base", a), ("other", b)):
         if not isinstance(p, dict) or p.get("format") != "devon-imggen-1":
             raise ImgGenError(f"{name} is not a Devon checkpoint")

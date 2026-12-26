@@ -891,7 +891,7 @@ def load_native_checkpoint(path: str, device: str = "") -> "NativePipeline":
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
 
     # Peek at the config without building the model yet.
-    payload = torch.load(path, map_location="cpu", weights_only=False)
+    payload = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(payload, dict) or payload.get("format") != "devon-imggen-1":
         raise ImgGenError(f"{path} is not a Devon imggen checkpoint")
     mcfg = payload.get("model_config", {})
