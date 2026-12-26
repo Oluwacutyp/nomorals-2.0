@@ -25,6 +25,7 @@ import csv
 import html
 import io
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -39,6 +40,8 @@ __all__ = [
     "TEXT_DIAGNOSTIC_KINDS",
     "FORMATS",
     "DATA_FORMATS",
+    "CODE_TARGETS",
+    "EXTRA_CONVERTS",
     "detect_format",
     "beautify",
     "minify",
@@ -93,6 +96,19 @@ class Diagnostic:
     kind: str
 
     def __post_init__(self) -> None:
+        # Garbage types are refused, never coerced: a bool/float
+        # position or a non-string message laundered through
+        # from_dict would silently corrupt the located error.
+        for label, value in (("line", self.line), ("col", self.col)):
+            if isinstance(value, bool) or not isinstance(value, int) \
+                    or value < 0:
+                raise ValueError(
+                    f"diagnostic {label} must be a non-negative int, "
+                    f"got {value!r}")
+        if not isinstance(self.message, str):
+            raise ValueError(
+                f"diagnostic message must be a string, "
+                f"got {type(self.message).__name__}")
         if self.kind not in TEXT_DIAGNOSTIC_KINDS:
             raise ValueError(
                 f"unknown diagnostic kind {self.kind!r}; expected one "
@@ -104,8 +120,17 @@ class Diagnostic:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> Diagnostic:
-        return cls(line=int(row["line"]), col=int(row["col"]),
-                   message=str(row["message"]), kind=str(row["kind"]))
+        if not isinstance(row, dict):
+            raise ValueError(
+                f"diagnostic row must be an object, "
+                f"got {type(row).__name__}")
+        missing = [key for key in ("line", "col", "message", "kind")
+                   if key not in row]
+        if missing:
+            raise ValueError(
+                "diagnostic row missing " + ", ".join(missing))
+        return cls(line=row["line"], col=row["col"],
+                   message=row["message"], kind=row["kind"])
 
 
 @dataclass
@@ -119,6 +144,23 @@ class TransformResult:
     ok: bool = True
     error: str = ""
 
+    def __post_init__(self) -> None:
+        for label, value in (("text", self.text),
+                             ("format_in", self.format_in),
+                             ("format_out", self.format_out),
+                             ("error", self.error)):
+            if not isinstance(value, str):
+                raise ValueError(
+                    f"transform {label} must be a string, "
+                    f"got {type(value).__name__}")
+        if not isinstance(self.ok, bool):
+            raise ValueError(
+                f"transform ok must be true or false, got {self.ok!r}")
+        if not isinstance(self.diagnostics, list) or not all(
+                isinstance(d, Diagnostic) for d in self.diagnostics):
+            raise ValueError(
+                "transform diagnostics must be a list of Diagnostic")
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "text": self.text,
@@ -131,12 +173,26 @@ class TransformResult:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> TransformResult:
+        # Strict: ok="false" must never launder into ok=True, and a
+        # diagnostics string must never iterate as rows.
+        if not isinstance(row, dict):
+            raise ValueError(
+                f"transform row must be an object, "
+                f"got {type(row).__name__}")
+        missing = [key for key in ("text", "format_in", "format_out")
+                   if key not in row]
+        if missing:
+            raise ValueError(
+                "transform row missing " + ", ".join(missing))
+        diagnostics = row.get("diagnostics", [])
+        if not isinstance(diagnostics, list):
+            raise ValueError("transform diagnostics must be a list")
         return cls(
-            text=str(row["text"]), format_in=str(row["format_in"]),
-            format_out=str(row["format_out"]),
+            text=row["text"], format_in=row["format_in"],
+            format_out=row["format_out"],
             diagnostics=[Diagnostic.from_dict(d)
-                         for d in row.get("diagnostics", [])],
-            ok=bool(row.get("ok", True)), error=str(row.get("error", "")))
+                         for d in diagnostics],
+            ok=row.get("ok", True), error=row.get("error", ""))
 
 
 def _fail(fmt_in: str, fmt_out: str, diag: Diagnostic) -> TransformResult:
@@ -152,11 +208,97 @@ def _line_col(text: str, index: int) -> tuple[int, int]:
     return line, index - last_nl
 
 
+# ── garbage-type guards + strict JSON ─────────────────────────────────
+
+def _type_name(value: Any) -> str:
+    return type(value).__name__
+
+
+def _text_guard(text: Any, fmt_in: str, fmt_out: str
+                ) -> TransformResult | None:
+    """Non-string text is refused by name, never crashed on or
+    coerced (bytes echoed as valid text was the old laundering)."""
+    if isinstance(text, str):
+        return None
+    return _fail(fmt_in, fmt_out, Diagnostic(
+        1, 1, f"text must be a string, got {_type_name(text)}",
+        "invalid_argument"))
+
+
+def _fmt_guard(fmt: Any, label: str = "format") -> str | None:
+    """Normalized format name, or None when the type is garbage.
+    ``None``/blank normalize to "" for the caller to name."""
+    if fmt is None:
+        return ""
+    if not isinstance(fmt, str):
+        return None
+    return fmt.strip().lower()
+
+
+def _strip_bom(text: str) -> str:
+    """One leading UTF-8 BOM is encoding metadata, not content:
+    parsers that reject or absorb it into a name (json, toml, csv
+    headers) see the document itself.  The caller's text — and a
+    validate echo of it — is never rewritten."""
+    return text[1:] if text.startswith("\ufeff") else text
+
+
+class _StrictJsonError(ValueError):
+    """A JSON defect the stdlib parser accepts silently."""
+
+
+def _reject_constant(name: str) -> Any:
+    raise _StrictJsonError(
+        f"{name} is not valid JSON — non-finite numbers have no "
+        "JSON spelling")
+
+
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise _StrictJsonError(
+            f"{token} overflows to a non-finite number — not "
+            "valid JSON data")
+    return value
+
+
+def _no_duplicate_keys(pairs: list) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise _StrictJsonError(
+                f"duplicate JSON key {key!r} — the earlier value "
+                "would be silently dropped")
+        out[key] = value
+    return out
+
+
+def _loads_json(text: str) -> Any:
+    """json.loads with the silent-acceptance holes closed: NaN /
+    Infinity constants, overflowing floats (1e999) and duplicate
+    keys are parse defects, never laundered into the data model
+    and re-emitted as invalid JSON."""
+    return json.loads(
+        _strip_bom(text), parse_constant=_reject_constant,
+        parse_float=_finite_float,
+        object_pairs_hook=_no_duplicate_keys)
+
+
+def _strict_json_diag(text: str, exc: _StrictJsonError) -> Diagnostic:
+    message = str(exc)
+    token = message.split(" ", 1)[0].strip("'")
+    index = text.find(token) if token else -1
+    line, col = _line_col(text, index) if index >= 0 else (1, 1)
+    return Diagnostic(line, col, message, "parse")
+
+
 # ── shared parsing ────────────────────────────────────────────────────
 
 def _parse_json(text: str) -> tuple[Any, list[Diagnostic]]:
     try:
-        return json.loads(text), []
+        return _loads_json(text), []
+    except _StrictJsonError as exc:
+        return None, [_strict_json_diag(text, exc)]
     except json.JSONDecodeError as exc:
         return None, [Diagnostic(exc.lineno, exc.colno, exc.msg, "parse")]
 
@@ -167,7 +309,11 @@ def _parse_jsonl(text: str) -> tuple[Any, list[Diagnostic]]:
         if not line.strip():
             continue
         try:
-            rows.append(json.loads(line))
+            rows.append(_loads_json(line))
+        except _StrictJsonError as exc:
+            diag = _strict_json_diag(line, exc)
+            return None, [Diagnostic(lineno, diag.col, diag.message,
+                                     "parse")]
         except json.JSONDecodeError as exc:
             return None, [Diagnostic(lineno, exc.colno, exc.msg, "parse")]
     return rows, []
@@ -219,7 +365,7 @@ def _parse_toml(text: str) -> tuple[Any, list[Diagnostic]]:
             1, 1, "tomllib is not available on this Python — the toml "
             "rung needs Python 3.11+", "missing_dependency")]
     try:
-        return tomllib.loads(text), []
+        return tomllib.loads(_strip_bom(text)), []
     except Exception as exc:  # noqa: BLE001 — message carries position
         msg = str(exc)
         match = _TOML_POS.search(msg)
@@ -289,7 +435,7 @@ def _data_to_xml(value: Any, tag: str) -> ET.Element:
 
 def _parse_csv(text: str) -> tuple[Any, list[Diagnostic]]:
     try:
-        rows = list(csv.reader(io.StringIO(text)))
+        rows = list(csv.reader(io.StringIO(_strip_bom(text))))
     except csv.Error as exc:
         return None, [Diagnostic(1, 1, str(exc), "parse")]
     # Keep original line numbers: filtering blank rows first made
@@ -399,12 +545,20 @@ def _emit_yaml(value: Any, flow: bool = False) -> tuple[str, list[Diagnostic]]:
 
 def _emit_data(value: Any, fmt: str) -> tuple[str, list[Diagnostic]]:
     """Render the shared Python model as ``fmt``."""
-    if fmt == "json":
-        return json.dumps(value, indent=2, ensure_ascii=False) + "\n", []
-    if fmt == "jsonl":
-        rows = value if isinstance(value, list) else [value]
-        return "".join(
-            json.dumps(row, ensure_ascii=False) + "\n" for row in rows), []
+    if fmt in ("json", "jsonl"):
+        try:
+            if fmt == "json":
+                return json.dumps(value, indent=2, ensure_ascii=False,
+                                  allow_nan=False) + "\n", []
+            rows = value if isinstance(value, list) else [value]
+            return "".join(
+                json.dumps(row, ensure_ascii=False, allow_nan=False)
+                + "\n" for row in rows), []
+        except ValueError:
+            return "", [Diagnostic(
+                1, 1, "a non-finite number (NaN/Infinity) has no "
+                f"{fmt} spelling — refusing to emit invalid {fmt}",
+                "invalid_argument")]
     if fmt == "yaml":
         return _emit_yaml(value)
     if fmt == "toml":
@@ -1215,24 +1369,33 @@ def fix_json(text: str) -> TransformResult:
     not parse returns the parser's own error with its position,
     never a claimed success.
     """
+    if (guard := _text_guard(text, "json", "json")) is not None:
+        return guard
     if not text.strip():
         return _fail("json", "json", Diagnostic(
             1, 1, "nothing to fix — input is empty", "empty"))
     try:
-        json.loads(text)
+        _loads_json(text)
         return TransformResult(text=text, format_in="json",
                                format_out="json")
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, _StrictJsonError):
         pass
-    cleaned, diags = _scan_json_repairs(text)
+    cleaned, diags = _scan_json_repairs(_strip_bom(text))
     try:
-        value = json.loads(cleaned)
+        value = _loads_json(cleaned)
+    except _StrictJsonError as exc:
+        diag = _strict_json_diag(cleaned, exc)
+        diags.append(diag)
+        return TransformResult(text="", format_in="json", format_out="json",
+                               diagnostics=diags, ok=False,
+                               error=diag.message)
     except json.JSONDecodeError as exc:
         diags.append(Diagnostic(exc.lineno, exc.colno, exc.msg, "parse"))
         return TransformResult(text="", format_in="json", format_out="json",
                                diagnostics=diags, ok=False,
                                error=exc.msg)
-    pretty = json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+    pretty = json.dumps(value, indent=2, ensure_ascii=False,
+                        allow_nan=False) + "\n"
     return TransformResult(text=pretty, format_in="json",
                            format_out="json", diagnostics=diags)
 
@@ -1251,13 +1414,15 @@ def detect_format(text: str) -> str:
     sequence only — a bare scalar is not a document). Anything else
     is ``unknown``.
     """
-    stripped = text.strip()
+    if not isinstance(text, str):
+        return "unknown"
+    stripped = _strip_bom(text.strip())
     if not stripped:
         return "unknown"
     try:
-        json.loads(stripped)
+        _loads_json(stripped)
         return "json"
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, _StrictJsonError):
         pass
     if stripped.startswith("<"):
         try:
@@ -1297,7 +1462,12 @@ def _empty_check(text: str, fmt: str) -> Diagnostic | None:
 
 def beautify(text: str, fmt: str) -> TransformResult:
     """Pretty-print ``text`` as ``fmt`` — parsed for real, then emitted."""
-    fmt = (fmt or "").strip().lower()
+    fmt = _fmt_guard(fmt)
+    if fmt is None:
+        return _fail("", "", Diagnostic(
+            1, 1, "format must be a string", "invalid_argument"))
+    if (guard := _text_guard(text, fmt, fmt)) is not None:
+        return guard
     if fmt not in FORMATS:
         return _fail(fmt, fmt, Diagnostic(
             1, 1, f"unknown format {fmt!r}; formats: {', '.join(FORMATS)}",
@@ -1315,7 +1485,8 @@ def beautify(text: str, fmt: str) -> TransformResult:
         if fmt == "jsonl":
             out, _ = _emit_data(value, "jsonl")
             pretty = "".join(
-                json.dumps(row, indent=2, ensure_ascii=False) + "\n"
+                json.dumps(row, indent=2, ensure_ascii=False,
+                           allow_nan=False) + "\n"
                 for row in value)
             return TransformResult(text=pretty, format_in=fmt,
                                    format_out=fmt)
@@ -1355,7 +1526,12 @@ def beautify(text: str, fmt: str) -> TransformResult:
 
 def minify(text: str, fmt: str) -> TransformResult:
     """Compact ``text`` as ``fmt`` — parsed for real first, never blind."""
-    fmt = (fmt or "").strip().lower()
+    fmt = _fmt_guard(fmt)
+    if fmt is None:
+        return _fail("", "", Diagnostic(
+            1, 1, "format must be a string", "invalid_argument"))
+    if (guard := _text_guard(text, fmt, fmt)) is not None:
+        return guard
     if fmt not in FORMATS:
         return _fail(fmt, fmt, Diagnostic(
             1, 1, f"unknown format {fmt!r}; formats: {', '.join(FORMATS)}",
@@ -1377,13 +1553,14 @@ def minify(text: str, fmt: str) -> TransformResult:
         if fmt == "json":
             return TransformResult(
                 text=json.dumps(value, separators=(",", ":"),
-                                ensure_ascii=False),
+                                ensure_ascii=False, allow_nan=False),
                 format_in=fmt, format_out=fmt)
         if fmt == "jsonl":
             rows = value if isinstance(value, list) else [value]
             return TransformResult(
                 text="".join(json.dumps(row, separators=(",", ":"),
-                                       ensure_ascii=False) + "\n"
+                                       ensure_ascii=False,
+                                       allow_nan=False) + "\n"
                              for row in rows),
                 format_in=fmt, format_out=fmt)
         if fmt == "xml":
@@ -1436,7 +1613,12 @@ def validate(text: str, fmt: str) -> TransformResult:
     ``ok`` says whether it parses; ``diagnostics`` carry the located
     errors. Nothing is transformed here.
     """
-    fmt = (fmt or "").strip().lower()
+    fmt = _fmt_guard(fmt)
+    if fmt is None:
+        return _fail("", "", Diagnostic(
+            1, 1, "format must be a string", "invalid_argument"))
+    if (guard := _text_guard(text, fmt, fmt)) is not None:
+        return guard
     if fmt not in FORMATS:
         return _fail(fmt, fmt, Diagnostic(
             1, 1, f"unknown format {fmt!r}; formats: {', '.join(FORMATS)}",
@@ -1479,27 +1661,77 @@ def convert(text: str, from_fmt: str, to_fmt: str) -> TransformResult:
     (typescript, php) and the hex/utf8 + html/jsx pairs are real
     transforms; every other pair is refused by name.
     """
-    from_fmt = (from_fmt or "").strip().lower()
-    to_fmt = (to_fmt or "").strip().lower()
-    if (diag := _empty_check(text, from_fmt)) is not None:
+    from_norm, to_norm = _fmt_guard(from_fmt), _fmt_guard(to_fmt)
+    if from_norm is None or to_norm is None:
+        label = "from_format" if from_norm is None else "to_format"
+        return _fail(from_norm or "", to_norm or "", Diagnostic(
+            1, 1, f"{label} must be a string", "invalid_argument"))
+    from_fmt, to_fmt = from_norm, to_norm
+    if (guard := _text_guard(text, from_fmt, to_fmt)) is not None:
+        return guard
+    if not from_fmt or not to_fmt:
+        missing = "from_format" if not from_fmt else "to_format"
+        return _fail(from_fmt, to_fmt, Diagnostic(
+            1, 1, f"convert needs {missing} — name both formats",
+            "invalid_argument"))
+    # Whitespace is real utf8 content (a space encodes to 20);
+    # every other rung treats blank input as empty.
+    if (from_fmt, to_fmt) == ("utf8", "hex"):
+        if text == "":
+            return _fail(from_fmt, to_fmt, Diagnostic(
+                1, 1, "nothing to convert — utf8 input is empty",
+                "empty"))
+    elif (diag := _empty_check(text, from_fmt)) is not None:
         return _fail(from_fmt, to_fmt, diag)
     if from_fmt == to_fmt:
-        return beautify(text, from_fmt)
+        if from_fmt in FORMATS:
+            return beautify(text, from_fmt)
+        if from_fmt == "utf8":
+            return TransformResult(text=text, format_in=from_fmt,
+                                   format_out=to_fmt)
+        if from_fmt == "hex":
+            compact = "".join(text.split()).lower()
+            bad = next((ch for ch in compact
+                        if ch not in "0123456789abcdef"), None)
+            if bad is not None or len(compact) % 2:
+                detail = (f"not a hex digit: {bad!r}" if bad
+                          else f"odd number of hex digits "
+                               f"({len(compact)}) — hex encodes "
+                               "whole bytes")
+                return _fail(from_fmt, to_fmt, Diagnostic(
+                    1, 1, detail, "parse"))
+            return TransformResult(text=compact, format_in=from_fmt,
+                                   format_out=to_fmt)
+        return _fail(from_fmt, to_fmt, Diagnostic(
+            1, 1, f"cannot convert {from_fmt} to {to_fmt} — "
+            f"{from_fmt} is a conversion target, not a source",
+            "unsupported_format"))
     if from_fmt in ("hex", "utf8") or to_fmt in ("hex", "utf8"):
         if {from_fmt, to_fmt} == {"hex", "utf8"}:
             if from_fmt == "utf8":
                 return TransformResult(
                     text=text.encode("utf-8").hex(), format_in=from_fmt,
                     format_out=to_fmt)
-            try:
-                raw = bytes.fromhex("".join(text.split()))
-            except (ValueError, binascii.Error):
-                bad = next((i for i, ch in enumerate(text)
-                            if ch not in "0123456789abcdefABCDEF \t\r\n"),
-                           0)
+            compact = "".join(text.split())
+            bad = next((i for i, ch in enumerate(text)
+                        if ch not in "0123456789abcdefABCDEF \t\r\n"),
+                       None)
+            if bad is not None:
                 line, col = _line_col(text, bad)
                 return _fail(from_fmt, to_fmt, Diagnostic(
                     line, col, f"not a hex digit: {text[bad]!r}", "parse"))
+            if len(compact) % 2:
+                # All digits are hex — the old diagnosis blamed the
+                # first one.  The defect is the odd count.
+                return _fail(from_fmt, to_fmt, Diagnostic(
+                    1, 1, f"odd number of hex digits "
+                    f"({len(compact)}) — hex encodes whole bytes",
+                    "parse"))
+            try:
+                raw = bytes.fromhex(compact)
+            except (ValueError, binascii.Error) as exc:  # pragma: no cover
+                return _fail(from_fmt, to_fmt, Diagnostic(
+                    1, 1, f"invalid hex: {exc}", "parse"))
             try:
                 decoded = raw.decode("utf-8")
             except UnicodeDecodeError as exc:
@@ -1566,17 +1798,47 @@ def _transform(text: str, *, operation: str, format_in: str = "auto",
     detect. ``format_in="auto"`` detects by real parsing; an
     undetectable input is refused by name, never guessed.
     """
-    operation = (operation or "").strip().lower()
-    fmt_in = (format_in or "auto").strip().lower()
+    if not isinstance(operation, str) or not operation.strip():
+        return _fail("", "", Diagnostic(
+            1, 1, "operation must be a string — beautify, minify, "
+            "validate, convert, fix or detect", "invalid_argument"))
+    operation = operation.strip().lower()
+    fmt_in = _fmt_guard(format_in) or "auto"
+    if _fmt_guard(format_in) is None:
+        return _fail("", "", Diagnostic(
+            1, 1, "format_in must be a string", "invalid_argument"))
+    fmt_out = _fmt_guard(format_out)
+    if fmt_out is None:
+        return _fail(fmt_in, "", Diagnostic(
+            1, 1, "format_out must be a string", "invalid_argument"))
+    if (guard := _text_guard(text, fmt_in, fmt_out or fmt_in)) \
+            is not None:
+        return guard
+    if operation != "convert" and fmt_out and fmt_out != fmt_in:
+        # A target format on a non-convert operation was silently
+        # ignored — the caller believed a conversion happened.
+        return _fail(fmt_in, fmt_out, Diagnostic(
+            1, 1, f"format_out={fmt_out!r} needs operation=convert; "
+            f"{operation} keeps format {fmt_in!r}",
+            "invalid_argument"))
     if operation == "fix":
+        if fmt_in not in ("auto", "json"):
+            return _fail(fmt_in, "json", Diagnostic(
+                1, 1, f"fix repairs json, not {fmt_in!r}",
+                "invalid_argument"))
         return fix_json(text)
     if operation == "detect":
+        if fmt_in != "auto":
+            return _fail(fmt_in, "detected", Diagnostic(
+                1, 1, "detect names the format itself — "
+                f"format_in={fmt_in!r} contradicts it",
+                "invalid_argument"))
         return TransformResult(text=detect_format(text), format_in="auto",
                                format_out="detected")
     if fmt_in == "auto":
         fmt_in = detect_format(text)
         if fmt_in == "unknown":
-            return _fail("auto", format_out or "auto", Diagnostic(
+            return _fail("auto", fmt_out or "auto", Diagnostic(
                 1, 1, "could not detect the format — name it explicitly "
                 "(/fmt json <text>)", "unsupported_format"))
     if operation == "beautify":
@@ -1590,14 +1852,16 @@ def _transform(text: str, *, operation: str, format_in: str = "auto",
             return _fail(fmt_in, fmt_in, Diagnostic(
                 1, 1, "convert needs a target format",
                 "invalid_argument"))
-        return convert(text, fmt_in, format_out.strip().lower())
-    return _fail(fmt_in, format_out or fmt_in, Diagnostic(
+        return convert(text, fmt_in, fmt_out)
+    return _fail(fmt_in, fmt_out or fmt_in, Diagnostic(
         1, 1, f"unknown operation {operation!r}; operations: beautify, "
         "minify, validate, convert, fix, detect", "invalid_argument"))
 
 
 def format_transform_reply(result: TransformResult) -> str:
     """Render a result as plain chat text."""
+    if not isinstance(result, TransformResult):
+        return "transform failed: no result to render"
     if not result.ok:
         lines = [f"{result.format_in} failed:"]
         for diag in result.diagnostics:

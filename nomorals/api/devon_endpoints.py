@@ -517,6 +517,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/animato", "devon_animato"),
     ("GET", "/v1/devon/verification", "devon_verification"),
     ("POST", "/v1/devon/verification", "devon_verification"),
+    ("GET", "/v1/devon/datatools", "devon_datatools"),
+    ("POST", "/v1/devon/datatools", "devon_datatools"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -706,6 +708,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/animato": "Animato create/queue_topic/add_cast/spark/post/export/apply_template/autopost_start/autopost_stop/autopost_run + reads (JSON {action, project, name, idea, topic, query, niche, style, voice, music, channel, schedule, footage, cast_name, face_ref, character_id, episode, publish, private, force, dest, genre, seed, count, sweep_limit, episode_status, limit, offset}; writes POST-only so an idea, face-reference path or export dest never rides a query string, spark renders through the shorts factory and publish=youtube posts honestly or hands back the file, duplicate/not-ready is 403, unknown project/episode/template 404, no publisher wire 503, render/publish failure 502)",
     "GET /v1/devon/verification": "Verification status/home/actions/summary/domains/list/domain/row/gaps/departments/qa/history/stats/export/report reads paged (?action=list&domain=llm&limit=2&offset=2 | ?action=row&name=groq | ?action=gaps; seeded statuses answer on a fresh home and reads create nothing, Evidence QA demotions and ledger errors named, unknown domain/row is 404 never invented)",
     "POST /v1/devon/verification": "Verification record/compact/import/diff + reads (JSON {action, query, domain, name, status, result, evidence, recorded_by, when, format, stale_only, include_stale, replace, bundle, before, after, limit, offset}; writes POST-only so evidence text and ledger bundles never ride a query string, verified marks require a passed result plus evidence, ambiguous row or broken ledger is 403, unknown domain/row 404, ledger write failure 503)",
+    "GET /v1/devon/datatools": "Datatools status/home/actions/formats/format/conversions/diagnostics reads paged (?action=formats&limit=2&offset=2 | ?action=format&name=json | ?action=conversions&query=hex; pure local organ, nothing stored, yaml/prettier rung availability named, unknown format name is 404 never invented)",
+    "POST /v1/devon/datatools": "Datatools detect/validate/beautify/minify/fix/convert + reads (JSON {action, text, format, from_format, to_format, name, query, limit, offset}; text-bearing actions POST-only so pasted text never rides a query string, validate answers valid=false with located diagnostics, unsupported conversion pair is 403, undetectable/unknown format 404, missing yaml/prettier rung 503, prettier timeout 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -7333,6 +7337,71 @@ class DevonEndpoints:
                                 or "verification_failed"),
                             str(out.get("error")
                                 or "verification failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_datatools(
+            self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 190: composed datatools query; GET reads only
+        # (status/home/actions/formats/format/conversions/
+        # diagnostics — the organ's catalogues), detect/validate/
+        # beautify/minify/fix/convert POST-only so pasted text
+        # never rides a query string.  No home is passed: the
+        # organ is pure local work with no store — the same
+        # textfmt the brain tools and nm fmt drive.
+        from nomorals.tools.datatools import (
+            datatools_is_write, datatools_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and datatools_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"datatools {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        # Read-safe fields may ride a query string; the pasted
+        # text itself is POST-body only.
+        for name_ in ("query", "name", "format", "from_format",
+                      "to_format"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ("auto" if name_ == "format"
+                                    else "")
+        raw_text = src.get("text") if is_post else None
+        if raw_text is not None and not isinstance(raw_text, str):
+            raise HttpError(400, "bad_input",
+                            "text must be a string")
+        fields["text"] = raw_text or ""
+        out = datatools_query(action=action, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "datatools_failed"),
+                            str(out.get("error")
+                                or "datatools failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_codecard(self, request: Request) -> tuple[int, str, bytes]:
