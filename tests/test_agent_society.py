@@ -1155,5 +1155,249 @@ class DispatchDeliveryAuditWatchTests(unittest.TestCase):
         self.assertNotIn(secret, str(bad))
 
 
+def _delivery_watch_dirty():
+    clean = _delivery_audit([_delivery_sent()])
+    dirty = _delivery_audit([])
+    return agent_society(
+        action="dispatch_delivery_watch",
+        prior_audit=clean, current_audit=dirty)
+
+
+def _delivery_watch_clean():
+    clean = _delivery_audit([_delivery_sent()])
+    return agent_society(
+        action="dispatch_delivery_watch",
+        prior_audit=clean, current_audit=clean)
+
+
+def _deliver_watch(watch, **kw):
+    base = {"action": "dispatch_delivery_watch_delivery",
+            "watch_receipt": watch, "lane": "society",
+            "recipient": "anu@example.com"}
+    base.update(kw)
+    return agent_society(**base)
+
+
+class DispatchDeliveryWatchDeliveryTests(unittest.TestCase):
+    def test_due_receipt_only_by_default(self):
+        out = _deliver_watch(_delivery_watch_dirty())
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["delivery_due"])
+        self.assertFalse(out["sent"])
+        self.assertFalse(out["send_attempted"])
+        self.assertTrue(out["receipt_only"])
+        self.assertTrue(out["dirty"])
+        self.assertEqual(out["masked_recipient"],
+                         "a***@example.com")
+        self.assertNotIn("anu@example.com", str(out))
+        self.assertFalse(out["gating_authorized"])
+        self.assertFalse(out["external_send_claimed"])
+        self.assertFalse(out["fixed_claimed"])
+        self.assertFalse(out["live_polling"])
+        self.assertFalse(out["delivery_is_fix"])
+        self.assertFalse(out["severity_escalation_claimed"])
+
+    def test_totals_present_or_null(self):
+        out = _deliver_watch(_delivery_watch_dirty())
+        self.assertIsNone(out["totals"]["critical"])
+        self.assertIsNone(out["totals"]["low"])
+        self.assertEqual(out["totals"]["high"], 1)
+        self.assertEqual(out["totals"]["events"], 1)
+
+    def test_clean_watch_never_sent(self):
+        calls = []
+        out = _deliver_watch(
+            _delivery_watch_clean(), dry_run=False,
+            sender=lambda p: calls.append(p) or True)
+        self.assertTrue(out["ok"], out)
+        self.assertFalse(out["delivery_due"])
+        self.assertFalse(out["sent"])
+        self.assertFalse(out["send_attempted"])
+        self.assertEqual(calls, [])
+
+    def test_sent_only_via_injected_sender(self):
+        calls = []
+        out = _deliver_watch(
+            _delivery_watch_dirty(), dry_run=False,
+            acknowledged=True,
+            sender=lambda p: calls.append(p) or True)
+        self.assertTrue(out["sent"])
+        self.assertTrue(out["send_attempted"])
+        self.assertTrue(out["sender_injected"])
+        self.assertTrue(out["acknowledged"])
+        self.assertFalse(out["ack_is_fix"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["event_codes"],
+                         out["event_codes"])
+
+    def test_dry_run_blocks_sender(self):
+        calls = []
+        out = _deliver_watch(
+            _delivery_watch_dirty(), dry_run=True,
+            sender=lambda p: calls.append(p) or True)
+        self.assertFalse(out["sent"])
+        self.assertEqual(calls, [])
+
+    def test_sender_named_in_input_refused(self):
+        out = _deliver_watch(_delivery_watch_dirty(),
+                             dry_run=False, sender="anu")
+        self.assertFalse(out["ok"])
+        self.assertIn("injected callable", out["error"])
+
+    def test_sender_failure_and_non_strict_result(self):
+        failed = _deliver_watch(
+            _delivery_watch_dirty(), dry_run=False,
+            sender=lambda p: False)
+        self.assertTrue(failed["send_failed"])
+        self.assertEqual(failed["failure"],
+                         "sender_declined")
+        weird = _deliver_watch(
+            _delivery_watch_dirty(), dry_run=False,
+            sender=lambda p: "yes")
+        self.assertTrue(weird["send_failed"])
+        self.assertEqual(
+            weird["failure"],
+            "sender_result_not_strict_bool")
+        boom = _deliver_watch(
+            _delivery_watch_dirty(), dry_run=False,
+            sender=lambda p: 1 / 0)
+        self.assertEqual(boom["failure"], "sender_raised")
+
+    def test_dedupe_cooldown_suppresses_repeat(self):
+        first = _deliver_watch(_delivery_watch_dirty())
+        calls = []
+        out = _deliver_watch(
+            _delivery_watch_dirty(), dry_run=False,
+            prior_deliveries=[{
+                "dedupe_key": first["dedupe_key"],
+                "age_s": 5}],
+            sender=lambda p: calls.append(p) or True)
+        self.assertTrue(out["duplicate_suppressed"])
+        self.assertFalse(out["sent"])
+        self.assertEqual(calls, [])
+
+    def test_due_not_sent_named_not_escalated(self):
+        pending = _deliver(_watch_dirty())
+        audit = _delivery_audit([pending])
+        watch = agent_society(
+            action="dispatch_delivery_watch",
+            current_audit=audit)
+        self.assertIn("delivery_due_not_sent",
+                      [e["code"] for e in watch["events"]])
+        out = _deliver_watch(watch)
+        self.assertTrue(out["due_not_sent_present"])
+        self.assertTrue(out["delivery_due"])
+        self.assertFalse(out["severity_escalation_claimed"])
+        sev = {e["code"]: e["severity"]
+               for e in out["events"]}
+        self.assertEqual(sev["delivery_due_not_sent"],
+                         "medium")
+
+    def test_forged_watch_refused_before_send(self):
+        watch = _delivery_watch_dirty()
+        forged = _rehash(dict(
+            watch,
+            events=[{"code": "no_change",
+                     "severity": "low"}],
+            dirty=False, ack_is_fix=True, fixed=True,
+            live=True, fixture=True,
+            gating_authorized=True,
+            recipient="anu@example.com"))
+        calls = []
+        out = _deliver_watch(
+            forged, dry_run=False,
+            sender=lambda p: calls.append(p) or True)
+        self.assertFalse(out["ok"])
+        self.assertEqual(calls, [])
+        self.assertNotIn("anu@example.com", str(out))
+
+    def test_tampered_and_wrong_kind_watch_refused(self):
+        watch = _delivery_watch_dirty()
+        self.assertFalse(_deliver_watch(
+            dict(watch, dirty=False))["ok"])
+        self.assertFalse(_deliver_watch(_dispatch())["ok"])
+        self.assertFalse(_deliver_watch({})["ok"])
+
+    def test_strict_bools_and_caps_refused(self):
+        watch = _delivery_watch_dirty()
+        self.assertFalse(_deliver_watch(
+            watch, dry_run="false")["ok"])
+        self.assertFalse(_deliver_watch(
+            watch, acknowledged=1)["ok"])
+        big = _deliver_watch(
+            watch, prior_deliveries=[
+                {"dedupe_key": "x", "age_s": 1}] * 501)
+        self.assertFalse(big["ok"])
+        self.assertIn("not clamped", big["error"])
+
+    def test_verify_rederives(self):
+        sent = _deliver_watch(
+            _delivery_watch_dirty(), dry_run=False,
+            sender=lambda p: True)
+        ver = agent_society(
+            action="dispatch_delivery_watch_delivery_verify",
+            receipt=sent)
+        self.assertTrue(ver["verified"], ver["problems"])
+        self.assertFalse(ver["authenticity"])
+        self.assertTrue(ver["consistency_only"])
+        self.assertTrue(ver["rederived_delivery_due"])
+
+    def test_verify_forged_rehashed(self):
+        clean = _deliver_watch(_delivery_watch_clean())
+        forged = _rehash(dict(
+            clean, sent=True, send_attempted=True,
+            sender_injected=False, dry_run=True,
+            duplicate_suppressed=True, send_failed=True,
+            ack_is_fix=True, watch_is_fix=True,
+            audit_is_fix=True, delivery_is_fix=True,
+            fixed=True, live=True, fixture=True,
+            gating_authorized=True,
+            external_send_claimed=True, fixed_claimed=True,
+            authenticity=True,
+            severity_escalation_claimed=True,
+            due_not_sent_present=True, dirty=True,
+            totals=dict(clean["totals"], critical=0),
+            dedupe_key="forged",
+            recipient="anu@example.com"))
+        ver = agent_society(
+            action="dispatch_delivery_watch_delivery_verify",
+            receipt=forged)
+        self.assertFalse(ver["verified"])
+        joined = " ".join(ver["problems"])
+        for frag in ("without an injected sender",
+                     "dry-run claimed sent",
+                     "suppressed duplicate",
+                     "failed send claimed sent",
+                     "clean delivery watch",
+                     "severity escalation",
+                     "due_not_sent_present",
+                     "dirty does not re-derive",
+                     "totals do not re-derive",
+                     "dedupe_key does not re-derive",
+                     "forged", "fixture claimed as live",
+                     "inline payload"):
+            self.assertIn(frag, joined, frag)
+        self.assertNotIn("anu@example.com", str(ver))
+
+    def test_plain_words_status_and_secret(self):
+        out = agent_society(
+            query="deliver delivery watch",
+            watch_receipt=_delivery_watch_dirty(),
+            lane="society", recipient="anu@example.com")
+        self.assertEqual(
+            out["action"],
+            "dispatch_delivery_watch_delivery")
+        status = agent_society()
+        for act in ("dispatch_delivery_watch_delivery",
+                    "dispatch_delivery_watch_delivery_verify"):
+            self.assertIn(act, status["actions"])
+        secret = "ghp_" + "A" * 24
+        bad = _deliver_watch(_delivery_watch_dirty(),
+                             lane=secret)
+        self.assertFalse(bad["ok"])
+        self.assertNotIn(secret, str(bad))
+
+
+
 if __name__ == "__main__":
     unittest.main()
