@@ -52,7 +52,73 @@ EDIT_OPS = ("crop", "enhance", "develop")
 
 class PhotoEditorError(Exception):
     """A photo-document operation that cannot be done — always with
-    the reason named."""
+    the reason named. ``kind`` is the honest error class for the
+    composed surface (bad_input / not_found / refused /
+    unavailable); legacy callers just see the message."""
+
+    def __init__(self, message: str, *, kind: str = "refused"):
+        super().__init__(message)
+        self.kind = kind
+
+
+def _strict_int(value: Any, field: str) -> int:
+    """An integer, exactly: bools, floats and garbage refuse
+    instead of truncating/coercing; a digit string (the legacy
+    chat/brain shape) passes."""
+    if isinstance(value, bool):
+        raise PhotoEditorError(f"{field} must be an integer",
+                               kind="bad_input")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("-+").isdigit():
+        return int(value.strip())
+    raise PhotoEditorError(f"{field} must be an integer",
+                           kind="bad_input")
+
+
+def _strict_bool(value: Any, field: str) -> bool:
+    """True/false only: "false" is False (it used to be truthy)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in (
+            "true", "false"):
+        return value.strip().lower() == "true"
+    raise PhotoEditorError(f"{field} must be true or false",
+                           kind="bad_input")
+
+
+def _check_params_jsonable(value: Any, field: str = "params") -> None:
+    """History params are journaled to meta.json — a value JSON
+    cannot carry (bytes, NaN, a bare object) must refuse BEFORE
+    the edit mutates pixels, not crash the store save after the
+    PSD already landed."""
+    import math
+
+    if value is None or isinstance(value, (str, bool)):
+        return
+    if isinstance(value, int):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise PhotoEditorError(
+                f"{field} must be a finite number",
+                kind="bad_input")
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _check_params_jsonable(item, field)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str) or not key.strip():
+                raise PhotoEditorError(
+                    f"{field} keys must be non-empty strings",
+                    kind="bad_input")
+            _check_params_jsonable(item, field)
+        return
+    raise PhotoEditorError(
+        f"{field} values must be JSON values (string, number, "
+        "bool, list or object)", kind="bad_input")
 
 
 # ---------------------------------------------------------------------------
@@ -471,16 +537,36 @@ class PhotoDocument:
     @classmethod
     def open_psd(cls, path: str | os.PathLike[str],
                  title: str = "") -> PhotoDocument:
-        p = Path(path)
+        if not isinstance(path, (str, os.PathLike)) \
+                or not str(path).strip():
+            raise PhotoEditorError(
+                "open needs a PSD path", kind="bad_input")
+        if title is not None and not isinstance(title, str):
+            raise PhotoEditorError(
+                "title must be a string", kind="bad_input")
+        p = Path(path).expanduser()
         if not p.exists():
-            raise PhotoEditorError(f"no such PSD file: {p}")
+            raise PhotoEditorError(
+                "no such PSD file", kind="not_found")
+        if p.is_dir():
+            raise PhotoEditorError(
+                "that path is a directory, not a PSD file",
+                kind="refused")
         try:
             data = p.read_bytes()
         except OSError as exc:
             raise PhotoEditorError(
-                f"cannot read {p}: {exc}") from exc
-        return cls.from_psd_bytes(
-            data, title=title or p.stem)
+                f"cannot read that PSD file: {exc.strerror or exc}",
+                kind="unavailable") from exc
+        try:
+            return cls.from_psd_bytes(
+                data, title=title or p.stem)
+        except PhotoEditorError:
+            raise
+        except Exception as exc:  # PsdError and friends
+            raise PhotoEditorError(
+                "that file is not a readable PSD document",
+                kind="refused") from exc
 
     def to_psd_bytes(self) -> bytes:
         """Write the document as PSD bytes. A document opened
@@ -509,11 +595,28 @@ class PhotoDocument:
         return encode_psd(self)
 
     def save_psd(self, path: str | os.PathLike[str]) -> str:
-        p = Path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(p.suffix + ".tmp")
-        tmp.write_bytes(self.to_psd_bytes())
-        os.replace(tmp, p)
+        if not isinstance(path, (str, os.PathLike)) \
+                or not str(path).strip():
+            raise PhotoEditorError(
+                "save needs a PSD path", kind="bad_input")
+        p = Path(path).expanduser()
+        if p.is_dir():
+            raise PhotoEditorError(
+                "that path is a directory, not a PSD file",
+                kind="refused")
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_bytes(self.to_psd_bytes())
+            # replace() swaps a symlink itself, never its target.
+            os.replace(tmp, p)
+        except PhotoEditorError:
+            raise
+        except OSError as exc:
+            raise PhotoEditorError(
+                f"cannot write that PSD file: "
+                f"{exc.strerror or exc}",
+                kind="unavailable") from exc
         return str(p)
 
     # -- history ---------------------------------------------------------
@@ -563,6 +666,17 @@ class PhotoDocument:
     def undo(self) -> dict | None:
         if not self.history:
             return None
+        if not self._snapshots:
+            # History is journaled to the store but snapshots are
+            # in-memory: a reloaded document used to pop its
+            # history then crash on the empty snapshot stack,
+            # losing the journal entry. Refuse by name, mutate
+            # nothing — the store's checkpoint stack is the
+            # cross-reload undo path.
+            raise PhotoEditorError(
+                "this document was reloaded, so its in-memory "
+                "undo snapshot is gone — undo through the store "
+                "checkpoint instead", kind="refused")
         entry = self.history.pop()
         snap = self._snapshots.pop()
         self._undone.append(entry)
@@ -577,7 +691,12 @@ class PhotoDocument:
         # before-state reproduces the after-state exactly; the
         # before-state is snapshotted first so undo still works.
         self._snapshots.append(self._take_snapshot())
-        self._apply(entry["op"], entry["params"], record=False)
+        try:
+            self._apply(entry["op"], entry["params"], record=False)
+        except Exception:
+            self._snapshots.pop()
+            self._undone.append(entry)
+            raise
         self.history.append(entry)
         return entry
 
@@ -596,10 +715,11 @@ class PhotoDocument:
         crop / enhance / develop. Pixel ops take ``layer=<index>``
         (default: the active layer); crop takes ``box=(l, t, r, b)``
         in canvas coordinates."""
-        if op not in EDIT_OPS:
+        if not isinstance(op, str) or op not in EDIT_OPS:
             raise PhotoEditorError(
-                f"unknown photo edit {op!r}; vocabulary: "
-                f"{list(EDIT_OPS)}")
+                "unknown photo edit — vocabulary: "
+                f"{', '.join(EDIT_OPS)}", kind="bad_input")
+        _check_params_jsonable(params)
         entry = {"op": op, "params": copy.deepcopy(params)}
         self._snapshots.append(self._take_snapshot())
         try:
@@ -618,17 +738,23 @@ class PhotoDocument:
         an edit (undoable). ``ref`` is a layer index or name.
         Opacity is 0..255. A state-only change writes back through
         the source splice, not a full re-encode."""
+        if isinstance(ref, bool) or not isinstance(ref, (str, int)) \
+                or (isinstance(ref, str) and not ref.strip()):
+            raise PhotoEditorError(
+                "layer needs an index or a name", kind="bad_input")
         if visible is None and opacity is None:
             raise PhotoEditorError(
-                "layer state needs visible and/or opacity")
-        if opacity is not None and not 0 <= int(opacity) <= 255:
-            raise PhotoEditorError(
-                f"opacity {opacity!r} is outside 0..255")
+                "layer state needs visible and/or opacity",
+                kind="bad_input")
         params: dict[str, Any] = {"layer": ref}
         if visible is not None:
-            params["visible"] = bool(visible)
+            params["visible"] = _strict_bool(visible, "visible")
         if opacity is not None:
-            params["opacity"] = int(opacity)
+            level = _strict_int(opacity, "opacity")
+            if not 0 <= level <= 255:
+                raise PhotoEditorError(
+                    "opacity is outside 0..255", kind="bad_input")
+            params["opacity"] = level
         entry = {"op": "layer", "params": params}
         self._snapshots.append(self._take_snapshot())
         try:
@@ -654,36 +780,56 @@ class PhotoDocument:
 
     def _apply_layer_state(self, params: dict) -> None:
         ref = params.get("layer")
+        if isinstance(ref, bool) or not isinstance(ref, (str, int)):
+            raise PhotoEditorError(
+                "layer needs an index or a name", kind="bad_input")
         target: PhotoLayer | None = None
         if isinstance(ref, int) or (
-                isinstance(ref, str) and str(ref).isdigit()):
+                isinstance(ref, str)
+                and ref.strip().lstrip("-+").isdigit()):
             index = int(ref)
             if 0 <= index < len(self.layers):
                 target = self.layers[index]
         else:
-            name = str(ref).strip().lower()
+            name = ref.strip().lower()
             for layer in self.layers:
                 if layer.name.lower() == name:
                     target = layer
                     break
         if target is None:
-            raise PhotoEditorError(f"no layer {ref!r}")
+            raise PhotoEditorError(
+                "no such layer in this document",
+                kind="not_found")
         if "visible" in params:
-            target.visible = bool(params["visible"])
+            target.visible = _strict_bool(
+                params["visible"], "visible")
         if "opacity" in params:
-            target.opacity = int(params["opacity"])
+            level = _strict_int(params["opacity"], "opacity")
+            if not 0 <= level <= 255:
+                raise PhotoEditorError(
+                    "opacity is outside 0..255", kind="bad_input")
+            target.opacity = level
         target._state_dirty = True
 
     def _apply_crop(self, params: dict) -> None:
         box = params.get("box")
         if box is None:
-            raise PhotoEditorError("crop needs box=(l, t, r, b)")
-        left, top, right, bottom = (int(v) for v in box)
+            raise PhotoEditorError(
+                "crop needs box=[l, t, r, b]", kind="bad_input")
+        # A bare string used to char-split into coordinates and
+        # floats/bools truncated silently.
+        if isinstance(box, (str, bytes)) or not isinstance(
+                box, (list, tuple)) or len(box) != 4:
+            raise PhotoEditorError(
+                "crop box must be [l, t, r, b] integers",
+                kind="bad_input")
+        left, top, right, bottom = (
+            _strict_int(v, "crop box") for v in box)
         if not (0 <= left < right <= self.width
                 and 0 <= top < bottom <= self.height):
             raise PhotoEditorError(
-                f"crop box {(left, top, right, bottom)} outside "
-                f"{self.width}x{self.height}")
+                f"crop box is outside {self.width}x{self.height}",
+                kind="bad_input")
         from ...media_edit.images import op_crop
 
         for layer in self.layers:
@@ -728,16 +874,20 @@ class PhotoDocument:
         if index is None:
             layer = self.active_layer
         else:
-            try:
-                layer = self.layers[int(index)]
-            except (IndexError, TypeError, ValueError):
+            # -1 used to launder into the top layer, True into
+            # layer 1 and 1.5 into layer 1.
+            pos = _strict_int(index, "layer")
+            if not 0 <= pos < len(self.layers):
                 raise PhotoEditorError(
-                    f"no layer {index!r} — this document has "
-                    f"{len(self.layers)} layers") from None
+                    "no such layer — this document has "
+                    f"{len(self.layers)} layers",
+                    kind="not_found")
+            layer = self.layers[pos]
         if layer is None:
             raise PhotoEditorError(
                 "no visible pixel layer to edit — this document "
-                "has no layer a pixel edit can land on")
+                "has no layer a pixel edit can land on",
+                kind="refused")
         clean = {k: v for k, v in params.items() if k != "layer"}
         img = layer.to_pil()
         if op == "enhance":

@@ -2907,6 +2907,7 @@ class RuntimeMetaMixin:
         ``/photo save <id> [path]`` writes the PSD back.
         ``/photo render <id> <png path>`` writes the composite PNG;
         ``/photo page <id> <html path>`` writes the Studio page.
+        ``/photo delete <id>`` removes an open document.
         Owner-only. A failure reports in words — never silence,
         never a fake image.
         """
@@ -2920,7 +2921,7 @@ class RuntimeMetaMixin:
                  "layer <id> <index|name> [hide|show] [opacity <n>] | "
                  "info <id> | undo|redo <id> | show <id> | list | save "
                  "<id> [path] | render <id> <png path> | page <id> "
-                 "<html path>")
+                 "<html path> | delete <id>")
         try:
             words = shlex.split(tail or "")
         except ValueError:
@@ -2928,7 +2929,7 @@ class RuntimeMetaMixin:
         verb = words[0].lower() if words else "list"
         if verb not in ("open", "edit", "undo", "redo", "show",
                         "list", "save", "render", "page", "layer",
-                        "info"):
+                        "info", "delete"):
             return usage
 
         def _call(action: str, **kwargs: Any) -> tuple[bool, dict]:
@@ -2983,6 +2984,11 @@ class RuntimeMetaMixin:
                         "<path.psd> opens one.")
             lines = ["photos:"]
             for row in docs:
+                if row.get("damaged"):
+                    lines.append(
+                        f"  {row.get('id', '')[:8]} — damaged: "
+                        f"{row.get('error')}")
+                    continue
                 lines.append(
                     f"  {row.get('id', '')[:8]} — "
                     f"{row.get('title') or 'untitled'} "
@@ -3122,6 +3128,13 @@ class RuntimeMetaMixin:
                         feat["smart_filters"]))
                 lines.append(", ".join(parts))
             return "\n".join(lines)
+        if verb == "delete":
+            if not ref:
+                return usage
+            ok, value = _call("delete", doc_id=ref)
+            if not ok:
+                return f"photo delete failed: {value['error']}"
+            return f"photo {ref[:8]} deleted."
         if verb in ("render", "page"):
             if len(words) < 3:
                 return usage
