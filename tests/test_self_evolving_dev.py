@@ -1464,6 +1464,459 @@ class PromotionPacketTests(unittest.TestCase):
         self.assertEqual(out["verdict"], "promote_to_review")
         self.assertFalse(out["merge_authorized"])
 
+def _board_packet(spec=None):
+    out = self_evolving_dev("promotion_packet",
+                            packet=spec or _packet_spec())
+    assert out["ok"], out
+    return out
+
+
+def _req_ids(packet):
+    return [item["id"] for item in packet["reviewer_checklist"]
+            if item["blocking"]]
+
+
+def _verdict(packet, reviewer, decision="approve", **over):
+    verdict = {
+        "reviewer": reviewer, "decision": decision,
+        "head_sha": packet["exact_head"]["candidate_head_sha"],
+        "packet_hash": evolve_module._hash(packet),
+        "packet_id": packet["packet_id"],
+        "requirements": {req: "pass"
+                         for req in _req_ids(packet)},
+    }
+    verdict.update(over)
+    return verdict
+
+
+def _board_spec(packet_out=None, verdicts=None, **over):
+    packet_out = packet_out or _board_packet()
+    packet = packet_out["packet"]
+    spec = {
+        "packet": packet,
+        "packet_receipt": packet_out["receipt"],
+        "author": "Anu",
+        "roster": [
+            {"name": "Anu", "role": "author"},
+            {"name": "Merlin", "role": "reviewer"},
+            {"name": "Striker", "role": "breaker"},
+            {"name": "Vrede", "role": "reviewer"},
+        ],
+        "verdicts": verdicts if verdicts is not None else [
+            _verdict(packet, "Merlin"),
+            _verdict(packet, "Striker")],
+        "current_head_sha":
+            packet["exact_head"]["candidate_head_sha"],
+    }
+    spec.update(over)
+    return spec
+
+
+class ReviewBoardTests(unittest.TestCase):
+    def test_board_promotes_only_to_review_and_imports(self):
+        out = self_evolving_dev("review_board",
+                                board=_board_spec())
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["decision"], "promote_to_review")
+        self.assertFalse(out["merge_authorized"])
+        self.assertFalse(out["export"]["merge_authorized"])
+        self.assertTrue(out["gain_claimed"])
+        board = out["board"]
+        self.assertTrue(board["quorum_met"])
+        self.assertEqual(board["approvals"], 2)
+        self.assertEqual(board["breaker_approvals"], 1)
+        self.assertEqual(board["dissent_chain"], [])
+        self.assertTrue(all(
+            req["status"] == "pass"
+            for req in board["requirements"]))
+        self.assertIn("promote_to_review", out["summary"])
+        self.assertIn("not authorised", out["summary"])
+        imported = self_evolving_dev(
+            "review_board_import",
+            board={"bundle": out["export"],
+                   "current_head_sha": "a" * 40})
+        self.assertTrue(imported["valid"], imported)
+        self.assertEqual(imported["effective_decision"],
+                         "promote_to_review")
+        self.assertFalse(imported["merge_authorized"])
+
+    def test_author_cannot_break_own_packet(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        spec = _board_spec(
+            packet_out,
+            verdicts=[_verdict(packet, "Anu"),
+                      _verdict(packet, "Merlin")],
+            roster=[{"name": "Anu", "role": "author"},
+                    {"name": "Anu", "role": "breaker"},
+                    {"name": "Merlin", "role": "reviewer"}])
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        self.assertIn("conflict_of_interest_author_is_breaker",
+                      out["findings"])
+        self.assertIn("author_verdict_not_counted",
+                      out["findings"])
+        self.assertEqual(out["board"]["approvals"], 1)
+        self.assertEqual(out["board"]["breaker_approvals"], 0)
+        self.assertIn("breaker_approval",
+                      out["missing_evidence"])
+
+    def test_quorum_floor_cannot_be_lowered(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        spec = _board_spec(
+            packet_out,
+            verdicts=[_verdict(packet, "Merlin")],
+            quorum={"min_approvals": 1,
+                    "min_breaker_approvals": 1})
+        # min_breaker 1 is the floor; approvals floor is 2.
+        spec["quorum"]["min_breaker_approvals"] = 1
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        self.assertEqual(out["board"]["quorum"]
+                         ["min_approvals"], 2)
+        self.assertIn("quorum_below_floor_enforced",
+                      out["findings"])
+        self.assertIn("board_quorum", out["missing_evidence"])
+        self.assertFalse(out["gain_claimed"])
+
+    def test_quorum_can_be_raised(self):
+        spec = _board_spec(quorum={"min_approvals": 3,
+                                   "min_breaker_approvals": 1})
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        self.assertEqual(out["board"]["quorum"]
+                         ["min_approvals"], 3)
+
+    def test_dissent_blocks_and_is_hash_chained(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        dissent = _verdict(packet, "Vrede",
+                           decision="changes_requested",
+                           note="census recount method unstated")
+        spec = _board_spec(packet_out, verdicts=[
+            _verdict(packet, "Merlin"),
+            _verdict(packet, "Striker"), dissent])
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        chain = out["board"]["dissent_chain"]
+        self.assertEqual(len(chain), 1)
+        entry = chain[0]
+        self.assertEqual(entry["reviewer"], "Vrede")
+        self.assertEqual(entry["previous"], "")
+        body = {k: v for k, v in entry.items()
+                if k != "entry_hash"}
+        self.assertEqual(entry["entry_hash"],
+                         evolve_module._hash(body))
+        self.assertTrue(any("Vrede" in owed
+                            for owed in out["board"]["owed"]))
+
+    def test_breaker_reject_and_two_rejects_reject(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        spec = _board_spec(packet_out, verdicts=[
+            _verdict(packet, "Merlin"),
+            _verdict(packet, "Striker", decision="reject",
+                     note="receipt tamper case fails")])
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "rejected")
+        self.assertIn("board_reject_quorum",
+                      out["board"]["reject_reasons"])
+        spec = _board_spec(packet_out, verdicts=[
+            _verdict(packet, "Merlin", decision="reject"),
+            _verdict(packet, "Vrede", decision="reject"),
+            _verdict(packet, "Striker")])
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "rejected")
+        self.assertEqual(len(out["board"]["dissent_chain"]), 2)
+        self.assertEqual(
+            out["board"]["dissent_chain"][1]["previous"],
+            out["board"]["dissent_chain"][0]["entry_hash"])
+
+    def test_stale_head_verdict_and_board_invalidated(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        stale = _verdict(packet, "Striker", head_sha="d" * 40)
+        spec = _board_spec(packet_out, verdicts=[
+            _verdict(packet, "Merlin"), stale])
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        self.assertIn("stale_head_verdict_invalidated",
+                      out["findings"])
+        invalidated = {v["reviewer"]: v["reasons"] for v in
+                       out["board"]["invalidated_verdicts"]}
+        self.assertIn("stale_head_verdict",
+                      invalidated["Striker"])
+        # Head moved after the packet: every verdict is stale.
+        spec = _board_spec(current_head_sha="e" * 40)
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        self.assertTrue(out["board"]["stale"])
+        self.assertEqual(out["board"]["approvals"], 0)
+        self.assertIn("fresh_packet_on_current_head",
+                      out["missing_evidence"])
+        # A valid promote bundle imported on a moved head
+        # downgrades instead of clearing the new head.
+        good = self_evolving_dev("review_board",
+                                 board=_board_spec())
+        imported = self_evolving_dev(
+            "review_board_import",
+            board={"bundle": good["export"],
+                   "current_head_sha": "e" * 40})
+        self.assertTrue(imported["valid"], imported)
+        self.assertTrue(imported["stale"])
+        self.assertEqual(imported["decision"],
+                         "promote_to_review")
+        self.assertEqual(imported["effective_decision"],
+                         "changes_requested")
+        self.assertFalse(imported["gain_claimed"])
+
+    def test_packet_binding_required(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        wrong = _verdict(packet, "Striker",
+                         packet_hash="f" * 64)
+        unbound = _verdict(packet, "Vrede")
+        del unbound["packet_hash"], unbound["packet_id"]
+        spec = _board_spec(packet_out, verdicts=[
+            _verdict(packet, "Merlin"), wrong, unbound])
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        reasons = {v["reviewer"]: v["reasons"] for v in
+                   out["board"]["invalidated_verdicts"]}
+        self.assertIn("verdict_packet_mismatch",
+                      reasons["Striker"])
+        self.assertIn("verdict_packet_unbound", reasons["Vrede"])
+
+    def test_approve_with_failed_or_missing_requirement(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        reqs = {req: "pass" for req in _req_ids(packet)}
+        reqs["census_recount"] = "fail"
+        spec = _board_spec(packet_out, verdicts=[
+            _verdict(packet, "Merlin"),
+            _verdict(packet, "Striker", requirements=reqs)])
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        counted = {v["reviewer"]: v for v in
+                   out["board"]["counted_verdicts"]}
+        self.assertEqual(counted["Striker"]
+                         ["effective_decision"],
+                         "changes_requested")
+        census = [r for r in out["board"]["requirements"]
+                  if r["id"] == "census_recount"][0]
+        self.assertEqual(census["status"], "fail")
+        self.assertEqual(census["failed_by"], ["Striker"])
+        partial = _verdict(packet, "Striker",
+                           requirements={"proof_level": "pass"})
+        spec = _board_spec(packet_out, verdicts=[
+            _verdict(packet, "Merlin"), partial])
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        self.assertIn(
+            "approve_without_all_requirements_passing_"
+            "recorded_as_changes_requested", out["findings"])
+
+    def test_packet_verdict_bounds_board(self):
+        # Inconclusive packet: approvals cannot promote it.
+        spec_packet = _packet_spec()
+        spec_packet["exact_head"]["measured_head_sha"] = "d" * 40
+        packet_out = _board_packet(spec_packet)
+        self.assertEqual(packet_out["verdict"], "inconclusive")
+        out = self_evolving_dev(
+            "review_board", board=_board_spec(packet_out))
+        self.assertEqual(out["decision"], "changes_requested")
+        self.assertIn("packet_promote_to_review",
+                      out["missing_evidence"])
+        # Reject packet: board rejects however reviewers vote.
+        spec_packet = _packet_spec()
+        spec_packet["breaker_cases"] = [
+            {"name": "tampered receipts", "status": "fail"}]
+        packet_out = _board_packet(spec_packet)
+        self.assertEqual(packet_out["verdict"], "reject")
+        out = self_evolving_dev(
+            "review_board", board=_board_spec(packet_out))
+        self.assertEqual(out["decision"], "rejected")
+        self.assertIn("packet_reject",
+                      out["board"]["reject_reasons"])
+
+    def test_tampered_packet_rejected(self):
+        packet_out = _board_packet()
+        packet = copy.deepcopy(packet_out["packet"])
+        packet["verdict"] = "promote_to_review"
+        packet["missing_evidence"] = ["invented"]
+        spec = _board_spec(packet_out)
+        spec["packet"] = packet
+        spec["verdicts"] = [_verdict(packet, "Merlin"),
+                            _verdict(packet, "Striker")]
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "rejected")
+        self.assertIn("packet_id_does_not_recompute",
+                      out["findings"])
+        packet = copy.deepcopy(packet_out["packet"])
+        packet["merge_authorized"] = True
+        spec["packet"] = packet
+        spec["verdicts"] = [_verdict(packet, "Merlin"),
+                            _verdict(packet, "Striker")]
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "rejected")
+        self.assertFalse(out["merge_authorized"])
+
+    def test_export_tamper_detected_on_import(self):
+        good = self_evolving_dev("review_board",
+                                 board=_board_spec())
+        for mutate in (
+                lambda b: b.update(decision="rejected"),
+                lambda b: b["inputs"]["verdicts"][0].update(
+                    decision="reject"),
+                lambda b: b["packet"].update(title="forged"),
+                lambda b: b["core"].update(approvals=99),
+                lambda b: b.update(merge_authorized=True)):
+            bundle = copy.deepcopy(good["export"])
+            mutate(bundle)
+            imported = self_evolving_dev(
+                "review_board_import", board={"bundle": bundle})
+            self.assertFalse(imported["valid"], imported)
+            self.assertIsNone(imported["decision"])
+            self.assertFalse(imported["merge_authorized"])
+            self.assertFalse(imported["gain_claimed"])
+
+    def test_latest_verdict_counts_not_earlier_clear(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        spec = _board_spec(packet_out, verdicts=[
+            _verdict(packet, "Merlin"),
+            _verdict(packet, "Striker"),
+            _verdict(packet, "Striker",
+                     decision="changes_requested",
+                     note="new breaker case found")])
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        self.assertEqual(out["board"]["breaker_approvals"], 0)
+        spec = _board_spec(packet_out, verdicts=[
+            _verdict(packet, "Merlin",
+                     decision="changes_requested"),
+            _verdict(packet, "Striker"),
+            _verdict(packet, "Merlin")])
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "promote_to_review")
+
+    def test_unrostered_and_role_claims_do_not_count(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        spec = _board_spec(packet_out, verdicts=[
+            _verdict(packet, "Merlin", role="breaker"),
+            _verdict(packet, "Outsider", role="breaker")])
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        self.assertEqual(out["board"]["breaker_approvals"], 0)
+        self.assertIn("unrostered_verdict_not_counted",
+                      out["findings"])
+        self.assertIn(
+            "verdict_role_claim_overridden_by_roster",
+            out["findings"])
+
+    def test_packet_spec_recomputed_and_deterministic(self):
+        spec = _board_spec()
+        spec["packet_spec"] = _packet_spec()
+        one = self_evolving_dev("review_board", board=spec)
+        two = self_evolving_dev("review_board",
+                                board=copy.deepcopy(spec))
+        self.assertEqual(one["decision"], "promote_to_review")
+        self.assertEqual(one["board"]["board_hash"],
+                         two["board"]["board_hash"])
+        self.assertEqual(one["export"], two["export"])
+        spec["packet"] = {**spec["packet"], "title": "other"}
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertIn("supplied_packet_differs_from_recomputed",
+                      out["findings"])
+
+    def test_board_caps_secrets_and_bad_inputs_refused(self):
+        spec = _board_spec()
+        spec["verdicts"] = [dict(spec["verdicts"][0])
+                            for _ in range(201)]
+        self.assertFalse(self_evolving_dev(
+            "review_board", board=spec)["ok"])
+        spec = _board_spec()
+        spec["api_key"] = "nope"
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertFalse(out["ok"])
+        self.assertIn("secret-shaped", out["error"])
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        spec = _board_spec(packet_out, verdicts=[
+            _verdict(packet, "Merlin", decision="merge")])
+        self.assertFalse(self_evolving_dev(
+            "review_board", board=spec)["ok"])
+        spec = _board_spec(quorum={"min_approvals": 0})
+        self.assertFalse(self_evolving_dev(
+            "review_board", board=spec)["ok"])
+        spec = _board_spec()
+        spec["decision"] = "promote_to_review"
+        spec["merge_authorized"] = True
+        spec["verdicts"] = []
+        out = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(out["decision"], "changes_requested")
+        self.assertFalse(out["merge_authorized"])
+        self.assertIn("caller_decision_ignored", out["findings"])
+
+    def test_plain_word_and_registry_board_surface(self):
+        self.assertIn("review_board",
+                      self_evolving_dev()["actions"])
+        self.assertIn("review_board_import",
+                      self_evolving_dev()["actions"])
+        out = self_evolving_dev(
+            "ask", text="convene the review board",
+            board=_board_spec())
+        self.assertEqual(out["decision"], "promote_to_review")
+        import enum
+        import sys
+        import types
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["AGENT_PLAN"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured.update(kwargs, name=name)
+
+                def decorate(func):
+                    captured["func"] = func
+                    return func
+
+                return decorate
+
+        try:
+            evolve_module.register(FakeRegistry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        self.assertIn("review_board",
+                      captured["action_capabilities"])
+        self.assertIn("review_board_import",
+                      captured["action_capabilities"])
+        self.assertIn("review.board-decision",
+                      captured["metadata"]["graph"]["outputs"])
+        self.assertIn("board", captured["parameters"])
+        out = captured["func"](action="review_board",
+                               board=_board_spec())
+        self.assertEqual(out["decision"], "promote_to_review")
+        imported = captured["func"](
+            action="review_board_import",
+            board={"bundle": out["export"]})
+        self.assertTrue(imported["valid"], imported)
+        self.assertFalse(imported["merge_authorized"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -64,6 +64,16 @@ Hard bounds, stated in every relevant output:
   verdict is ``inconclusive``; the strongest verdict remains
   ``promote_to_review`` and ``merge_authorized`` is always
   ``False``, whatever the caller claims.
+* ``review_board`` convenes Author/Reviewer/Breaker seats over
+  a promotion packet: per-requirement verdicts bound to the
+  packet hash and exact head, a quorum floor the caller cannot
+  lower (two non-author approvals incl. one breaker; the
+  author can never break their own packet), dissent recorded
+  hash-chained and blocking, stale-head verdicts invalidated,
+  and a tamper-evident export that ``review_board_import``
+  verifies by recomputation. Strongest board decision is
+  ``promote_to_review``; ``changes_requested`` and ``rejected``
+  are the other outcomes, and merge is never authorised.
 """
 
 from __future__ import annotations
@@ -83,6 +93,7 @@ from typing import Any, Callable
 __all__ = [
     "design_experiment", "discover_gaps", "evaluate_candidate",
     "promotion_packet", "propose_candidate", "recall_lessons",
+    "review_board", "review_board_import",
     "remember_lesson",
     "run_experiment", "run_live_experiment", "self_evolving_dev",
     "verify_receipt",
@@ -2353,6 +2364,736 @@ def promotion_packet(spec: Any) -> dict[str, Any]:
             "gain_claimed": packet["gain_claimed"]}
 
 
+_BOARD_ROLES = ("author", "reviewer", "breaker")
+_BOARD_DECISIONS = {
+    "approve": "approve", "approved": "approve",
+    "promote_to_review": "approve", "clear": "approve",
+    "changes_requested": "changes_requested",
+    "request_changes": "changes_requested",
+    "reject": "reject", "rejected": "reject",
+    "abstain": "abstain",
+}
+_BOARD_REQ_VERDICTS = {
+    "pass": "pass", "passed": "pass", "fail": "fail",
+    "failed": "fail", "abstain": "abstain",
+    "not_checked": "not_checked", "missing": "not_checked",
+}
+_BOARD_QUORUM_FLOOR = {"min_approvals": 2,
+                       "min_breaker_approvals": 1}
+
+
+def _board_name(value: Any) -> str:
+    return _packet_text(value, 120)
+
+
+def _board_requirements(packet: dict[str, Any]) -> list[str]:
+    checklist = packet.get("reviewer_checklist")
+    requirements: list[str] = []
+    if isinstance(checklist, list):
+        for item in checklist:
+            if isinstance(item, dict) and item.get("blocking") \
+                    and _packet_text(item.get("id"), 80):
+                req = _packet_text(item.get("id"), 80)
+                if req not in requirements:
+                    requirements.append(req)
+    return requirements[:50]
+
+
+def _board_chain(entries: list[dict[str, Any]],
+                 kind: str) -> list[dict[str, Any]]:
+    chained: list[dict[str, Any]] = []
+    previous = ""
+    for seq, entry in enumerate(entries):
+        body = {"seq": seq, "kind": kind, "previous": previous,
+                **entry}
+        digest = _hash(body)
+        chained.append({**body, "entry_hash": digest})
+        previous = digest
+    return chained
+
+
+def review_board(spec: Any) -> dict[str, Any]:
+    """Convene a multi-reviewer board over a promotion packet.
+
+    The board is the step after ``promotion_packet``: named
+    people in Author / Reviewer / Breaker roles record
+    per-requirement verdicts bound to the packet hash and the
+    exact candidate head, and the board -- not any single
+    reviewer, and never the author alone -- decides.
+
+    Honesty rules, all load-bearing:
+
+    * The packet is verified, not trusted: its ``packet_id``
+      must recompute from its contents, an optional packet
+      receipt must verify against it, and a packet claiming
+      ``merge_authorized`` is tampered by definition (the organ
+      never authorises merge). When ``packet_spec`` is supplied
+      the packet is recomputed from that spec and a supplied
+      packet that differs is named. A tampered packet is
+      ``rejected``; an ``inconclusive`` packet can only earn
+      ``changes_requested`` and a ``reject`` packet is
+      ``rejected``, however the reviewers vote.
+    * Conflict of interest: the author cannot be the breaker
+      on their own packet and author verdicts never count
+      toward quorum. Verdicts from people not on the roster,
+      or claiming a role the roster does not give them, do
+      not count as claimed.
+    * Quorum has a floor the caller cannot lower: at least
+      two distinct non-author approvals, at least one of them
+      from a breaker seat. A caller may raise the quorum,
+      never lower it; a lowered quorum is named and the floor
+      is enforced.
+    * Every verdict binds to the packet hash (or packet id)
+      and the exact head SHA. A verdict on another head, or
+      for another packet, is invalidated as stale -- and if
+      the current head has moved past the packet head, every
+      verdict is stale and the board can only ask for a fresh
+      packet on the new head. Approving while a requirement
+      verdict is missing or failing is not an approval; it is
+      recorded as ``changes_requested``.
+    * Dissent is recorded, hash-chained, and blocks
+      promotion: any counted ``changes_requested`` or failed
+      requirement holds the board at ``changes_requested``; a
+      breaker reject, or two reviewer rejects, is
+      ``rejected``. The strongest decision remains
+      ``promote_to_review`` and ``merge_authorized`` is always
+      ``False``.
+    * The returned ``export`` bundle is tamper-evident:
+      ``review_board_import`` re-runs the board from the
+      bundle's embedded inputs and compares decision, chains
+      and board hash, so editing a verdict, the packet or the
+      decision after export is detected. Hash chains are
+      tamper-evidence, not signatures: they prove the bundle
+      was not altered, not who wrote it.
+    """
+    board_spec, problem = _coerce(spec, "board", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(board_spec, dict):
+        return _err("bad_input", "board must be an object")
+    spec = board_spec
+    findings: list[str] = []
+    missing: list[str] = []
+    reject_reasons: list[str] = []
+
+    def miss(code: str) -> None:
+        if code not in missing:
+            missing.append(code)
+
+    def find(code: str) -> None:
+        if code not in findings:
+            findings.append(code)
+
+    if spec.get("merge_authorized"):
+        find("caller_merge_authorization_ignored")
+    if "decision" in spec or "verdict" in spec:
+        find("caller_decision_ignored")
+
+    # -- packet: verify or recompute, never trust --------------
+    packet: dict[str, Any] | None = None
+    supplied = spec.get("packet")
+    if isinstance(supplied, dict) \
+            and isinstance(supplied.get("packet"), dict):
+        supplied = supplied["packet"]
+    if spec.get("packet_spec") is not None:
+        recomputed = promotion_packet(spec["packet_spec"])
+        if not recomputed.get("ok"):
+            return recomputed
+        packet = recomputed["packet"]
+        if isinstance(supplied, dict) \
+                and _hash(supplied) != _hash(packet):
+            find("supplied_packet_differs_from_recomputed")
+    elif isinstance(supplied, dict):
+        packet = supplied
+    elif supplied is not None:
+        return _err("bad_input", "board.packet must be an object")
+    if packet is None:
+        miss("promotion_packet")
+        packet = {}
+    packet_hash = _hash(packet) if packet else None
+    packet_id = _packet_text(packet.get("packet_id"), 80) or None
+    tampered = False
+    if packet:
+        body = {k: v for k, v in packet.items()
+                if k != "packet_id"}
+        if packet_id != _hash(body)[:16]:
+            tampered = True
+            find("packet_id_does_not_recompute")
+        if packet.get("merge_authorized"):
+            tampered = True
+            find("packet_claims_merge_authorization")
+        receipt = spec.get("packet_receipt")
+        if receipt is not None:
+            checked = verify_receipt(receipt, packet)
+            if not checked.get("valid"):
+                tampered = True
+                find("packet_receipt_invalid")
+    packet_verdict = str(packet.get("verdict") or "")
+    if packet and packet_verdict not in (
+            "promote_to_review", "inconclusive", "reject"):
+        find("packet_verdict_unrecognised")
+        packet_verdict = "inconclusive"
+    exact = packet.get("exact_head") \
+        if isinstance(packet.get("exact_head"), dict) else {}
+    packet_head = _sha40(exact.get("candidate_head_sha"))
+    if packet and packet_head is None:
+        miss("packet_candidate_head_sha")
+    current_head = _sha40(spec.get("current_head_sha")
+                          or spec.get("head_sha"))
+    if spec.get("current_head_sha") is not None \
+            and current_head is None:
+        return _err("bad_input",
+                    "current_head_sha must be a 40-hex SHA")
+    stale_board = bool(packet_head and current_head
+                       and current_head != packet_head)
+    if stale_board:
+        find("head_moved_since_packet")
+        miss("fresh_packet_on_current_head")
+    requirements = _board_requirements(packet)
+    if packet and not requirements:
+        find("packet_checklist_missing")
+        miss("packet_requirements")
+
+    # -- roster: author / reviewer / breaker seats --------------
+    roster_raw = spec.get("roster") or spec.get("reviewers") or []
+    if not isinstance(roster_raw, list) or len(roster_raw) > 50:
+        return _err("bad_input",
+                    "roster must be a list of <= 50; refused, "
+                    "not truncated")
+    roster: list[dict[str, str]] = []
+    roles_by_key: dict[str, set[str]] = {}
+    display_by_key: dict[str, str] = {}
+    for item in roster_raw:
+        if isinstance(item, str):
+            name, role = _board_name(item), "reviewer"
+        elif isinstance(item, dict):
+            name = _board_name(item.get("name")
+                               or item.get("reviewer"))
+            role = str(item.get("role") or "reviewer").lower()
+            role = {"seam": "reviewer"}.get(role, role)
+        else:
+            return _err("bad_input",
+                        "each roster seat must be a name or "
+                        "{name, role}")
+        if not name:
+            return _err("bad_input", "roster seat needs a name")
+        if role not in _BOARD_ROLES:
+            return _err("bad_input",
+                        "roster role must be author|reviewer|"
+                        "breaker")
+        key = name.lower()
+        display_by_key.setdefault(key, name)
+        if role not in roles_by_key.setdefault(key, set()):
+            roles_by_key[key].add(role)
+            roster.append({"name": display_by_key[key],
+                           "role": role})
+    author = _board_name(spec.get("author"))
+    authors = {key for key, roles in roles_by_key.items()
+               if "author" in roles}
+    if author:
+        key = author.lower()
+        display_by_key.setdefault(key, author)
+        if key not in authors:
+            authors.add(key)
+            roles_by_key.setdefault(key, set()).add("author")
+            roster.append({"name": author, "role": "author"})
+    if not authors:
+        miss("board_author")
+    if len(authors) > 1:
+        find("multiple_authors_named")
+        miss("single_board_author")
+    author_key = next(iter(authors)) if len(authors) == 1 \
+        else None
+    author_name = display_by_key.get(author_key) \
+        if author_key else None
+    if author_key and "breaker" in roles_by_key.get(
+            author_key, set()):
+        find("conflict_of_interest_author_is_breaker")
+    eligible = {key: roles for key, roles in roles_by_key.items()
+                if key != author_key
+                and roles & {"reviewer", "breaker"}}
+    breaker_seats = {key for key, roles in eligible.items()
+                     if "breaker" in roles}
+    if len(eligible) < _BOARD_QUORUM_FLOOR["min_approvals"]:
+        miss("quorum_roster_reviewers")
+    if not breaker_seats:
+        miss("quorum_roster_breaker")
+
+    # -- quorum: caller may raise, never lower ------------------
+    quorum_raw = spec.get("quorum") \
+        if isinstance(spec.get("quorum"), dict) else {}
+    quorum: dict[str, int] = {}
+    for field, floor in _BOARD_QUORUM_FLOOR.items():
+        value = quorum_raw.get(field)
+        if value is None:
+            quorum[field] = floor
+        elif isinstance(value, bool) \
+                or not isinstance(value, int) \
+                or not 1 <= value <= 50:
+            return _err("bad_input",
+                        f"quorum.{field} must be an int 1..50")
+        elif value < floor:
+            find("quorum_below_floor_enforced")
+            quorum[field] = floor
+        else:
+            quorum[field] = value
+
+    # -- verdicts: bound, role-checked, hash-chained ------------
+    verdicts_raw = spec.get("verdicts") or []
+    if not isinstance(verdicts_raw, list) \
+            or len(verdicts_raw) > 200:
+        return _err("bad_input",
+                    "verdicts must be a list of <= 200; "
+                    "refused, not truncated")
+    normalized: list[dict[str, Any]] = []
+    for item in verdicts_raw:
+        if not isinstance(item, dict):
+            return _err("bad_input",
+                        "each verdict must be an object")
+        name = _board_name(item.get("reviewer")
+                           or item.get("name"))
+        if not name:
+            return _err("bad_input", "verdict needs a reviewer")
+        key = name.lower()
+        claimed_role = str(item.get("role") or "").lower()
+        claimed_role = {"seam": "reviewer"}.get(
+            claimed_role, claimed_role) or None
+        decision = _BOARD_DECISIONS.get(
+            str(item.get("decision")
+                or item.get("verdict") or "").lower())
+        if decision is None:
+            return _err("bad_input",
+                        "verdict decision must be approve|"
+                        "changes_requested|reject|abstain")
+        req_raw = item.get("requirements") or {}
+        req_verdicts: dict[str, dict[str, Any]] = {}
+        if isinstance(req_raw, dict):
+            pairs = [{"id": k, "verdict": v}
+                     if not isinstance(v, dict)
+                     else {"id": k, **v}
+                     for k, v in req_raw.items()]
+        elif isinstance(req_raw, list):
+            pairs = req_raw
+        else:
+            return _err("bad_input",
+                        "verdict.requirements must be an object "
+                        "or a list")
+        if len(pairs) > 50:
+            return _err("bad_input",
+                        "verdict.requirements capped at 50")
+        for pair in pairs:
+            if not isinstance(pair, dict):
+                return _err("bad_input",
+                            "requirement verdict must be an "
+                            "object")
+            req_id = _packet_text(pair.get("id"), 80)
+            req_verdict = _BOARD_REQ_VERDICTS.get(str(
+                pair.get("verdict") or pair.get("status")
+                or "").lower())
+            if not req_id or req_verdict is None:
+                return _err("bad_input",
+                            "requirement verdict needs id and "
+                            "pass|fail|abstain|not_checked")
+            if req_id in req_verdicts:
+                return _err("bad_input",
+                            f"duplicate requirement verdict "
+                            f"{req_id}")
+            req_verdicts[req_id] = {
+                "verdict": req_verdict,
+                "note": _packet_text(pair.get("note"), 500)
+                or None}
+        head = _sha40(item.get("head_sha")
+                      or item.get("candidate_head_sha"))
+        bound_hash = _packet_text(
+            item.get("packet_hash"), 80).lower() or None
+        bound_id = _packet_text(item.get("packet_id"), 80) \
+            or None
+        reasons: list[str] = []
+        roster_roles = roles_by_key.get(key, set())
+        if key == author_key:
+            reasons.append("author_verdict_not_counted")
+            find("author_verdict_not_counted")
+            role = "author"
+        elif key not in eligible:
+            reasons.append("reviewer_not_on_roster")
+            find("unrostered_verdict_not_counted")
+            role = claimed_role or "reviewer"
+        else:
+            role = "breaker" if "breaker" in roster_roles \
+                else "reviewer"
+            if claimed_role and claimed_role != role:
+                find("verdict_role_claim_overridden_by_roster")
+        if stale_board:
+            reasons.append("stale_head_board")
+        elif head is None:
+            reasons.append("verdict_head_unbound")
+        elif packet_head and head != packet_head:
+            reasons.append("stale_head_verdict")
+            find("stale_head_verdict_invalidated")
+        if bound_hash is None and bound_id is None:
+            reasons.append("verdict_packet_unbound")
+        elif bound_hash is not None \
+                and bound_hash != packet_hash:
+            reasons.append("verdict_packet_mismatch")
+            find("verdict_for_another_packet_invalidated")
+        elif bound_id is not None and bound_id != packet_id:
+            reasons.append("verdict_packet_mismatch")
+            find("verdict_for_another_packet_invalidated")
+        unknown = sorted(set(req_verdicts) - set(requirements))
+        if unknown:
+            reasons.append("unknown_requirement_verdict")
+            find("unknown_requirement_verdict")
+        effective = decision
+        failed = sorted(r for r, v in req_verdicts.items()
+                        if v["verdict"] == "fail")
+        unchecked = [r for r in requirements
+                     if req_verdicts.get(r, {}).get("verdict")
+                     != "pass"]
+        if decision == "approve" and failed:
+            effective = "changes_requested"
+            find("approve_with_failed_requirement_recorded_"
+                 "as_changes_requested")
+        elif decision == "approve" and unchecked:
+            effective = "changes_requested"
+            find("approve_without_all_requirements_passing_"
+                 "recorded_as_changes_requested")
+        normalized.append({
+            "reviewer": display_by_key.get(key, name),
+            "reviewer_key": key, "role": role,
+            "decision": decision,
+            "effective_decision": effective,
+            "head_sha": head, "packet_hash": bound_hash,
+            "packet_id": bound_id,
+            "requirements": req_verdicts,
+            "failed_requirements": failed,
+            "note": _packet_text(item.get("note")
+                                 or item.get("dissent"), 1000)
+            or None,
+            "at": _packet_text(item.get("at"), 40) or None,
+            "invalid_reasons": reasons,
+            "counted": False, "superseded": False,
+        })
+    # Latest verdict per reviewer is the one that can count; an
+    # earlier clear never resurrects past a later verdict.
+    latest: dict[str, int] = {}
+    for index, verdict in enumerate(normalized):
+        latest[verdict["reviewer_key"]] = index
+    for index, verdict in enumerate(normalized):
+        if latest[verdict["reviewer_key"]] != index:
+            verdict["superseded"] = True
+        elif not verdict["invalid_reasons"]:
+            verdict["counted"] = True
+    counted = [v for v in normalized if v["counted"]]
+    invalidated = [
+        {"reviewer": v["reviewer"], "role": v["role"],
+         "decision": v["decision"],
+         "reasons": v["invalid_reasons"]
+         or (["superseded_by_later_verdict"]
+             if v["superseded"] else [])}
+        for v in normalized if not v["counted"]]
+    verdict_chain = _board_chain([
+        {k: v[k] for k in (
+            "reviewer", "role", "decision",
+            "effective_decision", "head_sha", "packet_hash",
+            "packet_id", "requirements",
+            "failed_requirements", "note", "at",
+            "invalid_reasons", "counted", "superseded")}
+        for v in normalized], "board-verdict")
+    dissent_chain = _board_chain([
+        {"reviewer": v["reviewer"], "role": v["role"],
+         "decision": v["effective_decision"],
+         "failed_requirements": v["failed_requirements"],
+         "note": v["note"], "head_sha": v["head_sha"],
+         "packet_hash": packet_hash, "packet_id": packet_id}
+        for v in counted
+        if v["effective_decision"] in (
+            "changes_requested", "reject")
+        or v["failed_requirements"]], "board-dissent")
+
+    # -- per-requirement aggregate + quorum tally ---------------
+    requirement_board: list[dict[str, Any]] = []
+    for req in requirements:
+        tally = Counter(
+            v["requirements"][req]["verdict"]
+            for v in counted if req in v["requirements"])
+        status = "fail" if tally.get("fail") else (
+            "pass" if tally.get("pass", 0)
+            >= quorum["min_approvals"] else "pending")
+        requirement_board.append({
+            "id": req, "status": status,
+            "passed_count": tally.get("pass", 0),
+            "failed_count": tally.get("fail", 0),
+            "abstain": tally.get("abstain", 0),
+            "not_checked": tally.get("not_checked", 0),
+            "failed_by": [v["reviewer"] for v in counted
+                          if v["requirements"].get(
+                              req, {}).get("verdict")
+                          == "fail"]})
+    approvals = [v for v in counted
+                 if v["effective_decision"] == "approve"]
+    breaker_approvals = [v for v in approvals
+                         if v["role"] == "breaker"]
+    rejects = [v for v in counted
+               if v["effective_decision"] == "reject"]
+    changes = [v for v in counted
+               if v["effective_decision"]
+               == "changes_requested"]
+    abstains = [v for v in counted
+                if v["effective_decision"] == "abstain"]
+    quorum_met = bool(
+        len(approvals) >= quorum["min_approvals"]
+        and len(breaker_approvals)
+        >= quorum["min_breaker_approvals"])
+    if not quorum_met:
+        miss("board_quorum")
+    if len(breaker_approvals) \
+            < quorum["min_breaker_approvals"]:
+        miss("breaker_approval")
+
+    # -- decision ------------------------------------------------
+    if tampered:
+        decision = "rejected"
+        reject_reasons.append("tampered_packet")
+    elif stale_board:
+        decision = "changes_requested"
+    elif packet_verdict == "reject":
+        decision = "rejected"
+        reject_reasons.append("packet_reject")
+    elif any(v["role"] == "breaker" for v in rejects) \
+            or len(rejects) >= 2:
+        decision = "rejected"
+        reject_reasons.append("board_reject_quorum")
+    elif packet_verdict != "promote_to_review" or missing \
+            or changes or rejects \
+            or any(r["status"] != "pass"
+                   for r in requirement_board) \
+            or not quorum_met:
+        decision = "changes_requested"
+        if packet_verdict == "inconclusive":
+            miss("packet_promote_to_review")
+    else:
+        decision = "promote_to_review"
+    owed: list[str] = []
+    if stale_board:
+        owed.append("assemble a fresh packet and verdicts on "
+                    "the current head; every verdict here is "
+                    "stale")
+    if decision == "changes_requested" and not stale_board:
+        if len(approvals) < quorum["min_approvals"]:
+            owed.append(
+                f"{quorum['min_approvals'] - len(approvals)} "
+                "more distinct non-author approval(s) bound "
+                "to this packet hash and exact head")
+        if len(breaker_approvals) \
+                < quorum["min_breaker_approvals"]:
+            owed.append("a breaker-seat approval (never the "
+                        "author) on this exact head")
+        for verdict in changes + rejects:
+            owed.append(
+                f"resolve dissent from {verdict['reviewer']} "
+                f"({verdict['role']})")
+        for code in missing:
+            owed.append(f"supply missing evidence: {code}")
+    if decision == "promote_to_review":
+        owed.append("human/team merge decision on this exact "
+                    "head; the board promotes to review only "
+                    "and never authorises merge")
+    if decision == "rejected":
+        owed.append("discard or fix the candidate, record the "
+                    "lesson, and convene a fresh board on a "
+                    "new packet")
+    summary = (
+        f"Board decision: {decision} for packet "
+        f"{packet_id or 'unknown'} on head "
+        f"{(packet_head or 'unknown')[:12]} -- "
+        f"{len(approvals)} approval(s) "
+        f"({len(breaker_approvals)} breaker), "
+        f"{len(changes)} changes-requested, "
+        f"{len(rejects)} reject(s), {len(abstains)} "
+        f"abstention(s), {len(dissent_chain)} dissent "
+        f"entr{'y' if len(dissent_chain) == 1 else 'ies'} "
+        "hash-chained; quorum "
+        f"{'met' if quorum_met else 'not met'} "
+        f"({quorum['min_approvals']} approvals incl. "
+        f"{quorum['min_breaker_approvals']} breaker, author "
+        "never counts). Merge is not authorised by this board.")
+    core = {
+        "packet_id": packet_id, "packet_hash": packet_hash,
+        "packet_verdict": packet_verdict or None,
+        "candidate_head_sha": packet_head,
+        "current_head_sha": current_head,
+        "stale": stale_board,
+        "author": author_name, "roster": roster,
+        "quorum": quorum, "quorum_met": quorum_met,
+        "requirements": requirement_board,
+        "counted_verdicts": [
+            {k: v[k] for k in (
+                "reviewer", "role", "decision",
+                "effective_decision", "head_sha",
+                "failed_requirements", "note")}
+            for v in counted],
+        "invalidated_verdicts": invalidated,
+        "verdict_chain": verdict_chain,
+        "dissent_chain": dissent_chain,
+        "approvals": len(approvals),
+        "breaker_approvals": len(breaker_approvals),
+        "decision": decision,
+        "missing_evidence": missing,
+        "reject_reasons": sorted(set(reject_reasons)),
+        "findings": findings, "owed": owed,
+        "summary": summary,
+        "merge_authorized": False,
+    }
+    board_hash = _hash(core)
+    export = {
+        "kind": "experiment-review-board", "version": 1,
+        "board_hash": board_hash, "decision": decision,
+        "packet": packet, "packet_hash": packet_hash,
+        "packet_id": packet_id,
+        "candidate_head_sha": packet_head,
+        "inputs": {
+            "packet": packet,
+            "packet_receipt": spec.get("packet_receipt"),
+            "author": author_name, "roster": roster,
+            "quorum": quorum_raw,
+            "verdicts": verdicts_raw,
+            "current_head_sha": current_head},
+        "core": core,
+        "receipt": _receipt("experiment-review-board",
+                            {"board_hash": board_hash,
+                             "decision": decision,
+                             "packet_hash": packet_hash,
+                             "candidate_head_sha":
+                                 packet_head}),
+        "merge_authorized": False,
+    }
+    return {"ok": True, "action": "review_board",
+            "board": {**core, "board_hash": board_hash},
+            "decision": decision, "summary": summary,
+            "export": export,
+            "receipt": export["receipt"],
+            "missing_evidence": missing, "findings": findings,
+            "merge_authorized": False,
+            "gain_claimed": decision == "promote_to_review"}
+
+
+def review_board_import(spec: Any) -> dict[str, Any]:
+    """Import and verify an exported review-board bundle.
+
+    Verification is recomputation, not trust: the board is
+    re-run from the bundle's embedded inputs and the decision,
+    verdict/dissent chains and board hash must match the
+    bundle exactly. Editing a verdict, the packet, a chain
+    entry or the decision after export makes the bundle
+    invalid and its claimed decision is not returned as
+    trusted. A bundle that verifies but whose packet head no
+    longer equals the supplied current head is reported
+    stale, with ``promote_to_review`` downgraded to
+    ``changes_requested`` -- a clear for a head that moved
+    clears nothing. ``merge_authorized`` is always ``False``.
+    """
+    import_spec, problem = _coerce(spec, "board_import", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(import_spec, dict):
+        return _err("bad_input",
+                    "board_import must be an object")
+    bundle = import_spec.get("bundle") \
+        or import_spec.get("export") or import_spec
+    if not isinstance(bundle, dict):
+        return _err("bad_input", "bundle must be an object")
+    findings: list[str] = []
+    if bundle.get("kind") != "experiment-review-board":
+        findings.append("bundle_kind_unrecognised")
+    if bundle.get("merge_authorized"):
+        findings.append("bundle_claims_merge_authorization")
+    inputs = bundle.get("inputs")
+    if not isinstance(inputs, dict):
+        return {"ok": True, "action": "review_board_import",
+                "valid": False,
+                "findings": findings + ["bundle_inputs_missing"],
+                "decision": None, "stale": None,
+                "merge_authorized": False,
+                "gain_claimed": False}
+    packet = bundle.get("packet")
+    if not isinstance(packet, dict) \
+            or _hash(packet) != bundle.get("packet_hash"):
+        findings.append("packet_hash_mismatch")
+    if isinstance(inputs.get("packet"), dict) \
+            and isinstance(packet, dict) \
+            and _hash(inputs["packet"]) != _hash(packet):
+        findings.append("inputs_packet_differs_from_bundle")
+    rerun = review_board(inputs)
+    if not rerun.get("ok"):
+        return {"ok": True, "action": "review_board_import",
+                "valid": False,
+                "findings": findings
+                + [f"board_rerun_failed: "
+                   f"{rerun.get('error')}"],
+                "decision": None, "stale": None,
+                "merge_authorized": False,
+                "gain_claimed": False}
+    board = rerun["board"]
+    if bundle.get("board_hash") != board["board_hash"]:
+        findings.append("board_hash_mismatch")
+    if bundle.get("decision") != board["decision"]:
+        findings.append("decision_mismatch")
+    core = bundle.get("core")
+    if not isinstance(core, dict) \
+            or _hash(core) != bundle.get("board_hash"):
+        findings.append("core_hash_mismatch")
+    elif core.get("verdict_chain") != board["verdict_chain"] \
+            or core.get("dissent_chain") \
+            != board["dissent_chain"]:
+        findings.append("chain_mismatch")
+    receipt = bundle.get("receipt")
+    checked = verify_receipt(receipt, {
+        "board_hash": bundle.get("board_hash"),
+        "decision": bundle.get("decision"),
+        "packet_hash": bundle.get("packet_hash"),
+        "candidate_head_sha":
+            bundle.get("candidate_head_sha")}) \
+        if isinstance(receipt, dict) else {"valid": False}
+    if not checked.get("valid"):
+        findings.append("bundle_receipt_invalid")
+    valid = not findings
+    current_head = _sha40(import_spec.get("current_head_sha")
+                          or import_spec.get("head_sha"))
+    packet_head = board["candidate_head_sha"]
+    stale = bool(current_head and packet_head
+                 and current_head != packet_head) \
+        or board["stale"]
+    decision = board["decision"] if valid else None
+    effective = decision
+    if valid and stale and decision == "promote_to_review":
+        effective = "changes_requested"
+        findings.append("head_moved_since_board")
+    summary = (
+        "Imported board bundle "
+        + ("verifies: decision "
+           f"{decision}, effective decision {effective}"
+           + (" (stale head; fresh packet and verdicts owed)"
+              if stale else "")
+           if valid else
+           "does NOT verify; its claimed decision is not "
+           "trusted")
+        + ". Merge is not authorised by this board.")
+    return {"ok": True, "action": "review_board_import",
+            "valid": valid, "findings": findings,
+            "decision": decision,
+            "effective_decision": effective,
+            "recomputed_decision": board["decision"],
+            "stale": stale,
+            "board_hash": board["board_hash"],
+            "packet_id": board["packet_id"],
+            "candidate_head_sha": packet_head,
+            "summary": summary,
+            "merge_authorized": False,
+            "gain_claimed": bool(
+                valid and effective == "promote_to_review")}
+
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -2568,6 +3309,10 @@ _ASK_ROUTES = (
     ("recall", re.compile(
         r"\b(recall|remembered|learned|last time|"
         r"what did we learn)\b")),
+    ("review_board", re.compile(
+        r"\breview board\b|\bboard decision\b")),
+    ("review_board", re.compile(
+        r"\breview board\b|\bboard decision\b")),
     ("promotion_packet", re.compile(
         r"\bpromotion packet\b|\bpacket for review\b")),
     ("evaluate", re.compile(
@@ -2591,7 +3336,8 @@ _GET_ASK_ROUTES = ("recall", "gaps")
 
 def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
          memory: Any, lesson: Any, receipt: Any, limit: int,
-         surface: str, runner: Any = None) -> dict[str, Any]:
+         surface: str, runner: Any = None,
+         board: Any = None) -> dict[str, Any]:
     words = text.strip()
     if not words or len(words) > _MAX_TEXT:
         return _err("bad_input", f"text must be 1..{_MAX_TEXT} chars")
@@ -2621,6 +3367,9 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
     if route == "run":
         return run_experiment(runner if runner is not None
                               else evidence)
+    if route == "review_board":
+        return review_board(
+            board if board is not None else evidence)
     if route == "promotion_packet":
         return promotion_packet(evidence)
     if route == "evaluate":
@@ -2637,12 +3386,14 @@ def self_evolving_dev(action: str = "status", text: str = "",
                       evidence: Any = None, memory: Any = None,
                       lesson: Any = None, receipt: Any = None,
                       runner: Any = None, packet: Any = None,
+                      board: Any = None,
                       limit: int = 20, *,
                       surface: str = "full") -> dict[str, Any]:
     """Plain-word self-evolving Dev surface.
 
     Actions: status|gaps|experiment|run|live_run|propose|evaluate|
-    promotion_packet|verify|remember|recall|ask. Structured
+    promotion_packet|review_board|review_board_import|verify|
+    remember|recall|ask. Structured
     inputs accept objects
     or JSON
     strings so brain, HTTP and plain-word callers share one organ.
@@ -2673,13 +3424,15 @@ def self_evolving_dev(action: str = "status", text: str = "",
                 "organ": "self_evolving_dev",
                 "actions": ["gaps", "experiment", "run", "live_run",
                             "propose", "evaluate",
-                            "promotion_packet", "verify",
+                            "promotion_packet", "review_board",
+                            "review_board_import", "verify",
                             "remember", "recall", "ask"],
                 "live_sources": sorted(_LIVE_TEMPLATES),
                 "get_actions": list(_GET_ACTIONS),
                 "inputs": ["registry/graph/proof snapshot",
                            "gap", "baseline+candidate evidence",
                            "promotion packet spec",
+                           "review board spec/bundle",
                            "caller-owned learned memory"],
                 "bounds": {"max_tools": _MAX_TOOLS,
                            "max_goals": _MAX_GOALS,
@@ -2713,6 +3466,12 @@ def self_evolving_dev(action: str = "status", text: str = "",
     if action == "promotion_packet":
         return promotion_packet(
             packet if packet is not None else evidence)
+    if action == "review_board":
+        return review_board(
+            board if board is not None else evidence)
+    if action == "review_board_import":
+        return review_board_import(
+            board if board is not None else evidence)
     if action == "verify":
         receipt_value, problem = _coerce(receipt, "receipt", {})
         if problem:
@@ -2729,10 +3488,11 @@ def self_evolving_dev(action: str = "status", text: str = "",
         return recall_lessons(memory, text, limit_i)
     if action == "ask":
         return _ask(text, snapshot, gap, evidence, memory, lesson,
-                    receipt, limit_i, surface, runner)
+                    receipt, limit_i, surface, runner, board)
     return _err("bad_input",
                 "action must be status|gaps|experiment|run|live_run|"
-                "propose|evaluate|promotion_packet|verify|"
+                "propose|evaluate|promotion_packet|"
+                "review_board|review_board_import|verify|"
                 "remember|recall|ask")
 
 
@@ -2757,13 +3517,22 @@ def register(registry: Any) -> None:
             "live/fixture proof level, exact-head measurement "
             "requirement, breaker cases, census recount, "
             "risk/rollback, reviewer checklist; missing evidence "
-            "named inconclusive), verify unsigned tamper-evidence "
+            "named inconclusive), convene a review board over a packet "
+            "(Author/Reviewer/Breaker seats, per-requirement "
+            "verdicts bound to packet hash and exact head, quorum "
+            "floor of two non-author approvals incl. one breaker, "
+            "author never breaks their own packet, dissent "
+            "hash-chained and blocking, stale-head verdicts "
+            "invalidated, tamper-evident export/import verified "
+            "by recomputation; strongest decision "
+            "promote_to_review), verify unsigned tamper-evidence "
             "receipts, and recall hash-chained learned lessons. "
             "Plain words: 'what capability gaps should we fix "
             "next', 'design an experiment for this gap', 'run the "
             "experiment trials', 'run a live experiment on this "
             "package', 'propose a candidate fix', 'evaluate this "
-            "evidence', 'assemble the promotion packet', 'what "
+            "evidence', 'assemble the promotion packet', 'convene the review "
+            "board', 'what "
             "did we learn last time'. Proposes, runs bounded "
             "trials and evaluates only -- never silently merges "
             "and never claims unproven gains; strongest verdict is "
@@ -2773,6 +3542,7 @@ def register(registry: Any) -> None:
             name: Capability.AGENT_PLAN for name in (
                 "status", "gaps", "experiment", "run", "live_run",
                 "propose", "evaluate", "promotion_packet",
+                "review_board", "review_board_import",
                 "verify", "remember", "recall", "ask")
         },
         needs_brain=False,
@@ -2781,6 +3551,8 @@ def register(registry: Any) -> None:
             "inputs": ["registry.snapshot", "graph.declarations",
                        "experiment.spec", "live.public-json",
                        "proof.evidence", "promotion.packet-spec",
+                       "review.board-spec",
+                       "review.board-bundle",
                        "memory.lessons"],
             "outputs": ["capability.gap-report",
                         "experiment.design",
@@ -2789,6 +3561,8 @@ def register(registry: Any) -> None:
                         "candidate.proposal",
                         "evaluation.receipt",
                         "promotion.packet",
+                        "review.board-decision",
+                        "review.board-bundle",
                         "memory.lessons"],
             "cost": ["local", "net.out"],
             "latency": ["local", "network"],
@@ -2797,7 +3571,8 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — status|gaps|experiment|run|live_run|"
-                      "propose|evaluate|promotion_packet|verify|"
+                      "propose|evaluate|promotion_packet|"
+                      "review_board|review_board_import|verify|"
                       "remember|recall|ask",
             "text": "str — plain-word request or recall query",
             "snapshot": "object|JSON — {tools, goals, "
@@ -2839,6 +3614,20 @@ def register(registry: Any) -> None:
                       "rollback, mitigation}}; missing evidence "
                       "is named inconclusive, merge is never "
                       "authorised",
+            "board": "object|JSON — review_board spec: "
+                     "{packet|packet_spec, packet_receipt, "
+                     "author, roster [{name, role author|"
+                     "reviewer|breaker}], quorum "
+                     "{min_approvals>=2, "
+                     "min_breaker_approvals>=1}, verdicts "
+                     "[{reviewer, decision approve|"
+                     "changes_requested|reject|abstain, "
+                     "head_sha, packet_hash|packet_id, "
+                     "requirements {id: pass|fail|abstain}, "
+                     "note}], current_head_sha}; "
+                     "review_board_import: {bundle, "
+                     "current_head_sha} verified by "
+                     "recomputation; merge never authorised",
             "limit": "int — gaps/lessons returned, 1..50",
         },
         examples=[
@@ -2849,6 +3638,7 @@ def register(registry: Any) -> None:
             "propose a candidate fix",
             "evaluate this evidence",
             "assemble the promotion packet",
+            "convene the review board",
             "what did we learn last time",
         ],
     )
@@ -2860,9 +3650,10 @@ def register(registry: Any) -> None:
                                receipt: Any = None,
                                runner: Any = None,
                                packet: Any = None,
+                               board: Any = None,
                                limit: int = 20) -> dict[str, Any]:
         return self_evolving_dev(
             action=action, text=text, snapshot=snapshot, gap=gap,
             evidence=evidence, memory=memory, lesson=lesson,
             receipt=receipt, runner=runner, packet=packet,
-            limit=limit)
+            board=board, limit=limit)
