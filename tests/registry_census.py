@@ -379,6 +379,21 @@ GRAPH_UNKNOWN_CEILING = {
 #: --out), verify re-derives every field, the census is never
 #: written, and no ceiling is ever raised; unkeyed sha256 is
 #: consistency, not authenticity, named in every receipt.
+#: Ceiling-pin audit watch delivery (stacked on PR #144): the
+#: pin is still owed, so the ceiling stays None. What lands
+#: instead is
+#: nomorals/tools/ceiling_pin_audit_watch_delivery.py, the
+#: delivery seam for the PR #144 watch: caller-injected sender
+#: only (no built-in send), strict authorize, closed channel
+#: allowlist, hashed recipient refs never echoed, payload only
+#: the closed-vocab watch digest, dedupe/cooldown suppression,
+#: hash-chained planned/attempted/acked/failed/dead-letter
+#: receipts with proof encoded < handed_off < received, ack
+#: never means fixed, bounded retry from an injected clock,
+#: fixture labelled never live, secret-shaped input refused
+#: un-echoed, verify re-derives the chain. The census is never
+#: written and no ceiling is ever raised; unkeyed sha256 is
+#: consistency, not authenticity, named in every receipt.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {

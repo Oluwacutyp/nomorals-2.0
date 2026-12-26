@@ -241,6 +241,15 @@ class RegistryMeasurementTests(unittest.TestCase):
                     "watch-owed:exact-head-artifact"
                     if SCHEMA_HANDLER_CEILING["undeclared_delegated"]
                     is None else "idempotent-audit-watch"),
+                # Audit watch delivery (stacked on PR #144):
+                # injected sender only, strict authorize, hashed
+                # recipient refs, dedupe/cooldown, ack != fixed.
+                # See nomorals/tools/
+                # ceiling_pin_audit_watch_delivery.py.
+                "delegated_ceiling_pin_audit_watch_delivery=" + (
+                    "delivery-owed:exact-head-artifact"
+                    if SCHEMA_HANDLER_CEILING["undeclared_delegated"]
+                    is None else "idempotent-audit-watch-delivery"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",
