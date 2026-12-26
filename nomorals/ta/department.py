@@ -52,9 +52,9 @@ _log = logging.getLogger(__name__)
 DEPARTMENT = "ta"
 SCHEMA = "ta-department/1"
 
-MODULES = ('__init__', 'adaptive', 'analyst', 'backtest', 'caps', 'data', 'department', 'errors', 'evidence', 'feeds', 'indicators', 'lessons', 'macro', 'math', 'meta', 'patterns', 'pipeline', 'regime', 'risk', 'sessions', 'signals', 'smc', 'strategies', 'structure')
+MODULES = ('__init__', 'adaptive', 'analyst', 'backtest', 'caps', 'data', 'department', 'errors', 'evidence', 'feeds', 'indicators', 'lessons', 'macro', 'math', 'meta', 'patterns', 'pipeline', 'regime', 'risk', 'sessions', 'signals', 'smc', 'strategies', 'structure', 'query', '__main__')
 
-CAPABILITIES = ('indicators', 'ta_math', 'strategies_committee', 'signal_fusion', 'regime_detection', 'patterns', 'market_structure', 'smc', 'risk_sizing', 'backtesting', 'meta_labeling', 'adaptive_control', 'sessions', 'macro_bias', 'evidence_decay', 'lessons', 'analyst', 'feeds_cache', 'data_quality', 'pipeline_analysis', 'caps_registry', 'errors', 'parallel_pipeline', 'learning', 'metrics', 'doctor', 'snapshot_store')
+CAPABILITIES = ('indicators', 'ta_math', 'strategies_committee', 'signal_fusion', 'regime_detection', 'patterns', 'market_structure', 'smc', 'risk_sizing', 'backtesting', 'meta_labeling', 'adaptive_control', 'sessions', 'macro_bias', 'evidence_decay', 'lessons', 'analyst', 'feeds_cache', 'data_quality', 'pipeline_analysis', 'caps_registry', 'errors', 'parallel_pipeline', 'learning', 'metrics', 'doctor', 'snapshot_store', 'parity_query')
 
 PROFILE_KINDS = ("embedded", "termux", "mobile", "vps", "pc",
                  "workstation")
@@ -108,6 +108,7 @@ SPECIALISTS: tuple[Specialist, ...] = (
     _spec('caps', 'caps', ('caps_registry',), 'nomorals.ta.caps.TA_CAPS', 'Registered caps; owner-configurable, 0=unlimited.'),
     _spec('errors', 'errors', ('errors',), 'nomorals.ta.errors.TAError', 'Canonical TA error type.'),
     _spec('package-surface', '__init__', ('pipeline_analysis',), 'nomorals.ta', 'Package exports.'),
+    _spec('parity-query', 'query', ('parity_query',), 'nomorals.ta.query.ta_query', 'One validated parity surface: catalog counts create nothing, caller closes tenant+owner scoped, corrupt/symlinked store refused never emptied.'),
     _spec('department', 'department', ('parallel_pipeline', 'learning', 'metrics', 'doctor', 'snapshot_store'), 'nomorals.ta.department.run_ta_department', 'This corporation: registry, lanes, learning, QA, proofs.'),
 )
 
@@ -142,7 +143,9 @@ def specialist_registry() -> dict[str, Any]:
         "unowned_capabilities": [c for c in CAPABILITIES
                                  if c not in owners],
         "modules": list(MODULES),
-        "uncovered_modules": [m for m in MODULES if m not in units],
+        "uncovered_modules": [m for m in MODULES
+                              if m not in units
+                              and m != "__main__"],
     }
 
 
@@ -151,6 +154,8 @@ def ta_sizing(profile_kind: str = "", tune: Any = None
     """Lane widths adapt; capabilities never do. Owner pins win and
     are unlimited: ``NM_TA_WORKERS`` / ``NM_TA_OWNER_RESERVE``
     accept any width the owner chooses, on any profile."""
+    if profile_kind is not None and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
     kind = (profile_kind or "").strip().lower()
     workers = _PROFILE_WORKERS.get(kind, 8)
     source = f"profile:{kind}" if kind in _PROFILE_WORKERS else "default"
@@ -279,6 +284,21 @@ def record_ta_outcome(action: str, success: bool, *,
     ``errored``/``stale`` grade as failure, ``denied``/``permission``
     grade only the access path and never as success. Fail-open:
     learning never breaks, blocks or gates the work itself."""
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     label = status or ("success" if success else "failure")
     _METRICS.record(action, success, latency_ms=latency_ms, label=label)
     if not _learning_enabled():
@@ -678,6 +698,13 @@ def speed_proof(symbols: int = 12, *, workers: int = 6,
     """Parallel multi-symbol analysis proof: each symbol on its own
     per-key lane, owner lane answering under saturation. Synthetic
     bars, machinery only."""
+    for label, val in (("symbols", symbols), ("workers", workers),
+                       ("bars", bars)):
+        if isinstance(val, bool) or not isinstance(val, int) \
+                or val < 1:
+            raise ValueError(
+                f"{label} must be a whole number >= 1 (0 is "
+                "named, never defaulted)")
     from .data import make_synthetic
     from .pipeline import analyze
     frames = {f"SYM{i}": make_synthetic(bars, seed=100 + i)
@@ -736,6 +763,23 @@ def self_test() -> dict[str, Any]:
 def run_ta_department(action: str, args: str = "",
                           **kwargs: Any) -> dict[str, Any]:
     """Dispatch one department action (tool/CLI surface)."""
+    if action is not None and not isinstance(action, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "args must be a string"}
+    _act = (action or "health").strip().lower().replace("-", "_")
+    if _act not in ('health', 'status', 'metrics', 'learning', 'capabilities', 'specialists', 'qa', 'doctor', 'demo', 'speed_proof', 'self_test', 'snapshot'):
+        from .query import TA_QUERY_ACTIONS, ta_query
+        if _act in TA_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            if args and "text" not in kwargs:
+                kwargs["text"] = args
+            return ta_query(_act, **kwargs)
     action = (action or "health").strip().lower().replace("-", "_")
     if action == "health":
         return health()

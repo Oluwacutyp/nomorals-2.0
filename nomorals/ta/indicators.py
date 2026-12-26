@@ -11,7 +11,7 @@ from __future__ import annotations
 
 
 from .math import atr as _atr
-from .math import ema, ensure_ohlcv, rsi as _rsi, sma, true_range
+from .math import _check_span, ema, ensure_ohlcv, rsi as _rsi, sma, true_range
 
 
 # ── lazy optional deps ──────────────────────────────────────────────────
@@ -92,6 +92,7 @@ __all__ = [
 
 def rsi(df: _pd.DataFrame, period: int = 14) -> _pd.Series:
     """Wilder RSI of close, in [0, 100]."""
+    period = _check_span(period, "period")
     df = ensure_ohlcv(df)
     return _rsi(df["close"], period)
 
@@ -99,6 +100,9 @@ def rsi(df: _pd.DataFrame, period: int = 14) -> _pd.Series:
 def macd(df: _pd.DataFrame, fast: int = 12, slow: int = 26,
          signal: int = 9) -> _pd.DataFrame:
     """MACD line, signal line and histogram (EMA-based, adjust=False)."""
+    fast = _check_span(fast, "fast")
+    slow = _check_span(slow, "slow")
+    signal = _check_span(signal, "signal")
     df = ensure_ohlcv(df)
     close = df["close"].astype(float)
     line = ema(close, fast) - ema(close, slow)
@@ -114,7 +118,7 @@ def bollinger(df: _pd.DataFrame, period: int = 20,
     """Bollinger bands (population std, ddof=0) plus %B and bandwidth."""
     df = ensure_ohlcv(df)
     close = df["close"].astype(float)
-    period = max(2, int(period))
+    period = _check_span(period, "period")
     mid = sma(close, period)
     sd = close.rolling(period, min_periods=1).std(ddof=0).bfill().fillna(0.0)
     upper = mid + mult * sd
@@ -480,8 +484,8 @@ def awesome_oscillator(df: _pd.DataFrame, fast: int = 5,
 
 def wma(s: _pd.Series, window: int) -> _pd.Series:
     """Weighted moving average (linear weights)."""
+    w = _check_span(window, "window")
     c = s.astype(float)
-    w = max(2, int(window))
     weights = _np.arange(1, w + 1, dtype=float)
     out = c.rolling(w, min_periods=1).apply(
         lambda v: float(_np.dot(v, weights[-len(v):])

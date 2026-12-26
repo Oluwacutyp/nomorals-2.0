@@ -715,6 +715,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/codews", "devon_codews"),
     ("GET", "/v1/devon/health", "devon_health"),
     ("POST", "/v1/devon/health", "devon_health"),
+    ("GET", "/v1/devon/ta", "devon_ta"),
+    ("POST", "/v1/devon/ta", "devon_ta"),
     ("GET", "/v1/devon/storage", "devon_storage"),
     ("POST", "/v1/devon/storage", "devon_storage"),
     ("GET", "/v1/devon/builders", "devon_builders"),
@@ -1058,6 +1060,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/codews": 'Codews outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/compute/transform/detect/explain_parse/patch_review/patch_split scoped reads (JSON {action, text, contains, query, name, detail, operation, format_in, format_out, diff, command_text, profile_kind, success, latency_ms, workers, tenant_id, owner_id, limit, offset}; compute/transform/command/diff content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, compute 0 and latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes/formats/parses/reviews only - never applies a patch, commits, runs tests/builds or executes a command)',
     "GET /v1/devon/health": 'Health status/home/actions/help/specialists/capabilities/catalog/event_types/muscle_groups reads paged (?action=specialists&limit=2; catalog reads create nothing and open no timeline, reply/items stripped on GET, counts only, provenance health organ, no path/content/record echoed)',
     "POST /v1/devon/health": 'Health outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/limits/sleep/readiness/measurement/parse_note/sparkline/joint_angle/plan/exercise_groups scoped reads (JSON {action, text, contains, query, name, detail, unit, level, goal, equipment, weeks, score, width, hours, need, recent_avg_hours, workouts_48h, debt_nights, sleep_hours, hrv_ratio, rhr_delta_bpm, hard_sessions_7d, values, points, success, latency_ms, workers, tenant_id, owner_id, limit, offset}; health content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, sleep hours 0 scored and latency_ms 0 honoured and workers 0 sized to the work and weeks 0 named never defaulted, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, parses/computes/plans only - never logs an event, reads stored records or echoes note words/DB path)',
+    "GET /v1/devon/ta": 'TA status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance ta organ, no path/content/record echoed)',
+    "POST /v1/devon/ta": 'TA outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/sma/ema/rsi/returns/volatility scoped reads (JSON {action, text, args, contains, query, name, detail, closes, values, period, window, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller closes/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and a 0 close honoured and workers 0 sized to the work and period/window 0 named never clamped, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied closes - never fetches, stores caller closes or echoes paths/ids)',
     "GET /v1/devon/storage": 'Storage status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance storage organ, no path/content/record echoed)',
     "POST /v1/devon/storage": 'Storage outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/digest/canonical scoped reads (JSON {action, text, args, contains, query, name, detail, prev, value, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and value 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied values - never stores caller content or echoes paths/ids)',
     "GET /v1/devon/builders": 'Builders status/home/actions/help/specialists/capabilities/catalog/modules/templates reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance builders organ, no path/content/record echoed)',
@@ -6928,6 +6932,62 @@ class DevonEndpoints:
             status = {"bad_input": 400, "not_found": 404, "refused": 403, "unavailable": 503, "upstream": 502}.get(str(out.get("error_kind")), 502)
             raise HttpError(status, str(out.get("error_kind") or "builders_failed"), str(out.get("error") or "builders failed")[:400])
         return 200, "application/json", _json_bytes(_builders_public(out, include_content=is_post))
+
+    def h_devon_ta(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 296: composed ta query; GET catalog reads
+        # only, content/writes POST-only, tenant+owner
+        # fail-closed.
+        from types import SimpleNamespace
+        from nomorals.ta.query import (
+            GET_READS, ta_is_write, ta_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = set(['text', 'args', 'contains', 'query', 'name', 'detail', 'closes', 'values', 'period', 'window', 'success', 'latency_ms', 'workers', 'home', 'tenant_id', 'owner_id', 'actor_id', 'limit', 'offset', 'action'])
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action", "limit", "offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if ta_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"ta {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in [['limit', 20], ['offset', 0], ['workers', None], ['period', None], ['window', None]]:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ['latency_ms']:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action"} - {n for n, _ in [['limit', 20], ['offset', 0], ['workers', None], ['period', None], ['window', None]]} - set(['value', 'latency_ms']):
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = ta_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404, "refused": 403, "unavailable": 503, "upstream": 502}.get(str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind") or "ta_failed"), str(out.get("error") or "ta failed")[:400])
+        return 200, "application/json", _json_bytes(_ta_public(out, include_content=is_post))
 
     def h_devon_storage(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 295: composed storage query; GET catalog reads
@@ -16641,6 +16701,19 @@ def _builders_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_builders_public(item, include_content=include_content) for item in value]
+    return value
+def _ta_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ('home', 'root', 'path', 'tenant_id', 'owner_id', 'api_key', 'secret', 'token', 'password', 'authorization', 'store', 'last_error', 'state_dir'):
+                continue
+            if not include_content and key in ['reply', 'items', 'catalog', 'health', 'doctor', 'metrics', 'learning', 'qa', 'store', 'proof', 'outcome', 'commands', 'sizing', 'sma', 'ema', 'rsi', 'returns', 'volatility']:
+                continue
+            out[key] = _ta_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_ta_public(item, include_content=include_content) for item in value]
     return value
 def _storage_public(value: Any, *, include_content: bool) -> Any:
     if isinstance(value, dict):

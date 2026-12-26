@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import math as _math
 import random
+from numbers import Integral
+from typing import Any
 
 
 # ── lazy optional deps ──────────────────────────────────────────────────
@@ -91,9 +93,25 @@ __all__ = [
 OHLCV = ("open", "high", "low", "close", "volume")
 
 
+def _check_span(value: Any, label: str) -> int:
+    """Span/period/window: a whole number >= 1, named not clamped.
+
+    ``"false"``, ``True``, 0 and negatives are garbage, never
+    silently coerced or floored to 2; 1 is honoured exactly."""
+    if isinstance(value, bool) \
+            or not isinstance(value, Integral) or value < 1:
+        raise ValueError(
+            f"{label} must be a whole number >= 1 (0 is named, "
+            "never defaulted or clamped)")
+    return int(value)
+
+
 def ensure_ohlcv(df: _pd.DataFrame) -> _pd.DataFrame:
     """Validate a frame, sort the index, coerce dtypes, drop empty rows."""
-    if df is None or len(df) == 0:
+    if df is None or isinstance(df, (str, bytes, dict, list, tuple)) \
+            or not hasattr(df, "columns"):
+        raise ValueError("df must be an OHLCV dataframe")
+    if len(df) == 0:
         raise ValueError("empty dataframe")
     missing = [c for c in ("open", "high", "low", "close") if c not in df.columns]
     if missing:
@@ -114,12 +132,14 @@ def ensure_ohlcv(df: _pd.DataFrame) -> _pd.DataFrame:
 
 def ema(s: _pd.Series, span: int) -> _pd.Series:
     """Exponential moving average (Wilder/recursive, ``adjust=False``)."""
-    return s.astype(float).ewm(span=max(2, int(span)), adjust=False).mean()
+    span = _check_span(span, "span")
+    return s.astype(float).ewm(span=span, adjust=False).mean()
 
 
 def sma(s: _pd.Series, window: int) -> _pd.Series:
     """Simple moving average (min_periods=1 so the head is usable)."""
-    return s.astype(float).rolling(max(2, int(window)), min_periods=1).mean()
+    window = _check_span(window, "window")
+    return s.astype(float).rolling(window, min_periods=1).mean()
 
 
 def rsi(close: _pd.Series, period: int = 14) -> _pd.Series:
@@ -129,7 +149,7 @@ def rsi(close: _pd.Series, period: int = 14) -> _pd.Series:
     on the first observation. A perfectly flat series yields 50 (neutral);
     pure-up yields 100, pure-down yields 0. Warmup is backfilled.
     """
-    period = max(2, int(period))
+    period = _check_span(period, "period")
     c = close.astype(float)
     delta = c.diff()
     gain = delta.clip(lower=0.0)
@@ -154,9 +174,10 @@ def true_range(df: _pd.DataFrame) -> _pd.Series:
 
 def atr(df: _pd.DataFrame, n: int = 14) -> _pd.Series:
     """Average true range (Wilder smoothing). Never NaN, floored at 1e-9."""
+    n = _check_span(n, "n")
     tr = true_range(df)
     return (
-        tr.ewm(alpha=1.0 / max(2, int(n)), adjust=False)
+        tr.ewm(alpha=1.0 / n, adjust=False)
         .mean()
         .bfill()
         .fillna(1e-9)
@@ -189,6 +210,9 @@ def rolling_quantile(s: _pd.Series, q: float, window: int) -> _pd.Series:
 
 def log_returns(close: _pd.Series) -> _pd.Series:
     """Log returns, first value 0."""
+    if close is None or isinstance(close, (str, bytes, dict)) \
+            or not hasattr(close, "astype"):
+        raise ValueError("close must be a numeric series")
     c = close.astype(float)
     return _np.log(c / c.shift(1)).fillna(0.0)
 
