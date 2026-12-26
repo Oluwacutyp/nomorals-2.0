@@ -49,7 +49,9 @@ from datetime import datetime, timezone
 from collections import Counter
 from typing import Any
 
-__all__ = ["watch_learned_recovery_audit",
+__all__ = ["plan_learned_recovery_audit_watch_delivery",
+           "verify_learned_recovery_audit_watch_delivery",
+           "watch_learned_recovery_audit",
            "verify_learned_recovery_audit_watch_receipt",
            "render_learned_recovery_audit_watch_digest",
            "audit_learned_recovery",
@@ -5647,6 +5649,214 @@ def _default_specs() -> list[Any]:
         registry.register_builtins()
         _DEFAULT_SPECS = list(registry._tools.values())
     return _DEFAULT_SPECS
+
+
+_WATCH_DELIVERY_CHANNELS = frozenset({
+    "telegram", "whatsapp", "http", "file", "digest"})
+_WATCH_DELIVERY_CHUNK_MAX = 1000
+_WATCH_DELIVERY_CHUNK_MIN = 16
+_WATCH_DELIVERY_CHUNKS_MAX = 8
+_WATCH_DELIVERY_PAYLOAD_MAX = 8000
+_WATCH_DELIVERY_STATUSES = frozenset({
+    "baseline", "no_change", "changed", "alert", "refused"})
+
+
+def _watch_delivery_refuse(error_kind):
+    return {"ok": False, "status": "refused",
+            "error_kind": error_kind,
+            "delivery": "planned_only_no_external_send",
+            "external_send_performed": False,
+            "proof_level": "encoded", "fixed": False}
+
+
+def plan_learned_recovery_audit_watch_delivery(
+        watch_receipt, *, authorize=False, channel=None,
+        recipient_ref=None, chunk_chars=1000,
+        deliver_statuses=("alert", "changed")):
+    """Plan delivery of a verified watch digest; sends nothing.
+
+    Host/brain library only -- no tool/HTTP action reaches
+    this. The watch receipt is hash-verified first (tamper
+    refuses named, no payload built). Only the bool ``True``
+    authorizes; channels are a closed allowlist; the
+    recipient ref is hashed (sha256[:16]) and never stored
+    or echoed -- a caller-injected sender, pre-bound to its
+    recipient, is the only thing that could ever send, and
+    this seam holds no sender, socket or file. Payload is
+    the watch digest alone (closed vocabulary + hashes),
+    chunked with named caps refusing, never clamping.
+    ``deliver_statuses`` is a closed subset of watch
+    statuses; a watch outside it refuses named
+    ``watch_status_not_deliverable`` rather than silently
+    planning noise. Proof stays ``encoded``: planning
+    proves no handoff and no receipt, and delivery is not
+    fixed -- the store/alert state is unchanged.
+    """
+    if not isinstance(authorize, bool):
+        return _watch_delivery_refuse("authorize_must_be_bool")
+    if authorize is not True:
+        return _watch_delivery_refuse("delivery_not_authorized")
+    if channel not in _WATCH_DELIVERY_CHANNELS:
+        return _watch_delivery_refuse("unknown_channel")
+    if not isinstance(recipient_ref, str) \
+            or not recipient_ref.strip() \
+            or len(recipient_ref) > 512:
+        return _watch_delivery_refuse("recipient_ref_invalid")
+    if isinstance(chunk_chars, bool) \
+            or not isinstance(chunk_chars, int):
+        return _watch_delivery_refuse("chunk_chars_not_int")
+    if chunk_chars < _WATCH_DELIVERY_CHUNK_MIN:
+        return _watch_delivery_refuse(
+            "chunk_cap_below_minimum")
+    if chunk_chars > _WATCH_DELIVERY_CHUNK_MAX:
+        return _watch_delivery_refuse("chunk_cap_exceeded")
+    if not isinstance(deliver_statuses, (list, tuple)) \
+            or not deliver_statuses \
+            or len(set(deliver_statuses)) != len(deliver_statuses) \
+            or any(s not in _WATCH_DELIVERY_STATUSES
+                   for s in deliver_statuses):
+        return _watch_delivery_refuse(
+            "deliver_statuses_invalid")
+    checked = verify_learned_recovery_audit_watch_receipt(
+        watch_receipt)
+    if not checked["ok"]:
+        return _watch_delivery_refuse("watch_receipt_tampered")
+    if watch_receipt.get("status") not in deliver_statuses:
+        return _watch_delivery_refuse(
+            "watch_status_not_deliverable")
+    payload = render_learned_recovery_audit_watch_digest(
+        watch_receipt)
+    if len(payload) > _WATCH_DELIVERY_PAYLOAD_MAX:
+        return _watch_delivery_refuse("payload_cap_exceeded")
+    chunks = [payload[i:i + chunk_chars]
+              for i in range(0, len(payload), chunk_chars)] or [""]
+    if len(chunks) > _WATCH_DELIVERY_CHUNKS_MAX:
+        return _watch_delivery_refuse("chunk_count_cap_exceeded")
+    recipient_hash = hashlib.sha256(
+        recipient_ref.encode("utf-8")).hexdigest()[:16]
+    core = {
+        "watch_id": watch_receipt["watch_id"],
+        "watch_status": watch_receipt["status"],
+        "alert_count": watch_receipt["alert_count"],
+        "channel": channel,
+        "recipient_hash": recipient_hash,
+        "deliver_statuses": sorted(deliver_statuses),
+        "chunk_chars": chunk_chars,
+        "chunk_count": len(chunks),
+        "chunk_hashes": [hashlib.sha256(
+            c.encode("utf-8")).hexdigest()[:16] for c in chunks],
+        "payload_chars": len(payload),
+        "payload_hash": hashlib.sha256(
+            payload.encode("utf-8")).hexdigest(),
+        "delivery": "planned_only_no_external_send",
+        "external_send_performed": False,
+        "proof_level": "encoded",
+        "meaning": "delivery_plan_not_fixed",
+        "fixed": False, "resolved": False,
+    }
+    delivery_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8")).hexdigest()
+    return {"ok": True, "status": "planned",
+            "delivery_id": delivery_id, **core,
+            "chunks": [{"index": i, "count": len(chunks),
+                        "text": text,
+                        "chunk_hash": core["chunk_hashes"][i]}
+                       for i, text in enumerate(chunks)]}
+
+
+def verify_learned_recovery_audit_watch_delivery(
+        plan, watch_receipt):
+    """Re-derive a watch delivery plan from its watch receipt.
+
+    The recipient ref is never needed (only its hash binds
+    the plan). Forged proof/fixed/external-send claims,
+    softened alert counts, unknown keys, chunk text that
+    does not re-join to the digest, or a plan bound to a
+    different watch refuse by name. Verification proves
+    the plan matches the digest -- not that anything was
+    handed off or received.
+    """
+    if not isinstance(plan, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["plan_not_mapping"]}
+    reasons = []
+    # Rebuild core from plan fields that are closed/hashed,
+    # then compare against a fresh derivation that reuses
+    # the bound recipient hash via a synthetic ref is not
+    # possible -- so verify structurally + digest binding.
+    checked = verify_learned_recovery_audit_watch_receipt(
+        watch_receipt)
+    if not checked["ok"]:
+        reasons.append("watch_receipt_tampered")
+        return {"ok": False, "status": "refused",
+                "reasons": reasons}
+    payload = render_learned_recovery_audit_watch_digest(
+        watch_receipt)
+    chunks = plan.get("chunks")
+    texts = [c.get("text") for c in chunks] \
+        if isinstance(chunks, list) \
+        and all(isinstance(c, dict) for c in chunks) else None
+    if texts is None or "".join(
+            t for t in texts if isinstance(t, str)) != payload \
+            or any(not isinstance(t, str) for t in texts or []):
+        reasons.append("chunk_payload_mismatch")
+    expected = {
+        "watch_id": watch_receipt.get("watch_id"),
+        "watch_status": watch_receipt.get("status"),
+        "alert_count": watch_receipt.get("alert_count"),
+        "payload_chars": len(payload),
+        "payload_hash": hashlib.sha256(
+            payload.encode("utf-8")).hexdigest(),
+        "delivery": "planned_only_no_external_send",
+        "external_send_performed": False,
+        "proof_level": "encoded",
+        "meaning": "delivery_plan_not_fixed",
+        "fixed": False, "resolved": False,
+        "status": "planned", "ok": True,
+    }
+    for key, value in expected.items():
+        if plan.get(key) != value:
+            reasons.append(f"{key}_mismatch")
+    if plan.get("channel") not in _WATCH_DELIVERY_CHANNELS:
+        reasons.append("channel_mismatch")
+    recipient_hash = plan.get("recipient_hash")
+    if not isinstance(recipient_hash, str) \
+            or len(recipient_hash) != 16 \
+            or any(c not in "0123456789abcdef"
+                   for c in recipient_hash):
+        reasons.append("recipient_hash_mismatch")
+    chunk_hashes = [hashlib.sha256(
+        t.encode("utf-8")).hexdigest()[:16]
+        for t in texts] if texts and all(
+            isinstance(t, str) for t in texts) else []
+    if plan.get("chunk_hashes") != chunk_hashes \
+            or plan.get("chunk_count") != len(chunk_hashes):
+        reasons.append("chunk_hashes_mismatch")
+    core_keys = ("watch_id", "watch_status", "alert_count",
+                 "channel", "recipient_hash",
+                 "deliver_statuses", "chunk_chars",
+                 "chunk_count", "chunk_hashes",
+                 "payload_chars", "payload_hash", "delivery",
+                 "external_send_performed", "proof_level",
+                 "meaning", "fixed", "resolved")
+    if all(k in plan for k in core_keys):
+        core = {k: plan[k] for k in core_keys}
+        delivery_id = hashlib.sha256(json.dumps(
+            core, sort_keys=True,
+            separators=(",", ":")).encode("utf-8")).hexdigest()
+        if plan.get("delivery_id") != delivery_id:
+            reasons.append("delivery_id_mismatch")
+    else:
+        reasons.append("plan_keys_mismatch")
+    allowed = set(core_keys) | {"ok", "status",
+                                "delivery_id", "chunks"}
+    if set(plan) != allowed:
+        reasons.append("plan_keys_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": sorted(set(reasons)),
+            "delivery_id": plan.get("delivery_id")}
 
 
 def plain_word(action: str = "status", text: str = "",
