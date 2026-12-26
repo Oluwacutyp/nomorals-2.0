@@ -20,6 +20,7 @@ on:
       - tests/test_route_place_chem.py
       - tests/test_search_everything.py
       - tests/test_graph_declarations.py
+      - tests/test_schema_handler_guard.py
       - tests/test_temp_comms.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
@@ -50,6 +51,7 @@ on:
       - tests/test_route_place_chem.py
       - tests/test_search_everything.py
       - tests/test_graph_declarations.py
+      - tests/test_schema_handler_guard.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
       - tests/test_devon_endpoint_honesty.py

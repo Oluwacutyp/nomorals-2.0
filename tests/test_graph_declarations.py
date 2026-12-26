@@ -123,6 +123,46 @@ class GraphDeclarationTests(unittest.TestCase):
         self.assertEqual(decl.status, "unknown")
         self.assertEqual(decl.value, ())
 
+    def test_variadic_handler_inputs_derived_open_not_typed(self):
+        def kw_only(**kwargs):
+            return kwargs
+
+        def both(*args, **kwargs):
+            return args, kwargs
+
+        decl = graph_declarations_for(_spec(fn=kw_only))["inputs"]
+        self.assertEqual(decl.status, "derived")
+        self.assertEqual(decl.rule, "derived:variadic-handler")
+        self.assertEqual(decl.value, ("open:keyword-variadic",))
+        decl = graph_declarations_for(_spec(fn=both))["inputs"]
+        self.assertEqual(decl.value, ("open:positional-variadic",
+                                      "open:keyword-variadic"))
+
+    def test_positional_only_and_no_parameter_handler_inputs(self):
+        def pos_only(url, /):
+            return url
+
+        def no_params():
+            return None
+
+        decl = graph_declarations_for(_spec(fn=pos_only))["inputs"]
+        self.assertEqual(decl.status, "derived")
+        self.assertEqual(decl.rule,
+                         "derived:positional-only-handler")
+        self.assertEqual(decl.value, ("positional-only:url",))
+        decl = graph_declarations_for(_spec(fn=no_params))["inputs"]
+        self.assertEqual(decl.status, "derived")
+        self.assertEqual(decl.rule, "derived:no-parameter-handler")
+        self.assertEqual(decl.value, ("none",))
+
+    def test_keyword_handler_without_schema_stays_unknown(self):
+        def hidden(url, **kwargs):
+            return url, kwargs
+
+        decl = graph_declarations_for(_spec(fn=hidden))["inputs"]
+        self.assertEqual(decl.status, "unknown")
+        self.assertEqual(decl.value, ())
+
     def test_outputs_declared_derived_unknown(self):
         declared = graph_declarations_for(_spec(
             output_schema={"type": "object"}))["outputs"]
