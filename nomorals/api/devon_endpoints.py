@@ -587,8 +587,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
-    "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions/transport_status (?action=snapshot|train|verify|transport_status; reads sweep nothing, generate nothing and save nothing — the writing status board, board export/rendering and board sync/diff are POST-only, snapshots never ride a query string)",
-    "POST /v1/devon/team-os": "Team OS mutations + writing status board + hash-verified board export/import + three-way live board sync diff/merge + legacy claim migration + markdown/html/ascii board rendering + sync transport pack/receive/mark-sent/status/retry-plan/encode/decode (snapshot/diff/ack/nack envelopes, sequence/replay/out-of-order/ack/retry, pure file/http-payload/telegram/whatsapp encode/decode, no external send, encoded != delivered) (JSON {action, member, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, board, base_board, claims, dry_run, conflict_policy refuse|skip|remote|local, source, create_members, emit_successors, format, max_items, envelope, envelope_kind, sender, recipient, sequence, channel, chunks, payload, ack_for, ack_status, accept_baseline, base_delay_seconds, max_delay_seconds, max_attempts}; member required, lane owner unless override=true recorded, import/sync/migration actor known to the board unless dry_run, sync conflicts named never silent overwrite, blocked/landed lanes emit successor lanes)",
+    "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions/transport_status/delivery_status/delivery_dead_letters (?action=snapshot|train|verify|transport_status|delivery_status|delivery_dead_letters; reads sweep nothing, generate nothing and save nothing — the writing status board, board export/rendering and board sync/diff are POST-only, snapshots and delivery plans (envelope/recipients) never ride a query string — delivery_plan is a pure read over POST, delivery/replay are POST-only writes)",
+    "POST /v1/devon/team-os": "Team OS mutations + writing status board + hash-verified board export/import + three-way live board sync diff/merge + legacy claim migration + markdown/html/ascii board rendering + sync transport pack/receive/mark-sent/status/retry-plan/encode/decode (snapshot/diff/ack/nack envelopes, sequence/replay/out-of-order/ack/retry, pure file/http-payload/telegram/whatsapp encode/decode, no external send, encoded != delivered) + sync delivery/replay/plan (strict-boolean authorized per batch, board-member/channel allowlist, secret-shaped payloads refused, hash-chained chunk receipts, bounded ack-timeout retry, per-recipient partial delivery, dead-letter queue; HTTP carries no sender seam, so delivery names sender_not_injected and never fakes a send — real sending is the Python caller injected seam; handed_off != applied) (JSON {action, member, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, board, base_board, claims, dry_run, conflict_policy refuse|skip|remote|local, source, create_members, emit_successors, format, max_items, envelope, envelope_kind, sender, recipient, sequence, channel, chunks, payload, ack_for, ack_status, accept_baseline, base_delay_seconds, max_delay_seconds, max_attempts, authorized, recipients, allowed_channels, ack_timeout_seconds, max_total_sleep_seconds, delivery_key, envelope_hash}; member required, lane owner unless override=true recorded, import/sync/migration actor known to the board unless dry_run, sync conflicts named never silent overwrite, blocked/landed lanes emit successor lanes)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2508,7 +2508,10 @@ class DevonEndpoints:
                    "sequence", "channel", "chunks", "payload",
                    "ack_for", "ack_status", "accept_baseline",
                    "base_delay_seconds", "max_delay_seconds",
-                   "max_attempts"}
+                   "max_attempts", "authorized", "recipients",
+                   "allowed_channels", "ack_timeout_seconds",
+                   "max_total_sleep_seconds", "delivery_key",
+                   "envelope_hash"}
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(
@@ -2526,7 +2529,10 @@ class DevonEndpoints:
                            .lower().split())
         plain_read = action == "plain" and plain_q in (
             "sync transport status", "transport status",
-            "sync retry plan", "transport retry plan")
+            "sync retry plan", "transport retry plan",
+            "sync delivery status", "delivery status",
+            "sync dead letters", "dead letters",
+            "delivery dead letters")
         if not is_post and team_tool.team_os_is_write(action) \
                 and not plain_read:
             raise HttpError(
@@ -2534,7 +2540,8 @@ class DevonEndpoints:
                 f"team-os {action} is POST-only (GET is "
                 "read-only); GET reads are "
                 "snapshot/train/verify/members/lanes/decisions/"
-                "transport_status")
+                "transport_status/delivery_status/"
+                "delivery_dead_letters")
         if not is_post:
             content = sorted(set(src) - {"action", "q", "query"}
                              if plain_read else set(src)
@@ -2586,7 +2593,9 @@ class DevonEndpoints:
         # strict booleans refused by the organ when not boolean.
         transport_ints = {}
         for field in ("sequence", "base_delay_seconds",
-                      "max_delay_seconds", "max_attempts"):
+                      "max_delay_seconds", "max_attempts",
+                      "ack_timeout_seconds",
+                      "max_total_sleep_seconds"):
             raw_int = src.get(field)
             if raw_int is not None and (isinstance(raw_int, bool)
                                         or not isinstance(raw_int, int)):
@@ -2594,7 +2603,8 @@ class DevonEndpoints:
                                 f"{field} must be an integer")
             transport_ints[field] = raw_int or 0
         for field in ("channel", "sender", "recipient",
-                      "envelope_kind", "ack_status"):
+                      "envelope_kind", "ack_status",
+                      "delivery_key", "envelope_hash"):
             raw_str = src.get(field)
             if raw_str is not None and not isinstance(raw_str, str):
                 raise HttpError(400, "bad_input",
@@ -2619,11 +2629,21 @@ class DevonEndpoints:
             max_delay_seconds=transport_ints["max_delay_seconds"],
             max_attempts=transport_ints["max_attempts"],
             sequence=transport_ints["sequence"],
+            # authorized rides raw: only JSON true is strict
+            # authorization; "true"/1 are refused by the organ.
+            authorized=src.get("authorized"),
+            recipients=src.get("recipients"),
+            allowed_channels=src.get("allowed_channels"),
+            ack_timeout_seconds=transport_ints[
+                "ack_timeout_seconds"],
+            max_total_sleep_seconds=transport_ints[
+                "max_total_sleep_seconds"],
             **fields)
         if not out.get("ok"):
             status = {"bad_input": 400, "not_found": 404,
                       "forbidden": 403, "conflict": 409,
-                      "cap": 409, "store_corrupt": 503}.get(
+                      "cap": 409, "store_corrupt": 503,
+                      "unauthorized": 403}.get(
                           str(out.get("error_kind")), 502)
             code = "bad_input" if status == 400 else "team_os_failed"
             raise HttpError(status, code,

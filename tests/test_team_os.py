@@ -1581,6 +1581,600 @@ class TeamOSTests(unittest.TestCase):
             del os.environ["NOMORALS_TEAM_OS_PATH"]
 
 
+    # ------------------------------------------------ sync delivery
+
+    def _delivery_board(self, lanes=1):
+        path = os.path.join(self.tmp.name, "delivery.json")
+        for name in ("anu-muse", "merlin", "striker", "vrede"):
+            out = team_os(action="register", member=name,
+                          departments=["team-os"], path=path,
+                          now=self.now)
+            assert out["ok"], out
+        for index in range(lanes):
+            out = team_os(
+                action="claim", member="anu-muse",
+                title=f"Delivery lane {index} " + "x" * 180,
+                department="team-os",
+                files=[f"nomorals/tools/lane_{index}.py"],
+                path=path, now=self.now)
+            assert out["ok"], out
+        return path
+
+    def _pack_broadcast(self, path, sender="anu-muse"):
+        out = team_os(action="transport_pack",
+                      envelope_kind="snapshot", sender=sender,
+                      path=path, now=self.now)
+        assert out["ok"], out
+        return out["envelope"]
+
+    def _ack_envelope(self, recipient, envelope, status="applied",
+                      kind="ack", reason="peer refused",
+                      ack_hash=None):
+        path = os.path.join(
+            self.tmp.name, f"ack-{recipient}-{kind}-{status}.json")
+        ack_for = {"sender": envelope["sender"],
+                   "stream": envelope["stream"],
+                   "sequence": envelope["sequence"],
+                   "envelope_hash": ack_hash
+                   or envelope["envelope_hash"]}
+        out = team_os(action="transport_pack", envelope_kind=kind,
+                      sender=recipient,
+                      recipient=envelope["sender"],
+                      ack_for=ack_for, ack_status=status,
+                      reason=reason, path=path, now=self.now)
+        assert out["ok"], out
+        return out["envelope"]
+
+    def _deliver(self, path, envelope, targets, sender=None,
+                 ack_waiter=None, clock=None, sleeper=None, **kw):
+        kw.setdefault("authorized", True)
+        return team_os(action="delivery_deliver",
+                       envelope=envelope, recipients=targets,
+                       delivery_sender=sender,
+                       delivery_ack_waiter=ack_waiter,
+                       delivery_clock=clock,
+                       delivery_sleeper=sleeper,
+                       path=path, now=self.now, **kw)
+
+    def test_delivery_authorization_allowlist_and_secret_refusal(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        calls = []
+
+        def sender(packet):
+            calls.append(packet)
+            return {"accepted": True, "receipt_id": "r1"}
+
+        target = [{"recipient": "merlin", "channel": "file"}]
+        for bad in ("true", 1, None, False, "yes"):
+            out = self._deliver(path, envelope, target,
+                                sender=sender, authorized=bad)
+            self.assertFalse(out["ok"], out)
+            self.assertEqual(out["error_kind"], "unauthorized")
+        self.assertEqual(calls, [])
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "ghost", "channel": "file"}],
+            sender=sender)
+        self.assertFalse(out["ok"])
+        self.assertIn("not a board member", out["error"])
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "whatsapp"}],
+            sender=sender, allowed_channels=["file", "telegram"])
+        self.assertFalse(out["ok"])
+        self.assertIn("allowlist", out["error"])
+        out = self._deliver(path, envelope, target * 2,
+                            sender=sender)
+        self.assertFalse(out["ok"])
+        self.assertIn("duplicate delivery target", out["error"])
+        directed = team_os(action="transport_pack",
+                           envelope_kind="snapshot",
+                           sender="anu-muse", recipient="merlin",
+                           path=path, now=self.now)["envelope"]
+        out = self._deliver(
+            path, directed,
+            [{"recipient": "striker", "channel": "file"}],
+            sender=sender)
+        self.assertFalse(out["ok"])
+        self.assertIn("misdirected", out["error"])
+        ghost_env = self._pack_broadcast(path, sender="ghost")
+        out = self._deliver(path, ghost_env, target, sender=sender)
+        self.assertFalse(out["ok"])
+        self.assertIn("sender 'ghost' is not a board member",
+                      out["error"])
+        self.assertEqual(calls, [])
+        # Secret-shaped payload: refused whole-batch, never echoed.
+        secret = "ghp_" + "A" * 36
+        self.claim(title=f"rotate {secret} now")
+        secret_env = team_os(action="transport_pack",
+                             envelope_kind="snapshot",
+                             sender="anu-muse", path=self.path,
+                             now=self.now)["envelope"]
+        out = self._deliver(self.path, secret_env, target,
+                            sender=sender)
+        self.assertFalse(out["ok"], out)
+        self.assertIn("secret-shaped payload refused "
+                      "(github_token)", out["error"])
+        self.assertNotIn(secret, out["error"])
+        self.assertEqual(calls, [])
+        plan = team_os(action="delivery_plan",
+                       envelope=secret_env, recipients=target,
+                       path=self.path, now=self.now)
+        self.assertEqual(plan["secret_shaped"], "github_token")
+
+    def test_delivery_chunked_receipts_chain_fixture_not_live(self):
+        path = self._delivery_board(lanes=14)
+        envelope = self._pack_broadcast(path)
+        calls = []
+
+        def sender(packet):
+            calls.append(packet)
+            return {"accepted": True,
+                    "receipt_id": f"tg-{packet['chunk_index']}"}
+
+        target = [{"recipient": "merlin", "channel": "telegram"}]
+        out = self._deliver(path, envelope, target, sender=sender)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["summary"]["overall"],
+                         "handed_off_all_not_delivered")
+        row = out["deliveries"][0]
+        self.assertEqual(row["status"], "handed_off")
+        self.assertEqual(row["proof_level"], "handed_off_fixture")
+        self.assertEqual(row["evidence_class"], "fixture")
+        self.assertGreater(row["chunk_count"], 1)
+        self.assertEqual(len(calls), row["chunk_count"])
+        self.assertTrue(all(len(c["payload"]) <= 4096
+                            for c in calls))
+        self.assertEqual(row["chunks_receipted"],
+                         list(range(1, row["chunk_count"] + 1)))
+        self.assertTrue(row["receipt_chain_ok"])
+        self.assertEqual(
+            len({c["idempotency_key"] for c in calls}),
+            row["chunk_count"])
+        # Fixture evidence never advances the outbound envelope.
+        status = team_os(action="transport_status", path=path,
+                         now=self.now)
+        outbound = status["outbound"][0]["envelopes"][0]
+        self.assertEqual(outbound["proof_level"],
+                         "encoded_not_delivered")
+        self.assertEqual(status["delivery"]["summary"]["counts"]
+                         ["handed_off"], 1)
+        # Duplicate delivery is idempotent: sender not re-invoked.
+        again = self._deliver(path, envelope, target, sender=sender)
+        self.assertTrue(again["deliveries"][0]["duplicate"])
+        self.assertEqual(len(calls), row["chunk_count"])
+        self.assertEqual(again["summary"]["duplicates"], 1)
+        # Tampered chunk receipt breaks the chain, named in status.
+        with open(path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        record = next(iter(
+            state["transport"]["delivery"]["records"].values()))
+        record["chunk_receipts"][0]["sender_receipt_id"] = "forged"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        status = team_os(action="delivery_status", path=path,
+                         now=self.now)
+        self.assertFalse(
+            status["deliveries"][0]["receipt_chain_ok"])
+
+    def test_delivery_partial_named_per_recipient(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+
+        def file_sender(packet):
+            if packet["recipient"] == "striker":
+                raise RuntimeError("channel down")
+            return {"accepted": True, "receipt_id": "f1"}
+
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"},
+             {"recipient": "striker", "channel": "file"},
+             {"recipient": "vrede", "channel": "whatsapp"}],
+            sender={"file": file_sender},
+            ack_waiter=lambda req: ack,
+            ack_timeout_seconds=30, max_attempts=2,
+            base_delay_seconds=1, sleeper=lambda s: None)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["summary"]["overall"], "partial")
+        counts = out["summary"]["counts"]
+        self.assertEqual(
+            (counts["delivered"], counts["dead_lettered"],
+             counts["pending"]), (1, 1, 1))
+        by_name = {r["recipient"]: r for r in out["deliveries"]}
+        self.assertEqual(by_name["merlin"]["proof_level"],
+                         "applied_fixture")
+        self.assertIn("sender_error",
+                      by_name["striker"]["last_error"])
+        self.assertIn("sender_not_injected",
+                      by_name["vrede"]["last_error"])
+        self.assertEqual(by_name["vrede"]["proof_level"],
+                         "encoded_not_delivered")
+        dead = team_os(action="delivery_dead_letters", path=path,
+                       now=self.now)
+        self.assertEqual(dead["count"], 1)
+        self.assertEqual(dead["dead_letters"][0]["recipient"],
+                         "striker")
+        self.assertIn("attempts exhausted",
+                      dead["dead_letters"][0]["reason"])
+        self.assertEqual(
+            dead["dead_letters"][0]["replay_plan"]["action"],
+            "delivery_replay")
+
+    def test_delivery_ack_timeout_retry_backoff_then_delivered(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+        plan = team_os(action="delivery_plan", envelope=envelope,
+                       recipients=[{"recipient": "merlin",
+                                    "channel": "file"}],
+                       max_attempts=3, base_delay_seconds=5,
+                       path=path, now=self.now)
+        sends, sleeps, waits = [], [], []
+        clock = {"t": self.now}
+
+        def sender(packet):
+            sends.append(packet["idempotency_key"])
+            return {"accepted": True, "receipt_id": "s"}
+
+        def waiter(request):
+            waits.append(request["attempt"])
+            return ack if len(waits) == 3 else None
+
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=sender, ack_waiter=waiter,
+            clock=lambda: clock["t"],
+            sleeper=lambda s: (sleeps.append(s),
+                               clock.__setitem__(
+                                   "t", clock["t"] + s)),
+            ack_timeout_seconds=10, max_attempts=3,
+            base_delay_seconds=5)
+        row = out["deliveries"][0]
+        self.assertEqual(row["status"], "delivered")
+        self.assertEqual(row["proof_level"], "applied_fixture")
+        self.assertEqual(row["attempts"], 3)
+        self.assertEqual(len(sends), 3)
+        self.assertEqual(len(set(sends)), 1)
+        self.assertEqual(sleeps,
+                         plan["backoff_delays_seconds"][:2])
+        self.assertEqual(row["sleeps"], sleeps)
+        # No ack waiter: handed off, pending ack, never delivered.
+        envelope2 = self._pack_broadcast(path)
+        out = self._deliver(
+            path, envelope2,
+            [{"recipient": "vrede", "channel": "whatsapp"}],
+            sender=sender, ack_timeout_seconds=10)
+        row = out["deliveries"][0]
+        self.assertEqual(row["status"], "pending_ack")
+        self.assertIn("ack_waiter_not_injected",
+                      row["last_error"])
+
+    def test_delivery_exhaustion_dead_letter_and_replay(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+        target = [{"recipient": "merlin", "channel": "file"}]
+
+        def broken(packet):
+            return {"accepted": False}
+
+        out = self._deliver(path, envelope, target, sender=broken,
+                            max_attempts=2, base_delay_seconds=1,
+                            sleeper=lambda s: None)
+        row = out["deliveries"][0]
+        self.assertEqual(row["status"], "dead_lettered")
+        self.assertIn("sender_rejected", row["last_error"])
+        # Duplicate of a dead letter does not resend.
+        calls = []
+        again = self._deliver(
+            path, envelope, target,
+            sender=lambda p: calls.append(p) or
+            {"accepted": True})
+        self.assertTrue(again["deliveries"][0]["duplicate"])
+        self.assertEqual(calls, [])
+        key = row["delivery_key"]
+        out = team_os(action="delivery_replay", delivery_key=key,
+                      authorized="true", path=path, now=self.now)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "unauthorized")
+        out = team_os(
+            action="delivery_replay", delivery_key=key,
+            authorized=True,
+            delivery_sender=lambda p: {"accepted": True,
+                                       "receipt_id": "ok"},
+            delivery_ack_waiter=lambda req: ack,
+            ack_timeout_seconds=10, path=path, now=self.now)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["delivery"]["status"], "delivered")
+        self.assertEqual(out["replay_count"], 1)
+        self.assertFalse(out["still_dead_lettered"])
+        dead = team_os(action="delivery_dead_letters", path=path,
+                       now=self.now)
+        self.assertEqual(dead["count"], 0)
+        out = team_os(action="delivery_replay", delivery_key=key,
+                      authorized=True, path=path, now=self.now)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "not_found")
+
+    def test_delivery_chunk_failure_resumes_missing_only(self):
+        path = self._delivery_board(lanes=14)
+        envelope = self._pack_broadcast(path)
+        attempts = {}
+
+        def flaky(packet):
+            index = packet["chunk_index"]
+            attempts[index] = attempts.get(index, 0) + 1
+            if index == 2 and attempts[index] == 1:
+                raise ConnectionError("dropped")
+            return {"accepted": True, "receipt_id": f"c{index}"}
+
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "whatsapp"}],
+            sender=flaky, max_attempts=3, base_delay_seconds=1,
+            sleeper=lambda s: None)
+        row = out["deliveries"][0]
+        self.assertEqual(row["status"], "handed_off")
+        self.assertEqual(row["attempts"], 2)
+        self.assertEqual(attempts[1], 1)
+        self.assertEqual(attempts[2], 2)
+        self.assertEqual(row["chunks_receipted"],
+                         list(range(1, row["chunk_count"] + 1)))
+        self.assertTrue(row["receipt_chain_ok"])
+        self.assertEqual(len(row["sleeps"]), 1)
+
+    def test_delivery_ack_mismatch_nack_received_not_applied(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        wrong = self._ack_envelope("merlin", envelope,
+                                   ack_hash="f" * 64)
+        nack = self._ack_envelope("striker", envelope, kind="nack",
+                                  reason="sync conflict")
+        buffered = self._ack_envelope("vrede", envelope,
+                                      status="buffered")
+        acks = {"merlin": wrong, "striker": nack,
+                "vrede": buffered}
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"},
+             {"recipient": "striker", "channel": "http"},
+             {"recipient": "vrede", "channel": "whatsapp"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "x"},
+            ack_waiter=lambda req: acks[req["recipient"]],
+            ack_timeout_seconds=10)
+        by_name = {r["recipient"]: r for r in out["deliveries"]}
+        self.assertEqual(by_name["merlin"]["status"],
+                         "pending_ack")
+        self.assertIn("ack_mismatch",
+                      by_name["merlin"]["last_error"])
+        self.assertEqual(by_name["striker"]["status"],
+                         "dead_lettered")
+        self.assertEqual(by_name["striker"]["proof_level"],
+                         "rejected_fixture")
+        self.assertIn("peer_nack",
+                      by_name["striker"]["last_error"])
+        self.assertEqual(by_name["vrede"]["status"],
+                         "received_not_applied")
+        self.assertEqual(by_name["vrede"]["proof_level"],
+                         "received_fixture")
+        self.assertEqual(out["summary"]["counts"]["delivered"], 0)
+        self.assertEqual(out["summary"]["overall"], "partial")
+
+    def test_delivery_live_evidence_advances_outbound(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+
+        def live_sender(packet):
+            return {"accepted": True, "receipt_id": "live-1"}
+
+        live_sender.evidence_class = "live"
+
+        def live_waiter(request):
+            return ack
+
+        live_waiter.evidence_class = "live"
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=live_sender, ack_waiter=live_waiter,
+            ack_timeout_seconds=10)
+        row = out["deliveries"][0]
+        self.assertEqual(row["status"], "delivered")
+        self.assertEqual(row["proof_level"], "applied_by_peer")
+        self.assertEqual(row["evidence_class"], "live")
+        status = team_os(action="transport_status", path=path,
+                         now=self.now)
+        outbound = status["outbound"][0]["envelopes"][0]
+        self.assertEqual(outbound["proof_level"],
+                         "applied_by_peer")
+        self.assertEqual(outbound["ack_status"], "applied")
+        envelope2 = self._pack_broadcast(path)
+        out = self._deliver(
+            path, envelope2,
+            [{"recipient": "striker", "channel": "telegram"}],
+            sender=live_sender)
+        self.assertEqual(out["deliveries"][0]["proof_level"],
+                         "handed_off_by_sender")
+        status = team_os(action="transport_status", path=path,
+                         now=self.now)
+        outbound2 = status["outbound"][0]["envelopes"][1]
+        self.assertEqual(outbound2["proof_level"],
+                         "handed_off_by_sender")
+
+    def test_delivery_plan_status_plain_reads_pure(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        with open(path, "rb") as fh:
+            before = fh.read()
+        plan = team_os(action="delivery_plan", envelope=envelope,
+                       recipients=[{"recipient": "merlin",
+                                    "channel": "telegram"}],
+                       max_attempts=4, base_delay_seconds=2,
+                       path=path, now=self.now)
+        self.assertTrue(plan["ok"], plan)
+        self.assertIsNone(plan["secret_shaped"])
+        self.assertGreaterEqual(plan["targets"][0]["chunk_count"],
+                                1)
+        self.assertEqual(len(plan["backoff_delays_seconds"]), 3)
+        self.assertIn("strict-boolean",
+                      plan["authorization_required"])
+        bad = team_os(action="delivery_plan", envelope=envelope,
+                      recipients=[{"recipient": "ghost",
+                                   "channel": "file"}],
+                      path=path, now=self.now)
+        self.assertIn("not a board member", bad["target_error"])
+        for query, action in (
+                ("sync delivery status", "delivery_status"),
+                ("sync dead letters", "delivery_dead_letters"),
+                ("plan sync delivery", "delivery_plan")):
+            out = team_os(action="plain", query=query,
+                          envelope=envelope,
+                          recipients=[{"recipient": "merlin",
+                                       "channel": "file"}],
+                          path=path, now=self.now)
+            self.assertEqual(out["action"], action, out)
+        out = team_os(action="plain",
+                      query="deliver sync envelope",
+                      envelope=envelope, path=path, now=self.now)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "unauthorized")
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        missing = os.path.join(self.tmp.name, "no-store.json")
+        out = team_os(action="delivery_status", path=missing,
+                      now=self.now)
+        self.assertTrue(out["ok"], out)
+        self.assertFalse(os.path.exists(missing))
+
+    def test_delivery_backoff_budget_pending_retry_resumes(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        target = [{"recipient": "merlin", "channel": "file"}]
+        out = self._deliver(
+            path, envelope, target,
+            sender=lambda p: {"accepted": False},
+            max_attempts=8, base_delay_seconds=100,
+            max_total_sleep_seconds=10,
+            sleeper=lambda s: None)
+        row = out["deliveries"][0]
+        self.assertEqual(row["status"], "pending_retry")
+        self.assertIn("backoff_budget_exceeded",
+                      row["last_error"])
+        dead = team_os(action="delivery_dead_letters", path=path,
+                       now=self.now)
+        self.assertEqual(dead["count"], 0)
+        out = self._deliver(
+            path, envelope, target,
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "ok"})
+        self.assertEqual(out["deliveries"][0]["status"],
+                         "handed_off")
+        self.assertFalse(out["deliveries"][0]["duplicate"])
+
+    def test_delivery_endpoint_get_reads_post_only_no_seam(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        from types import SimpleNamespace
+
+        from nomorals.api.devon_endpoints import DevonEndpoints
+        endpoint = DevonEndpoints.__new__(DevonEndpoints)
+        os.environ["NOMORALS_TEAM_OS_PATH"] = path
+        try:
+            def request(command, query=None, body=None):
+                return SimpleNamespace(
+                    handler=SimpleNamespace(command=command),
+                    query=query or {}, json=lambda: body or {})
+
+            for query in ({"action": "delivery_status"},
+                          {"action": "delivery_dead_letters"},
+                          {"action": "plain",
+                           "q": "sync delivery status"},
+                          {"action": "plain",
+                           "q": "sync dead letters"}):
+                status, _, _payload = endpoint.h_devon_team_os(
+                    request("GET", query))
+                self.assertEqual(status, 200, query)
+            for query in ({"action": "delivery_deliver"},
+                          {"action": "delivery_replay"},
+                          {"action": "plain",
+                           "q": "deliver sync envelope"}):
+                with self.assertRaises(Exception) as caught:
+                    endpoint.h_devon_team_os(request("GET", query))
+                self.assertIn("read-only", str(caught.exception))
+            with self.assertRaises(Exception) as caught:
+                endpoint.h_devon_team_os(request("POST", body={
+                    "action": "delivery_deliver",
+                    "envelope": envelope, "authorized": "true",
+                    "recipients": [{"recipient": "merlin",
+                                    "channel": "file"}]}))
+            self.assertIn("strict-boolean",
+                          str(caught.exception))
+            status, _, payload = endpoint.h_devon_team_os(request(
+                "POST", body={
+                    "action": "delivery_deliver",
+                    "envelope": envelope, "authorized": True,
+                    "recipients": [{"recipient": "merlin",
+                                    "channel": "file"}]}))
+            self.assertEqual(status, 200)
+            out = json.loads(payload)
+            self.assertEqual(out["summary"]["overall"],
+                             "pending_all")
+            row = out["deliveries"][0]
+            self.assertEqual(row["status"], "pending")
+            self.assertIn("sender_not_injected",
+                          row["last_error"])
+            self.assertEqual(row["proof_level"],
+                             "encoded_not_delivered")
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+
+    def test_delivery_wrapper_forwards_and_graph(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        from nomorals.tools.team_os import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kw):
+                captured["meta"] = kw
+
+                def deco(fn):
+                    captured["fn"] = fn
+                    return fn
+                return deco
+
+        register(FakeRegistry())
+        graph = captured["meta"]["metadata"]["graph"]
+        self.assertIn("team.sync-delivery", graph["outputs"])
+        self.assertIn("team.dead-letter", graph["outputs"])
+        self.assertIn("team.delivery-authorization",
+                      graph["inputs"])
+        os.environ["NOMORALS_TEAM_OS_PATH"] = path
+        try:
+            out = captured["fn"](
+                action="delivery_deliver", envelope=envelope,
+                authorized=True,
+                recipients=[{"recipient": "merlin",
+                             "channel": "file"}],
+                allowed_channels=["file"],
+                ack_timeout_seconds=5)
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["deliveries"][0]["status"],
+                             "pending")
+            out = captured["fn"](action="delivery_status")
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["dead_letter_count"], 0)
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+
+
+
 
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""

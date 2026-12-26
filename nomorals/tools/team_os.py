@@ -49,6 +49,22 @@ default ``~/.nomorals/team_os.json``):
   backoff plan. Channel adapters are pure encode/decode for file
   text, an HTTP payload, and telegram/whatsapp text chunks with
   size caps and hash-verified reassembly; tamper is refused.
+- sync delivery: ``delivery_deliver`` sends a packed envelope to
+  board-member recipients over file/http-payload/telegram/
+  whatsapp ONLY through a sender seam injected by the Python
+  caller (per channel), under strict-boolean batch authorization
+  and a recipient/channel allowlist, refusing secret-shaped
+  payloads before any chunk moves. Chunk receipts are
+  hash-chained; ack timeout and chunk failure retry with
+  deterministic backoff honoured through an injected
+  clock/sleeper, bounded by max attempts and a sleep budget.
+  Partial delivery is named per recipient
+  (delivered/handed_off/received_not_applied/pending/failed/
+  dead_lettered, never blurred), duplicate delivery is
+  idempotent by envelope hash+sequence+recipient+channel, and
+  exhaustion dead-letters with a reason and a bounded replay
+  plan (``delivery_replay``). ``delivery_plan``/
+  ``delivery_status``/``delivery_dead_letters`` are pure reads.
 
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
@@ -89,10 +105,14 @@ token/loopback gate; actor checks give provenance and ownership
 discipline, not cryptographic authentication.
 
 Honesty bounds: this organ coordinates claims and emits successor
-work; it does not execute lanes, merge PRs, or message teammates.
-Transport encodes/decodes and records caller-claimed hand-offs; it
-performs no external send, and proof levels keep encoded,
-handed-off-claimed, received and applied distinct.
+work; it does not execute lanes or merge PRs. Transport
+encodes/decodes and records caller-claimed hand-offs. Delivery
+sends only through the caller's injected sender seam -- there is
+no built-in external sender, and the HTTP endpoint (which has no
+seam) can only name sender_not_injected. An injected fake is
+fixture evidence, never live: fixture proof never advances the
+tracked outbound envelope, handed_off is never received, and
+delivered requires a peer ack envelope naming the envelope hash.
 Successor lanes are real claimable records with owners suggested by
 load, not proof the work happened. Expiry is computed from heartbeat
 timestamps supplied by the store clock; a lane whose owner stops
@@ -2461,8 +2481,8 @@ _CHANNEL_ALIASES = {"http": "http-payload",
                     "tg": "telegram", "wa": "whatsapp"}
 PROOF_LEVELS = (
     "encoded_not_delivered", "handed_off_claimed",
-    "received_buffered_by_peer", "received_by_peer",
-    "applied_by_peer", "rejected_by_peer")
+    "handed_off_by_sender", "received_buffered_by_peer",
+    "received_by_peer", "applied_by_peer", "rejected_by_peer")
 _IDENTITY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,79}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -3333,8 +3353,17 @@ def _transport_status(state, params, now):
             "duplicates": entry["duplicates"],
             "rejected": list(entry["rejected"]),
             "baseline": entry.get("baseline")})
+    delivery = _delivery_state(state)
+    delivery_records = list(delivery["records"].values())
     return {"outbound": outbound, "inbound": inbound,
             "unacked": unacked,
+            "delivery": {
+                "summary": _delivery_summary(delivery_records)
+                if delivery_records else
+                {"overall": "none", "counts": {}, "total": 0,
+                 "duplicates": 0},
+                "dead_letter_count":
+                    len(delivery["dead_letters"])},
             "proof_levels": list(PROOF_LEVELS),
             "proof_note": "encoded != handed off != received != "
                           "applied; only a peer ack naming the "
@@ -3596,6 +3625,897 @@ def _transport_encode(state, params, now):
 def _transport_decode(state, params, now):
     return _decode_channel(_channel(params), params)
 
+# ------------------------------------------------------ sync delivery
+# Delivery engine over transport envelopes. Sending happens ONLY
+# through an injected sender seam (one callable, or a dict of
+# channel -> callable) supplied by the Python caller; the HTTP
+# endpoint has no seam and therefore can only name
+# sender_not_injected, never fake a send. Every delivery batch
+# requires strict-boolean authorization (exactly True; "true"/1
+# refused), recipients must be board members, channels must be on
+# the allowlist, and secret-shaped payloads are refused before any
+# chunk moves. Chunk receipts are hash-chained; ack timeout and
+# chunk failure retry with deterministic backoff honoured through
+# an injected clock/sleeper, bounded by max_attempts and a sleep
+# budget -- never infinite. Exhaustion dead-letters with a named
+# reason and a replay plan. Proof honesty: an injected sender is
+# fixture evidence unless the seam itself declares
+# evidence_class="live"; fixture proof never advances the tracked
+# outbound envelope, handed_off is never delivered, and delivered
+# requires a peer ack envelope naming the envelope hash.
+
+DELIVERY_STATUSES = ("delivered", "handed_off",
+                     "received_not_applied", "pending",
+                     "pending_ack", "pending_retry", "failed",
+                     "dead_lettered")
+DELIVERY_PROOF_LEVELS = (
+    "encoded_not_delivered", "handed_off_fixture",
+    "handed_off_by_sender", "received_fixture",
+    "received_by_peer", "applied_fixture", "applied_by_peer",
+    "rejected_fixture", "rejected_by_peer")
+MAX_DELIVERY_BATCH = 32
+MAX_DELIVERY_RECORDS = 512
+MAX_DEAD_LETTERS = 256
+MAX_DEAD_LETTER_REPLAYS = 8
+
+_SECRET_PATTERNS = (
+    ("private_key_block",
+     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("github_token",
+     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"
+                r"|\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("api_key_prefix",
+     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"
+                r"|\bAIza[0-9A-Za-z_-]{20,}\b"
+                r"|\bAKIA[0-9A-Z]{16}\b"
+                r"|\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("bearer_token",
+     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._-]{16,}")),
+    ("credential_assignment",
+     re.compile(r"(?i)\b(?:api[_-]?key|secret|password|passwd"
+                r"|access[_-]?token|auth[_-]?token)\s*[:=]\s*"
+                r"[^\s\"',}]{8,}")),
+    ("surrogate_credential", re.compile(r"\bhsurr:[A-Za-z0-9]")),
+)
+
+
+def _secret_shaped(value):
+    """Name of the first secret-shaped pattern in ``value`` (the
+    matched text itself is never returned or logged), else None."""
+    text = value if isinstance(value, str) else _canonical(
+        value).decode()
+    for name, pattern in _SECRET_PATTERNS:
+        if pattern.search(text):
+            return name
+    return None
+
+
+def _delivery_state(state, create=False):
+    transport = _transport_state(state)
+    delivery = transport.get("delivery")
+    if delivery is None:
+        delivery = {"records": {}, "dead_letters": {}}
+        if create:
+            transport["delivery"] = delivery
+        return delivery
+    if not isinstance(delivery, dict) \
+            or not isinstance(delivery.get("records"), dict) \
+            or not isinstance(delivery.get("dead_letters"), dict):
+        raise TeamOSError("team store delivery section corrupt; "
+                          "refusing to overwrite", "store_corrupt")
+    return delivery
+
+
+def _strict_authorized(params):
+    value = params.get("authorized")
+    if type(value) is not bool or value is not True:
+        raise TeamOSError(
+            "delivery requires strict-boolean authorization "
+            "authorized=true for this batch; strings/numbers/"
+            "missing authorization never send", "unauthorized")
+    return True
+
+
+def _delivery_envelope(state, params, now, record_outbound):
+    if params.get("envelope") is not None:
+        envelope = _validate_envelope(params.get("envelope"))
+        if record_outbound:
+            record, _created, _pruned = _record_outbound(
+                state, envelope, now)
+            envelope = record["envelope"]
+        return envelope
+    sender = _identity(params.get("sender")
+                       or params.get("member"), "sender")
+    sequence = _int_param(params, "sequence", 0, 1, 1_000_000_000)
+    kind = _text(params.get("envelope_kind") or "",
+                 "envelope_kind", required=False, limit=20).lower()
+    streams = ([_stream_for_kind(kind)] if kind in ENVELOPE_KINDS
+               else list(TRANSPORT_STREAMS))
+    if kind and kind not in ENVELOPE_KINDS:
+        raise TeamOSError(
+            f"envelope_kind must be {'|'.join(ENVELOPE_KINDS)}")
+    found = [(stream, _find_outbound(state, sender, stream,
+                                     sequence))
+             for stream in streams]
+    found = [(s, r) for s, r in found if r is not None]
+    if not found:
+        raise TeamOSError(
+            f"no tracked outbound envelope {sender} sequence "
+            f"{sequence}; pack it or supply the envelope",
+            "not_found")
+    if len(found) > 1:
+        raise TeamOSError(
+            "sequence exists on both streams; name envelope_kind "
+            "to disambiguate")
+    return found[0][1]["envelope"]
+
+
+def _delivery_targets(state, params, envelope):
+    raw = _object_param(params.get("recipients"), "recipients")
+    if raw is None:
+        recipient = params.get("recipient")
+        if not recipient:
+            raise TeamOSError(
+                "delivery requires recipients "
+                "[{recipient, channel}, ...] or recipient+channel")
+        raw = [{"recipient": recipient,
+                "channel": params.get("channel") or "file"}]
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list) \
+            or not 1 <= len(raw) <= MAX_DELIVERY_BATCH:
+        raise TeamOSError(
+            f"recipients must be a list of "
+            f"1..{MAX_DELIVERY_BATCH} targets")
+    allowed_raw = _object_param(params.get("allowed_channels"),
+                                "allowed_channels")
+    allowed = None
+    if allowed_raw is not None:
+        if not isinstance(allowed_raw, list) or not allowed_raw:
+            raise TeamOSError(
+                "allowed_channels must be a non-empty list")
+        allowed = {_channel({"channel": item})
+                   for item in allowed_raw}
+    targets = []
+    seen = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise TeamOSError(
+                "each recipient target must be "
+                "{recipient, channel}")
+        recipient = _identity(item.get("recipient"), "recipient")
+        channel = _channel(
+            {"channel": item.get("channel")
+             or params.get("channel") or "file"})
+        if recipient not in state["members"]:
+            raise TeamOSError(
+                f"recipient {recipient!r} is not a board member; "
+                "delivery allowlist is board members only",
+                "unauthorized")
+        if recipient == envelope["sender"]:
+            raise TeamOSError(
+                "recipient must differ from sender; "
+                "self-delivery proves nothing")
+        if envelope.get("recipient") \
+                and recipient != envelope["recipient"]:
+            raise TeamOSError(
+                f"envelope is addressed to "
+                f"{envelope['recipient']!r}, not {recipient!r}; "
+                "refusing misdirected delivery", "conflict")
+        if allowed is not None and channel not in allowed:
+            raise TeamOSError(
+                f"channel {channel!r} is not on the batch "
+                f"channel allowlist {sorted(allowed)}",
+                "unauthorized")
+        key = (recipient, channel)
+        if key in seen:
+            raise TeamOSError(
+                f"duplicate delivery target {recipient!r} via "
+                f"{channel!r} in one batch", "conflict")
+        seen.add(key)
+        targets.append({"recipient": recipient,
+                        "channel": channel})
+    return targets
+
+
+def _seam_for(seam, channel):
+    if seam is None:
+        return None
+    if isinstance(seam, dict):
+        fn = seam.get(channel)
+        if fn is None:
+            for alias, canonical in _CHANNEL_ALIASES.items():
+                if canonical == channel and alias in seam:
+                    fn = seam[alias]
+                    break
+    else:
+        fn = seam
+    if fn is not None and not callable(fn):
+        raise TeamOSError(
+            f"injected sender for {channel!r} is not callable")
+    return fn
+
+
+def _evidence_class(fn):
+    return "live" if getattr(fn, "evidence_class", None) == "live" \
+        else "fixture"
+
+
+def _chunk_packets(envelope, recipient, channel):
+    encoded = _encode_channel(envelope, channel)
+    if channel == "file":
+        payloads = [encoded["content"]]
+    elif channel == "http-payload":
+        payloads = [encoded["body_json"]]
+    else:
+        payloads = list(encoded["chunks"])
+    packets = []
+    for index, payload in enumerate(payloads, 1):
+        packets.append({
+            "channel": channel, "recipient": recipient,
+            "sender": envelope["sender"],
+            "envelope_id": envelope["envelope_id"],
+            "envelope_hash": envelope["envelope_hash"],
+            "stream": envelope["stream"],
+            "sequence": envelope["sequence"],
+            "chunk_index": index,
+            "chunk_count": len(payloads),
+            "chunk_hash": hashlib.sha256(
+                payload.encode()).hexdigest(),
+            "idempotency_key": (
+                f"{envelope['envelope_hash']}:"
+                f"{envelope['sequence']}:{recipient}:{channel}:"
+                f"{index}/{len(payloads)}"),
+            "payload": payload})
+    return packets
+
+
+def _delivery_delay(envelope_hash, next_attempt, base, cap):
+    raw = min(cap, base * (2 ** (next_attempt - 1)))
+    seed = int(_hash({"envelope": envelope_hash,
+                      "attempt": next_attempt})[:8], 16)
+    return min(cap, raw + seed % (raw // 4 + 1))
+
+
+def _delivery_policy(params):
+    base = _int_param(params, "base_delay_seconds", 30, 1, 3600)
+    cap = _int_param(params, "max_delay_seconds", 3600, 1, 86400)
+    if cap < base:
+        raise TeamOSError("max_delay_seconds must be >= "
+                          "base_delay_seconds")
+    return {
+        "max_attempts": _int_param(params, "max_attempts", 8, 1, 32),
+        "base_delay_seconds": base,
+        "max_delay_seconds": cap,
+        "ack_timeout_seconds": _int_param(
+            params, "ack_timeout_seconds", 0, 0, 3600),
+        "max_total_sleep_seconds": _int_param(
+            params, "max_total_sleep_seconds", 3600, 0, 86400)}
+
+
+def _receipt_chain_ok(record):
+    prev = "0" * 64
+    for receipt in record.get("chunk_receipts", []):
+        body = {k: receipt.get(k) for k in (
+            "chunk_index", "chunk_count", "chunk_hash", "attempt",
+            "at", "sender_receipt_id", "evidence_class")}
+        body.update({"envelope_hash": record["envelope_hash"],
+                     "recipient": record["recipient"],
+                     "channel": record["channel"], "prev": prev})
+        if receipt.get("prev") != prev \
+                or receipt.get("hash") != _hash(body):
+            return False
+        prev = receipt["hash"]
+    return True
+
+
+def _public_delivery(record):
+    return {
+        "delivery_key": record["delivery_key"],
+        "delivery_id": record["delivery_id"],
+        "envelope_id": record["envelope_id"],
+        "envelope_hash": record["envelope_hash"],
+        "sender": record["sender"], "stream": record["stream"],
+        "sequence": record["sequence"],
+        "recipient": record["recipient"],
+        "channel": record["channel"],
+        "status": record["status"],
+        "proof_level": record["proof_level"],
+        "evidence_class": record.get("evidence_class"),
+        "attempts": record.get("attempts", 0),
+        "chunk_count": record.get("chunk_count"),
+        "chunks_receipted": sorted(
+            record.get("receipted_chunks", [])),
+        "chunk_receipts": copy.deepcopy(
+            record.get("chunk_receipts", [])),
+        "receipt_chain_ok": _receipt_chain_ok(record),
+        "sleeps": list(record.get("sleeps", [])),
+        "last_error": record.get("last_error"),
+        "ack_status": record.get("ack_status"),
+        "ack_envelope_hash": record.get("ack_envelope_hash"),
+        "duplicate": bool(record.get("duplicate")),
+        "updated_at": record.get("updated_at")}
+
+
+def _dead_letter(state, record, reason, now):
+    delivery = _delivery_state(state, create=True)
+    key = record["delivery_key"]
+    existing = delivery["dead_letters"].get(key)
+    if existing is None and len(delivery["dead_letters"]) \
+            >= MAX_DEAD_LETTERS:
+        record["status"] = "failed"
+        record["last_error"] = (
+            f"dead_letter_queue_full: {MAX_DEAD_LETTERS} entries; "
+            f"delivery failed as {reason} and was NOT silently "
+            "dropped -- clear the queue and redeliver")
+        return record
+    record["status"] = "dead_lettered"
+    record["last_error"] = reason
+    delivery["dead_letters"][key] = {
+        "delivery_key": key,
+        "delivery_id": record["delivery_id"],
+        "envelope_id": record["envelope_id"],
+        "envelope_hash": record["envelope_hash"],
+        "sender": record["sender"], "stream": record["stream"],
+        "sequence": record["sequence"],
+        "recipient": record["recipient"],
+        "channel": record["channel"],
+        "reason": reason,
+        "attempts": record.get("attempts", 0),
+        "proof_level": record["proof_level"],
+        "evidence_class": record.get("evidence_class"),
+        "dead_at": now,
+        "replay_count": (existing or {}).get("replay_count", 0),
+        "replay_plan": {
+            "action": "delivery_replay",
+            "delivery_key": key,
+            "requires": "strict-boolean authorized=true, an "
+                        "injected sender seam for the channel, "
+                        "and the recipient still on the board",
+            "bounded": f"replay attempts bounded by "
+                       f"max_attempts; at most "
+                       f"{MAX_DEAD_LETTER_REPLAYS} replays",
+            "idempotency": "same envelope hash+sequence+"
+                           "recipient+channel; chunk "
+                           "idempotency keys unchanged"}}
+    return record
+
+
+def _advance_outbound(state, envelope, record, attempts_run, now):
+    """Only live sender/ack evidence advances the tracked outbound
+    envelope; fixture evidence stays in the delivery record."""
+    if record.get("evidence_class") != "live":
+        return
+    outbound = _find_outbound(state, envelope["sender"],
+                              envelope["stream"],
+                              envelope["sequence"])
+    if outbound is None:
+        return
+    outbound["attempts"] = outbound.get("attempts", 0) \
+        + attempts_run
+    outbound["last_attempt_at"] = now
+    outbound["channel"] = record["channel"]
+    if record["status"] == "delivered":
+        outbound["ack_status"] = "applied"
+        outbound["ack_envelope_hash"] = record.get(
+            "ack_envelope_hash")
+        outbound["proof_level"] = "applied_by_peer"
+    elif record["status"] == "received_not_applied":
+        outbound["ack_status"] = record.get("ack_status")
+        outbound["ack_envelope_hash"] = record.get(
+            "ack_envelope_hash")
+        outbound["proof_level"] = "received_by_peer"
+    elif outbound.get("ack_status") != "applied":
+        outbound["proof_level"] = "handed_off_by_sender"
+
+
+def _deliver_one(state, envelope, target, params, policy, now,
+                 force=False):
+    recipient, channel = target["recipient"], target["channel"]
+    key = (f"{envelope['envelope_hash']}|{envelope['sequence']}|"
+           f"{recipient}|{channel}")
+    delivery = _delivery_state(state, create=True)
+    record = delivery["records"].get(key)
+    ack_upgrade = bool(
+        record is not None
+        and record["status"] in ("handed_off", "pending_ack")
+        and policy["ack_timeout_seconds"] > 0
+        and _seam_for(params.get("_delivery_ack_waiter"),
+                      channel) is not None)
+    if record is not None and not force and not ack_upgrade:
+        if record["status"] in ("delivered", "handed_off",
+                                "received_not_applied",
+                                "pending_ack", "dead_lettered"):
+            duplicate = copy.deepcopy(record)
+            duplicate["duplicate"] = True
+            return duplicate
+    if record is None:
+        if len(delivery["records"]) >= MAX_DELIVERY_RECORDS:
+            raise TeamOSError(
+                f"delivery record cap {MAX_DELIVERY_RECORDS} "
+                "reached; refusing to forget delivery evidence",
+                "cap")
+        record = {
+            "delivery_key": key,
+            "delivery_id": hashlib.sha256(
+                key.encode()).hexdigest()[:16],
+            "envelope_id": envelope["envelope_id"],
+            "envelope_hash": envelope["envelope_hash"],
+            "sender": envelope["sender"],
+            "stream": envelope["stream"],
+            "sequence": envelope["sequence"],
+            "recipient": recipient, "channel": channel,
+            "status": "pending",
+            "proof_level": "encoded_not_delivered",
+            "evidence_class": None, "attempts": 0,
+            "chunk_count": None, "receipted_chunks": [],
+            "chunk_receipts": [], "sleeps": [],
+            "last_error": None, "ack_status": None,
+            "ack_envelope_hash": None, "created_at": now,
+            "updated_at": now}
+        delivery["records"][key] = record
+    record["duplicate"] = False
+    if force:
+        # Replay resends every chunk under the same idempotency
+        # keys; the receipt chain history is kept and extended.
+        record["receipted_chunks"] = []
+    sender_fn = _seam_for(params.get("_delivery_sender"), channel)
+    if sender_fn is None:
+        record["status"] = "pending"
+        record["last_error"] = (
+            f"sender_not_injected: no sender seam for channel "
+            f"{channel!r}; nothing was sent and no proof "
+            "advanced")
+        record["updated_at"] = now
+        return record
+    record["evidence_class"] = _evidence_class(sender_fn)
+    ack_fn = _seam_for(params.get("_delivery_ack_waiter"), channel)
+    clock = params.get("_delivery_clock") or (lambda: now)
+    sleeper = params.get("_delivery_sleeper") or time.sleep
+    packets = _chunk_packets(envelope, recipient, channel)
+    record["chunk_count"] = len(packets)
+    attempts_run = 0
+    slept = 0
+    resend_all = force or ack_upgrade
+    for run_attempt in range(1, policy["max_attempts"] + 1):
+        record["attempts"] += 1
+        attempts_run += 1
+        attempt_no = record["attempts"]
+        todo = packets if resend_all else [
+            packet for packet in packets
+            if packet["chunk_index"]
+            not in record["receipted_chunks"]]
+        failure = None
+        for packet in todo:
+            try:
+                receipt = sender_fn(copy.deepcopy(packet))
+            except Exception as exc:  # sender seam failure
+                detail = f"{type(exc).__name__}: {exc}"[:200]
+                if _secret_shaped(detail):
+                    detail = f"{type(exc).__name__}: [redacted]"
+                failure = f"sender_error: {detail}"
+                break
+            if not isinstance(receipt, dict) \
+                    or receipt.get("accepted") is not True:
+                failure = ("sender_rejected: sender seam did not "
+                           "return {accepted: true} for chunk "
+                           f"{packet['chunk_index']}/"
+                           f"{packet['chunk_count']}")
+                break
+            receipt_id = receipt.get("receipt_id")
+            if not isinstance(receipt_id, str) \
+                    or not receipt_id or len(receipt_id) > 200 \
+                    or _secret_shaped(receipt_id):
+                receipt_id = _hash({
+                    "packet": packet["idempotency_key"],
+                    "attempt": attempt_no})[:16]
+            prev = (record["chunk_receipts"][-1]["hash"]
+                    if record["chunk_receipts"] else "0" * 64)
+            body = {
+                "chunk_index": packet["chunk_index"],
+                "chunk_count": packet["chunk_count"],
+                "chunk_hash": packet["chunk_hash"],
+                "attempt": attempt_no, "at": float(clock()),
+                "sender_receipt_id": receipt_id,
+                "evidence_class": record["evidence_class"],
+                "envelope_hash": envelope["envelope_hash"],
+                "recipient": recipient, "channel": channel,
+                "prev": prev}
+            record["chunk_receipts"].append(
+                {**{k: body[k] for k in (
+                    "chunk_index", "chunk_count", "chunk_hash",
+                    "attempt", "at", "sender_receipt_id",
+                    "evidence_class", "prev")},
+                 "hash": _hash(body)})
+            if packet["chunk_index"] \
+                    not in record["receipted_chunks"]:
+                record["receipted_chunks"].append(
+                    packet["chunk_index"])
+        record["updated_at"] = float(clock())
+        if failure is None and len(record["receipted_chunks"]) \
+                < len(packets):
+            failure = "chunk_incomplete: sender accepted but "
+            failure += "chunks remain unreceipted"
+        if failure is None:
+            handed = ("handed_off_by_sender"
+                      if record["evidence_class"] == "live"
+                      else "handed_off_fixture")
+            record["proof_level"] = handed
+            record["last_error"] = None
+            if policy["ack_timeout_seconds"] == 0:
+                record["status"] = "handed_off"
+                _advance_outbound(state, envelope, record,
+                                  attempts_run, now)
+                return record
+            if ack_fn is None:
+                record["status"] = "pending_ack"
+                record["last_error"] = (
+                    "ack_waiter_not_injected: chunks handed off "
+                    "but no ack seam, so receipt/application "
+                    "cannot be verified; not delivered")
+                _advance_outbound(state, envelope, record,
+                                  attempts_run, now)
+                return record
+            started = float(clock())
+            try:
+                ack = ack_fn({
+                    "recipient": recipient, "channel": channel,
+                    "envelope_id": envelope["envelope_id"],
+                    "envelope_hash": envelope["envelope_hash"],
+                    "sequence": envelope["sequence"],
+                    "timeout_seconds":
+                        policy["ack_timeout_seconds"],
+                    "attempt": attempt_no})
+            except Exception as exc:
+                ack = None
+                failure = (f"ack_waiter_error: "
+                           f"{type(exc).__name__}")
+            elapsed = float(clock()) - started
+            if failure is None and ack is None:
+                failure = (f"ack_timeout: no ack within "
+                           f"{policy['ack_timeout_seconds']}s")
+            elif failure is None \
+                    and elapsed > policy["ack_timeout_seconds"]:
+                failure = (f"ack_timeout: ack arrived after "
+                           f"{elapsed}s, past the "
+                           f"{policy['ack_timeout_seconds']}s "
+                           "timeout; late ack not counted")
+            if failure is None:
+                outcome = _delivery_ack_outcome(
+                    state, envelope, record, ack, ack_fn, now)
+                _advance_outbound(state, envelope, record,
+                                  attempts_run, now)
+                return outcome
+            resend_all = True
+            record["receipted_chunks"] = []
+        else:
+            resend_all = False
+        record["last_error"] = failure
+        if run_attempt >= policy["max_attempts"]:
+            _advance_outbound(state, envelope, record,
+                              attempts_run, now)
+            return _dead_letter(
+                state, record,
+                f"{failure} (attempts exhausted: "
+                f"{policy['max_attempts']} bounded attempts)",
+                float(clock()))
+        delay = _delivery_delay(
+            envelope["envelope_hash"], attempt_no + 1,
+            policy["base_delay_seconds"],
+            policy["max_delay_seconds"])
+        if slept + delay > policy["max_total_sleep_seconds"]:
+            record["status"] = "pending_retry"
+            record["last_error"] = (
+                f"{failure}; backoff_budget_exceeded: next "
+                f"retry delay {delay}s would exceed the "
+                f"{policy['max_total_sleep_seconds']}s sleep "
+                "budget; retry is pending, not dead-lettered")
+            record["next_retry_delay_seconds"] = delay
+            _advance_outbound(state, envelope, record,
+                              attempts_run, now)
+            return record
+        try:
+            sleeper(delay)
+        except Exception as exc:
+            record["status"] = "pending_retry"
+            record["last_error"] = (
+                f"{failure}; sleeper_error: "
+                f"{type(exc).__name__}; retry pending after "
+                f"{delay}s backoff, not dead-lettered")
+            record["next_retry_delay_seconds"] = delay
+            _advance_outbound(state, envelope, record,
+                              attempts_run, now)
+            return record
+        slept += delay
+        record["sleeps"].append(delay)
+    raise AssertionError("bounded delivery loop fell through")
+
+
+def _delivery_ack_outcome(state, envelope, record, ack, ack_fn,
+                          now):
+    live = _evidence_class(ack_fn) == "live" \
+        and record.get("evidence_class") == "live"
+    try:
+        ack_env = _validate_envelope(ack, "ack envelope")
+    except TeamOSError as exc:
+        record["status"] = "pending_ack"
+        record["last_error"] = f"ack_invalid: {exc}"
+        return record
+    ack_for = ack_env["payload"].get("ack_for") or {}
+    if ack_env["kind"] not in ("ack", "nack") \
+            or ack_env["sender"] != record["recipient"] \
+            or ack_for.get("envelope_hash") \
+            != envelope["envelope_hash"] \
+            or ack_for.get("sequence") != envelope["sequence"] \
+            or ack_for.get("sender") != envelope["sender"]:
+        record["status"] = "pending_ack"
+        record["last_error"] = (
+            "ack_mismatch: ack envelope does not name this "
+            "envelope hash+sequence from this recipient; "
+            "nothing marked delivered")
+        return record
+    record["ack_envelope_hash"] = ack_env["envelope_hash"]
+    if ack_env["kind"] == "nack":
+        record["proof_level"] = ("rejected_by_peer" if live
+                                 else "rejected_fixture")
+        return _dead_letter(
+            state, record,
+            f"peer_nack: {ack_env['payload'].get('reason')}",
+            now)
+    status = ack_env["payload"].get("status")
+    record["ack_status"] = status
+    if status == "applied":
+        record["status"] = "delivered"
+        record["proof_level"] = ("applied_by_peer" if live
+                                 else "applied_fixture")
+        record["last_error"] = None
+    else:
+        record["status"] = "received_not_applied"
+        record["proof_level"] = ("received_by_peer" if live
+                                 else "received_fixture")
+        record["last_error"] = (
+            f"ack status {status!r}: peer received but has "
+            "not applied; not delivered")
+    return record
+
+
+def _delivery_summary(records):
+    counts = {status: 0 for status in DELIVERY_STATUSES}
+    duplicates = 0
+    for record in records:
+        counts[record["status"]] = counts.get(
+            record["status"], 0) + 1
+        duplicates += 1 if record.get("duplicate") else 0
+    total = len(records)
+    if counts["delivered"] == total:
+        overall = "delivered_all"
+    elif counts["handed_off"] == total:
+        overall = "handed_off_all_not_delivered"
+    elif counts["dead_lettered"] + counts["failed"] == total:
+        overall = "failed_all"
+    elif counts["pending"] + counts["pending_ack"] \
+            + counts["pending_retry"] == total:
+        overall = "pending_all"
+    else:
+        overall = "partial"
+    return {"overall": overall, "counts": counts,
+            "duplicates": duplicates, "total": total}
+
+
+def _delivery_deliver(state, params, now):
+    _strict_authorized(params)
+    envelope = _delivery_envelope(state, params, now, False)
+    if envelope["sender"] not in state["members"]:
+        raise TeamOSError(
+            f"sender {envelope['sender']!r} is not a board "
+            "member; delivery allowlist is board members only",
+            "unauthorized")
+    secret = _secret_shaped(envelope)
+    if secret:
+        raise TeamOSError(
+            f"secret-shaped payload refused ({secret}); "
+            "nothing was sent to any recipient", "unauthorized")
+    targets = _delivery_targets(state, params, envelope)
+    policy = _delivery_policy(params)
+    # Preflight every target (encode caps, record cap) before
+    # any chunk moves, so a late refusal cannot strand earlier
+    # sends without their delivery records.
+    for target in targets:
+        _chunk_packets(envelope, target["recipient"],
+                       target["channel"])
+    existing = _delivery_state(state)["records"]
+    new_keys = [f"{envelope['envelope_hash']}|"
+                f"{envelope['sequence']}|{t['recipient']}|"
+                f"{t['channel']}" for t in targets]
+    if len(existing) + sum(1 for k in new_keys
+                           if k not in existing) \
+            > MAX_DELIVERY_RECORDS:
+        raise TeamOSError(
+            f"delivery record cap {MAX_DELIVERY_RECORDS} "
+            "would be exceeded by this batch; refusing before "
+            "any send", "cap")
+    if params.get("envelope") is not None:
+        record, _created, _pruned = _record_outbound(
+            state, envelope, now)
+        envelope = record["envelope"]
+    records = [_deliver_one(state, envelope, target, params,
+                            policy, now)
+               for target in targets]
+    summary = _delivery_summary(records)
+    receipt = _receipt(
+        state, "transport_delivery", envelope["sender"],
+        {"envelope_id": envelope["envelope_id"],
+         "envelope_hash": envelope["envelope_hash"],
+         "overall": summary["overall"],
+         "counts": summary["counts"],
+         "targets": [{"recipient": r["recipient"],
+                      "channel": r["channel"],
+                      "status": r["status"],
+                      "proof_level": r["proof_level"],
+                      "evidence_class": r.get("evidence_class")}
+                     for r in records]}, now)
+    return {"envelope_id": envelope["envelope_id"],
+            "envelope_hash": envelope["envelope_hash"],
+            "deliveries": [_public_delivery(r) for r in records],
+            "summary": summary,
+            "receipt_hash": receipt["hash"],
+            "proof_note": "delivered requires a peer ack "
+                          "envelope naming the envelope hash; "
+                          "handed_off != received != applied, "
+                          "and fixture evidence is never live"}
+
+
+def _delivery_plan(state, params, now):
+    envelope = _delivery_envelope(state, params, now, False)
+    secret = _secret_shaped(envelope)
+    policy = _delivery_policy(params)
+    plan = {"envelope_id": envelope["envelope_id"],
+            "envelope_hash": envelope["envelope_hash"],
+            "sender": envelope["sender"],
+            "sender_is_member":
+                envelope["sender"] in state["members"],
+            "secret_shaped": secret,
+            "authorization_required": "strict-boolean "
+                                      "authorized=true per batch",
+            "sender_seam_required": "injected sender callable "
+                                    "per channel (Python caller); "
+                                    "HTTP has no seam",
+            "policy": policy,
+            "backoff_delays_seconds": [
+                _delivery_delay(envelope["envelope_hash"], attempt,
+                                policy["base_delay_seconds"],
+                                policy["max_delay_seconds"])
+                for attempt in range(
+                    2, policy["max_attempts"] + 1)],
+            "proof_note": "plan only; nothing sent, no proof "
+                          "advanced"}
+    try:
+        targets = _delivery_targets(state, params, envelope)
+    except TeamOSError as exc:
+        plan["targets"] = []
+        plan["target_error"] = str(exc)
+        return plan
+    rows = []
+    for target in targets:
+        row = {**target}
+        try:
+            packets = _chunk_packets(envelope,
+                                     target["recipient"],
+                                     target["channel"])
+            row["chunk_count"] = len(packets)
+            row["idempotency_keys"] = [
+                p["idempotency_key"] for p in packets]
+        except TeamOSError as exc:
+            row["encode_error"] = str(exc)
+        key = (f"{envelope['envelope_hash']}|"
+               f"{envelope['sequence']}|{target['recipient']}|"
+               f"{target['channel']}")
+        existing = _delivery_state(state)["records"].get(key)
+        row["existing_status"] = (existing or {}).get("status")
+        row["duplicate_would_be_idempotent"] = bool(
+            existing and existing["status"] in (
+                "delivered", "handed_off", "received_not_applied",
+                "pending_ack", "dead_lettered"))
+        rows.append(row)
+    plan["targets"] = rows
+    return plan
+
+
+def _delivery_status(state, params, now):
+    delivery = _delivery_state(state)
+    recipient = _identity(params.get("recipient"), "recipient",
+                          required=False)
+    records = [delivery["records"][key]
+               for key in sorted(delivery["records"])
+               if not recipient
+               or delivery["records"][key]["recipient"]
+               == recipient]
+    return {"deliveries": [_public_delivery(r) for r in records],
+            "summary": _delivery_summary(records) if records
+            else {"overall": "none", "counts": {}, "total": 0,
+                  "duplicates": 0},
+            "dead_letter_count": len(delivery["dead_letters"]),
+            "proof_levels": list(DELIVERY_PROOF_LEVELS),
+            "proof_note": "handed_off != received != applied; "
+                          "fixture != live"}
+
+
+def _delivery_dead_letters(state, params, now):
+    delivery = _delivery_state(state)
+    entries = [copy.deepcopy(delivery["dead_letters"][key])
+               for key in sorted(delivery["dead_letters"])]
+    return {"dead_letters": entries, "count": len(entries),
+            "proof_note": "dead-lettered is failed with a named "
+                          "reason and a bounded replay plan; it "
+                          "is never counted delivered or pending"}
+
+
+def _delivery_replay(state, params, now):
+    _strict_authorized(params)
+    delivery = _delivery_state(state, create=True)
+    key = _text(params.get("delivery_key") or "", "delivery_key",
+                required=False, limit=300)
+    if not key:
+        envelope_hash = _text(params.get("envelope_hash") or "",
+                              "envelope_hash", limit=64)
+        recipient = _identity(params.get("recipient"),
+                              "recipient")
+        channel = _channel(params)
+        sequence = _int_param(params, "sequence", 0, 1,
+                              1_000_000_000)
+        key = f"{envelope_hash}|{sequence}|{recipient}|{channel}"
+    entry = delivery["dead_letters"].get(key)
+    if entry is None:
+        raise TeamOSError(f"no dead letter {key!r}", "not_found")
+    if entry.get("replay_count", 0) >= MAX_DEAD_LETTER_REPLAYS:
+        raise TeamOSError(
+            f"dead letter replay cap {MAX_DEAD_LETTER_REPLAYS} "
+            "reached; refusing unbounded replay", "cap")
+    if entry["recipient"] not in state["members"]:
+        raise TeamOSError(
+            f"recipient {entry['recipient']!r} is no longer a "
+            "board member; replay refused", "unauthorized")
+    outbound = _find_outbound(state, entry["sender"],
+                              entry["stream"],
+                              entry["sequence"])
+    if outbound is None \
+            or outbound["envelope"]["envelope_hash"] \
+            != entry["envelope_hash"]:
+        raise TeamOSError(
+            "dead letter envelope is no longer tracked outbound; "
+            "replay cannot reconstruct it", "not_found")
+    envelope = outbound["envelope"]
+    secret = _secret_shaped(envelope)
+    if secret:
+        raise TeamOSError(
+            f"secret-shaped payload refused ({secret}); "
+            "replay sent nothing", "unauthorized")
+    entry["replay_count"] = entry.get("replay_count", 0) + 1
+    policy = _delivery_policy(params)
+    record = _deliver_one(
+        state, envelope,
+        {"recipient": entry["recipient"],
+         "channel": entry["channel"]},
+        params, policy, now, force=True)
+    if record["status"] != "dead_lettered":
+        delivery["dead_letters"].pop(key, None)
+    else:
+        delivery["dead_letters"][key]["replay_count"] = \
+            entry["replay_count"]
+    receipt = _receipt(
+        state, "transport_delivery_replay", envelope["sender"],
+        {"delivery_key": key, "status": record["status"],
+         "proof_level": record["proof_level"],
+         "replay_count": entry["replay_count"]}, now)
+    return {"delivery": _public_delivery(record),
+            "replay_count": entry["replay_count"],
+            "still_dead_lettered":
+                record["status"] == "dead_lettered",
+            "receipt_hash": receipt["hash"],
+            "proof_note": "replay proof follows the same ladder; "
+                          "fixture replay is never live delivery"}
+
+
 
 
 _LEGACY_STATES = {
@@ -3853,8 +4773,23 @@ _PLAIN = (
                 r"(?: for (?P<channel>file|http|telegram|"
                 r"whatsapp))?$"),
      "transport_encode", {}),
-    (re.compile(r"^(?:sync board|board sync)$", re.IGNORECASE),     "sync_board", {}),
-    (re.compile(r"^block (?P<lane>\S+) on (?P<blocker_kind>\w+)"
+    (re.compile(r"^(?:sync delivery status|delivery status)$"),
+     "delivery_status", {}),
+    (re.compile(r"^(?:sync dead letters|dead letters|"
+                r"delivery dead letters)$"),
+     "delivery_dead_letters", {}),
+    (re.compile(r"^(?:plan sync delivery|delivery plan)$"),
+     "delivery_plan", {}),
+    # Plain words can never authorize a send: this routes to the
+    # delivery action, which refuses without strict-boolean
+    # authorization and an injected sender seam.
+    (re.compile(r"^(?:deliver sync envelope|sync deliver)$"),
+     "delivery_deliver", {}),
+    (re.compile(r"^(?:sync board|board sync)$", re.IGNORECASE),
+     "sync_board", {}),
+    (re.compile(r"^claim (?P<title>.+) for (?P<member>\S+)$"),
+     "claim", {}),
+    (re.compile(r"^heartbeat (?P<lane>\S+)$"), "heartbeat", {}),    (re.compile(r"^block (?P<lane>\S+) on (?P<blocker_kind>\w+)"
                 r"(?: by (?P<member>\S+))?"
                 r"(?:\s*:\s*(?P<detail>.+))?$", re.IGNORECASE),
      "block"),
@@ -3895,7 +4830,8 @@ def _plain(query: str) -> tuple[str, dict[str, Any]]:
         "markdown/html/ascii', 'diff board', 'sync board', "
         "'sync board dry run', 'pack sync snapshot', "
         "'pack sync diff', 'sync transport status', "
-        "'sync retry plan', 'claim <title> for <member>', "
+        "'sync retry plan', 'sync delivery status', "
+        "'sync dead letters', 'plan sync delivery', 'claim <title> for <member>', "
         "'heartbeat <lane> by <member>', "
         "'block <lane> on ci by <member>: <detail>', "
         "'land <lane> by <member>: <evidence>', 'handover <lane> "
@@ -3914,6 +4850,8 @@ _ACTIONS = {
     "transport_pack": _transport_pack,
     "transport_receive": _transport_receive,
     "transport_mark_sent": _transport_mark_sent,
+    "delivery_deliver": _delivery_deliver,
+    "delivery_replay": _delivery_replay,
     "migrate_claims": _migrate_claims,
 }
 
@@ -3923,12 +4861,18 @@ _ACTIONS = {
 TRANSPORT_READ_ACTIONS = ("transport_status",
                           "transport_retry_plan",
                           "transport_encode",
-                          "transport_decode")
+                          "transport_decode",
+                          "delivery_status",
+                          "delivery_plan",
+                          "delivery_dead_letters")
 _TRANSPORT_READS = {
     "transport_status": _transport_status,
     "transport_retry_plan": _transport_retry_plan,
     "transport_encode": _transport_encode,
     "transport_decode": _transport_decode,
+    "delivery_status": _delivery_status,
+    "delivery_plan": _delivery_plan,
+    "delivery_dead_letters": _delivery_dead_letters,
 }
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
                 "decisions") + TRANSPORT_READ_ACTIONS
@@ -3974,7 +4918,17 @@ def team_os(action: str = "snapshot", query: str = "",
             accept_baseline: bool = False,
             base_delay_seconds: int = 0,
             max_delay_seconds: int = 0, max_attempts: int = 0,
-            path: str | None = None,            now: float | None = None) -> dict[str, Any]:
+            authorized: Any = None, recipients: Any = None,
+            allowed_channels: Any = None,
+            ack_timeout_seconds: int = 0,
+            max_total_sleep_seconds: int = 0,
+            delivery_key: str = "", envelope_hash: str = "",
+            delivery_sender: Any = None,
+            delivery_ack_waiter: Any = None,
+            delivery_clock: Any = None,
+            delivery_sleeper: Any = None,
+            path: str | None = None,
+            now: float | None = None) -> dict[str, Any]:
     """Run one Team OS action; returns a JSON-shaped dict.
 
     ``action="plain"`` with ``query`` parses plain words. Mutations
@@ -4011,6 +4965,11 @@ def team_os(action: str = "snapshot", query: str = "",
                   "retry_plan": "transport_retry_plan",
                   "encode_sync": "transport_encode",
                   "decode_sync": "transport_decode",
+                  "deliver_sync": "delivery_deliver",
+                  "sync_delivery": "delivery_deliver",
+                  "delivery": "delivery_deliver",
+                  "replay_dead_letter": "delivery_replay",
+                  "dead_letters": "delivery_dead_letters",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
         moment = _now(now)
@@ -4040,7 +4999,21 @@ def team_os(action: str = "snapshot", query: str = "",
                   "accept_baseline": accept_baseline,
                   "base_delay_seconds": base_delay_seconds,
                   "max_delay_seconds": max_delay_seconds,
-                  "max_attempts": max_attempts}
+                  "max_attempts": max_attempts,
+                  "authorized": authorized,
+                  "recipients": recipients,
+                  "allowed_channels": allowed_channels,
+                  "ack_timeout_seconds": ack_timeout_seconds,
+                  "max_total_sleep_seconds":
+                      max_total_sleep_seconds,
+                  "delivery_key": delivery_key,
+                  "envelope_hash": envelope_hash,
+                  # Injected seams are Python-caller only; they
+                  # never ride JSON, receipts, or the endpoint.
+                  "_delivery_sender": delivery_sender,
+                  "_delivery_ack_waiter": delivery_ack_waiter,
+                  "_delivery_clock": delivery_clock,
+                  "_delivery_sleeper": delivery_sleeper}
         if action == "sync_board" and diff_only:
             params["dry_run"] = True
         if action == "plain":
@@ -4127,7 +5100,18 @@ def register(registry: Any) -> None:
             "ack tracking, computed retry backoff, and pure "
             "file/http-payload/telegram/whatsapp channel "
             "encode/decode with hash-verified reassembly; encoded "
-            "is never claimed delivered), and legacy claim "
+            "is never claimed delivered), sync delivery over those "
+            "envelopes through an injected per-channel sender "
+            "seam (file/http-payload/telegram/whatsapp) under "
+            "strict-boolean batch authorization and a "
+            "board-member/channel allowlist, secret-shaped "
+            "payloads refused, hash-chained chunk receipts, "
+            "bounded ack-timeout retry with injected "
+            "clock/sleeper, per-recipient partial delivery "
+            "named, idempotent duplicates, dead-letter queue "
+            "with bounded replay; fixture evidence is never "
+            "live and delivered requires a peer ack, and "
+            "legacy claim "
             "migration (import/sync/migration require a named member "
             "known to the board unless dry_run). "
             "Blocked and landed lanes emit parallel successor lanes "
@@ -4136,7 +5120,8 @@ def register(registry: Any) -> None:
             "'claim <title> for <member>', 'block <lane> on ci by "
             "<member>', 'land <lane> by <member>: <evidence>', "
             "'handover <lane> to <member> by <member>', 'pack sync "
-            "snapshot', 'sync transport status'. It "
+            "snapshot', 'sync transport status', 'sync "
+            "delivery status', 'sync dead letters'. It "
             "coordinates claims and emits work; it does not execute "
             "lanes or merge PRs."
         ),
@@ -4155,14 +5140,18 @@ def register(registry: Any) -> None:
             "transport_status": Capability.DB_READ,
             "transport_retry_plan": Capability.DB_READ,
             "transport_encode": Capability.DB_READ,
-            "transport_decode": Capability.DB_READ,        },
-        needs_brain=False,
+            "transport_decode": Capability.DB_READ,
+            "delivery_status": Capability.DB_READ,
+            "delivery_plan": Capability.DB_READ,
+            "delivery_dead_letters": Capability.DB_READ,
+        },        needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
         metadata={"graph": {
             "inputs": ["team.member", "team.lane-claim",
                        "team.decision", "team.board-snapshot",
                        "team.legacy-claims",
-                       "team.sync-envelope"],
+                       "team.sync-envelope",
+                       "team.delivery-authorization"],
             "outputs": ["team.status-board", "team.successor-lane",
                         "team.decision-receipt", "team.merge-train",
                         "team.board-snapshot",
@@ -4170,7 +5159,9 @@ def register(registry: Any) -> None:
                         "team.board-render",
                         "team.board-sync",
                         "team.sync-envelope",
-                        "team.sync-ack"],
+                        "team.sync-ack",
+                        "team.sync-delivery",
+                        "team.dead-letter"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -4183,11 +5174,14 @@ def register(registry: Any) -> None:
                       "export_board|render_board|import_board|"
                       "sync_board|transport_pack|"
                       "transport_receive|transport_mark_sent|"
+                      "delivery_deliver|delivery_replay|"
                       "migrate_claims (writes) | "
                       "snapshot|train|verify|members|lanes|"
                       "decisions|transport_status|"
                       "transport_retry_plan|transport_encode|"
-                      "transport_decode (pure reads) | plain",
+                      "transport_decode|delivery_status|"
+                      "delivery_plan|delivery_dead_letters "
+                      "(pure reads) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
                       "mutations; lane owner unless override)",
@@ -4262,11 +5256,27 @@ def register(registry: Any) -> None:
                                   "(computed, never slept)",
             "max_delay_seconds": "int — retry backoff cap",
             "max_attempts": "int — retry attempt ceiling",
+            "authorized": "bool — strict True only, per "
+                          "delivery batch; 'true'/1 refused",
+            "recipients": "list — [{recipient, channel}] "
+                          "board-member targets (delivery)",
+            "allowed_channels": "list — channel allowlist "
+                                "subset for the batch",
+            "ack_timeout_seconds": "int — ack wait timeout; "
+                                   "0 = handed_off only, "
+                                   "never delivered",
+            "max_total_sleep_seconds": "int — backoff sleep "
+                                       "budget per recipient",
+            "delivery_key": "str — dead-letter key "
+                            "(delivery_replay)",
+            "envelope_hash": "str — dead-letter lookup with "
+                             "recipient/channel/sequence",
         },
         examples=["status board", "who is idle", "export board",
                   "diff board", "sync board dry run",
                   "pack sync snapshot", "sync transport status",
-                  "sync retry plan",
+                  "sync retry plan", "sync delivery status",
+                  "sync dead letters", "plan sync delivery",
                   "render board as markdown",
                   "render board as html",
                   "claim ci queue audit for Striker",
@@ -4301,8 +5311,15 @@ def register(registry: Any) -> None:
                      accept_baseline: bool = False,
                      base_delay_seconds: int = 0,
                      max_delay_seconds: int = 0,
-                     max_attempts: int = 0) -> dict[str, Any]:        return team_os(
-            action=action, query=query, member=member, lane=lane,
+                     max_attempts: int = 0,
+                     authorized: Any = None,
+                     recipients: Any = None,
+                     allowed_channels: Any = None,
+                     ack_timeout_seconds: int = 0,
+                     max_total_sleep_seconds: int = 0,
+                     delivery_key: str = "",
+                     envelope_hash: str = "") -> dict[str, Any]:
+        return team_os(            action=action, query=query, member=member, lane=lane,
             title=title, department=department,
             departments=departments, files=files,
             blocker_kind=blocker_kind, detail=detail,
@@ -4323,4 +5340,10 @@ def register(registry: Any) -> None:
             accept_baseline=accept_baseline,
             base_delay_seconds=base_delay_seconds,
             max_delay_seconds=max_delay_seconds,
-            max_attempts=max_attempts)
+            max_attempts=max_attempts,
+            authorized=authorized, recipients=recipients,
+            allowed_channels=allowed_channels,
+            ack_timeout_seconds=ack_timeout_seconds,
+            max_total_sleep_seconds=max_total_sleep_seconds,
+            delivery_key=delivery_key,
+            envelope_hash=envelope_hash)
