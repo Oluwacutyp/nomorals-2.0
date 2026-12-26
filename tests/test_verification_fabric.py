@@ -17241,3 +17241,409 @@ class Delivery723AuditWatchDeliveryTests(
                         watched[self.WATCH_RECEIPT]}))
         self.assertEqual(code, 200)
         self.assertTrue(_json.loads(payload)["valid"])
+
+
+class Delivery771AuditWatchTests(unittest.TestCase):
+    """Delivery audit + audit-watch + verify over
+    PR771 summary-only delivery receipts (stacked on
+    #771): sent vs plan-only recount, present-or-null
+    totals never zero-filled, delivery keys re-derived
+    (mismatch critical, duplicates counted), forged
+    external/fixed/gating/fixture-live claims
+    critical, sealed zero thresholds,
+    external_send_claimed=false, fixed_claimed=false,
+    gating_authorized=false always, fixture!=live,
+    ack/watch!=fixed, plain-word audit/watch/verify
+    only, GET pure-read, previous-audit POST-only,
+    POST parity."""
+
+    AUDIT = fabric.DELIVERY771_AUDIT_ACTION
+    AUDIT_VERIFY = fabric.DELIVERY771_AUDIT_VERIFY_ACTION
+    WATCH = fabric.DELIVERY771_AUDIT_WATCH_ACTION
+    WATCH_VERIFY = \
+        fabric.DELIVERY771_AUDIT_WATCH_VERIFY_ACTION
+    B = ("hardening_watch" + "_delivery_audit_watch" * 9
+         + "_delivery_audit_watch_delivery_audit_watch")
+    RECEIPTS = B + "_delivery_receipts"
+    CLAIMED = B + "_delivery_claimed_totals"
+    AUDIT_RECEIPT = B + "_delivery_audit_receipt"
+    AUDIT_PRIOR = B + "_delivery_audit_prior"
+    WATCH_RECEIPT = B + "_delivery_audit_watch_receipt"
+
+    def _base(self):
+        return Delivery723AuditWatchDeliveryTests()
+
+    def _sent(self):
+        _watched, _calls, report = self._base()._sent()
+        return report[fabric.
+                      DELIVERY723_AUDIT_WATCH_DELIVERY_RECEIPT_KEY]  # noqa: E501
+
+    def _plan_only(self):
+        base = self._base()
+        _b, _a, watched = base._watch()
+        report = \
+            fabric.deliver_delivery723_audit_watch_delivery(
+                watched)
+        return report[fabric.
+                      DELIVERY723_AUDIT_WATCH_DELIVERY_RECEIPT_KEY]  # noqa: E501
+
+    @staticmethod
+    def _copy(value):
+        import copy as _copy_module
+        return _copy_module.deepcopy(value)
+
+    def _rehash(self, forged, key="receipt_sha256"):
+        core = {k: v for k, v in forged.items()
+                if k != key}
+        forged[key] = fabric._sha(core)
+        return forged
+
+    def _codes(self, audit):
+        return [row["code"] for row in audit["findings"]]
+
+    def test_clean_audit_recount_and_verify(self):
+        receipts = [self._sent(), self._plan_only()]
+        audit = fabric.audit_delivery771_delivery(receipts)
+        self.assertTrue(audit["clean"], audit)
+        self.assertEqual(audit["totals"]["receipts"], 2)
+        self.assertEqual(audit["totals"]["sent"], 1)
+        self.assertEqual(audit["totals"]["plan_only"], 1)
+        self.assertFalse(audit["external_send_claimed"])
+        self.assertFalse(audit["fixed_claimed"])
+        self.assertFalse(audit["gating_authorized"])
+        self.assertEqual(
+            audit["thresholds"],
+            {"critical": 0, "high": 0, "medium": 0,
+             "low": 0})
+        verified = fabric.verify_delivery771_audit(
+            audit, receipts)
+        self.assertTrue(verified["valid"], verified)
+        self.assertTrue(verified["rederived_audit"])
+        self.assertFalse(verified["gating_authorized"])
+
+    def test_present_or_null_totals_never_zero_filled(self):
+        audit = fabric.audit_delivery771_delivery(
+            [self._sent()])
+        self.assertEqual(audit["totals"]["sent"], 1)
+        self.assertIsNone(audit["totals"]["plan_only"])
+        self.assertIsNone(
+            audit["totals"]["sender_reported_failed"])
+        self.assertIsNone(
+            audit["totals"]["duplicate_delivery_keys"])
+        self.assertNotIn(0, audit["totals"].values())
+        claimed = fabric.audit_delivery771_delivery(
+            [self._sent()],
+            claimed_totals={"sent": 1, "plan_only": 0})
+        self.assertIn("zero_filled_total",
+                      self._codes(claimed))
+        row = [r for r in claimed["findings"]
+               if r["code"] == "zero_filled_total"][0]
+        self.assertEqual(row["severity"], "critical")
+        self.assertFalse(claimed["clean"])
+
+    def test_claimed_totals_recount_mismatch_critical(self):
+        receipts = [self._sent(), self._plan_only()]
+        audit = fabric.audit_delivery771_delivery(
+            receipts,
+            claimed_totals={"sent": 2, "plan_only": 1,
+                            "receipts": 2})
+        self.assertIn("totals_recount_mismatch",
+                      self._codes(audit))
+        self.assertFalse(audit["clean"])
+        ok = fabric.audit_delivery771_delivery(
+            receipts,
+            claimed_totals={"sent": 1, "plan_only": 1,
+                            "receipts": 2,
+                            "rung_down": None})
+        self.assertTrue(ok["clean"], ok)
+
+    def test_delivery_key_rederived_mismatch_critical(self):
+        sent = self._sent()
+        key = fabric._delivery771_key(sent)
+        carried = self._copy(sent)
+        carried["delivery_key"] = key
+        self._rehash(carried)
+        audit = fabric.audit_delivery771_delivery([carried])
+        self.assertTrue(audit["clean"], audit)
+        self.assertEqual(audit["delivery_keys"], [key])
+        forged = self._copy(sent)
+        forged["delivery_key"] = "0" * 64
+        self._rehash(forged)
+        audit = fabric.audit_delivery771_delivery([forged])
+        self.assertIn("delivery_key_mismatch",
+                      self._codes(audit))
+        row = [r for r in audit["findings"]
+               if r["code"] == "delivery_key_mismatch"][0]
+        self.assertEqual(row["severity"], "critical")
+
+    def test_duplicate_keys_counted(self):
+        sent = self._sent()
+        audit = fabric.audit_delivery771_delivery(
+            [sent, self._copy(sent), self._plan_only()])
+        self.assertEqual(
+            audit["totals"]["duplicate_delivery_keys"], 1)
+        self.assertEqual(
+            len(audit["duplicate_delivery_keys"]), 1)
+        self.assertIn("duplicate_delivery_key",
+                      self._codes(audit))
+        self.assertFalse(audit["clean"])
+        self.assertEqual(audit["totals"]["sent"], 2)
+
+    def test_forged_claims_critical_rehashed(self):
+        cases = [
+            ("external_send_claimed",
+             "forged_external_claim"),
+            ("fixed_claimed", "forged_fixed_claim"),
+            ("gating_authorized", "forged_gating_claim"),
+            ("scheduler_claimed", "forged_gating_claim"),
+            ("fixture_as_live", "fixture_as_live"),
+            ("live_claimed", "fixture_as_live"),
+        ]
+        for claim, code in cases:
+            forged = self._copy(self._sent())
+            forged[claim] = True
+            self._rehash(forged)
+            audit = fabric.audit_delivery771_delivery(
+                [forged])
+            self.assertIn(code, self._codes(audit), claim)
+            row = [r for r in audit["findings"]
+                   if r["code"] == code][0]
+            self.assertEqual(
+                row["severity"], "critical", claim)
+            self.assertFalse(
+                audit["external_send_claimed"])
+            self.assertFalse(audit["fixed_claimed"])
+            self.assertFalse(audit["gating_authorized"])
+        forged = self._copy(self._sent())
+        forged["ack_is_not_fixed"] = False
+        self._rehash(forged)
+        audit = fabric.audit_delivery771_delivery([forged])
+        self.assertIn("ack_counted_as_fixed",
+                      self._codes(audit))
+
+    def test_tamper_status_and_sent_no_hash(self):
+        tampered = self._copy(self._sent())
+        tampered["status"] = "plan_only_no_sender"
+        audit = fabric.audit_delivery771_delivery(
+            [tampered])
+        self.assertIn("receipt_hash_mismatch",
+                      self._codes(audit))
+        forged = self._copy(self._sent())
+        forged["sender_result_sha256"] = None
+        self._rehash(forged)
+        audit = fabric.audit_delivery771_delivery([forged])
+        self.assertIn("sent_without_sender_hash",
+                      self._codes(audit))
+        forged = self._copy(self._sent())
+        forged["status"] = "delivered_everywhere"
+        self._rehash(forged)
+        audit = fabric.audit_delivery771_delivery([forged])
+        self.assertIn("status_outside_vocabulary",
+                      self._codes(audit))
+        self.assertIsNone(audit["totals"]["sent"])
+
+    def test_empty_secret_and_caps_refuse_named(self):
+        audit = fabric.audit_delivery771_delivery([])
+        self.assertIn("empty_receipt_set",
+                      self._codes(audit))
+        self.assertIsNone(audit["totals"]["receipts"])
+        self.assertIsNone(audit["totals"]["sent"])
+        secret = "ghp_" + "g" * 24
+        poisoned = self._copy(self._sent())
+        poisoned["plain_summary"] = secret
+        with self.assertRaises(ValueError) as caught:
+            fabric.audit_delivery771_delivery([poisoned])
+        self.assertNotIn("g" * 24, str(caught.exception))
+        with self.assertRaises(ValueError):
+            fabric.audit_delivery771_delivery(
+                [self._sent()]
+                * (fabric.MAX_ALERT_DELIVERY_RECEIPTS + 1))
+
+    def test_watch_baseline_no_change_and_verify(self):
+        receipts = [self._sent(), self._plan_only()]
+        audit = fabric.audit_delivery771_delivery(receipts)
+        watched = fabric.watch_delivery771_audit(
+            None, audit)
+        self.assertEqual(watched["event_names"],
+                         ["baseline"])
+        self.assertTrue(watched["clean"])
+        self.assertFalse(watched["gating_authorized"])
+        again = fabric.watch_delivery771_audit(
+            audit, audit)
+        self.assertEqual(again["event_names"],
+                         ["no_change"])
+        verified = fabric.verify_delivery771_audit_watch(
+            again, audit, audit)
+        self.assertTrue(verified["valid"], verified)
+        self.assertFalse(verified["fixed_claimed"])
+
+    def test_watch_dirty_resolved_not_fixed(self):
+        clean = fabric.audit_delivery771_delivery(
+            [self._sent()])
+        forged = self._copy(self._sent())
+        forged["external_send_claimed"] = True
+        self._rehash(forged)
+        dirty = fabric.audit_delivery771_delivery([forged])
+        watched = fabric.watch_delivery771_audit(
+            clean, dirty)
+        self.assertFalse(watched["clean"])
+        self.assertIn("critical_present",
+                      watched["event_names"])
+        self.assertIn("forged_claim_present",
+                      watched["event_names"])
+        self.assertFalse(watched["gating_authorized"])
+        recovered = fabric.watch_delivery771_audit(
+            dirty, clean)
+        self.assertIn("finding_resolved",
+                      recovered["event_names"])
+        self.assertIn("recovered",
+                      recovered["event_names"])
+        self.assertFalse(recovered["fixed_claimed"])
+        verified = fabric.verify_delivery771_audit_watch(
+            recovered, dirty, clean)
+        self.assertTrue(verified["valid"], verified)
+
+    def test_verify_refuses_forged_no_change_rehashed(self):
+        clean = fabric.audit_delivery771_delivery(
+            [self._sent()])
+        forged = self._copy(self._sent())
+        forged["fixed_claimed"] = True
+        self._rehash(forged)
+        dirty = fabric.audit_delivery771_delivery([forged])
+        watched = fabric.watch_delivery771_audit(
+            clean, dirty)
+        forged_watch = self._copy(
+            watched[self.WATCH_RECEIPT])
+        forged_watch["events"] = [{
+            "event": "no_change", "severity": "low",
+            "code": None}]
+        forged_watch["event_names"] = ["no_change"]
+        forged_watch["clean"] = True
+        self._rehash(forged_watch,
+                     key="watch_receipt_sha256")
+        verified = fabric.verify_delivery771_audit_watch(
+            forged_watch)
+        self.assertFalse(verified["valid"])
+        # Raised thresholds / gating on the audit
+        # receipt itself are refused even rehashed.
+        forged_audit = self._copy(
+            dirty[self.AUDIT_RECEIPT])
+        forged_audit["thresholds"] = {
+            "critical": 5, "high": 0, "medium": 0,
+            "low": 0}
+        forged_audit["gating_authorized"] = True
+        forged_audit["totals"]["plan_only"] = 0
+        self._rehash(forged_audit,
+                     key="audit_receipt_sha256")
+        verified = fabric.verify_delivery771_audit(
+            forged_audit)
+        self.assertFalse(verified["valid"])
+        self.assertIn("forged_gating_claim",
+                      verified["findings"])
+        self.assertIn("zero_filled_total",
+                      verified["findings"])
+        with self.assertRaises(ValueError):
+            fabric.watch_delivery771_audit(
+                None, forged_audit)
+
+    def test_plain_status_and_endpoint_parity(self):
+        phrase = (
+            "proof alert delivery hardening audit watch"
+            + " delivery audit watch" * 9
+            + " delivery audit watch delivery audit watch"
+            " delivery")
+        for text, action in (
+                (f"audit {phrase} audit", self.AUDIT),
+                (f"verify {phrase} audit",
+                 self.AUDIT_VERIFY),
+                (f"watch {phrase} audit watch",
+                 self.WATCH),
+                (f"verify {phrase} audit watch",
+                 self.WATCH_VERIFY)):
+            parsed = parse_plain(text)
+            self.assertEqual(
+                parsed["action"], action, text)
+        for text in (f"deliver {phrase} audit",
+                     f"send {phrase} audit watch",
+                     f"authorize {phrase} audit"):
+            parsed = parse_plain(text)
+            self.assertNotIn(
+                (parsed or {}).get("action"),
+                (self.AUDIT, self.AUDIT_VERIFY,
+                 self.WATCH, self.WATCH_VERIFY), text)
+        for action in (self.AUDIT, self.AUDIT_VERIFY,
+                       self.WATCH, self.WATCH_VERIFY):
+            self.assertIn(action, fabric.READ_ACTIONS)
+        status = verification_fabric("status")
+        self.assertEqual(
+            status["bounds"]
+            ["delivery771_audit_findings"],
+            dict(fabric.DELIVERY771_AUDIT_FINDINGS))
+        self.assertEqual(
+            status["bounds"]
+            ["delivery771_audit_watch_events"],
+            dict(fabric.DELIVERY771_AUDIT_WATCH_EVENTS))
+        # Endpoint parity: GET audit/watch/verify are
+        # pure reads, previous-audit evidence is
+        # POST-only, POST parity holds.
+        import json as _json
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        service = object.__new__(DevonEndpoints)
+        receipts = [self._sent(), self._plan_only()]
+        audit = fabric.audit_delivery771_delivery(receipts)
+        watched = fabric.watch_delivery771_audit(
+            None, audit)
+
+        def request(method, query=None, body=None):
+            return SimpleNamespace(
+                handler=SimpleNamespace(command=method),
+                query=query or {},
+                json=lambda: body or {})
+
+        # GET audit is a pure read; POST parity holds.
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action": self.AUDIT,
+                    self.RECEIPTS: _json.dumps(receipts)}))
+        self.assertEqual(code, 200)
+        self.assertTrue(_json.loads(payload)["clean"])
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action": self.AUDIT,
+                    self.RECEIPTS: receipts}))
+        self.assertEqual(code, 200)
+        self.assertTrue(_json.loads(payload)["clean"])
+        # Previous-audit evidence is POST-only.
+        with self.assertRaises(HttpError) as caught:
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action": self.WATCH,
+                    self.AUDIT_RECEIPT: _json.dumps(
+                        audit[self.AUDIT_RECEIPT]),
+                    self.AUDIT_PRIOR: _json.dumps(
+                        audit[self.AUDIT_RECEIPT])}))
+        self.assertEqual(caught.exception.status, 405)
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action": self.WATCH,
+                    self.AUDIT_RECEIPT:
+                        audit[self.AUDIT_RECEIPT],
+                    self.AUDIT_PRIOR:
+                        audit[self.AUDIT_RECEIPT]}))
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            _json.loads(payload)["event_names"],
+            ["no_change"])
+        # GET watch-verify is a pure read.
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action": self.WATCH_VERIFY,
+                    self.WATCH_RECEIPT: _json.dumps(
+                        watched[self.WATCH_RECEIPT])}))
+        self.assertEqual(code, 200)
+        self.assertTrue(_json.loads(payload)["valid"])
