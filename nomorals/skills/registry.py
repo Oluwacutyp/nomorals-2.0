@@ -313,6 +313,10 @@ class SkillRegistry:
         documented extension point, not a half-built dependency.
         Returns entries with a ``score`` key, best first.
         """
+        if not isinstance(query, str):
+            raise ValueError("query must be a string")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be an integer of at least 1")
         terms = _tokens(query)
         if not terms:
             return []
@@ -340,7 +344,7 @@ class SkillRegistry:
                 hit["score"] = round(score, 2)
                 scored.append((score, hit))
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        return [hit for _, hit in scored[:max(1, limit)]]
+        return [hit for _, hit in scored[:limit]]
 
     def recommend(self, task_description: str, limit: int = 5,
                   quality: dict[str, float] | None = None
@@ -352,7 +356,9 @@ class SkillRegistry:
         from ``SkillBench``) and reliable skills rank above flaky ones
         with similar textual fit.
         """
-        hits = self.search(task_description, limit=max(1, limit) * 3)
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be an integer of at least 1")
+        hits = self.search(task_description, limit=limit * 3)
         quality = quality or {}
         ranked: list[tuple[float, dict[str, Any]]] = []
         for hit in hits:
@@ -361,7 +367,7 @@ class SkillRegistry:
             ranked.append((final, hit))
         ranked.sort(key=lambda pair: pair[0], reverse=True)
         out = []
-        for final, hit in ranked[:max(1, limit)]:
+        for final, hit in ranked[:limit]:
             hit = dict(hit)
             hit["rank_score"] = round(final, 2)
             out.append(hit)

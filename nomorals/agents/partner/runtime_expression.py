@@ -2722,6 +2722,12 @@ class RuntimeExpressionMixin:
         registry = SimpleNamespace(
             context=self.context,
             tools=getattr(self.context, "tools", None))
+        if verb in ("actions", "caps", "filebook", "packs", "help"):
+            # Wave 244 parity reads, same query every surface uses;
+            # plain words reach here identically on Telegram/WhatsApp.
+            from ...skills.query import format_skills_query, skills_query
+            return format_skills_query(
+                skills_query(verb, context=self.context, limit=24))
         simple = {
             "list": "list", "ls": "list", "status": "status",
             "show": "get", "info": "get", "get": "get",

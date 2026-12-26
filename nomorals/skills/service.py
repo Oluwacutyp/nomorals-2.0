@@ -68,7 +68,7 @@ def allow_env_for(actor: str = "owner") -> bool:
         return True
     if raw in ("off", "0", "false", "no"):
         return False
-    return (actor or "").split(":")[0] in ("owner", "cli")
+    return isinstance(actor, str) and actor.split(":")[0] in ("owner", "cli")
 
 
 class SkillService:
@@ -104,8 +104,9 @@ class SkillService:
     def compiled_store(self):  # CompiledSkillStore, lazy (fs only)
         if self._compiled_store is None:
             from .compiler import CompiledSkillStore
-            base = (self.home / "skills" / "compiled") if self.home \
-                else None
+            # Owner env knob wins over the home-derived default.
+            base = None if os.environ.get("NM_SKILLS_COMPILED_DIR") else \
+                ((self.home / "skills" / "compiled") if self.home else None)
             self._compiled_store = CompiledSkillStore(base)
         return self._compiled_store
 
@@ -208,8 +209,23 @@ class SkillService:
         wiring/retries/timeout_s) override the defaults."""
         if isinstance(tools, str):
             tool_list = [t.strip() for t in tools.split(",") if t.strip()]
+        elif tools is None:
+            tool_list = []
+        elif isinstance(tools, (list, tuple)) and all(
+                isinstance(t, str) and t.strip() for t in tools):
+            tool_list = [t.strip() for t in tools]
         else:
-            tool_list = [str(t) for t in (tools or []) if str(t).strip()]
+            raise ValueError("tools must be a list of non-empty strings "
+                             "or a comma-separated string")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("name must be a non-empty string")
+        if not isinstance(description, str):
+            raise ValueError("description must be a string")
+        tags = overrides.get("tags")
+        if tags is not None and (isinstance(tags, str) or not isinstance(
+                tags, (list, tuple)) or any(
+                not isinstance(t, str) or not t.strip() for t in tags)):
+            raise ValueError("tags must be a list of non-empty strings")
         manifest: dict[str, Any] = {
             "name": name,
             "version": "1.0.0",
@@ -319,11 +335,11 @@ class SkillService:
                 try:
                     return json.loads(str(data)), ""
                 except ValueError:
-                    return None, f"no such manifest file: {data}"
+                    return None, "no such manifest file"
             try:
                 return json.loads(path.read_text(encoding="utf-8")), ""
             except (OSError, ValueError) as exc:
-                return None, f"could not read manifest {path}: {exc}"
+                return None, "could not read manifest file"
         return data, ""
 
     def enable(self, name: str) -> dict:

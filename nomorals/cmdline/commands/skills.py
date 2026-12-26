@@ -105,11 +105,26 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         lib_args = argparse.Namespace(**{**vars(args), "action": "list"})
         return _cmd_skill(lib_args, context)
 
-    svc = _service(context, action)
+    # Wave 244: every verb delegates to the parity query (same
+    # SkillService/store); this module keeps legacy rendering shapes.
+    from types import SimpleNamespace as _NS
+    from ...core.policy import CapabilitySet as _Caps
+    from ...skills.query import skills_query as _query
+    _ctx = _NS(db=db, tools=getattr(context, "tools", None), actor="cli",
+               capabilities=_Caps.role("owner"),
+               settings=getattr(context, "settings", None),
+               extras=getattr(context, "extras", None))
+    def q(act, **kw):
+        return _query(act, context=_ctx, **kw)
+    def payload_of(out, **extra):
+        if not out.get("ok"):
+            return {"ok": False, "error": out.get("error", "failed"), **extra}
+        return {"ok": True, **extra}
 
     if action == "list":
-        payload = svc.list_packages()
-        items = payload["skills"]
+        out = q("list", limit=10000)
+        items = out.get("items") or []
+        payload = {"skills": items}
         if not items:
             _emit(args, {"skills": items},
                   "no skill packages installed — scaffold one: "
@@ -134,7 +149,8 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
             print("skill get needs a name — nm skill get <name>",
                   file=sys.stderr)
             return 2
-        payload = svc.get(name, version)
+        out = q("show", name=name, version=version)
+        payload = payload_of(out, skill=out.get("skill") or {})
         if not payload["ok"]:
             return _fail(action, payload)
         skill = payload["skill"]
@@ -156,11 +172,14 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
                      getattr(args, "input", "") or "").strip()
         tags = [t.strip() for t in
                 (getattr(args, "tags", "") or "").split(",") if t.strip()]
-        manifest = svc.scaffold(
-            name, getattr(args, "description", "") or "",
-            tools=raw_tools, tags=tags,
-            **({"version": version} if version else {}))
-        check = svc.validate(manifest)
+        manifest = q("scaffold", name=name,
+                     description=getattr(args, "description", "") or "",
+                     tools=raw_tools, tags=tags,
+                     version=version).get("manifest") or {}
+        _chk = q("validate", manifest=manifest)
+        check = {"ok": bool(_chk.get("valid")),
+                 "errors": _chk.get("errors") or [],
+                 "warnings": _chk.get("warnings") or []}
         _emit(args, manifest,
               json.dumps(manifest, indent=2)
               + ("\n# valid — save as JSON, then: nm skill install "
@@ -174,7 +193,10 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         except (ValueError, OSError) as exc:
             print(f"skill validate: {exc}", file=sys.stderr)
             return 1
-        payload = svc.validate(data)
+        _out = q("validate", manifest=data)
+        payload = {"ok": bool(_out.get("valid")),
+                   "errors": _out.get("errors") or [],
+                   "warnings": _out.get("warnings") or []}
         lines = [f"manifest {'VALID' if payload['ok'] else 'INVALID'}"]
         lines += [f"  error: {e}" for e in payload["errors"]]
         lines += [f"  warning: {w}" for w in payload["warnings"]]
@@ -187,7 +209,8 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         except (ValueError, OSError) as exc:
             print(f"skill install: {exc}", file=sys.stderr)
             return 1
-        payload = svc.install(data)
+        _out = q("install", manifest=data)
+        payload = payload_of(_out, skill=_out.get("skill") or {})
         if not payload["ok"]:
             return _fail(action, payload)
         installed = payload["skill"]
@@ -203,7 +226,8 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         except (ValueError, OSError) as exc:
             print(f"skill import: {exc}", file=sys.stderr)
             return 1
-        payload = svc.import_package(data)
+        _out = q("import", package=data)
+        payload = payload_of(_out, skill=_out.get("skill") or {})
         if not payload["ok"]:
             return _fail(action, payload)
         installed = payload["skill"]
@@ -217,7 +241,8 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
             print("skill export needs a name — nm skill export <name>",
                   file=sys.stderr)
             return 2
-        payload = svc.export(name, version)
+        _out = q("export", name=name, version=version)
+        payload = payload_of(_out, package=_out.get("package") or {})
         if not payload["ok"]:
             return _fail(action, payload)
         _emit(args, payload["package"],
@@ -229,8 +254,7 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
             print(f"skill {action} needs a name — nm skill {action} <name>",
                   file=sys.stderr)
             return 2
-        payload = svc.enable(name) if action == "enable" \
-            else svc.disable(name)
+        payload = payload_of(q(action, name=name))
         if not payload["ok"]:
             return _fail(action, payload)
         _emit(args, {"name": name, "enabled": action == "enable"},
@@ -243,7 +267,8 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
             print("skill pin needs a name and version — nm skill pin "
                   "<name> --version <v>", file=sys.stderr)
             return 2
-        payload = svc.pin(name, target)
+        _out = q("pin", name=name, version=target)
+        payload = payload_of(_out, skill=_out.get("skill") or {})
         if not payload["ok"]:
             return _fail(action, payload)
         _emit(args, payload, f"skill {name!r} pinned to v{target}")
@@ -253,7 +278,10 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         if not name:
             print("skill versions needs a name", file=sys.stderr)
             return 2
-        payload = svc.versions(name)
+        _out = q("versions", name=name, limit=10000)
+        payload = payload_of(
+            _out, versions=[i["version"] for i in _out.get("items") or []],
+            active_version=_out.get("active_version"))
         if not payload["ok"]:
             return _fail(action, payload)
         lines = [f"  {'* ' if v == payload['active_version'] else '  '}"
@@ -269,7 +297,8 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
             print("skill diff needs name + two versions — nm skill diff "
                   "<name> --version <v1> --input <v2>", file=sys.stderr)
             return 2
-        payload = svc.diff(name, version, v2)
+        _out = q("diff", name=name, version=version, to_version=v2)
+        payload = payload_of(_out, changes=_out.get("changes") or [])
         if not payload["ok"]:
             return _fail(action, payload)
         changes = payload["changes"] or ["(no differences)"]
@@ -279,7 +308,9 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         return 0
 
     if action == "verify":
-        payload = svc.verify(name)
+        _out = q("verify", name=name, limit=10000)
+        payload = {"ok": bool(_out.get("verified")),
+                   "problems": _out.get("items") or []}
         if payload["ok"]:
             _emit(args, payload,
                   "all stored skill manifests match their install "
@@ -295,7 +326,8 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         if not name:
             print("skill uninstall needs a name", file=sys.stderr)
             return 2
-        payload = svc.uninstall(name, version)
+        _out = q("uninstall", name=name, version=version)
+        payload = payload_of(_out, removed=_out.get("removed", 0))
         if not payload["ok"]:
             return _fail(action, payload)
         _emit(args, payload,
@@ -311,8 +343,9 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
             print(f"skill {action} needs a query — nm skill {action} "
                   "<words>", file=sys.stderr)
             return 2
-        payload = svc.search(query) if action == "search" \
-            else svc.recommend(query)
+        _out = q(action, query=query, limit=10000)
+        payload = {"ok": bool(_out.get("ok")),
+                   "results": _out.get("items") or []}
         if not payload["results"]:
             _emit(args, payload, f"no skills match {query!r}")
             return 0
@@ -332,8 +365,10 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         skill_input = _input_dict(args, action)
         if skill_input is None:
             return 1
-        result = svc.dry_run(name, skill_input, version) \
-            if action == "dry-run" else svc.run(name, skill_input, version)
+        _out = q("dry_run" if action == "dry-run" else "run",
+                 name=name, inputs=skill_input, version=version)
+        result = _out.get("result") or {
+            "ok": False, "error": _out.get("error", "failed")}
         if "steps" not in result:  # service-level error dict
             return _fail(action, result)
         lines = [f"skill {result['name']} v{result['version']}: "
@@ -353,7 +388,9 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         return 0 if result["ok"] else 1
 
     if action == "benchmark":
-        payload = svc.bench(name)
+        _out = q("bench", name=name, limit=10000)
+        payload = ({"ok": True, **(_out.get("bench") or {})} if name
+                   else {"ok": True, "skills": _out.get("items") or []})
         if name:
             if not payload["runs"]:
                 _emit(args, payload,
@@ -382,7 +419,10 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         return 0
 
     if action == "tickets":
-        payload = svc.tickets(name)
+        _out = q("tickets", name=name, limit=10000)
+        payload = {"ok": bool(_out.get("ok")),
+                   "tickets": _out.get("items") or [],
+                   "open": _out.get("open", 0)}
         if not payload["tickets"]:
             _emit(args, payload,
                   f"no repair tickets{' for ' + repr(name) if name else ''}")
@@ -395,7 +435,8 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
                 f"step {ticket['step_index']} {ticket['tool']}: "
                 f"{ticket['error'][:90]}")
             lines.append(f"      fix: {ticket['suggested_fix'][:160]}")
-        patterns = svc.ticket_patterns(name)["patterns"]
+        patterns = q("ticket_patterns", name=name,
+                     limit=10000).get("items") or []
         if patterns:
             lines.append("patterns:")
             lines += [f"  x{p['count']} {p['signature'][:90]}"
@@ -411,8 +452,9 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
                   "resolve-ticket <id> --description 'note'",
                   file=sys.stderr)
             return 2
-        payload = svc.resolve_ticket(
-            name, getattr(args, "description", "") or "")
+        _out = q("resolve_ticket", ticket_id=name,
+                 note=getattr(args, "description", "") or "")
+        payload = payload_of(_out, ticket=_out.get("ticket"))
         if not payload["ok"]:
             return _fail(action, payload)
         _emit(args, payload, f"repair ticket {name} resolved")
@@ -423,11 +465,16 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
             print("skill compile needs a name — nm skill compile <name>",
                   file=sys.stderr)
             return 2
-        payload = svc.compile(
-            name, version,
-            min_runs=int(getattr(args, "min_runs", 20) or 20),
-            min_success_rate=float(
-                getattr(args, "min_success_rate", 0.95) or 0.95))
+        _mr = getattr(args, "min_runs", 20)
+        _msr = getattr(args, "min_success_rate", 0.95)
+        _out = q("compile", name=name, version=version,
+                 min_runs=20 if _mr is None else int(_mr),
+                 min_success_rate=0.95 if _msr is None else float(_msr))
+        payload = {"ok": bool(_out.get("compiled_ok")),
+                   "reason": _out.get("reason") or _out.get("error", ""),
+                   "status": _out.get("compile_status"),
+                   "compiled": _out.get("compiled"),
+                   "report": _out.get("report")}
         if payload["ok"]:
             _emit(args, payload, payload["reason"])
             return 0
@@ -436,7 +483,9 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         return 1
 
     if action == "compiled":
-        payload = svc.compiled_status(name)
+        _out = q("compiled", name=name, limit=10000)
+        payload = {"ok": bool(_out.get("ok")),
+                   "compiled": _out.get("items") or []}
         rows = payload["compiled"]
         if not rows:
             _emit(args, {"skills": []},
@@ -461,7 +510,9 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         if not name:
             print("skill retire-compiled needs a name", file=sys.stderr)
             return 2
-        payload = svc.retire_compiled(name)
+        _out = q("retire_compiled", name=name)
+        payload = payload_of(
+            _out, removed_versions=_out.get("removed_versions"))
         if not payload["ok"]:
             return _fail(action, payload)
         _emit(args, payload,
@@ -471,7 +522,8 @@ def _cmd_skill_pkg(args: argparse.Namespace, context: Any) -> int:
         return 0
 
     if action == "status":
-        payload = svc.status()
+        _out = q("status")
+        payload = {"ok": bool(_out.get("ok")), **(_out.get("status") or {})}
         pkg, fb = payload["packages"], payload["filebook"]
         lines = [
             "skills status (all three systems):",

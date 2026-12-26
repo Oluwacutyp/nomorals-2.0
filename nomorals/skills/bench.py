@@ -117,7 +117,9 @@ def _window(limit: int | None, default: int = 20) -> int:
     ``NM_SKILL_BENCH_WINDOW`` (default 20, ``0`` = unlimited, returned
     as SQLite's no-limit ``-1``)."""
     if limit is not None:
-        return -1 if int(limit) <= 0 else int(limit)
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("limit must be an integer")
+        return -1 if limit <= 0 else limit
     from .manifest import env_cap
     cap = env_cap("NM_SKILL_BENCH_WINDOW", default)
     return -1 if cap is None else cap

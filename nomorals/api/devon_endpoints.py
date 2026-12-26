@@ -625,6 +625,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/matching", "devon_matching"),
     ("GET", "/v1/devon/missions", "devon_missions"),
     ("POST", "/v1/devon/missions", "devon_missions"),
+    ("GET", "/v1/devon/skills", "devon_skills"),
+    ("POST", "/v1/devon/skills", "devon_skills"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -866,6 +868,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/matching": "Matching add/remove/like/pass/answer/acceptable/dealbreaker/rank/capacity + reads (JSON {action, surface, owner, text, n, limit, offset}; candidate/preference content POST-only never a query string, garbage types named, symlinked/damaged stores refused/unavailable never emptied)",
     "GET /v1/devon/missions": "Missions status/home/actions/list/templates/golden/stats/resumable/health/doctor/metrics/learning/qa reads paged (?action=list&status_filter=pending&limit=2; reads create nothing, goal/name/reply stripped on GET, provenance missions organ, no path echoed)",
     "POST /v1/devon/missions": "Missions create/create_template/spawn_child/pause/cancel/checkpoint/stall/clear_stall/archive + show/detail/progress/results/checkpoints/children/tree/search reads (JSON {action, mission_id, goal, name, template, note, label, code, priority, tags, status_filter, tag, text, limit, offset}; goal/note/id content POST-only never a query string, garbage/false/bare-string types named, symlinked/damaged store refused/unavailable never emptied)",
+    "GET /v1/devon/skills": "Skills status/home/actions/list/verify/bench/tickets/ticket_patterns/compiled/filebook/packs/caps/health/doctor/metrics/learning/qa reads paged (?action=list&limit=2; reads create nothing, description/reply/manifest stripped on GET, provenance skills organ, no path echoed)",
+    "POST /v1/devon/skills": "Skills scaffold/validate/install/import/enable/disable/pin/uninstall/run/dry_run/resolve_ticket/compile/retire_compiled/filebook_delete/filebook_disable/filebook_enable + show/search/recommend/versions/diff/export/regression reads (JSON {action, name, version, to_version, query, text, description, tools, tags, manifest, package, inputs, ticket_id, note, tag, owner, status_filter, min_runs, min_success_rate, limit, offset}; manifest/input/note/name content POST-only never a query string, garbage/false/bare-string types named, symlinked/damaged store refused/unavailable never emptied)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -12002,6 +12006,60 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "missions_failed"), str(out.get("error") or "missions failed")[:400])
         return 200, "application/json", _json_bytes(_missions_public(out, include_content=is_post))
 
+    def h_devon_skills(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.skills.query import skills_is_write, skills_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","query","name","version","to_version","v1","v2","tag","owner","description","tools","tags","manifest","package","inputs","ticket_id","note","status_filter","min_runs","min_success_rate","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset","status_filter"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if skills_is_write(action):
+                raise HttpError(400, "bad_input", f"skills {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("min_runs", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        raw_rate = src.get("min_success_rate")
+        if raw_rate is not None and raw_rate != "":
+            if isinstance(raw_rate, bool):
+                raise HttpError(400, "bad_input", "min_success_rate must be a number")
+            try: fields["min_success_rate"] = float(raw_rate)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", "min_success_rate must be a number") from None
+            if isinstance(raw_rate, str) and raw_rate.strip().lower() in ("nan","inf","+inf","-inf","infinity"):
+                raise HttpError(400, "bad_input", "min_success_rate must be a number")
+        for name_ in allowed - {"action","limit","offset","min_runs","min_success_rate"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = skills_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "skills_failed"), str(out.get("error") or "skills failed")[:400])
+        return 200, "application/json", _json_bytes(_skills_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -12906,6 +12964,20 @@ def _missions_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_missions_public(item, include_content=include_content) for item in value]
+    return value
+
+def _skills_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("path", "bundle_dir", "moved_to", "store_path", "db_path", "home"):
+                continue
+            if not include_content and key in ("reply", "description", "manifest", "package", "result", "skill", "changes", "ticket", "compiled", "report", "errors", "warnings"):
+                continue
+            out[key] = _skills_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_skills_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:

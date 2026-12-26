@@ -276,19 +276,160 @@ def _invoke(service: Any, method: str,
     return fn(**accepted)
 
 
+def _query_delegate(registry, context, action, *, name, query, version,
+                    text, args, ticket_id, limit, extra):
+    """Parity-query delegation with legacy brain-tool shapes."""
+    from types import SimpleNamespace
+    from ..skills.query import skills_query
+    name = name or extra.get("package") or extra.get("id") or ""
+    if not isinstance(name, str):
+        return {"ok": False, "action": action,
+                "error": "name must be a string", "commands": _COMMANDS}
+    tools = registry if hasattr(registry, "call") else \
+        getattr(context, "tools", None)
+    ctx = SimpleNamespace(
+        db=getattr(context, "db", None), tools=tools,
+        actor=str(getattr(context, "actor", "") or "devon"),
+        capabilities=getattr(context, "capabilities", None),
+        settings=getattr(context, "settings", None),
+        extras=getattr(context, "extras", None))
+    # Ensure the cached service (if any) is the one the query uses,
+    # and a live service exists for context.db stores.
+    if isinstance(ctx.extras, dict) and \
+            ctx.extras.get("skill_service") is None and ctx.db is not None:
+        service_from_context(context, tools=tools)
+        ctx.extras = getattr(context, "extras", None)
+    kw: dict[str, Any] = {"limit": limit or 10000}
+    q_action = {"get": "show", "compiled_status": "compiled"}.get(
+        action, action)
+    if name:
+        kw["name"] = name
+    if version or extra.get("version"):
+        kw["version"] = version or extra.get("version")
+    if action in ("search", "recommend"):
+        kw["query"] = query or extra.get("q") or text
+    if action == "scaffold":
+        kw["description"] = extra.get("description") or text
+        if extra.get("tools") is not None:
+            kw["tools"] = extra["tools"]
+        if extra.get("tags") is not None:
+            kw["tags"] = extra["tags"]
+    if action in ("install", "validate") and isinstance(args, dict):
+        kw["manifest"] = args
+    if action == "import" and isinstance(args, dict):
+        kw["package"] = args
+    if action in ("run", "dry_run"):
+        kw["inputs"] = args if isinstance(args, dict) else \
+            ({"text": text} if text else {})
+    if action == "resolve_ticket":
+        kw["ticket_id"] = ticket_id or name
+        kw["note"] = text or extra.get("note") or ""
+    if action == "diff":
+        kw["v1"] = extra.get("v1") or version
+        kw["v2"] = extra.get("v2") or ""
+    if action == "tickets" and extra.get("status"):
+        kw["status_filter"] = extra["status"]
+    if action == "compile":
+        if extra.get("min_runs") is not None:
+            kw["min_runs"] = extra["min_runs"]
+        if extra.get("min_success_rate") is not None:
+            kw["min_success_rate"] = extra["min_success_rate"]
+    out = skills_query(q_action, context=ctx, **kw)
+    data: dict[str, Any] = {"ok": bool(out.get("ok")), "action": action,
+                            "commands": _COMMANDS}
+    if not out.get("ok"):
+        data["error"] = out.get("error", "failed")
+        data["error_kind"] = out.get("error_kind")
+        if out.get("errors"):
+            data["errors"] = out["errors"]
+    elif action == "list":
+        data.update({"packages": out["items"], "skills": out["items"],
+                     "items": out["items"], "count": out["total"]})
+    elif action == "get":
+        data.update({"skill": out.get("skill"), "name": name})
+    elif action in ("search", "recommend"):
+        data.update({"results": out["items"], "count": out["total"],
+                     "query": kw.get("query", "")})
+    elif action == "status":
+        data.update(out.get("status") or {})
+        data["available"] = True
+    elif action == "scaffold":
+        data.update(out.get("manifest") or {})
+    elif action == "validate":
+        data.update({"ok": bool(out.get("valid")),
+                     "errors": out.get("errors") or [],
+                     "warnings": out.get("warnings") or []})
+    elif action in ("run", "dry_run"):
+        data.update(out.get("result") or {})
+        data["ok"] = bool((out.get("result") or {}).get("ok"))
+    elif action == "versions":
+        data.update({"name": name,
+                     "versions": [i["version"] for i in out["items"]],
+                     "active_version": out.get("active_version")})
+    elif action == "tickets":
+        data.update({"tickets": out["items"], "open": out.get("open", 0),
+                     "count": out["total"]})
+    elif action == "bench":
+        if name:
+            data.update(out.get("bench") or {})
+        else:
+            data.update({"skills": out["items"], "count": out["total"]})
+    elif action == "compiled_status":
+        data.update({"compiled": out["items"], "count": out["total"]})
+    elif action == "compile":
+        data.update({"ok": bool(out.get("compiled_ok")),
+                     "status": out.get("compile_status"),
+                     "reason": out.get("reason", ""),
+                     "compiled": out.get("compiled"),
+                     "report": out.get("report")})
+    elif action == "verify":
+        data.update({"ok": bool(out.get("verified")),
+                     "problems": out["items"], "count": out["total"]})
+    else:
+        for key in ("skill", "package", "changes", "ticket", "removed",
+                    "removed_versions", "enabled", "reply"):
+            if key in out:
+                data[key] = out[key]
+        data.setdefault("name", name)
+    data.setdefault("commands", _COMMANDS)
+    data["text"] = format_skill_reply(
+        data, title=f"skill packages · {action}")
+    return data
+
+
 def skill_package_action(registry: Any, action: str = "list",
                          name: str = "", query: str = "",
                          source: str = "", version: str = "",
                          text: str = "", args: Any = None,
                          ticket_id: str = "", limit: int = 0,
                          **extra: Any) -> dict[str, Any]:
-    """Run one skill-package action; always a dict, never raises."""
-    raw = str(action or "list").strip().lower()
+    """Run one skill-package action; always a dict, never raises.
+
+    Wave 244: delegates to the skills parity query (same service and
+    store chat/CLI/endpoint use), preserving legacy result shapes.
+    Install/import/validate from a path or JSON text keep the legacy
+    service route; manifest dicts go through the query."""
+    if not isinstance(action, str) or not action.strip():
+        return {"ok": False, "error": "action must be a non-empty string",
+                "commands": _COMMANDS}
+    for _field, _val in (("name", name), ("query", query),
+                         ("source", source), ("version", version),
+                         ("text", text), ("ticket_id", ticket_id)):
+        if _val is not None and not isinstance(_val, str):
+            return {"ok": False,
+                    "error": f"{_field} must be a string",
+                    "commands": _COMMANDS}
+    _raw_limit = limit if limit else extra.get("limit", 0)
+    if isinstance(_raw_limit, bool) or not isinstance(_raw_limit, int) \
+            or _raw_limit < 0:
+        return {"ok": False, "error": "limit must be an integer of at "
+                "least 0", "commands": _COMMANDS}
+    raw = action.strip().lower().replace("-", "_")
     action = _ALIASES.get(raw, raw)
     if action not in _METHODS:
-        return {"ok": False, "action": action,
-                "error": f"unknown skill_package action {action!r}; "
-                         "expected " + " | ".join(SKILL_PACKAGE_ACTIONS),
+        return {"ok": False,
+                "error": "unknown skill_package action; expected "
+                         + " | ".join(SKILL_PACKAGE_ACTIONS),
                 "commands": _COMMANDS}
     context = _context_of(registry)
     needed = None
@@ -302,6 +443,14 @@ def skill_package_action(registry: Any, action: str = "list",
                          "capability on top of sys.config — the "
                          "current grant does not carry it",
                 "commands": _COMMANDS}
+    _manifest_arg = args if isinstance(args, dict) else extra.get("manifest")
+    _legacy_source = action in ("install", "import", "validate") and \
+        not isinstance(_manifest_arg, dict)
+    if not _legacy_source:
+        return _query_delegate(
+            registry, context, action, name=name, query=query,
+            version=version, text=text, args=args, ticket_id=ticket_id,
+            limit=_raw_limit, extra=extra)
     service, error = service_from_registry(registry)
     if service is None:
         if action == "status":
@@ -337,7 +486,7 @@ def skill_package_action(registry: Any, action: str = "list",
         "data": (args if args is not None else source or text or None),
         "v1": str(extra.get("v1") or ""),
         "v2": str(extra.get("v2") or ""),
-        "limit": int(limit or extra.get("limit") or 0) or None,
+        "limit": _raw_limit or None,
     }
     # A limit of None must not be forced into a signature that
     # declares a real default.

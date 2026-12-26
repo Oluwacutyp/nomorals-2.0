@@ -281,7 +281,11 @@ def _parse_type_spec(spec: Any, where: str) -> tuple[str, bool, Any]:
         type_name = text[:-1] if text.endswith("?") else text
     elif isinstance(spec, dict):
         type_name = str(spec.get("type", "")).strip().lower()
-        required = bool(spec.get("required", True))
+        required = spec.get("required", True)
+        if not isinstance(required, bool):
+            raise ManifestError(
+                f"{where}: required must be a bool, got "
+                f"{type(required).__name__}")
         has_default = "default" in spec
         default = spec.get("default")
         if has_default:
@@ -987,28 +991,56 @@ class SkillManifest:
             short_raw, max_len=_desc_cap or 0) if short_raw else ("", None)
         if short_reason is not None:
             raise ManifestError(f"short_description {short_reason}")
-        try:
-            timeout_s = float(data.get("timeout_s", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            raise ManifestError(
-                f"timeout_s must be a non-negative number, got "
-                f"{data.get('timeout_s')!r}")
+        # Strict shapes (wave 244): a bare string is not a list of
+        # chars, "false" is not True, garbage names its field.
+        def _list(key):
+            v = data.get(key, [])
+            if v is None: return []
+            if not isinstance(v, (list, tuple)):
+                raise ManifestError(f"{key} must be a list, got {type(v).__name__}")
+            return list(v)
+        def _dict(key):
+            v = data.get(key, {})
+            if v is None: return {}
+            if not isinstance(v, dict):
+                raise ManifestError(f"{key} must be a dict, got {type(v).__name__}")
+            return dict(v)
+        def _dicts(key):
+            out = []
+            for i, e in enumerate(_list(key)):
+                if not isinstance(e, dict):
+                    raise ManifestError(f"{key}[{i}] must be a dict, got {type(e).__name__}")
+                out.append(dict(e))
+            return out
+        def _str(key, default=""):
+            v = data.get(key, default)
+            if v is None: return default
+            if not isinstance(v, str):
+                raise ManifestError(f"{key} must be a string, got {type(v).__name__}")
+            return v
+        raw_timeout = data.get("timeout_s", 0.0)
+        if raw_timeout is None: raw_timeout = 0.0
+        if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
+            raise ManifestError("timeout_s must be a non-negative number")
+        coerce = data.get("coerce_inputs", False)
+        if not isinstance(coerce, bool):
+            raise ManifestError("coerce_inputs must be a bool")
         manifest = cls(
-            name=data.get("name", ""),
-            version=str(data.get("version", "1.0.0")),
-            tools=list(data.get("tools", []) or []),
-            input_schema=dict(data.get("input_schema", {}) or {}),
-            output_schema=dict(data.get("output_schema", {}) or {}),
-            wiring=[dict(w) for w in (data.get("wiring", []) or [])],
-            owner=data.get("owner", "") or "",
+            name=_str("name"),
+            version=_str("version", "1.0.0"),
+            tools=_list("tools"),
+            input_schema=_dict("input_schema"),
+            output_schema=_dict("output_schema"),
+            wiring=_dicts("wiring"),
+            owner=_str("owner"),
             description=cleaned,
-            retries=dict(data.get("retries", {}) or {}),
-            timeout_s=timeout_s,
-            on_error=[dict(e) for e in (data.get("on_error", []) or [])],
-            coerce_inputs=bool(data.get("coerce_inputs", False)),
-            step_ids=list(data.get("step_ids", []) or []),
-            tags=list(data.get("tags", []) or []),
-            license=data.get("license", "") or "",
+            retries=_dict("retries"),
+            timeout_s=float(raw_timeout),
+            on_error=_dicts("on_error"),
+            coerce_inputs=coerce,
+            step_ids=_list("step_ids"),
+            tags=_list("tags"),
+            license=_str("license"),
             short_description=short_cleaned,
         )
         return manifest.validate_or_raise()

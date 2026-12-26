@@ -324,7 +324,9 @@ class RepairTicketStore:
             clauses.append("status=?")
             params.append(status)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        params.append(max(1, int(limit)))
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be an integer of at least 1")
+        params.append(limit)
         rows = self.db.query(
             f"SELECT * FROM skill_repair_tickets {where} "
             f"ORDER BY created_at DESC LIMIT ?", tuple(params))

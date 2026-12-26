@@ -52,9 +52,9 @@ _log = logging.getLogger(__name__)
 DEPARTMENT = "skills"
 SCHEMA = "skills-department/1"
 
-MODULES = ('__init__', 'bench', 'caps', 'compiler', 'department', 'distill_files', 'filebook', 'layers', 'manifest', 'packs', 'registry', 'repair', 'runner', 'service')
+MODULES = ('__init__', 'bench', 'caps', 'compiler', 'department', 'distill_files', 'filebook', 'layers', 'manifest', 'packs', 'query', 'registry', 'repair', 'runner', 'service')
 
-CAPABILITIES = ('manifest_schemas', 'registry_persistence', 'runner_dispatch', 'dry_run_planning', 'retry_timeout_policy', 'bench_scoring', 'repair_tickets', 'compiler', 'filebook_library', 'craft_packs', 'layers_law', 'distillation', 'service_facade', 'caps_registry', 'parallel_pipeline', 'learning', 'metrics', 'doctor', 'snapshot_store')
+CAPABILITIES = ('manifest_schemas', 'registry_persistence', 'runner_dispatch', 'dry_run_planning', 'retry_timeout_policy', 'bench_scoring', 'repair_tickets', 'compiler', 'filebook_library', 'craft_packs', 'layers_law', 'distillation', 'service_facade', 'caps_registry', 'parity_query', 'parallel_pipeline', 'learning', 'metrics', 'doctor', 'snapshot_store')
 
 PROFILE_KINDS = ("embedded", "termux", "mobile", "vps", "pc",
                  "workstation")
@@ -96,6 +96,7 @@ SPECIALISTS: tuple[Specialist, ...] = (
     _spec('layers', 'layers', ('layers_law',), 'nomorals.skills.layers.load_layer_file', 'Per-layer instruction files, the readable law.'),
     _spec('distill', 'distill_files', ('distillation',), 'nomorals.skills.distill_files.distill_task', 'Post-task distillation into the skillbook.'),
     _spec('service', 'service', ('service_facade',), 'nomorals.skills.service.SkillService', 'One facade over packages, filebook and text library.'),
+    _spec('query', 'query', ('parity_query',), 'nomorals.skills.query.skills_query', 'Validated parity composition for endpoint/CLI/brain/chat.'),
     _spec('caps', 'caps', ('caps_registry',), 'nomorals.skills.caps.SKILL_CAPS', 'Registered caps; owner-configurable, 0=unlimited.'),
     _spec('package-surface', '__init__', ('service_facade',), 'nomorals.skills', 'Package exports.'),
     _spec('department', 'department', ('parallel_pipeline', 'learning', 'metrics', 'doctor', 'snapshot_store'), 'nomorals.skills.department.run_skills_department', 'This corporation: registry, lanes, learning, QA, proofs.'),
@@ -722,7 +723,10 @@ def self_test() -> dict[str, Any]:
 def run_skills_department(action: str, args: str = "",
                           **kwargs: Any) -> dict[str, Any]:
     """Dispatch one department action (tool/CLI surface)."""
-    action = (action or "health").strip().lower().replace("-", "_")
+    if not isinstance(action, str) or not action.strip():
+        return {"ok": False, "error": "action must be a non-empty string",
+                "actions": list(TOOL_SPEC["department_actions"])}
+    action = action.strip().lower().replace("-", "_")
     if action == "health":
         return health()
     if action == "status":
@@ -750,7 +754,7 @@ def run_skills_department(action: str, args: str = "",
         loaded = load_snapshot() if saved["ok"] else {"ok": False}
         return {"ok": bool(saved["ok"] and loaded["ok"]),
                 "saved": saved, "recovered": loaded["ok"]}
-    return {"ok": False, "error": f"unknown action {action!r}",
+    return {"ok": False, "error": "unknown skills department action",
             "actions": list(TOOL_SPEC["department_actions"])}
 
 

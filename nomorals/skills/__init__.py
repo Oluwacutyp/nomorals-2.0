@@ -25,6 +25,8 @@ from .repair import (REPAIR_TICKETS_DDL, RepairTicket, RepairTicketStore,
                      build_ticket, format_ticket, suggest_fix)
 from .runner import (DRY_RUN_SKIPPED, SkillResult, SkillRunner, StepResult,
                      format_result)
+from .query import (SKILLS_QUERY_ACTIONS, format_skills_query,
+                    skills_is_write, skills_query)
 from .service import SkillService, allow_env_for
 
 __all__ = [
@@ -61,4 +63,6 @@ __all__ = [
     "REPAIR_TICKETS_DDL",
     "SkillService",
     "allow_env_for",
+    "SKILLS_QUERY_ACTIONS", "skills_query", "skills_is_write",
+    "format_skills_query",
 ]

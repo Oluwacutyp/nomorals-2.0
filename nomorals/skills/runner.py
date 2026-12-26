@@ -237,6 +237,15 @@ class SkillRunner:
         """
         started = time.perf_counter()
         run_id = new_short_id("sr")
+        if not isinstance(name, str) or not name.strip() or \
+                not isinstance(dry_run, bool) or \
+                (input_data is not None and not isinstance(input_data, dict)):
+            return self._finish(
+                name if isinstance(name, str) else "", "", started, run_id,
+                ok=False, failed_step=-2,
+                error="run needs a skill name, object inputs and a "
+                      "boolean dry_run",
+                unknown_skill=True, record_bench=False)
         skill_input = dict(input_data or {})
 
         installed = self.registry.get(name, version)
