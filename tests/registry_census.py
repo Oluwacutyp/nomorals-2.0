@@ -570,6 +570,19 @@ GRAPH_UNKNOWN_CEILING = {
 #: not authenticity, named in every audit receipt.
 #: Recount delta-derived, CI-unproven named; baseline
 #: 16/171 unchanged.
+#: Delivery audit watch successor (stacked on PR #318):
+#: the pin is still owed, so the ceiling stays None and
+#: census stays 1187; never pin blindly. What lands
+#: instead is the audit watch over PR #318 delivery-audit
+#: receipts: sealed thresholds, previous receipt
+#: hash-verified strict, nine closed events, partial
+#: info severity and partial/proof/movement counts
+#: carried, below-threshold movement named, verify
+#: re-derives, receipt-only, secret refusal un-echoed,
+#: CLI watch/verify only, no sender called. Census never
+#: written, ceiling never raised; unkeyed sha256 is
+#: consistency, not authenticity. Recount delta-derived,
+#: CI-unproven named; baseline 16/171 unchanged.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {
