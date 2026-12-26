@@ -860,3 +860,68 @@ class DeliverySummaryAuditTests(unittest.TestCase):
         many = [{"receipt": {}}] * (review.MAX_RECEIPTS + 1)
         self.assertFalse(
             review.audit_delivery_summary(many)["ok"])
+
+
+class DeliverDeliverySummaryTests(unittest.TestCase):
+    def _summaries(self):
+        return DeliverySummaryAuditTests()._summaries()
+
+    def test_deliver_summary_plan_only(self):
+        out = review.deliver_delivery_summary(self._summaries())
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["envelope"]["summaries"], 2)
+        self.assertEqual(out["envelope"]["sent_recounted"], 1)
+        self.assertEqual(out["envelope"]["deliveries_total"], 4)
+        self.assertTrue(out["envelope"]["summary_only"])
+        self.assertEqual(out["envelope"]["inline_comments"], [])
+        self.assertFalse(out["receipt"]["sent_via_injected_sender"])
+        self.assertFalse(out["receipt"]["external_send_claimed"])
+        self.assertFalse(out["receipt"]["gating_authorized"])
+        self.assertFalse(out["receipt"]["fixed_claimed"])
+
+    def test_deliver_summary_injected_sender_strict_bool(self):
+        calls = []
+        out = review.deliver_delivery_summary(
+            self._summaries(),
+            sender=lambda env: calls.append(env), authorize="yes")
+        self.assertEqual(calls, [])
+        out = review.deliver_delivery_summary(
+            self._summaries(),
+            sender=lambda env: calls.append(env) or {"id": 4},
+            authorize=True, target="team")
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(out["receipt"]["sent_via_injected_sender"])
+        self.assertFalse(out["external_send_claimed"])
+
+    def test_deliver_summary_dirty_advisory_not_gate(self):
+        one = self._summaries()[0]
+        out = review.deliver_delivery_summary([one, one])
+        self.assertIn("duplicate_delivery_keys_over_threshold",
+                      out["envelope"]["events"])
+        self.assertTrue(out["envelope"]["advisory_only"])
+        self.assertFalse(out["envelope"]["gating_authorized"])
+
+    def test_deliver_summary_verify_forgery_refused(self):
+        out = review.deliver_delivery_summary(self._summaries())
+        self.assertTrue(review.verify_delivery_summary_delivery(
+            out)["verified"])
+        forged = json.loads(json.dumps(out))
+        forged["receipt"]["gating_authorized"] = True
+        bad = review.verify_delivery_summary_delivery(forged)
+        self.assertFalse(bad["ok"])
+        self.assertIn("gating_claimed", bad["findings"])
+
+    def test_deliver_summary_plain_words_status_caps(self):
+        out = review.code_review(
+            query="deliver the delivery summary",
+            receipts=json.dumps(self._summaries()))
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["receipt"]["summaries"], 2)
+        status = review.code_review(action="status")
+        self.assertIn("deliver_delivery_summary",
+                      status["actions"])
+        self.assertIn("deliver_delivery_summary_verify",
+                      status["actions"])
+        many = [{"receipt": {}}] * (review.MAX_RECEIPTS + 1)
+        self.assertFalse(
+            review.deliver_delivery_summary(many)["ok"])
