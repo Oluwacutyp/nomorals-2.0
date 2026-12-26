@@ -732,9 +732,40 @@ SOLAR_FLUX_10CM = [
     "malformed",
 ]
 
+PROTON_FLUX_3DAY = [
+    {"time_tag": "2026-12-23T08:25:00Z", "satellite": 18,
+     "flux": 0.948, "energy": ">=1 MeV"},
+    {"time_tag": "2026-12-26T08:15:00Z", "satellite": 18,
+     "flux": 12.5, "energy": ">=10 MeV"},
+    {"time_tag": "2026-12-26T08:15:00Z", "satellite": "18",
+     "flux": None, "energy": ">=60 MeV"},
+    "malformed",
+]
+BOULDER_K_MINUTE = [
+    {"time_tag": "2026-12-25T08:22:00", "k_index": 3.9},
+    {"time_tag": "2026-12-26T08:17:00", "k_index": 5.5},
+    {"time_tag": "2026-12-26T08:18:00", "k_index": None},
+    "malformed",
+]
+ELECTRON_FLUX_SECONDARY = [
+    {"time_tag": "2026-12-25T08:25:00Z", "satellite": 18,
+     "flux": 203.3, "energy": ">=2 MeV"},
+    {"time_tag": "2026-12-26T08:15:00Z", "satellite": 18,
+     "flux": 7071.34, "energy": ">=2 MeV"},
+    {"time_tag": "2026-12-26T08:20:00Z", "satellite": "18",
+     "flux": None, "energy": ">=2 MeV"},
+    "malformed",
+]
+
 def fetch(url):
     if "celestrak.org" in url and "GROUP=" in url:
         return SAT_GROUP
+    if "integral-protons-3-day" in url:
+        return PROTON_FLUX_3DAY
+    if "boulder_k_index_1m" in url:
+        return BOULDER_K_MINUTE
+    if "secondary/integral-electrons-1-day" in url:
+        return ELECTRON_FLUX_SECONDARY
     if "secondary/xray-flares-latest" in url:
         return XRAY_FLARE_LATEST_SECONDARY
     if "integral-electrons-3-day" in url:
@@ -2859,6 +2890,143 @@ class SpaceObservatorySuccessor13Tests(unittest.TestCase):
         for action in ("xray_flare_latest",
                        "solar_cycle_observed",
                        "solar_cycle_predicted"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn("services.swpc.noaa.gov",
+                          sources["rungs"][action])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+
+
+class SpaceObservatorySuccessor16Tests(unittest.TestCase):
+    """Proton 3day, Boulder K minute, secondary electrons.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from SWPC goes/primary/
+    integral-protons-3-day, boulder_k_index_1m and
+    goes/secondary/integral-electrons-1-day; injected
+    evidence must read injected_fixture, never live.
+    The GOES primary xrays-3-day product was probed
+    and rejected for this slice: its payload exceeds
+    the organ 1MB rung cap, so no action claims it.
+    LL2 launch_windows intermittent 429 debt named
+    in the PR packet, no UUID guessed.
+    """
+
+    def test_proton_flux_3day_derived(self):
+        out = call("proton_flux_3day", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["count"], 2)
+        self.assertTrue(out["more_named"])
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertIsNone(out["latest"]["flux"])
+        self.assertIsNone(out["latest"]["satellite"])
+        self.assertEqual(out["max_flux_derived"], 12.5)
+        self.assertEqual(
+            out["s1_threshold_rows_derived"], 1)
+        self.assertIn(">=10 MeV",
+                      out["energies_derived"])
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_boulder_k_minute_local_not_planetary(self):
+        out = call("boulder_k_minute", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertIsNone(out["latest"]["k_index"])
+        self.assertEqual(out["max_k_index_derived"], 5.5)
+        self.assertAlmostEqual(
+            out["mean_k_index_derived"], 4.7)
+        self.assertEqual(out["rows_ge_5_derived"], 1)
+        self.assertIn("not planetary Kp", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_electron_flux_secondary_cross_check(self):
+        out = call("electron_flux_secondary", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertIsNone(out["latest"]["flux"])
+        self.assertIsNone(out["latest"]["satellite"])
+        self.assertEqual(out["max_flux_derived"], 7071.34)
+        self.assertEqual(
+            out["rows_ge_1000_pfu_derived"], 1)
+        self.assertIn("cross-check", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_successor16_caps_guard(self):
+        self.assertFalse(call(
+            "proton_flux_3day", limit=26)["ok"])
+        self.assertFalse(call(
+            "boulder_k_minute", limit=0)["ok"])
+        self.assertFalse(call(
+            "electron_flux_secondary", limit=True)["ok"])
+
+    def test_ask_parity_successor16(self):
+        self.assertEqual(
+            parse_ask("proton flux 3 day 5 rows"),
+            {"action": "proton_flux_3day", "limit": 5})
+        self.assertEqual(
+            parse_ask("boulder k index minute"),
+            {"action": "boulder_k_minute", "limit": 10})
+        self.assertEqual(
+            parse_ask("secondary electron flux"),
+            {"action": "electron_flux_secondary",
+             "limit": 10})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("proton flux last 24 hours")
+            ["action"], "proton_flux")
+        self.assertEqual(
+            parse_ask("planetary k index minute "
+                      "last 6 hours")["action"],
+            "planetary_k_minute")
+        self.assertEqual(
+            parse_ask("electron flux last 24 hours")
+            ["action"], "electron_flux")
+        self.assertEqual(
+            parse_ask("electron flux 3 day")["action"],
+            "electron_flux_3day")
+        out = call("ask", text="boulder k index minute")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor16_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("proton_flux_3day",
+                     "boulder_k_minute",
+                     "electron_flux_secondary",
+                     "solar_flux_10cm"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("proton_flux_3day",
+                       "boulder_k_minute",
+                       "electron_flux_secondary"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(
+            status["caps"]["boulder_k_minute_page_cap"],
+            25)
+        sources = call("sources")
+        for action in ("proton_flux_3day",
+                       "boulder_k_minute",
+                       "electron_flux_secondary"):
             self.assertIn(action, sources["sources"])
             self.assertIn("services.swpc.noaa.gov",
                           sources["rungs"][action])
