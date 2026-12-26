@@ -1,4 +1,4 @@
-"""Ceiling-pin delivery audit successor stacked on PR #348.
+"""Ceiling-pin delivery audit-watch delivery audit (PR #401).
 
 Proves read-only audit + verify over the injected-sender
 delivery chain: hash recomputation, ack/nack/partial/retry/
@@ -20,6 +20,7 @@ import unittest
 
 from nomorals.tools.ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery import (
     attempt_delivery,
+    plan_delivery,
 )
 from nomorals.tools.ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit import (
     AUDIT_FINDINGS,
@@ -33,30 +34,40 @@ from nomorals.tools.ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_
     render_delivery_audit,
     verify_delivery_audit,
 )
-from tests.test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery import NOW as _BASE_NOW
-from tests.test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery import _plan as _delivery_plan
-from tests.test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery import _spec as _delivery_spec
+from tests.test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch import NOW as _BASE_NOW
 from tests.test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery import (
-    _watch_receipt as _watch_pair)
+    RECIPIENT,
+    _alert_watch,
+    _spec as _delivery_spec,
+)
 
-# PR #348 helpers: watch observed at _BASE_NOW + 10, plan
+# PR #401 helpers: watch observed at _BASE_NOW + 11, plan
 # defaults to _BASE_NOW + 20. Anchor this suite's clock at
 # the plan instant so attempt/audit offsets stay monotonic.
 NOW = _BASE_NOW + 20
-RECIPIENT = "ops-room-1"
+_PAIR = None
+
+
+def _pair():
+    global _PAIR
+    if _PAIR is None:
+        _PAIR = _alert_watch()
+    return _PAIR
 
 
 def _watch_receipt():
-    return _watch_pair()[1]
+    return _pair()[1]
 
 
 def _spec(**kw):
-    return _delivery_spec(**kw)
+    return _delivery_spec(_pair()[0], **kw)
 
 
 def _plan(spec=None, receipt=None, **kw):
     kw.setdefault("now", NOW)
-    return _delivery_plan(spec=spec, receipt=receipt, **kw)
+    return plan_delivery(
+        spec or _spec(), receipt or _watch_receipt(),
+        "chat", recipient_ref=RECIPIENT, **kw)
 
 
 def _reseal(body, field="receipt_sha256"):
@@ -375,10 +386,11 @@ class CliAndDocsTests(unittest.TestCase):
                      os.path.join("docs", "SUITE_RUNTIME.md"),
                      os.path.join(
                          "docs",
-                         "CEILING_PIN_AUDIT_WATCH_DELIVERY_"
+                         "CEILING_PIN_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_"
+                         "DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_"
+                         "WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_"
                          "AUDIT_WATCH_DELIVERY_AUDIT_WATCH_"
-                         "DELIVERY_AUDIT_WATCH_DELIVERY_"
-                         "AUDIT_WATCH_DELIVERY_AUDIT.md")):
+                         "DELIVERY_AUDIT.md")):
             self.assertGreater(
                 os.path.getsize(os.path.join(root, name)),
                 10_240, name)
@@ -395,7 +407,7 @@ class CliAndDocsTests(unittest.TestCase):
 
 
 class PartialAckedProofMovementTests(unittest.TestCase):
-    """PR #348 delta: partial state, acked proof, movement."""
+    """Partial state, acked proof, movement (carried)."""
 
     def _partial_chain(self):
         spec = _spec()
@@ -487,7 +499,7 @@ class PartialAckedProofMovementTests(unittest.TestCase):
 
 
 class RecipientBreachPayloadTests(unittest.TestCase):
-    """PR #348 delta: recipient-breach + payload counts."""
+    """PR #401 delta: recipient-breach + payload counts."""
 
     def _forged_payload(self, mutate):
         spec, watch, chain = _acked_chain()
@@ -535,14 +547,142 @@ class RecipientBreachPayloadTests(unittest.TestCase):
 
     def test_payload_counts_inconsistent_flagged(self):
         def mutate(p):
-            p["partial"] = 0
-            p["partial_retry_pending"] = 2
+            if isinstance(p.get("counts"), dict):
+                p["counts"]["partial"] = 0
+                p["counts"]["partial_retry_pending"] = 2
         spec, watch, forged = self._forged_payload(mutate)
         result = audit_delivery_chain(
             spec, forged, watch_receipt=watch, now=NOW + 2)
         self.assertIn("payload_counts_inconsistent",
                       _codes(result))
         self.assertFalse(result.valid)
+
+
+class PayloadCountsClosedSetTests(unittest.TestCase):
+    """PR #401: closed counts, breach named, null unknown."""
+
+    def _reseal_chain(self, chain):
+        prev = None
+        out = []
+        for row in chain:
+            row = copy.deepcopy(row)
+            row["prev_receipt_sha256"] = prev
+            row["payload_sha256"] = hashlib.sha256(
+                json.dumps(row["payload"], sort_keys=True,
+                           separators=(",", ":")).encode()
+            ).hexdigest()
+            row = _reseal(row)
+            prev = row["receipt_sha256"]
+            out.append(row)
+        return out
+
+    def test_breach_named_counted_ack_never_clears(self):
+        spec, watch, chain = _acked_chain()
+        forged = copy.deepcopy(chain)
+        for row in forged:
+            row["payload"]["finding_codes"] = sorted(set(
+                row["payload"]["finding_codes"])
+                | {"recipient_not_allowlisted"})
+            row["payload"]["recipient_breach_named"] = True
+        result = audit_delivery_chain(
+            spec, self._reseal_chain(forged), now=NOW + 2)
+        self.assertIn("recipient_breach_named",
+                      _codes(result))
+        self.assertNotIn("recipient_breach_flag_mismatch",
+                         _codes(result))
+        self.assertGreaterEqual(
+            result.audit["counts"]["recipient_breach_named"],
+            1)
+        self.assertEqual(result.audit["counts"]["acked"], 1)
+        self.assertFalse(result.valid)
+        self.assertTrue(result.audit["honesty"][
+            "recipient_breach_never_cleared_by_ack"])
+
+    def test_breach_flag_dropped_flagged(self):
+        spec, watch, chain = _acked_chain()
+        forged = copy.deepcopy(chain)
+        for row in forged:
+            row["payload"]["finding_codes"] = sorted(set(
+                row["payload"]["finding_codes"])
+                | {"recipient_mask_mismatch"})
+            row["payload"]["recipient_breach_named"] = False
+        result = audit_delivery_chain(
+            spec, self._reseal_chain(forged), now=NOW + 2)
+        self.assertIn("recipient_breach_flag_mismatch",
+                      _codes(result))
+        self.assertIn("recipient_breach_named",
+                      _codes(result))
+
+    def test_counts_dead_letter_contradiction_flagged(self):
+        spec, watch, chain = _acked_chain()
+        forged = copy.deepcopy(chain)
+        for row in forged:
+            if isinstance(row["payload"].get("counts"), dict):
+                row["payload"]["counts"]["dead_letter"] += 3
+        result = audit_delivery_chain(
+            spec, self._reseal_chain(forged), now=NOW + 2)
+        self.assertIn("payload_counts_inconsistent",
+                      _codes(result))
+        self.assertFalse(result.valid)
+
+    def test_counts_ack_rate_manufactured_flagged(self):
+        spec, watch, chain = _acked_chain()
+        forged = copy.deepcopy(chain)
+        for row in forged:
+            counts = row["payload"].get("counts")
+            if isinstance(counts, dict) and counts["deliveries"]:
+                row["payload"]["ack_rate"] = 1.0
+                counts["acked"] = 0
+                counts["fixture_receipts"] = 0
+        result = audit_delivery_chain(
+            spec, self._reseal_chain(forged), now=NOW + 2)
+        self.assertIn("payload_counts_inconsistent",
+                      _codes(result))
+
+    def test_counts_null_unknown_named_info(self):
+        spec, watch, chain = _acked_chain()
+        forged = copy.deepcopy(chain)
+        for row in forged:
+            row["payload"]["counts"] = None
+            row["payload"]["dead_letters"] = None
+            row["payload"]["ack_rate"] = None
+        result = audit_delivery_chain(
+            spec, self._reseal_chain(forged), now=NOW + 2)
+        self.assertIn("payload_counts_unknown_named",
+                      _codes(result))
+        self.assertNotIn("payload_counts_inconsistent",
+                         _codes(result))
+        self.assertGreaterEqual(
+            result.audit["counts"]["payload_counts_unknown"],
+            1)
+        forged2 = copy.deepcopy(forged)
+        for row in forged2:
+            row["payload"]["dead_letters"] = 0
+        bad = audit_delivery_chain(
+            spec, self._reseal_chain(forged2), now=NOW + 2)
+        self.assertIn("payload_counts_inconsistent",
+                      _codes(bad))
+
+    def test_payload_field_set_and_counts_present(self):
+        spec, watch, chain = _acked_chain()
+        clean = audit_delivery_chain(
+            spec, chain, watch_receipt=watch, now=NOW + 2)
+        self.assertGreaterEqual(
+            clean.audit["counts"]["payload_counts_present"],
+            1)
+        self.assertEqual(
+            clean.audit["counts"]["payload_counts_unknown"], 0)
+        forged = copy.deepcopy(chain)
+        for row in forged:
+            row["payload"]["extra_free_text"] = "hello"
+        result = audit_delivery_chain(
+            spec, self._reseal_chain(forged), now=NOW + 2)
+        self.assertIn("payload_field_set_mismatch",
+                      _codes(result))
+        for code in ("recipient_breach_named",
+                     "payload_counts_unknown_named",
+                     "payload_field_set_mismatch"):
+            self.assertIn(code, AUDIT_FINDINGS)
 
 
 if __name__ == "__main__":

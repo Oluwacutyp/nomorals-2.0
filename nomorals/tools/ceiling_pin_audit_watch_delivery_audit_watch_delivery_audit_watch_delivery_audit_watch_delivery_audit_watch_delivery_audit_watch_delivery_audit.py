@@ -1,10 +1,11 @@
-"""Ceiling-pin delivery audit: read-only audit of PR #348.
+"""Ceiling-pin delivery audit-watch delivery audit: read-only
+audit of PR #401.
 
-Stacked on PR #348 (the injected-sender delivery seam for the
-PR #325 audit-watch receipt). This successor is the auditor
+Stacked on PR #401 (the injected-sender delivery seam for the
+PR #377 audit-watch receipt). This successor is the auditor
 that seam deferred: a pure read over a caller-owned sealed
 spec plus caller-owned hash-chained delivery receipts, with
-an optional hash-verified PR #325 watch receipt for payload
+an optional hash-verified PR #377 watch receipt for payload
 cross-binding. Every seal is recomputed -- spec, payload,
 dedupe key, recipient mask, receipt hash, chain linkage and
 sequence -- and ack/nack/partial/retry/dead-letter
@@ -13,18 +14,30 @@ never rounded up to acked, with its retry/dead-letter
 causes re-derived), dedupe/cooldown behaviour, proof
 ordering (encoded < handed_off < received < acked, four
 distinct claims; acked proof only on an acked live receipt
-with a hashed ack ref), PR #325 below-threshold movement
-carried in the closed payload, the partial/proof counts
-and recipient-breach naming the PR #325 watch snapshot
-carries (a recipient breach flag inconsistent with the
-payload finding codes, or partial-retry-pending above
-partial, is flagged, never silently cleaned up), and
-disposition causes are
+with a hashed ack ref), PR #377 below-threshold movement
+carried in the closed payload, and disposition causes are
 re-derived from the receipts themselves, never trusted from
 a claimed verdict. Findings come from a closed vocabulary;
 fixture-as-live and ack-as-fixed are critical, because a
 fixture is never live and an ack never means the underlying
-watch outcome is fixed. Secret-shaped input anywhere in the
+watch outcome is fixed. What PR #401 added is audited, not merely carried: the
+payload's recipient-breach flag must re-derive from the
+recipient finding codes (a breach named in the codes but
+dropped from the flag, or a flag raised with no breach
+code, is a finding, and a named breach itself is counted
+and flagged major -- acking its delivery never clears
+it), and the closed PR #352 payload count set must be
+present-or-null-unknown and internally consistent --
+dead letters and the ack rate recompute from the counts
+(fixture receipts make the rate unknown, never
+manufactured), acked never exceeds deliveries and
+partial-retry-pending never exceeds partial, so a
+rehashed payload contradicting its own counts is named
+even when every hash recomputes. Counts null on a
+rung-down payload is named unknown (info), never
+zero-filled into a manufactured clean poll; partial
+counts ride as counts and are never rounded to acked.
+Secret-shaped input anywhere in the
 spec, chain, watch receipt or supplied audit receipt refuses
 named and is never echoed into a finding, digest or receipt.
 The audit calls no sender, opens no socket, stores nothing
@@ -50,8 +63,12 @@ import sys
 from dataclasses import dataclass
 from typing import Any
 
+from nomorals.tools.ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit import (
+    COUNT_FIELDS as PAYLOAD_COUNT_FIELDS,
+)
 from nomorals.tools.ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery import (
     CHANNELS,
+    PAYLOAD_FIELDS,
     PROOF_LEVELS,
     RECEIPT_FIELDS,
     STATES,
@@ -125,8 +142,6 @@ AUDIT_FINDINGS = (
     "partial_retry_overdue_unattempted",
     "partial_dead_letter_unresolved",
     "below_threshold_movement_missing",
-    "recipient_breach_flag_mismatch",
-    "payload_counts_inconsistent",
     "fixture_as_live",
     "ack_as_fixed",
     "honesty_mismatch",
@@ -141,6 +156,11 @@ AUDIT_FINDINGS = (
     "cooldown_violation",
     "audit_receipt_hash_mismatch",
     "audit_receipt_binding_mismatch",
+    "recipient_breach_named",
+    "recipient_breach_flag_mismatch",
+    "payload_counts_unknown_named",
+    "payload_counts_inconsistent",
+    "payload_field_set_mismatch",
 )
 _FINDING_SET = frozenset(AUDIT_FINDINGS)
 CRITICAL_FINDINGS = frozenset({
@@ -164,6 +184,7 @@ _INFO_FINDINGS = frozenset({
     "chain_empty_named",
     "failed_retry_pending_named",
     "partial_retry_pending_named",
+    "payload_counts_unknown_named",
 })
 
 AUDIT_FIELDS = frozenset({
@@ -182,6 +203,7 @@ COUNT_FIELDS = frozenset({
     "proof_acked", "partial_retry_pending",
     "below_threshold_movement_named",
     "recipient_breach_named",
+    "payload_counts_present", "payload_counts_unknown",
 })
 
 HONESTY = {
@@ -193,6 +215,8 @@ HONESTY = {
     "ack_means_fixed": False,
     "fixture_never_live": True,
     "partial_never_acked": True,
+    "recipient_breach_never_cleared_by_ack": True,
+    "payload_counts_rederived_not_trusted": True,
     "proof_levels_distinct":
         "encoded!=handed_off!=received!=acked",
     "clean_means": "receipts_internally_consistent_only",
@@ -522,31 +546,60 @@ def audit_delivery_chain(spec: Any, receipts: Any,
             else:
                 flag("below_threshold_movement_missing",
                      index)
-            # PR #348 payload naming audited: the watch
-            # snapshot's recipient-breach flag must agree
-            # with the payload finding codes, and the
-            # carried partial counts must be internally
-            # consistent. Dropping or contradicting the
-            # naming is flagged, never cleaned up.
-            breach = payload.get("recipient_breach_named")
+            # PR #401 naming audited, not merely carried:
+            # closed payload field set, recipient-breach
+            # flag re-derived from finding codes, closed
+            # payload counts present-or-null and internally
+            # consistent. A rehashed payload contradicting
+            # its own counts or breach flag is named even
+            # when every hash recomputes.
+            if set(payload) != PAYLOAD_FIELDS:
+                flag("payload_field_set_mismatch", index)
             codes = payload.get("finding_codes")
-            if breach is True:
-                counts["recipient_breach_named"] += 1
-            if breach is not None and (
-                    not isinstance(breach, bool)
-                    or not isinstance(codes, list)
-                    or breach is not bool(
-                        {"recipient_not_allowlisted",
-                         "recipient_mask_mismatch"}
-                        & set(codes))):
+            codes = codes if isinstance(codes, list) else []
+            breach = bool(
+                {"recipient_not_allowlisted",
+                 "recipient_mask_mismatch"} & set(codes))
+            if payload.get("recipient_breach_named") \
+                    is not breach:
                 flag("recipient_breach_flag_mismatch", index)
-            partial_n = payload.get("partial")
-            pending_n = payload.get("partial_retry_pending")
-            if isinstance(partial_n, int) and isinstance(
-                    pending_n, int) and (
-                    pending_n > partial_n
-                    or partial_n < 0 or pending_n < 0):
+            if breach:
+                counts["recipient_breach_named"] += 1
+                flag("recipient_breach_named", index)
+            pcounts = payload.get("counts")
+            if pcounts is None:
+                counts["payload_counts_unknown"] += 1
+                flag("payload_counts_unknown_named", index)
+                if payload.get("dead_letters") is not None \
+                        or payload.get("ack_rate") is not None:
+                    flag("payload_counts_inconsistent",
+                         index)
+            elif not isinstance(pcounts, dict) \
+                    or set(pcounts) != set(
+                        PAYLOAD_COUNT_FIELDS) \
+                    or not all(_is_count(pcounts[k])
+                               for k in
+                               PAYLOAD_COUNT_FIELDS):
                 flag("payload_counts_inconsistent", index)
+            else:
+                counts["payload_counts_present"] += 1
+                rate_ok = (
+                    payload.get("ack_rate") == round(
+                        pcounts["acked"]
+                        / pcounts["deliveries"], 6)
+                    if pcounts["deliveries"]
+                    and not pcounts["fixture_receipts"]
+                    else payload.get("ack_rate") is None)
+                if payload.get("dead_letters") != \
+                        pcounts["dead_letter"] \
+                        or pcounts["acked"] > \
+                        pcounts["deliveries"] \
+                        or pcounts[
+                            "partial_retry_pending"] > \
+                        pcounts["partial"] \
+                        or not rate_ok:
+                    flag("payload_counts_inconsistent",
+                         index)
         if body.get("mode") == "fixture":
             counts["fixture_receipts"] += 1
             if body.get("fixture") is not True \
@@ -820,6 +873,13 @@ def render_delivery_audit(result: AuditResult) -> str:
         f"retry_overdue={counts.get('retry_overdue')}",
         f"partial_deliveries={counts.get('partial_deliveries')}",
         f"fixture_receipts={counts.get('fixture_receipts')}",
+        "recipient_breach_named="
+        f"{counts.get('recipient_breach_named')}",
+        "payload_counts_present="
+        f"{counts.get('payload_counts_present')}",
+        "payload_counts_unknown="
+        f"{counts.get('payload_counts_unknown')}",
+        "recipient_breach_never_cleared_by_ack=true",
         "sender_called=false",
         "ack_means_fixed=false",
         "fixture_never_live=true",
