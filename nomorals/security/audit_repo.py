@@ -13,6 +13,9 @@ Given a local path (or a git URL, cloned first), one pass:
   bundled here, refreshed from the public OSV database when
   it answers (health-checked per query run); offline, the
   seed answers alone and the report says so;
+- **debt markers** — TODO/FIXME/HACK/XXX comments must carry an
+  owner plus an issue reference or due date (``agents/debt_markers``);
+  unaccountable, overdue and invalid-date markers are findings;
 - **insecure patterns** — string-built SQL, eval/exec sinks,
   ``shell=True``, unsafe yaml/pickle loads, TLS verification
   off, wildcard CORS, debug flags, password-grade weak hashes.
@@ -523,6 +526,58 @@ class RepoAuditor:
                     advisory=aid, feed_severity=sev))
         return len(deps), source
 
+    # ── debt markers ─────────────────────────────────────────
+    def scan_debt_markers(self, root: Path, findings: list[dict[str, Any]],
+                          notes: list[str]) -> None:
+        """Accountable TODO/FIXME/HACK/XXX or a named finding.
+
+        Bounded collection: at most 10000 sources / 1M chars each are
+        handed to the ratchet; anything beyond is counted in notes,
+        never silently dropped. Findings carry path:line, kind,
+        status and what is missing — never the raw comment text, so a
+        secret-shaped marker cannot republish through this check.
+        """
+        from ..agents.debt_markers import scan_debt_markers as _scan
+
+        sources: dict[str, str] = {}
+        skipped = 0
+        for path, text in _iter_text_files(root):
+            if len(sources) >= 10000 or len(text) > 1_000_000:
+                skipped += 1
+                continue
+            sources[str(path.relative_to(root))] = text
+        if skipped:
+            notes.append(f"debt-marker scan skipped {skipped} source(s) "
+                         "over its caps; denominator is partial, named")
+        if not sources:
+            notes.append("debt-marker scan: no sources scanned")
+            return
+        result = _scan(sources)
+        if result["verdict"] == "bad_input":
+            notes.append(f"debt-marker scan refused: {result['reason']}")
+            return
+        denom = result["denominator"]
+        notes.append(
+            f"debt markers: {denom['markers_total']} marker(s) in "
+            f"{denom['sources_scanned']} source(s), "
+            f"{result['counts'].get('accountable', 0)} accountable")
+        for marker in result["markers"]:
+            if marker["status"] == "accountable":
+                continue
+            location = f"{marker['path']}:{marker['line']}"
+            findings.append(_finding(
+                "debt_markers", f"debt_marker_{marker['status']}",
+                f"{marker['kind']} marker {marker['status']} at {location}",
+                location,
+                f"{marker['kind']} at {location} is {marker['status']}"
+                + (f"; missing {', '.join(marker['missing'])}"
+                   if marker["missing"] else "")
+                + (f"; due {marker['due']}" if marker["due"] else ""),
+                {"kind": marker["kind"], "status": marker["status"],
+                 "missing": marker["missing"], "owner": marker["owner"],
+                 "issue": marker["issue"], "due": marker["due"]},
+                marker_kind=marker["kind"], status=marker["status"]))
+
     # ── the pass ─────────────────────────────────────────────
     def audit(self, root: Path, *, target_label: str,
               own_asset: bool = False) -> dict[str, Any]:
@@ -541,6 +596,8 @@ class RepoAuditor:
             notes.append(f"history scan covered {commits} commit(s)")
         checks.append("insecure_patterns")
         self.scan_patterns(root, findings)
+        checks.append("debt_markers")
+        self.scan_debt_markers(root, findings, notes)
         checks.append("dependency_audit")
         dep_count, source = self.audit_deps(root, findings, notes)
         notes.append(f"advisory feed: {source}; "
