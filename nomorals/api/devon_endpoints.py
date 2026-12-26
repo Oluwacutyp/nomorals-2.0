@@ -8111,7 +8111,14 @@ class DevonEndpoints:
                     "delivery_audit_watch_delivery_audit_watch_delivery",
                     "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
                     "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
-                    "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery") or (
+                    "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
+                    "gallery_audit_watch_delivery_audit_watch_"
+                    "delivery_audit_watch_delivery_audit_watch_"
+                    "delivery_audit_watch_delivery_audit_watch_"
+                    "delivery_audit_watch_delivery_audit_watch_"
+                    "delivery_audit_watch_delivery_audit_watch_"
+                    "delivery_audit_watch_delivery_audit_watch_"
+                    "delivery_audit_watch_delivery") or (
                     get_action.lower() == "ask"
                     and not audit_plain
                     and not re.search(
