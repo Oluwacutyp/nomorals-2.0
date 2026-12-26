@@ -48,6 +48,8 @@ import re
 from collections import Counter
 from typing import Any
 
+from .plain_word_examples import merge_examples
+
 __all__ = ["compile_intent", "extract_entities", "plain_word",
            "register", "render_plan"]
 
@@ -299,7 +301,8 @@ def _candidate_index(specs: list[Any]) -> tuple[list[dict[str, Any]],
         if not name or name.startswith("__"):
             continue
         description = str(_spec_field(spec, "description", "") or "")
-        examples = _spec_field(spec, "examples", []) or []
+        examples = merge_examples(
+            name, _spec_field(spec, "examples", []))
         actions = list((_spec_field(spec, "action_capabilities", {})
                         or {}).keys())
         params = _spec_field(spec, "parameters", {}) or {}

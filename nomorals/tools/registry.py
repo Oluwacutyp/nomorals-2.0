@@ -44,6 +44,7 @@ from ..core.policy import CapabilitySet
 from ..core.result import Err, Ok, Outcome
 from ..storage.hashchain import append_chained
 from .lease_needs import declared_lease_needs
+from .plain_word_examples import merge_examples
 from .registry_failures import record_failure
 from .registry_incidents import FAILURE_KINDS, Incident, IncidentsLedger
 from .registry_incidents import INCIDENT_KINDS as _INCIDENT_KINDS
@@ -3540,7 +3541,7 @@ class ToolRegistry:
                 title=title,
                 annotations=_annotations,
                 output_schema=output_schema or {},
-                examples=examples or [],
+                examples=merge_examples(name, examples),
                 max_result_chars=(max_result_chars if max_result_chars is not None else _default_max_result_chars()),
                 result_protocol=result_protocol,
                 cancellation=cancellation,

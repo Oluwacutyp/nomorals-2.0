@@ -36,6 +36,17 @@ Method, enforced in code (Striker Breaker PR57 findings 1-11):
 * The receipt hash covers full rows (class, rank, score,
   margins, rival, probe, surfaces, gaps) plus counts and
   denominator, so surface drift changes the hash.
+* ``paydown`` ranks every non-reachable row by severity,
+  diagnoses the cause (no/thin description, no/name-only/
+  unusable examples, rival collision, ambiguous margin, low
+  evidence), proposes distinguishing vocabulary only from
+  declared actions/parameters/graph words missing from the
+  description, and simulates example-only / description-only
+  / both under the same independent census for the returned
+  page. The proposal is vocabulary, not prose: authoring is
+  required, simulation estimates the ceiling, and a tool
+  with no distinguishing declared words is named
+  human-authoring-required rather than drafted.
 * Caps refuse by name at organ and audit level; single-tool
   actions audit one tool against the full index instead of
   running the full quadratic census. Plans/audit only.
@@ -51,8 +62,10 @@ from collections import Counter
 from typing import Any
 
 from . import plain_word as _pw
+from .plain_word_examples import merge_examples
 
-__all__ = ["audit_specs", "plain_word_census", "register"]
+__all__ = ["audit_specs", "paydown_specs", "plain_word_census",
+           "register"]
 
 _MAX_TOOLS = 5000
 _MAX_ROWS = 200
@@ -79,7 +92,9 @@ def _sha(payload: Any) -> str:
 def _probes_for(spec: Any) -> list[dict[str, Any]]:
     """Candidate probes: examples (<=5) plus description head."""
     probes: list[dict[str, Any]] = []
-    examples = _pw._spec_field(spec, "examples", []) or []
+    name = str(_pw._spec_field(spec, "name", "") or "")
+    examples = merge_examples(
+        name, _pw._spec_field(spec, "examples", []))
     if isinstance(examples, (list, tuple)):
         for example in examples[:5]:
             text = str(example).strip()
@@ -88,7 +103,17 @@ def _probes_for(spec: Any) -> list[dict[str, Any]]:
                                "truncated": len(text) > _PROBE_CHARS})
     description = str(_pw._spec_field(spec, "description", "")
                       or "").strip()
-    head = re.split(r"[.;\n]", description, maxsplit=1)[0].strip()
+    # Accumulate clauses until usable: a short or
+    # punctuation-heavy opening ("E.164", "(.xlsx)") is not
+    # the whole description. Sentence ends require following
+    # whitespace so decimals/abbreviations survive.
+    parts = [part.strip() for part in re.split(
+        r"(?<=[.!?])\s+|[;\n]", description) if part.strip()]
+    head = ""
+    for part in parts:
+        head = f"{head} {part}".strip()
+        if len(_pw._tokens(head)) >= 3:
+            break
     if len(_pw._tokens(head)) >= 3:
         probes.append({"text": head, "source": "description",
                        "truncated": len(head) > _PROBE_CHARS})
@@ -337,6 +362,249 @@ def audit_specs(specs: Any, only: str = "") -> dict[str, Any]:
             "receipt_hash": receipt}
 
 
+_SEVERITY = {"unknown": 0, "rival_wins": 1, "unreachable": 2,
+             "name_dependent": 3, "ambiguous": 4, "reachable": 5}
+_CAUSES = ("no_description", "thin_description", "no_examples",
+           "examples_name_only", "examples_unusable",
+           "rival_collision", "ambiguous_margin",
+           "low_evidence", "name_dependent", "unknown_probe")
+
+
+def _modified_spec(spec: Any, *, description: str | None = None,
+                   examples: list[str] | None = None) -> Any:
+    """Shallow copy with description/examples replaced.
+
+    The original spec is never mutated; simulation only.
+    """
+    if isinstance(spec, dict):
+        out = dict(spec)
+        if description is not None:
+            out["description"] = description
+        if examples is not None:
+            out["examples"] = examples
+        return out
+    import copy as _copy
+
+    out = _copy.copy(spec)
+    if description is not None:
+        out.description = description
+    if examples is not None:
+        out.examples = examples
+    return out
+
+
+def _diagnose(name: str, spec: Any, row: dict[str, Any],
+              index_row: dict[str, Any], doc_freq: Counter,
+              total: int) -> dict[str, Any]:
+    """Why is this tool not independently reachable?
+
+    Diagnosis and the vocabulary proposal come only from
+    declared metadata (description, examples, actions,
+    parameters, graph inputs/outputs). Nothing semantic is
+    invented: a tool with no distinguishing declared words is
+    ``human_authoring_required``, named, never drafted.
+    """
+    name_tokens = set(_pw._tokens(name.replace("_", " ")))
+    description = str(_pw._spec_field(spec, "description", "")
+                      or "").strip()
+    desc_tokens = [t for t in _pw._tokens(description)
+                   if t not in name_tokens]
+    examples = merge_examples(
+        name, _pw._spec_field(spec, "examples", []))
+    usable = [e for e in examples
+              if len([t for t in _pw._tokens(e)
+                      if t not in name_tokens]) >= 2]
+    name_only = [e for e in examples if e not in usable
+                 and len(_pw._tokens(e)) >= 2]
+    causes: list[str] = []
+    if not description:
+        causes.append("no_description")
+    elif len(set(desc_tokens)) < 3:
+        causes.append("thin_description")
+    if not examples:
+        causes.append("no_examples")
+    elif not usable and name_only:
+        causes.append("examples_name_only")
+    elif not usable:
+        causes.append("examples_unusable")
+    klass = row["class"]
+    if klass == "unknown":
+        causes.append("unknown_probe")
+    elif klass == "name_dependent":
+        causes.append("name_dependent")
+    elif klass == "ambiguous":
+        causes.append("ambiguous_margin")
+    elif klass == "rival_wins":
+        causes.append("rival_collision")
+    elif klass == "unreachable":
+        causes.append("low_evidence")
+    # Distinguishing vocabulary: declared action/parameter/
+    # graph words missing from the description, rarest first.
+    # These are the words an author can truthfully work into
+    # the description; the proposal is vocabulary, not prose.
+    fields = index_row.get("fields") or {}
+    proposal: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for field in ("actions", "parameters", "graph"):
+        for token in fields.get(field, []):
+            if token in seen or token in name_tokens \
+                    or token in desc_tokens:
+                continue
+            seen.add(token)
+            proposal.append({
+                "token": token, "source": field,
+                "doc_freq": int(doc_freq[token]),
+                "idf": round(math.log(
+                    1 + total / (1 + doc_freq[token])), 4)})
+    proposal.sort(key=lambda r: (-r["idf"], r["token"]))
+    proposal = proposal[:8]
+    fixable = len(proposal) >= 2 or len(set(desc_tokens)) >= 3
+    return {
+        "tool": name, "class": klass,
+        "rank": row.get("rank"), "score": row.get("score"),
+        "margin": row.get("margin"), "rival": row.get("rival"),
+        "causes": causes,
+        "description_chars": len(description),
+        "description_tokens": len(set(desc_tokens)),
+        "examples_declared": len(examples),
+        "examples_usable_independent": len(usable),
+        "vocabulary_proposal": proposal,
+        "proposal_kind": "vocabulary_not_prose",
+        "authoring_required": True,
+        "fixable_from_declared_metadata": fixable,
+        "human_authoring_required": not fixable,
+        "priority": _SEVERITY.get(klass, 5) * 10
+        + (0 if fixable else 5),
+    }
+
+
+def _simulate(name: str, spec_list: list[Any], spec: Any,
+              diag: dict[str, Any]) -> dict[str, Any]:
+    """Before/after under the same independent census.
+
+    Ablations name which lever works: an added example alone
+    earns no independent credit (examples field excluded,
+    finding 1); incorporating the proposed vocabulary into
+    the description is the lever, and both together is what
+    an author would ship. Simulation never mutates specs
+    and never claims the draft is prose.
+    """
+    tokens = [r["token"] for r in diag["vocabulary_proposal"][:6]]
+    if len(tokens) < 2:
+        return {"simulated": False,
+                "reason": "fewer than two distinguishing "
+                          "declared tokens; human authoring "
+                          "required, simulation refused rather "
+                          "than invented"}
+    description = str(_pw._spec_field(spec, "description", "")
+                      or "").strip()
+    examples = merge_examples(
+        name, _pw._spec_field(spec, "examples", []))
+    probe_candidate = " ".join(tokens)
+    enriched = (description + " Plain words: "
+                + ", ".join(tokens) + ".").strip()
+    variants = {
+        "example_only": _modified_spec(
+            spec, examples=[probe_candidate] + examples),
+        "description_only": _modified_spec(
+            spec, description=enriched),
+        "both": _modified_spec(
+            spec, description=enriched,
+            examples=[probe_candidate] + examples),
+    }
+    out: dict[str, Any] = {
+        "simulated": True,
+        "probe_candidate": probe_candidate,
+        "probe_candidate_kind": "vocabulary_probe_not_utterance",
+        "description_addition_simulated": (
+            "Plain words: " + ", ".join(tokens) + "."),
+        "note": "simulation estimates the ceiling if an "
+                "author works these declared words into a "
+                "truthful description/example; the simulated "
+                "text itself is not shipped prose",
+    }
+    for label, modified in variants.items():
+        trial = [modified if str(_pw._spec_field(s, "name", ""))
+                 == name else s for s in spec_list]
+        audit = audit_specs(trial, only=name)
+        row = audit["rows"][0] if audit["rows"] else {}
+        out[label] = {"class": row.get("class"),
+                      "rank": row.get("rank"),
+                      "score": row.get("score"),
+                      "margin": row.get("margin"),
+                      "rival": row.get("rival")}
+    before = _SEVERITY.get(diag["class"], 5)
+    after = _SEVERITY.get(out["both"]["class"], 5)
+    out["improved"] = after > before
+    out["reachable_after_both"] = out["both"]["class"] == "reachable"
+    return out
+
+
+def paydown_specs(specs: Any, only: str = "", klass: str = "",
+                  offset: int = 0,
+                  limit: int = 50) -> dict[str, Any]:
+    """Ranked description/example paydown queue. Pure.
+
+    Every non-reachable row is diagnosed; simulation runs
+    only for the returned page (bounded), named per row.
+    Raises ValueError on malformed input like audit_specs.
+    """
+    audit = audit_specs(specs)
+    spec_list = list(specs)
+    spec_by_name: dict[str, Any] = {}
+    for spec in spec_list:
+        name = str(_pw._spec_field(spec, "name", "") or "")
+        if name and not name.startswith("__") \
+                and name not in spec_by_name:
+            spec_by_name[name] = spec
+    rows_index, doc_freq = _pw._candidate_index(
+        [spec_by_name[n] for n in sorted(spec_by_name)])
+    index_by_name = {r["name"]: r for r in rows_index}
+    queue: list[dict[str, Any]] = []
+    for row in audit["rows"]:
+        if row["class"] == "reachable":
+            continue
+        if only and row["tool"] != only:
+            continue
+        if klass and row["class"] != klass:
+            continue
+        queue.append(_diagnose(
+            row["tool"], spec_by_name[row["tool"]], row,
+            index_by_name[row["tool"]], doc_freq,
+            audit["total"]))
+    queue.sort(key=lambda r: (r["priority"], r["tool"]))
+    cause_counts = {cause: sum(1 for r in queue
+                                if cause in r["causes"])
+                    for cause in _CAUSES}
+    page = queue[offset:offset + limit]
+    for diag in page:
+        diag["simulation"] = _simulate(
+            diag["tool"], spec_list,
+            spec_by_name[diag["tool"]], diag)
+    simulated = [r for r in page
+                 if r["simulation"].get("simulated")]
+    receipt = _sha({"queue": page, "cause_counts": cause_counts,
+                    "gap_total": len(queue),
+                    "census_receipt": audit["receipt_hash"]})
+    return {
+        "total": audit["total"], "counts": audit["counts"],
+        "gap_total": len(queue), "cause_counts": cause_counts,
+        "fixable": sum(1 for r in queue
+                       if r["fixable_from_declared_metadata"]),
+        "human_authoring_required": sum(
+            1 for r in queue if r["human_authoring_required"]),
+        "page_simulated": len(simulated),
+        "page_improved": sum(1 for r in simulated
+                             if r["simulation"]["improved"]),
+        "page_reachable_after": sum(
+            1 for r in simulated
+            if r["simulation"]["reachable_after_both"]),
+        "denominator": audit["denominator"],
+        "census_receipt_hash": audit["receipt_hash"],
+        "rows": page, "receipt_hash": receipt,
+    }
+
+
 def _validate_page(offset: Any, limit: Any) -> str:
     if not isinstance(offset, int) or isinstance(offset, bool) \
             or offset < 0:
@@ -354,10 +622,10 @@ def plain_word_census(action: str = "status", tool: str = "",
                       specs_source: str = "") -> dict[str, Any]:
     act = str(action or "status").strip().lower()
     if act not in {"status", "census", "tool", "gaps",
-                   "parity", "handoff"}:
+                   "parity", "handoff", "paydown"}:
         return _err("bad_input",
                     "action must be status|census|tool|gaps|"
-                    f"parity|handoff, got {act!r}")
+                    f"parity|handoff|paydown, got {act!r}")
     page_error = _validate_page(offset, limit)
     if page_error:
         return _err("bad_input", page_error)
@@ -368,6 +636,7 @@ def plain_word_census(action: str = "status", tool: str = "",
     if act == "status":
         return {"ok": True, "action": "status",
                 "classes": list(_CLASSES),
+                "paydown_causes": list(_CAUSES),
                 "surface_parity": list(_SURFACE_PARITY),
                 "caps": {"tools": _MAX_TOOLS, "rows": _MAX_ROWS,
                          "probes_per_tool": _MAX_PROBES},
@@ -386,6 +655,54 @@ def plain_word_census(action: str = "status", tool: str = "",
         spec_list = list(specs)
         source = specs_source or "caller-supplied"
     name = str(tool or "").strip()
+    if act == "paydown":
+        wanted = str(klass or "").strip().lower()
+        if wanted and wanted not in _CLASSES:
+            return _err("bad_input",
+                        f"class must be one of {list(_CLASSES)}, "
+                        f"got {klass!r}")
+        if wanted == "reachable":
+            return _err("bad_input",
+                        "paydown queues non-reachable rows; "
+                        "class=reachable refused, never an "
+                        "empty queue dressed as done")
+        try:
+            paydown = paydown_specs(
+                spec_list, only=name, klass=wanted,
+                offset=offset, limit=limit)
+        except ValueError as exc:
+            return _err("bad_input", str(exc))
+        if name and not paydown["rows"] and offset == 0:
+            return _err("bad_input",
+                        f"tool {name!r} is reachable or not in "
+                        "the census; no paydown row invented")
+        return {"ok": True, "action": act,
+                "total": paydown["total"],
+                "counts": paydown["counts"],
+                "gap_total": paydown["gap_total"],
+                "cause_counts": paydown["cause_counts"],
+                "fixable": paydown["fixable"],
+                "human_authoring_required":
+                    paydown["human_authoring_required"],
+                "page_simulated": paydown["page_simulated"],
+                "page_improved": paydown["page_improved"],
+                "page_reachable_after":
+                    paydown["page_reachable_after"],
+                "denominator": paydown["denominator"],
+                "specs_source": source,
+                "census_receipt_hash":
+                    paydown["census_receipt_hash"],
+                "receipt_hash": paydown["receipt_hash"],
+                "offset": offset, "limit": limit,
+                "rows": paydown["rows"],
+                "next_offset": offset + limit
+                if offset + limit < paydown["gap_total"]
+                else None,
+                "executed": False,
+                "note": "vocabulary proposals from declared "
+                        "metadata only; authoring required, "
+                        "simulation is a ceiling estimate, "
+                        "nothing auto-applied"}
     try:
         audit = audit_specs(
             spec_list,
@@ -498,6 +815,7 @@ def register(registry: Any) -> None:
             "gaps": Capability.AGENT_PLAN,
             "parity": Capability.AGENT_PLAN,
             "handoff": Capability.AGENT_PLAN,
+            "paydown": Capability.AGENT_PLAN,
         },
         needs_brain=False,
         annotations={"idempotent": True, "read_only": True,
@@ -514,7 +832,7 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — status|census|tool|gaps|parity|"
-                      "handoff",
+                      "handoff|paydown",
             "tool": "str — tool name for tool|handoff",
             "klass": "str — optional class filter for gaps",
             "offset": "int — row offset >= 0",
@@ -522,7 +840,8 @@ def register(registry: Any) -> None:
         },
         examples=["which tools can I not reach by plain words",
                   "audit plain word reachability",
-                  "is card arena reachable on whatsapp"],
+                  "is card arena reachable on whatsapp",
+                  "show the description paydown queue"],
     )
     def plain_word_census_tool(action: str = "status",
                                tool: str = "", klass: str = "",
