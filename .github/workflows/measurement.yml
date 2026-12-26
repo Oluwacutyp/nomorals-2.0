@@ -50,6 +50,7 @@ on:
       - tests/test_plain_word_learned_recovery_audit_watch_delivery11.py
       - tests/test_plain_word_learned_recovery_audit_watch_delivery11_audit.py
       - tests/test_plain_word_learned_recovery_audit_watch_delivery12.py
+      - tests/test_plain_word_learned_recovery_audit_watch_delivery12_audit.py
       - tests/test_graph_declarations.py
       - tests/test_temp_comms.py
       - tests/test_temp_comms.py
@@ -109,6 +110,7 @@ on:
       - tests/test_plain_word_learned_recovery_audit_watch_delivery11.py
       - tests/test_plain_word_learned_recovery_audit_watch_delivery11_audit.py
       - tests/test_plain_word_learned_recovery_audit_watch_delivery12.py
+      - tests/test_plain_word_learned_recovery_audit_watch_delivery12_audit.py
       - tests/test_graph_declarations.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
