@@ -10998,6 +10998,649 @@ def verify_alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery(
     }
 
 
+HARDENING_AUDIT_WATCH_DELIVERY_AUDIT_FORMAT = (
+    "proof-alert-delivery-audit-watch-delivery-"
+    "hardening-audit-watch-delivery-audit/1")
+HARDENING_WATCH_DELIVERY_AUDIT_FINDINGS = {
+    "fixture_as_live": "critical",
+    "ack_counted_as_fixed": "critical",
+    "no_change_delivered": "critical",
+    "raw_target_in_report": "critical",
+    "masked_target_raw_echo": "critical",
+    "secret_or_path_present": "critical",
+    "forged_authority_claim": "critical",
+    "receipt_chain_broken": "critical",
+    "duplicate_resent": "critical",
+    "report_hash_mismatch": "high",
+    "chain_head_mismatch": "high",
+    "envelope_hash_mismatch": "high",
+    "channel_outside_allowlist": "high",
+    "renderer_mismatch": "high",
+    "masked_target_mismatch": "high",
+    "envelopes_do_not_rederive": "high",
+    "rederive_inputs_refused": "high",
+    "watch_hash_mismatch": "high",
+    "missing_planned_receipt": "high",
+    "missing_final_receipt": "high",
+    "outcome_without_envelope": "high",
+    "receipt_without_envelope": "high",
+    "outcome_counts_mismatch": "high",
+    "partial_delivery_mismatch": "high",
+    "live_deliveries_mismatch": "high",
+    "fixture_deliveries_mismatch": "high",
+    "retry_bound_exceeded": "high",
+    "dead_letter_missing": "high",
+    "proof_level_inconsistent": "high",
+    "bounds_outside_vocabulary": "high",
+    "cooldown_violation": "high",
+    "cooldown_suppression_unjustified": "high",
+    "attempt_sequence_inconsistent": "medium",
+    "suppressed_without_reason": "medium",
+    "incomplete_delivery": "medium",
+    "partial_delivery": "medium",
+    "envelopes_total_mismatch": "medium",
+}
+_HARDENING_DELIVERY_AUDIT_DELIVERED = frozenset({
+    "delivered_live", "delivered_fixture", "handed_off",
+    "received"})
+
+
+def _hardening_delivery_audit_finding(
+        findings: list, code: str, *,
+        envelope: Any = None,
+        channel: Any = None) -> None:
+    findings.append({
+        "code": code,
+        "severity":
+            HARDENING_WATCH_DELIVERY_AUDIT_FINDINGS[code],
+        "envelope_sha256": envelope if isinstance(
+            envelope, str) and re.fullmatch(
+                r"[0-9a-f]{64}", envelope) else None,
+        "channel_id": channel if isinstance(
+            channel, str) and re.fullmatch(
+                r"[A-Za-z0-9_.\-]{1,64}", channel)
+            else None})
+
+
+def audit_hardening_audit_watch_delivery(
+        report: Any,
+        hardening_audit_watch_receipt: Any = None,
+        policy: Any = None, *,
+        prior_receipts: Any = None,
+        prior_delivery: Any = None,
+        now: Any = None,
+        clock: Any = None) -> dict[str, Any]:
+    """Audit a hardening-watch delivery report read-only.
+
+    Distinct from the parallel delivery-audit chain: this
+    audits only the hardening audit-watch delivery report
+    of the stacked successor.  Hash recomputation (report,
+    envelope, rendered, chain head), completeness (every
+    envelope carries a planned/first receipt and a final
+    receipt matching its outcome; no outcome or new
+    receipt without an envelope), dedupe (a delivered
+    envelope never re-sent) and cooldown (no sender
+    attempt inside the sealed window, suppression only
+    when justified) are re-derived.  Fixture-as-live,
+    ack-as-fixed and a delivered no_change are critical.
+    Findings are a closed vocabulary; secret-shaped
+    evidence is a finding by code only, never echoed.
+    The audit sends nothing and its receipt is an
+    unkeyed consistency hash, not authenticity.
+    """
+    if isinstance(report, str):
+        try:
+            report = json.loads(report)
+        except ValueError:
+            raise ValueError(
+                "hardening watch delivery audit needs a "
+                "delivery report object or its JSON"
+            ) from None
+    if isinstance(report, dict) and isinstance(
+            report.get("delivery_report"), dict):
+        report = report["delivery_report"]
+    if not isinstance(report, dict) or report.get(
+            "format") != \
+            HARDENING_AUDIT_WATCH_DELIVERY_FORMAT:
+        raise ValueError(
+            "hardening watch delivery audit needs a "
+            f"{HARDENING_AUDIT_WATCH_DELIVERY_FORMAT} "
+            "report; no report is invented")
+    findings: list[dict[str, Any]] = []
+
+    def find(code, **kw):
+        _hardening_delivery_audit_finding(
+            findings, code, **kw)
+
+    try:
+        _refuse_secret_shaped(
+            report, "hardening watch delivery report")
+    except ValueError:
+        find("secret_or_path_present")
+    if _hardening_raw_target_present(report):
+        find("raw_target_in_report")
+    for claim in ("signed", "authenticated", "signature",
+                  "authority_granted", "fixed_claimed",
+                  "external_send_claimed",
+                  "scheduler_claimed",
+                  "persistence_claimed"):
+        if report.get(claim):
+            find("forged_authority_claim")
+    if report.get("ack_is_not_fixed") is not True:
+        find("ack_counted_as_fixed")
+    authority = report.get("authority")
+    if not isinstance(authority, str) \
+            or not authority.startswith("none:"):
+        find("forged_authority_claim")
+    bounds = report.get("policy") \
+        if isinstance(report.get("policy"), dict) else {}
+    cooldown_s = bounds.get("cooldown_s", 0)
+    max_attempts = bounds.get("max_attempts", 1)
+    backoff_s = bounds.get("retry_backoff_s", 60)
+    fixture_policy = bounds.get("fixture", False)
+    bounds_ok = (
+        isinstance(cooldown_s, int)
+        and not isinstance(cooldown_s, bool)
+        and 0 <= cooldown_s <= MAX_WATCH_DELIVERY_COOLDOWN_S
+        and isinstance(max_attempts, int)
+        and not isinstance(max_attempts, bool)
+        and 1 <= max_attempts <= MAX_WATCH_DELIVERY_ATTEMPTS
+        and isinstance(backoff_s, int)
+        and not isinstance(backoff_s, bool)
+        and 0 <= backoff_s <= MAX_WATCH_DELIVERY_BACKOFF_S
+        and isinstance(fixture_policy, bool))
+    if not bounds_ok:
+        find("bounds_outside_vocabulary")
+        cooldown_s = cooldown_s if isinstance(
+            cooldown_s, int) and not isinstance(
+                cooldown_s, bool) and 0 <= cooldown_s \
+            <= MAX_WATCH_DELIVERY_COOLDOWN_S else 0
+        max_attempts = max_attempts if isinstance(
+            max_attempts, int) and not isinstance(
+                max_attempts, bool) and 1 <= max_attempts \
+            <= MAX_WATCH_DELIVERY_ATTEMPTS \
+            else MAX_WATCH_DELIVERY_ATTEMPTS
+        fixture_policy = fixture_policy is True
+    try:
+        chain = _verify_hardening_watch_delivery_chain(
+            report.get("receipts"))
+    except ValueError:
+        chain = [row for row in (
+            report.get("receipts") or [])
+            if isinstance(row, dict)] \
+            if isinstance(report.get("receipts"), list) \
+            else []
+        find("receipt_chain_broken")
+    if (chain and report.get("chain_head_sha256") !=
+            chain[-1].get("receipt_sha256")) or (
+            not chain and report.get(
+                "chain_head_sha256") not in (None, "genesis")):
+        find("chain_head_mismatch")
+    prior_count = report.get("prior_receipts")
+    if not isinstance(prior_count, int) \
+            or isinstance(prior_count, bool) \
+            or not 0 <= prior_count <= len(chain):
+        prior_count = 0
+        if chain:
+            find("receipt_without_envelope")
+    new_receipts = chain[prior_count:]
+    prior_receipts_rows = chain[:prior_count]
+    envelopes = report.get("envelopes")
+    if not isinstance(envelopes, list):
+        envelopes = []
+        find("envelopes_total_mismatch")
+    if report.get("envelopes_total") != len(envelopes):
+        find("envelopes_total_mismatch")
+    envelope_hashes: list[Any] = []
+    for envelope in envelopes:
+        if not isinstance(envelope, dict):
+            find("envelope_hash_mismatch")
+            continue
+        envelope_hashes.append(
+            envelope.get("envelope_sha256"))
+        body = {k: v for k, v in envelope.items()
+                if k not in ("envelope_sha256", "rendered",
+                             "duplicate_of_delivered",
+                             "suppressed_cooldown",
+                             "cooldown_until",
+                             "prior_attempts")}
+        if envelope.get("envelope_sha256") != _sha(body) \
+                or envelope.get("rendered_sha256") != \
+                _sha(envelope.get("rendered")):
+            find("envelope_hash_mismatch",
+                 envelope=envelope.get("envelope_sha256"),
+                 channel=envelope.get("channel_id"))
+        if envelope.get("event") == "no_change":
+            find("no_change_delivered",
+                 envelope=envelope.get("envelope_sha256"),
+                 channel=envelope.get("channel_id"))
+        if envelope.get("channel_kind") not in \
+                ALERT_CHANNEL_KINDS:
+            find("channel_outside_allowlist",
+                 envelope=envelope.get("envelope_sha256"),
+                 channel=envelope.get("channel_id"))
+        elif envelope.get("renderer") != \
+                WATCH_DELIVERY_RENDERERS[
+                    envelope["channel_kind"]]:
+            find("renderer_mismatch",
+                 envelope=envelope.get("envelope_sha256"),
+                 channel=envelope.get("channel_id"))
+        masked = envelope.get("target_masked")
+        if not isinstance(masked, str) \
+                or "***" not in masked:
+            find("masked_target_mismatch",
+                 envelope=envelope.get("envelope_sha256"),
+                 channel=envelope.get("channel_id"))
+        elif _HARDENING_EMAIL_RE.search(masked) or \
+                _HARDENING_EMAIL_RE.search(
+                    json.dumps(
+                        envelope.get("rendered"),
+                        default=str)):
+            find("masked_target_raw_echo",
+                 envelope=envelope.get("envelope_sha256"),
+                 channel=envelope.get("channel_id"))
+        if envelope.get("fixture") and \
+                envelope.get("live"):
+            find("fixture_as_live",
+                 envelope=envelope.get("envelope_sha256"),
+                 channel=envelope.get("channel_id"))
+        if envelope.get("ack_is_not_fixed") is not True:
+            find("ack_counted_as_fixed",
+                 envelope=envelope.get("envelope_sha256"),
+                 channel=envelope.get("channel_id"))
+    outcomes = report.get("outcomes")
+    if not isinstance(outcomes, list):
+        outcomes = []
+        find("outcome_counts_mismatch")
+    counts: dict[str, int] = {}
+    for outcome in outcomes:
+        if not isinstance(outcome, dict) or outcome.get(
+                "status") not in ALERT_DELIVERY_STATUSES:
+            find("outcome_counts_mismatch")
+            continue
+        counts[outcome["status"]] = counts.get(
+            outcome["status"], 0) + 1
+        if outcome.get("envelope_sha256") not in \
+                envelope_hashes:
+            find("outcome_without_envelope",
+                 envelope=outcome.get("envelope_sha256"),
+                 channel=outcome.get("channel_id"))
+        if outcome.get("event") == "no_change" and \
+                outcome.get("status") in \
+                _HARDENING_DELIVERY_AUDIT_DELIVERED:
+            find("no_change_delivered",
+                 envelope=outcome.get("envelope_sha256"),
+                 channel=outcome.get("channel_id"))
+        if outcome.get("fixture") and outcome.get("live"):
+            find("fixture_as_live",
+                 envelope=outcome.get("envelope_sha256"),
+                 channel=outcome.get("channel_id"))
+        if outcome.get("status") == "delivered_live" \
+                and (outcome.get("fixture")
+                     or fixture_policy):
+            find("fixture_as_live",
+                 envelope=outcome.get("envelope_sha256"),
+                 channel=outcome.get("channel_id"))
+    if report.get("outcome_counts") != counts:
+        find("outcome_counts_mismatch")
+    delivered = sum(counts.get(s, 0) for s in
+                    _HARDENING_DELIVERY_AUDIT_DELIVERED)
+    partial = bool(delivered and delivered < len(outcomes))
+    if report.get("partial_delivery") is not partial:
+        find("partial_delivery_mismatch")
+    elif partial:
+        find("partial_delivery")
+    if outcomes and not delivered and any(
+            o.get("status") in (
+                "failed", "nacked", "dead_letter")
+            for o in outcomes if isinstance(o, dict)):
+        find("incomplete_delivery")
+    if report.get("live_deliveries") != counts.get(
+            "delivered_live", 0):
+        find("live_deliveries_mismatch")
+    if report.get("fixture_deliveries") != counts.get(
+            "delivered_fixture", 0):
+        find("fixture_deliveries_mismatch")
+    expected_report_hash = _sha({
+        "plan": report.get("plan_receipt_sha256"),
+        "outcomes": outcomes,
+        "retry_plan": report.get("retry_plan"),
+        "partial_delivery": partial,
+        "chain_head": report.get("chain_head_sha256")})
+    if report.get("report_receipt_sha256") != \
+            expected_report_hash:
+        find("report_hash_mismatch")
+    # Completeness + dedupe/cooldown/retry over receipts.
+    by_envelope: dict[Any, list[dict]] = {}
+    for row in new_receipts:
+        by_envelope.setdefault(
+            row.get("envelope_sha256"), []).append(row)
+        if row.get("envelope_sha256") not in \
+                envelope_hashes:
+            find("receipt_without_envelope",
+                 envelope=row.get("envelope_sha256"),
+                 channel=row.get("channel_id"))
+        if row.get("event") == "no_change":
+            find("no_change_delivered",
+                 envelope=row.get("envelope_sha256"),
+                 channel=row.get("channel_id"))
+        if row.get("fixture") and row.get("live"):
+            find("fixture_as_live",
+                 envelope=row.get("envelope_sha256"),
+                 channel=row.get("channel_id"))
+        if row.get("status") == "delivered_live" \
+                and row.get("fixture"):
+            find("fixture_as_live",
+                 envelope=row.get("envelope_sha256"),
+                 channel=row.get("channel_id"))
+        if row.get("ack_is_not_fixed") is not True:
+            find("ack_counted_as_fixed",
+                 envelope=row.get("envelope_sha256"),
+                 channel=row.get("channel_id"))
+        proof = row.get("proof") or {}
+        level = ("acked" if proof.get("acked") else
+                 "received" if proof.get("received")
+                 else "handed_off"
+                 if proof.get("handed_off")
+                 else "encoded")
+        if proof.get("encoded") is not True \
+                or proof.get("level") != level:
+            find("proof_level_inconsistent",
+                 envelope=row.get("envelope_sha256"),
+                 channel=row.get("channel_id"))
+    prior_delivered = {
+        row.get("envelope_sha256")
+        for row in prior_receipts_rows
+        if row.get("status") in (
+            "delivered_live", "delivered_fixture")}
+    outcome_by_envelope = {
+        o.get("envelope_sha256"): o for o in outcomes
+        if isinstance(o, dict)}
+    for envelope in envelopes:
+        if not isinstance(envelope, dict):
+            continue
+        sha = envelope.get("envelope_sha256")
+        rows = by_envelope.get(sha) or []
+        if not rows:
+            find("missing_planned_receipt",
+                 envelope=sha,
+                 channel=envelope.get("channel_id"))
+            find("missing_final_receipt",
+                 envelope=sha,
+                 channel=envelope.get("channel_id"))
+            continue
+        outcome = outcome_by_envelope.get(sha)
+        if outcome is None or rows[-1].get(
+                "receipt_sha256") != outcome.get(
+                    "receipt_sha256") or rows[-1].get(
+                        "status") != outcome.get("status"):
+            find("missing_final_receipt",
+                 envelope=sha,
+                 channel=envelope.get("channel_id"))
+        attempts = [row.get("attempt") for row in rows
+                    if isinstance(row.get("attempt"), int)
+                    and not isinstance(
+                        row.get("attempt"), bool)
+                    and row.get("attempt", 0) > 0]
+        if attempts and max(attempts) > max_attempts:
+            find("retry_bound_exceeded",
+                 envelope=sha,
+                 channel=envelope.get("channel_id"))
+        if attempts != sorted(attempts) or (
+                attempts and attempts[0] != 1):
+            find("attempt_sequence_inconsistent",
+                 envelope=sha,
+                 channel=envelope.get("channel_id"))
+        final_status = rows[-1].get("status")
+        if final_status in ("failed", "nacked") \
+                and max_attempts > 1 and attempts \
+                and max(attempts) >= max_attempts:
+            find("dead_letter_missing",
+                 envelope=sha,
+                 channel=envelope.get("channel_id"))
+        if sha in prior_delivered and any(
+                row.get("status") in
+                _WATCH_ATTEMPT_STATUSES for row in rows):
+            find("duplicate_resent",
+                 envelope=sha,
+                 channel=envelope.get("channel_id"))
+        if final_status == "suppressed_cooldown":
+            if not envelope.get("suppressed_cooldown") \
+                    or not envelope.get("cooldown_until"):
+                find("cooldown_suppression_unjustified",
+                     envelope=sha,
+                     channel=envelope.get("channel_id"))
+            if not str(rows[-1].get("detail") or ""):
+                find("suppressed_without_reason",
+                     envelope=sha,
+                     channel=envelope.get("channel_id"))
+    if cooldown_s > 0:
+        last_attempt: dict[Any, tuple] = {}
+        for row in chain:
+            if row.get("status") not in \
+                    _WATCH_ATTEMPT_STATUSES:
+                continue
+            key = row.get("cooldown_key")
+            try:
+                at = _parse_time(row.get("attempted_at"))
+            except (ValueError, TypeError):
+                continue
+            previous = last_attempt.get(key)
+            if previous is not None and \
+                    previous[1] != row.get(
+                        "envelope_sha256") and \
+                    0 <= (at - previous[0]
+                          ).total_seconds() < cooldown_s \
+                    and row in new_receipts:
+                find("cooldown_violation",
+                     envelope=row.get("envelope_sha256"),
+                     channel=row.get("channel_id"))
+            last_attempt[key] = (
+                at, row.get("envelope_sha256"))
+    rederived = False
+    if hardening_audit_watch_receipt not in (None, "") \
+            or policy not in (None, ""):
+        if hardening_audit_watch_receipt in (None, "") \
+                or policy in (None, ""):
+            find("rederive_inputs_refused")
+        else:
+            try:
+                plan = _plan_hardening_watch_delivery(
+                    hardening_audit_watch_receipt, policy,
+                    prior_receipts=prior_receipts,
+                    prior_delivery=prior_delivery,
+                    now=now, clock=clock)
+                if [e["envelope_sha256"] for e in
+                        plan["envelopes"]] != \
+                        envelope_hashes:
+                    find("envelopes_do_not_rederive")
+                if report.get("watch_receipt_sha256") != \
+                        plan["watch_receipt_sha256"]:
+                    find("watch_hash_mismatch")
+                rederived = True
+            except ValueError:
+                find("rederive_inputs_refused")
+    severity_counts: dict[str, int] = {}
+    for finding in findings:
+        severity_counts[finding["severity"]] = \
+            severity_counts.get(finding["severity"], 0) + 1
+    audit_core = {
+        "format":
+            HARDENING_AUDIT_WATCH_DELIVERY_AUDIT_FORMAT,
+        "action":
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_watch_delivery_audit",
+        "report_receipt_sha256":
+            report.get("report_receipt_sha256"),
+        "watch_receipt_sha256":
+            report.get("watch_receipt_sha256"),
+        "chain_head_sha256":
+            report.get("chain_head_sha256"),
+        "envelopes_total": len(envelopes),
+        "outcomes_total": len(outcomes),
+        "receipts_total": len(chain),
+        "prior_receipts": prior_count,
+        "outcome_counts": counts,
+        "partial_delivery": partial,
+        "rederived_envelopes": rederived,
+        "findings": findings,
+        "severity_counts": severity_counts,
+        "clean": not findings,
+        "ack_is_not_fixed": True,
+        "fixed_claimed": False,
+        "external_send_claimed": False,
+        "scheduler_claimed": False,
+        "persistence_claimed": False,
+        "authority": "none: unkeyed hash audit receipt "
+                     "over recomputation, consistency "
+                     "only, not authenticity",
+        "plain_summary": (
+            "hardening audit watch delivery audit: "
+            f"{len(findings)} finding(s) "
+            f"{severity_counts or 'clean'}; encoded is "
+            "not handed_off, received or acked, ack is "
+            "never a fix, fixture is never live, "
+            "no_change stays quiet and the audit "
+            "sends nothing."),
+    }
+    receipt = {**audit_core,
+               "audit_receipt_sha256": _sha(audit_core)}
+    return {"ok": True, "organ": "verification_fabric",
+            **receipt,
+            "hardening_watch_delivery_audit_receipt":
+                receipt}
+
+
+def verify_hardening_audit_watch_delivery_audit(
+        audit_receipt: Any, report: Any = None,
+        hardening_audit_watch_receipt: Any = None,
+        policy: Any = None, *,
+        prior_receipts: Any = None,
+        prior_delivery: Any = None,
+        now: Any = None,
+        clock: Any = None) -> dict[str, Any]:
+    """Recompute a hardening-watch delivery audit receipt.
+
+    Forged authority/ack/fixture claims, findings outside
+    the closed vocabulary or with forged severity, and
+    counts that do not recompute are findings, never
+    rounded to valid.  With the report, the audit is
+    re-run and its findings must match exactly.
+    """
+    if isinstance(audit_receipt, str):
+        try:
+            audit_receipt = json.loads(audit_receipt)
+        except ValueError:
+            raise ValueError(
+                "hardening_watch_delivery_audit_receipt "
+                "must be an object or its JSON") from None
+    if isinstance(audit_receipt, dict) and isinstance(
+            audit_receipt.get(
+                "hardening_watch_delivery_audit_receipt"),
+            dict):
+        audit_receipt = audit_receipt[
+            "hardening_watch_delivery_audit_receipt"]
+    if not isinstance(audit_receipt, dict) \
+            or audit_receipt.get("format") != \
+            HARDENING_AUDIT_WATCH_DELIVERY_AUDIT_FORMAT:
+        raise ValueError(
+            "hardening_watch_delivery_audit_receipt "
+            "must be a "
+            f"{HARDENING_AUDIT_WATCH_DELIVERY_AUDIT_FORMAT} "
+            "receipt; nothing is trusted without it")
+    try:
+        _refuse_secret_shaped(
+            audit_receipt,
+            "hardening_watch_delivery_audit_receipt")
+    except ValueError:
+        raise ValueError(
+            "hardening_watch_delivery_audit_receipt "
+            "carries secret-shaped evidence; verify "
+            "refuses and never echoes it") from None
+    findings: list[str] = []
+    core = {k: v for k, v in audit_receipt.items()
+            if k not in ("audit_receipt_sha256", "ok",
+                         "organ",
+                         "hardening_watch_delivery_"
+                         "audit_receipt")}
+    if _sha(core) != audit_receipt.get(
+            "audit_receipt_sha256"):
+        findings.append("audit_hash_mismatch")
+    for claim in ("fixed_claimed",
+                  "external_send_claimed",
+                  "scheduler_claimed",
+                  "persistence_claimed"):
+        if audit_receipt.get(claim) is not False:
+            findings.append("forged_authority_claim")
+    if audit_receipt.get("ack_is_not_fixed") is not True:
+        findings.append("ack_counted_as_fixed")
+    authority = audit_receipt.get("authority")
+    if not isinstance(authority, str) \
+            or not authority.startswith("none:"):
+        findings.append("forged_authority_claim")
+    rows = audit_receipt.get("findings")
+    if not isinstance(rows, list):
+        findings.append("findings_not_a_list")
+        rows = []
+    severity_counts: dict[str, int] = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("code") \
+                not in \
+                HARDENING_WATCH_DELIVERY_AUDIT_FINDINGS:
+            findings.append("finding_outside_vocabulary")
+            continue
+        if row.get("severity") != \
+                HARDENING_WATCH_DELIVERY_AUDIT_FINDINGS[
+                    row["code"]]:
+            findings.append("finding_severity_forged")
+        severity_counts[row["severity"]] = \
+            severity_counts.get(row["severity"], 0) + 1
+    if audit_receipt.get("severity_counts") != \
+            severity_counts:
+        findings.append("severity_counts_mismatch")
+    if audit_receipt.get("clean") is not (not rows):
+        findings.append("clean_claim_mismatch")
+    if report not in (None, ""):
+        try:
+            reaudit = audit_hardening_audit_watch_delivery(
+                report, hardening_audit_watch_receipt,
+                policy, prior_receipts=prior_receipts,
+                prior_delivery=prior_delivery, now=now,
+                clock=clock)
+        except ValueError:
+            findings.append("reaudit_refused")
+        else:
+            if reaudit["findings"] != rows or reaudit[
+                    "report_receipt_sha256"] != \
+                    audit_receipt.get(
+                        "report_receipt_sha256"):
+                findings.append(
+                    "reaudit_findings_mismatch")
+    return {
+        "ok": True, "organ": "verification_fabric",
+        "action":
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_watch_delivery_audit_verify",
+        "format":
+            HARDENING_AUDIT_WATCH_DELIVERY_AUDIT_FORMAT,
+        "valid": not findings, "findings": findings,
+        "audit_findings": rows,
+        "severity_counts": severity_counts,
+        "clean": audit_receipt.get("clean"),
+        "audit_receipt_sha256":
+            audit_receipt.get("audit_receipt_sha256"),
+        "ack_is_not_fixed": True, "fixed_claimed": False,
+        "authority": "none: recomputation proves "
+                     "internal consistency only, not "
+                     "authenticity or live delivery",
+        "plain_summary": (
+            "hardening audit watch delivery audit "
+            "receipt recomputed; ack is not a fix, "
+            "fixture is not live and no authority "
+            "is minted."),
+    }
+
+
 def _live_specs() -> dict[str, dict[str, Any]]:
     return resolve_registry(_build_live_registry())["specs"]
 
@@ -11034,6 +11677,22 @@ def parse_plain(text: str) -> dict[str, Any] | None:
         action = {"verify": "run", "test": "run", "fuzz": "fuzz",
                   "mutate": "mutate"}.get(verb, "contract")
         return {"action": action, "tool": tool, "seed": seed}
+    if re.match(r"(?:verify |recompute )?audit\b",
+                cleaned) and \
+            "hardening audit watch delivery" in cleaned:
+        # Delivery audit is a read over a caller-held
+        # report; plain words never send or authorize.
+        # Distinct from the parallel delivery-audit chain.
+        if "verify" in cleaned or "recompute" in cleaned:
+            return {"action":
+                    "alert_delivery_audit_watch_delivery_"
+                    "hardening_audit_watch_delivery_"
+                    "audit_verify",
+                    "seed": seed}
+        return {"action":
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_audit",
+                "seed": seed}
     if "hardening audit watch" in cleaned and (
             "watch delivery" in cleaned
             or re.search(r"\bdeliver\b", cleaned)):
@@ -11246,7 +11905,12 @@ READ_ACTIONS = ("status", "contract", "generate", "mutate",
                 "alert_delivery_audit_watch_delivery_"
                 "hardening_audit_watch_delivery_plan",
                 "alert_delivery_audit_watch_delivery_"
-                "hardening_audit_watch_delivery_verify")
+                "hardening_audit_watch_delivery_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_audit",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_verify")
 EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "live_sweep_run",
                    "ledger_import", "ledger_paydown_run",
                    "alert_ack", "alert_deliver",
@@ -11413,6 +12077,8 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                             Any = None,
                         hardening_watch_delivery_report:
                             Any = None,
+                        hardening_watch_delivery_audit_receipt:
+                            Any = None,
                         delivery_clock: Any = None,
                         now: str | None = None) -> dict[str, Any]:
     try:
@@ -11514,7 +12180,10 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         _HARDENING_AUDIT_WATCH_EVENT_SEVERITY),
                     "hardening_audit_watch_delivery_"
                     "proof_levels":
-                        list(WATCH_DELIVERY_PROOF_LEVELS)},
+                        list(WATCH_DELIVERY_PROOF_LEVELS),
+                    "hardening_audit_watch_delivery_"
+                    "audit_findings": dict(
+                        HARDENING_WATCH_DELIVERY_AUDIT_FINDINGS)},
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
@@ -11580,6 +12249,47 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                 hardening_audit_watch_receipt=
                 hardening_audit_watch_receipt,
                 policy=delivery_policy,
+                prior_delivery=
+                hardening_watch_delivery_prior,
+                now=hardening_watch_delivery_now
+                or watch_delivery_now or now,
+                clock=delivery_clock)
+        if action == \
+                "alert_delivery_audit_watch_delivery_" \
+                "hardening_audit_watch_delivery_audit":
+            if hardening_watch_delivery_report is None:
+                return _err(
+                    "hardening audit watch delivery "
+                    "audit needs the "
+                    "hardening_watch_delivery_report to "
+                    "recompute; no report is invented "
+                    "and nothing is sent")
+            return audit_hardening_audit_watch_delivery(
+                hardening_watch_delivery_report,
+                hardening_audit_watch_receipt,
+                delivery_policy,
+                prior_delivery=
+                hardening_watch_delivery_prior,
+                now=hardening_watch_delivery_now
+                or watch_delivery_now or now,
+                clock=delivery_clock)
+        if action == \
+                "alert_delivery_audit_watch_delivery_" \
+                "hardening_audit_watch_delivery_" \
+                "audit_verify":
+            if hardening_watch_delivery_audit_receipt \
+                    is None:
+                return _err(
+                    "hardening audit watch delivery "
+                    "audit verify needs the "
+                    "hardening_watch_delivery_audit_"
+                    "receipt to recompute; nothing is "
+                    "trusted without it")
+            return verify_hardening_audit_watch_delivery_audit(
+                hardening_watch_delivery_audit_receipt,
+                hardening_watch_delivery_report,
+                hardening_audit_watch_receipt,
+                delivery_policy,
                 prior_delivery=
                 hardening_watch_delivery_prior,
                 now=hardening_watch_delivery_now
@@ -12247,7 +12957,12 @@ def register(registry: Any) -> None:
             "alert_delivery_audit_watch_delivery_"
             "hardening_audit_watch_deliver|"
             "alert_delivery_audit_watch_delivery_"
-            "hardening_audit_watch_delivery_verify>; "
+            "hardening_audit_watch_delivery_verify|"
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_watch_delivery_audit|"
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_watch_delivery_"
+            "audit_verify>; "
             "plain words via "
             "text='verify tool <name> seed 7', 'fuzz <name>', "
             "'sweep registry proofs', 'live registry proof "
@@ -12262,7 +12977,9 @@ def register(registry: Any) -> None:
             "plan', 'proof alert delivery audit watch "
             "delivery hardening audit', 'proof alert delivery "
             "hardening audit watch', 'proof alert delivery "
-            "hardening audit watch delivery plan' "
+            "hardening audit watch delivery plan', 'audit "
+            "proof alert delivery hardening audit "
+            "watch delivery' "
             "(negation/plan-only never executes; "
             "dashboard/alerts/delivery-plan/audit/watch/"
             "watch-delivery-plan never "
