@@ -259,7 +259,19 @@ def parse_version_spec(spec: str) -> list[tuple[str, str]]:
 
 
 def satisfies_version(version: str, spec: str) -> bool:
-    """True when ``version`` satisfies every clause of ``spec``."""
+    """True when ``version`` satisfies every clause of ``spec``.
+
+    A garbage version is refused, never silently padded to
+    0.0.0 (``"false"``/``"garbage"`` used to satisfy an empty
+    spec). Partial versions (``1``, ``1.2``) stay legal.
+    """
+    if not isinstance(version, str) or not _SPEC_VERSION_RE.match(
+            version.strip()):
+        raise ManifestError(
+            "bad version: want semver like 1.2.0 "
+            "(garbage is never padded to 0.0.0)")
+    if not isinstance(spec, str):
+        raise ManifestError("version spec must be a string")
     key = version_key(version)
     for op, ver in parse_version_spec(spec):
         other = version_key(ver)

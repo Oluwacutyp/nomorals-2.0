@@ -62,7 +62,8 @@ PROFILE_KINDS = ("termux", "mobile", "embedded", "vps", "pc",
 
 MODULES = (
     "bridge", "errors", "loader", "manifest", "marketplace",
-    "registry", "render", "shipping", "wiring", "department",
+    "registry", "render", "shipping", "wiring", "query",
+    "department",
 )
 
 CAPABILITIES = (
@@ -71,7 +72,8 @@ CAPABILITIES = (
     "generation_loading", "isolation", "hot_reload_rollback",
     "capability_sandbox", "hooks", "tool_command_bridge",
     "lifecycle", "marketplace_tests", "shipping_data", "rendering",
-    "parallel_pipeline", "learning", "metrics", "doctor",
+    "parallel_pipeline", "parity_query", "learning",
+    "metrics", "doctor",
 )
 
 
@@ -161,6 +163,15 @@ SPECIALISTS: tuple[Specialist, ...] = (
                "nomorals.plugins.errors.PluginError",
                "Named error taxonomy: manifest, dependency, "
                "consent, load, timeout, test-gate failures."),
+    Specialist("parity_query", "query",
+               ("parity_query",),
+               ("validated-query",),
+               "nomorals.plugins.query",
+               "One validated parity surface: catalog counts "
+               "create nothing, manifest content/writes "
+               "tenant+owner scoped, corrupt/symlinked ledger "
+               "refused, never emptied; installs stay on the "
+               "registry surfaces."),
     Specialist("department", "department",
                ("parallel_pipeline", "learning", "metrics",
                 "doctor"),
@@ -389,6 +400,10 @@ def record_plugins_outcome(action: str, success: bool, *,
     denied=access-path slice (never incompetence, never success),
     stale=failure, permission never success. Fail-open.
     """
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
     label = status or ("success" if success else "failure")
     _METRICS.record(action, success, latency_ms=latency_ms,
                     label=label)
