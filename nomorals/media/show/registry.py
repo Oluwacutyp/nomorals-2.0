@@ -35,6 +35,9 @@ def load_show(name: str, store: Any, *, rig: Any = None,
     """Load (or replace) a named show. Replacing a live show
     stops it first — a replaced show must not leak its channel
     claim or its cloudcam poller."""
+    if name is not None and not isinstance(name, str):
+        raise ShowError("show name must be a string",
+                        kind="bad_show")
     name = (name or "").strip()
     if not name:
         raise ShowError("show name must not be empty",
@@ -51,6 +54,9 @@ def load_show(name: str, store: Any, *, rig: Any = None,
 
 def get_show(name: str = "default") -> Show:
     """The named show. An unknown name is refused by name."""
+    if name is not None and not isinstance(name, str):
+        raise ShowError("show name must be a string",
+                        kind="bad_show")
     name = (name or "").strip() or "default"
     show = _SHOWS.get(name)
     if show is None:

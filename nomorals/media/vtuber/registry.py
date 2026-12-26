@@ -38,6 +38,9 @@ def default_name(path: str | Path) -> str:
     """The load name for a file: ``opener.vtact.json`` → ``opener``,
     ``devon.json`` → ``devon`` — the format suffix is not the
     name."""
+    if not isinstance(path, (str, Path)) or not str(path).strip():
+        raise VtuberError(
+            "file path must be a path string", kind="bad_path")
     stem = Path(path).expanduser().name
     for suffix in (".vtact.json", ".json"):
         if stem.endswith(suffix):
@@ -47,6 +50,10 @@ def default_name(path: str | Path) -> str:
 
 def load_character(name: str, path: str | Path) -> Character:
     """Load (or replace) a named character from a JSON file."""
+    if name is not None and not isinstance(name, str):
+        raise VtuberError(
+            "character name must be a string",
+            kind="bad_character")
     name = (name or "").strip() or default_name(path)
     if not name:
         raise VtuberError("character name must not be empty",
@@ -59,6 +66,10 @@ def load_character(name: str, path: str | Path) -> Character:
 
 def get_character(name: str = "default") -> Character:
     """The named character. An unknown name is refused by name."""
+    if name is not None and not isinstance(name, str):
+        raise VtuberError(
+            "character name must be a string",
+            kind="bad_character")
     name = (name or "").strip() or "default"
     character = _CHARACTERS.get(name)
     if character is None:
@@ -84,6 +95,9 @@ def drop_character(name: str) -> dict[str, Any]:
 
 def load_act(name: str, path: str | Path) -> Act:
     """Load (or replace) a named act from a .vtact.json file."""
+    if name is not None and not isinstance(name, str):
+        raise VtuberError(
+            "act name must be a string", kind="bad_act")
     name = (name or "").strip() or default_name(path)
     if not name:
         raise VtuberError("act name must not be empty",
@@ -96,6 +110,9 @@ def load_act(name: str, path: str | Path) -> Act:
 
 def get_act(name: str = "default") -> Act:
     """The named act. An unknown name is refused by name."""
+    if name is not None and not isinstance(name, str):
+        raise VtuberError(
+            "act name must be a string", kind="bad_act")
     name = (name or "").strip() or "default"
     act = _ACTS.get(name)
     if act is None:

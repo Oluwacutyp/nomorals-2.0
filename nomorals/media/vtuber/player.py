@@ -34,6 +34,7 @@ name — the audience never silently does nothing.
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Any, Callable
 
@@ -68,8 +69,16 @@ class ActPlayer:
         # say_tts: auto (synthesize when a backend is ready) | off
         # (overlay only). Env NM_VTUBER_SAY_TTS, explicit arg wins.
         self._say_synthesizer = say_synthesizer
-        self._say_tts = (say_tts or os.environ.get(
-            "NM_VTUBER_SAY_TTS", "auto")).strip().lower()
+        raw_tts = (say_tts if say_tts is not None
+                   else os.environ.get("NM_VTUBER_SAY_TTS",
+                                       "auto"))
+        if not isinstance(raw_tts, str) or raw_tts.strip().lower() \
+                not in ("auto", "off", "overlay", "none", "0"):
+            raise VtuberError(
+                "say TTS mode must be auto or off "
+                "(NM_VTUBER_SAY_TTS)",
+                kind="bad_say_tts")
+        self._say_tts = raw_tts.strip().lower()
         if act.character != character.name:
             raise VtuberError(
                 f"act {act.name!r} is for character "
@@ -265,8 +274,23 @@ class ActPlayer:
             duration_s: float | None = None) -> dict[str, Any]:
         """An audience cue — an immediate overlay beat. Refused
         by name when the kind or the value is unknown."""
-        kind = (kind or "").strip().lower()
-        value = (value or "").strip()
+        if not isinstance(kind, str) or not isinstance(value, str):
+            raise VtuberError(
+                "cue kind and value must be strings",
+                kind="bad_cue")
+        if duration_s is not None and (
+                isinstance(duration_s, bool)
+                or not isinstance(duration_s, (int, float))
+                or not math.isfinite(duration_s)
+                or duration_s <= 0):
+            # duration_s=0 is refused, never silently the
+            # default hold.
+            raise VtuberError(
+                "cue duration_s must be a positive number of "
+                "seconds",
+                kind="bad_cue")
+        kind = kind.strip().lower()
+        value = value.strip()
         if kind not in CUE_KINDS:
             raise VtuberError(
                 f"unknown cue kind {kind!r} — cues are "
@@ -283,12 +307,12 @@ class ActPlayer:
                          **speech}
         elif kind == "expression":
             weights = self.character.expression(value)
-            hold = duration_s if duration_s else 2.0
+            hold = duration_s if duration_s is not None else 2.0
             self._expression = {"name": value, "weights": weights,
                                 "until": now_s + hold}
         elif kind == "gesture":
             rotations = self.character.gesture(value)
-            hold = duration_s if duration_s else 2.0
+            hold = duration_s if duration_s is not None else 2.0
             self._gesture = {"name": value, "rotations": rotations,
                              "until": now_s + hold}
         elif kind == "camera":

@@ -16,6 +16,7 @@ so in the load receipt — no silent shadowing).
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -115,13 +116,15 @@ def _check_expression(name: str, weights: Any,
                 f"expression {name!r} names blendshape {blend!r}, "
                 f"which is not in rig blendshapes",
                 kind="bad_blendshape")
-        try:
-            number = float(value)
-        except (TypeError, ValueError) as exc:
+        # A bool or a numeric string is not a weight — garbage
+        # types are refused, never laundered through float().
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)):
             raise VtuberError(
                 f"expression {name!r} blendshape {blend!r} weight "
-                f"must be a number: {exc}",
-                kind="bad_expression") from exc
+                f"must be a number, got {type(value).__name__}",
+                kind="bad_expression")
+        number = float(value)
         if not 0.0 <= number <= 1.0:
             raise VtuberError(
                 f"expression {name!r} blendshape {blend!r} weight "
@@ -152,13 +155,14 @@ def _check_gesture(name: str, rotations: Any,
                 f"gesture {name!r} bone {bone!r} needs 3 rotation "
                 f"values, got {values!r}",
                 kind="bad_gesture")
-        try:
-            checked[str(bone)] = tuple(float(v) for v in values)
-        except (TypeError, ValueError) as exc:
+        if any(isinstance(v, bool)
+               or not isinstance(v, (int, float))
+               or not math.isfinite(v) for v in values):
             raise VtuberError(
                 f"gesture {name!r} bone {bone!r} rotations must "
-                f"be numbers: {exc}",
-                kind="bad_gesture") from exc
+                f"be finite numbers",
+                kind="bad_gesture")
+        checked[str(bone)] = tuple(float(v) for v in values)
     return checked
 
 
@@ -175,11 +179,16 @@ class Character:
         field(default_factory=dict))
 
     def __post_init__(self) -> None:
-        self.name = (self.name or "").strip()
+        if not isinstance(self.name, str) \
+                or not isinstance(self.rig, str):
+            raise VtuberError(
+                "character name and rig must be strings",
+                kind="bad_character")
+        self.name = self.name.strip()
         if not self.name:
             raise VtuberError("character name must not be empty",
                               kind="bad_character")
-        self.rig = (self.rig or "").strip() or "default"
+        self.rig = self.rig.strip() or "default"
 
     # -- lookup ----------------------------------------------------
 
@@ -241,25 +250,49 @@ class Character:
         gestures: dict[str, dict[str, tuple[float, float, float]]] = {
             name: dict(rot)
             for name, rot in BUILTIN_GESTURES.items()}
-        file_expr = data.get("expressions") or {}
+        # Present-but-falsy (false/[]/"") is refused, never
+        # silently an empty library; only absent/null is empty.
+        file_expr = data.get("expressions")
+        if file_expr is None:
+            file_expr = {}
         if not isinstance(file_expr, dict):
             raise VtuberError(
                 "character 'expressions' must be a mapping",
                 kind="bad_character")
         for name, weights in file_expr.items():
-            expressions[str(name)] = _check_expression(
-                str(name), weights, blendshapes)
-        file_gest = data.get("gestures") or {}
+            if not isinstance(name, str) or not name.strip():
+                raise VtuberError(
+                    "expression names must be non-empty strings",
+                    kind="bad_character")
+            expressions[name] = _check_expression(
+                name, weights, blendshapes)
+        file_gest = data.get("gestures")
+        if file_gest is None:
+            file_gest = {}
         if not isinstance(file_gest, dict):
             raise VtuberError(
                 "character 'gestures' must be a mapping",
                 kind="bad_character")
         for name, rotations in file_gest.items():
-            gestures[str(name)] = _check_gesture(
-                str(name), rotations, bones)
+            if not isinstance(name, str) or not name.strip():
+                raise VtuberError(
+                    "gesture names must be non-empty strings",
+                    kind="bad_character")
+            gestures[name] = _check_gesture(
+                name, rotations, bones)
+        raw_name = data.get("name")
+        raw_rig = data.get("rig")
+        if raw_name is not None and not isinstance(raw_name, str):
+            raise VtuberError(
+                "character 'name' must be a string",
+                kind="bad_character")
+        if raw_rig is not None and not isinstance(raw_rig, str):
+            raise VtuberError(
+                "character 'rig' must be a string",
+                kind="bad_character")
         return cls(
-            name=str(data.get("name") or ""),
-            rig=str(data.get("rig") or "default"),
+            name=raw_name or "",
+            rig=raw_rig or "default",
             expressions=expressions,
             gestures=gestures)
 
@@ -267,7 +300,15 @@ class Character:
     def from_file(cls, path: str | Path,
                   rig: RigDefinition) -> Character:
         """Load a character from a JSON file."""
+        if not isinstance(path, (str, Path)) or not str(path).strip():
+            raise VtuberError(
+                "character path must be a path string",
+                kind="bad_character")
         target = Path(path).expanduser()
+        if target.is_dir():
+            raise VtuberError(
+                f"character path {target} is a directory",
+                kind="bad_character")
         if not target.exists():
             raise VtuberError(f"no character file at {target}",
                               kind="missing_character")

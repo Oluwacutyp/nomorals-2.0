@@ -25,6 +25,7 @@ silent. Times are non-negative seconds; beats arrive sorted by
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -96,16 +97,23 @@ class Act:
     beats: list[Beat] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.name = (self.name or "").strip()
+        if not isinstance(self.name, str) \
+                or not isinstance(self.character, str):
+            raise VtuberError(
+                "act name and character must be strings",
+                kind="bad_act")
+        self.name = self.name.strip()
         if not self.name:
             raise VtuberError("act name must not be empty",
                               kind="bad_act")
-        self.character = (self.character or "").strip()
+        self.character = self.character.strip()
         if not self.character:
             raise VtuberError(
                 f"act {self.name!r} names no character",
                 kind="bad_act")
-        if self.fps <= 0:
+        if isinstance(self.fps, bool) \
+                or not isinstance(self.fps, (int, float)) \
+                or not math.isfinite(self.fps) or self.fps <= 0:
             raise VtuberError(
                 f"act {self.name!r} fps must be positive, got "
                 f"{self.fps}",
@@ -138,23 +146,46 @@ class Act:
         beats: list[Beat] = []
         for index, raw in enumerate(raw_beats):
             beats.append(_beat_from_dict(index, raw))
-        try:
-            fps = float(data.get("fps") or 15.0)
-        except (TypeError, ValueError) as exc:
+        # fps 0/False/"15" is refused, never silently 15.0 —
+        # only an absent/null fps takes the default.
+        raw_fps = data.get("fps")
+        if raw_fps is None:
+            fps = 15.0
+        elif isinstance(raw_fps, bool) \
+                or not isinstance(raw_fps, (int, float)) \
+                or not math.isfinite(raw_fps):
             raise VtuberError(
-                f"act {data.get('name')!r} fps must be a number: "
-                f"{exc}",
-                kind="bad_act") from exc
+                f"act {data.get('name')!r} fps must be a number",
+                kind="bad_act")
+        else:
+            fps = float(raw_fps)
+        raw_name = data.get("name")
+        raw_character = data.get("character")
+        if raw_name is not None and not isinstance(raw_name, str):
+            raise VtuberError(
+                "act 'name' must be a string", kind="bad_act")
+        if raw_character is not None \
+                and not isinstance(raw_character, str):
+            raise VtuberError(
+                "act 'character' must be a string",
+                kind="bad_act")
         return cls(
-            name=str(data.get("name") or ""),
-            character=str(data.get("character") or ""),
+            name=raw_name or "",
+            character=raw_character or "",
             fps=fps,
             beats=beats)
 
     @classmethod
     def from_file(cls, path: str | Path) -> Act:
         """Load an act from a JSON file (``.vtact.json``)."""
+        if not isinstance(path, (str, Path)) or not str(path).strip():
+            raise VtuberError(
+                "act path must be a path string", kind="bad_act")
         target = Path(path).expanduser()
+        if target.is_dir():
+            raise VtuberError(
+                f"act path {target} is a directory",
+                kind="bad_act")
         if not target.exists():
             raise VtuberError(f"no act file at {target}",
                               kind="missing_act")
@@ -186,45 +217,49 @@ def _beat_from_dict(index: int, raw: Any) -> Beat:
             f"beat {index} does nothing — a beat needs one of "
             f"{', '.join(sorted(BEAT_ACTIONS))}",
             kind="bad_beat")
-    try:
-        at = float(raw.get("at", 0.0))
-    except (TypeError, ValueError) as exc:
+    raw_at = raw.get("at", 0.0)
+    if isinstance(raw_at, bool) \
+            or not isinstance(raw_at, (int, float)) \
+            or not math.isfinite(raw_at):
         raise VtuberError(
-            f"beat {index} 'at' must be a number: {exc}",
-            kind="bad_beat") from exc
+            f"beat {index} 'at' must be a finite number",
+            kind="bad_beat")
+    at = float(raw_at)
     if at < 0:
         raise VtuberError(
             f"beat {index} 'at' must be >= 0, got {at}",
             kind="bad_beat")
     duration = DEFAULT_HOLD_S
     if raw.get("duration_s") is not None:
-        try:
-            duration = float(raw["duration_s"])
-        except (TypeError, ValueError) as exc:
+        raw_duration = raw["duration_s"]
+        if isinstance(raw_duration, bool) \
+                or not isinstance(raw_duration, (int, float)) \
+                or not math.isfinite(raw_duration):
             raise VtuberError(
-                f"beat {index} 'duration_s' must be a number: "
-                f"{exc}",
-                kind="bad_beat") from exc
+                f"beat {index} 'duration_s' must be a finite "
+                f"number",
+                kind="bad_beat")
+        duration = float(raw_duration)
         if duration <= 0:
             raise VtuberError(
                 f"beat {index} 'duration_s' must be positive, "
                 f"got {duration}",
                 kind="bad_beat")
-    say = raw.get("say")
-    if say is not None and not str(say).strip():
-        raise VtuberError(f"beat {index} 'say' must not be empty",
-                          kind="bad_beat")
-    return Beat(
-        at=at,
-        say=(str(say).strip() if say is not None else None),
-        expression=(str(raw["expression"]).strip()
-                    if raw.get("expression") is not None else None),
-        gesture=(str(raw["gesture"]).strip()
-                 if raw.get("gesture") is not None else None),
-        camera=(str(raw["camera"]).strip()
-                if raw.get("camera") is not None else None),
-        take=(str(raw["take"]).strip()
-              if raw.get("take") is not None else None),
-        face_take=(str(raw["face_take"]).strip()
-                   if raw.get("face_take") is not None else None),
-        duration_s=duration)
+    # Every beat field is a non-empty string or absent — an
+    # empty expression/take is a beat that does nothing, and a
+    # number is never laundered into a name through str().
+    beat_fields: dict[str, str | None] = {}
+    for field_name in ("say", "expression", "gesture", "camera",
+                       "take", "face_take"):
+        raw_value = raw.get(field_name)
+        if raw_value is None:
+            beat_fields[field_name] = None
+        elif not isinstance(raw_value, str) \
+                or not raw_value.strip():
+            raise VtuberError(
+                f"beat {index} {field_name!r} must be a "
+                f"non-empty string",
+                kind="bad_beat")
+        else:
+            beat_fields[field_name] = raw_value.strip()
+    return Beat(at=at, duration_s=duration, **beat_fields)

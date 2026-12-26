@@ -555,6 +555,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/optimize", "devon_optimize"),
     ("GET", "/v1/devon/facemesh", "devon_facemesh"),
     ("POST", "/v1/devon/facemesh", "devon_facemesh"),
+    ("GET", "/v1/devon/vtuber", "devon_vtuber"),
+    ("POST", "/v1/devon/vtuber", "devon_vtuber"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -782,6 +784,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/optimize": "Optimize measure/optimize + reads (JSON {action, query, target, codec, path, out, max_bytes, codecs, psnr_floor_db, limit, offset}; measure/optimize POST-only so photo paths never ride a query string, max_bytes omitted = target budget and 0 = no cap, optimised file plus Studio document written under generations, no photo 404, damaged photo/no trial fits/symlinked or source-overwriting output 403, unwritable output/no encoder 503, organ failure 502)",
     "GET /v1/devon/facemesh": "Facemesh status/home/actions/model/blendshapes/takes/take/frames/latest reads paged (?action=takes&limit=2&offset=2 | ?action=frames&name=<take> | ?action=blendshapes; registry/catalogue reads create and install nothing, damaged takes named in the listing, no take/latest 404, provenance the owner's own recordings and the 52-shape mapping)",
     "POST /v1/devon/facemesh": "Facemesh capture/landmarks/camera/drop + reads (JSON {action, query, name, path, max_frames, device, width, height, limit, offset}; capture/landmarks/camera/drop POST-only so a recording path never rides a query string, capture registers the take for facemcap, device 0 is the first camera, no recording/take 404, no face/damaged recording 403, mediapipe/model/camera unavailable 503, organ failure 502)",
+    "GET /v1/devon/vtuber": "VTuber status/home/actions/characters/acts/beats/shows/shots reads paged (?action=characters&limit=2&offset=2 | ?action=beats&name=<act> | ?action=status&name=<show>; registry/catalogue reads create no show and attach nothing, no act/show 404, provenance the owner's own character/act files and the shared process registries)",
+    "POST /v1/devon/vtuber": "VTuber load_character/load_act/perform/cue/live/live_detach/tick/stop/drop/drop_character/drop_act + reads (JSON {action, query, name, path, act, character, kind, value, duration_s, receiver, detach, limit, offset}; loads/perform/cue/live/tick/stop/drop POST-only so a character/act path and a cue line never ride a query string, perform validates act+character before creating a show, duration_s 0 refused and detach must be a real boolean, no file/act/character/show/receiver 404, damaged character/act or state conflict 403, no rig 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -8833,6 +8837,117 @@ class DevonEndpoints:
                                 or "facemesh_failed"),
                             str(out.get("error")
                                 or "facemesh failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_vtuber(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 209: composed vtuber query; GET reads only
+        # (status/home/actions/characters/acts/beats/shows/
+        # shots), load_character/load_act/perform/cue/live/
+        # live_detach/tick/stop/drop/drop_character/drop_act
+        # POST-only so a character/act path and a cue line
+        # never ride a query string. Home = NM_HOME or
+        # ~/.nomorals; characters/acts/shows are the shared
+        # process registries. Validation runs before any
+        # file, registry or show is touched.
+        from types import SimpleNamespace
+        from nomorals.tools.vtuber import (
+            vtuber_is_write, vtuber_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "name", "path", "act",
+                   "character", "kind", "value", "duration_s",
+                   "receiver", "detach", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and vtuber_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"vtuber {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "name", "limit",
+                                         "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        raw_duration = src.get("duration_s")
+        if raw_duration is None or raw_duration == "":
+            fields["duration_s"] = None
+        elif isinstance(raw_duration, bool):
+            raise HttpError(400, "bad_input",
+                            "duration_s must be a number")
+        else:
+            try:
+                fields["duration_s"] = float(raw_duration)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    "duration_s must be a number") from None
+        raw_detach = src.get("detach")
+        if raw_detach is not None \
+                and not isinstance(raw_detach, bool):
+            raise HttpError(
+                400, "bad_input",
+                "detach must be true or false")
+        fields["detach"] = raw_detach
+        for name_ in ("query", "name", "act", "character",
+                      "kind", "value", "receiver"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = vtuber_query(
+            action=action, path=src.get("path"),
+            context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "vtuber_failed"),
+                            str(out.get("error")
+                                or "vtuber failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
