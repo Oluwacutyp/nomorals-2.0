@@ -29,6 +29,7 @@ on:
       - tests/test_gate_attribution.py
       - docs/gate-debt.json
       - docs/gate-debt-paydown.json
+      - docs/gate-repair-execution.json
       - .github/workflows/gate-attribution.yml
       - .github/workflows/shared-gate-attribution.yml
       - .github/workflows/shared-measurement.yml
@@ -58,6 +59,7 @@ on:
       - tests/test_gate_attribution.py
       - docs/gate-debt.json
       - docs/gate-debt-paydown.json
+      - docs/gate-repair-execution.json
       - .github/workflows/gate-attribution.yml
       - .github/workflows/shared-gate-attribution.yml
       - .github/workflows/shared-measurement.yml

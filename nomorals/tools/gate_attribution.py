@@ -74,8 +74,20 @@ the entry in ``keep`` until then.  A lane is a plan, not a claim: its
 status is ``planned_not_started``, pending/missing/skipped evidence
 never retires debt, and ``auto_delete`` stays false.
 
+``repair-execute`` executes one repair lane from a paydown plan as
+bounded local machinery: preconditions per step, check-run evidence
+capture, hash-chained step receipts, dry-run vs strict-bool
+authorized execute, named failure stops, a rollback/undo plan per
+step, head-vs-base verification-rerun comparison, retirement only on
+proven passing head evidence (never pending/skipped), and an owner
+handoff packet.  It performs no live GitHub action: CI dispatch is a
+named external step, refused without separate external authorization
+and even then only delegated to an operator-injected runner (the CLI
+injects none, so CLI execute stops by name at the first runner step).
+
 Exit codes: 0 clear (with or without recorded debt), 2 blocked,
-3 invalid input.  Snapshots may be a bare list, ``{"check_runs": [...]}``,
+3 invalid input.  Repair-execute: 0 dry-run planned or retirement
+eligible, 2 blocked/stopped/not retired, 3 invalid input.  Snapshots may be a bare list, ``{"check_runs": [...]}``,
 the helper-wrapped ``{"data": {"check_runs": [...]}}``, or ``gh api
 --paginate --slurp`` output (a list of pages).  Duplicate gate names
 keep the latest run by start time, then id — a re-run supersedes, it
@@ -734,6 +746,481 @@ def render_paydown_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# --- repair-lane execution engine (successor to the repair lanes) ---
+#
+# A repair lane is a plan; this engine executes that plan as bounded
+# local machinery.  "Execution" never means this organ cancelling CI,
+# merging, or mutating workflows: steps that touch the outside world
+# are named external steps, refused without a separate strict-bool
+# authorization, and even then only delegated to an injected runner
+# owned by the operator.  Local steps run through injected runners
+# too, so every effect is explicit, receipted and hash-chained.
+# Retirement is a decision, not a deletion: it is eligible only on a
+# completed passing head check-run for the exact gate after every
+# step succeeded — pending, skipped, missing, unknown or failing
+# evidence never retires debt, and auto_delete stays false.
+
+REPAIR_EXEC_SCHEMA = "gate-repair-execution/v1"
+REPAIR_EXEC_INDEX_SCHEMA = "gate-repair-execution-index/v1"
+LANE_KEYS = {
+    "lane_id", "status", "owner", "gate", "classification", "keep_reason",
+    "root_cause_class", "root_cause_basis", "evidence_needed",
+    "verification_command", "verification_run", "successor_branch",
+    "blocking_condition", "review_by", "auto_delete",
+}
+# (step_id, kind, locality, needs_runner, preconditions, evidence, rollback)
+REPAIR_STEPS = (
+    ("capture_baseline_evidence", "evidence_snapshot", "local", False,
+     ("lane_validated", "base_snapshot_supplied"),
+     ("base check-run snapshot summary for the exact gate, hashed",),
+     "none: read-only evidence capture, nothing to undo"),
+    ("apply_repair_change", "repair_change", "local", True,
+     ("capture_baseline_evidence_succeeded", "execute_authorized"),
+     ("runner receipt naming files changed on the successor branch",),
+     "revert the successor-branch commit(s); the debt entry stays"),
+    ("run_local_verification", "local_verification", "local", True,
+     ("apply_repair_change_succeeded",),
+     ("exact verification command output summary from the runner",),
+     "none: verification is read-only; a red result stops the lane"),
+    ("dispatch_exact_head_ci", "external_ci_dispatch", "external", True,
+     ("run_local_verification_succeeded", "external_authorized"),
+     ("dispatched run identity for the exact successor head",),
+     "none available to this organ: never cancels CI; a superseded "
+     "run is left to concurrency and named in the handoff packet"),
+    ("capture_head_evidence", "evidence_snapshot", "local", False,
+     ("dispatch_exact_head_ci_succeeded", "head_snapshot_supplied"),
+     ("head check-run snapshot summary for the exact gate, hashed",),
+     "none: read-only evidence capture, nothing to undo"),
+    ("compare_verification_rerun", "head_vs_base_comparison", "local", False,
+     ("capture_head_evidence_succeeded",),
+     ("head-vs-base attribution for the exact gate",),
+     "none: comparison is a pure function of the two snapshots"),
+    ("retirement_decision", "retirement_decision", "local", False,
+     ("compare_verification_rerun_succeeded",),
+     ("proven passing head evidence, or the named reason it is absent",),
+     "keep the ledger entry; deletion only ever happens in a "
+     "separately reviewed PR, auto_delete remains false"),
+    ("owner_handoff_packet", "handoff", "local", False,
+     ("retirement_decision_succeeded",),
+     ("packet naming owner, verdict, next action and receipt head",),
+     "none: the packet is a report, it changes no state"),
+)
+
+
+def _canonical_sha(payload: Any) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def validate_repair_lane(lane: Any) -> dict[str, Any]:
+    """Strictly validate one repair lane before it may be executed."""
+    if not isinstance(lane, dict) or set(lane) != LANE_KEYS:
+        raise InvalidInput(
+            f"repair lane keys must be exactly {sorted(LANE_KEYS)}")
+    for field in LANE_KEYS - {"evidence_needed", "auto_delete", "keep_reason"}:
+        if not isinstance(lane[field], str) or not lane[field].strip():
+            raise InvalidInput(f"repair lane {field}: non-empty string required")
+    if lane["status"] != "planned_not_started":
+        raise InvalidInput("repair lane status must be planned_not_started")
+    if lane["auto_delete"] is not False:
+        raise InvalidInput("repair lane auto_delete must be exactly false")
+    if lane["keep_reason"] is not None and not isinstance(
+            lane["keep_reason"], str):
+        raise InvalidInput("repair lane keep_reason must be a string or null")
+    evidence = lane["evidence_needed"]
+    if (not isinstance(evidence, list) or not evidence or not all(
+            isinstance(item, str) and item.strip() for item in evidence)):
+        raise InvalidInput("repair lane evidence_needed: non-empty strings")
+    _parse_date(lane["review_by"], "repair lane review_by")
+    return lane
+
+
+def build_repair_execution_plan(
+    lane: dict[str, Any], *, head_sha: str | None = None,
+    base_sha: str | None = None,
+) -> dict[str, Any]:
+    """Bounded step plan for one lane; deterministic, receipted."""
+    validate_repair_lane(lane)
+    steps = []
+    for index, (step_id, kind, locality, needs_runner, preconditions,
+                evidence, rollback) in enumerate(REPAIR_STEPS, start=1):
+        steps.append({
+            "index": index,
+            "step_id": step_id,
+            "kind": kind,
+            "locality": locality,
+            "requires_injected_runner": needs_runner,
+            "requires_authorization": locality == "external" or needs_runner,
+            "authorization_scope": (
+                "external" if locality == "external"
+                else "execute" if needs_runner else None),
+            "preconditions": list(preconditions),
+            "evidence_capture": list(evidence),
+            "rollback": {"action": rollback, "auto_rollback": False},
+            "bounded": {"max_attempts": 1, "retries": 0},
+            "command": (lane["verification_command"]
+                        if step_id == "run_local_verification" else None),
+            "external_action": (lane["verification_run"]
+                                if locality == "external" else None),
+        })
+    plan: dict[str, Any] = {
+        "schema": REPAIR_EXEC_SCHEMA,
+        "lane_id": lane["lane_id"],
+        "gate": lane["gate"],
+        "owner": lane["owner"],
+        "root_cause_class": lane["root_cause_class"],
+        "successor_branch": lane["successor_branch"],
+        "head_sha": head_sha,
+        "base_sha": base_sha,
+        "auto_delete": False,
+        "max_steps": len(steps),
+        "steps": steps,
+    }
+    plan["plan_receipt_sha256"] = _canonical_sha(plan)
+    return plan
+
+
+def _snapshot_summary(
+    runs: list[dict[str, Any]] | None, gate: str, sha: str | None,
+) -> dict[str, Any]:
+    """Evidence summary for the exact gate; absence is named, not hidden."""
+    if runs is None:
+        return {"gate": gate, "sha": sha, "present": False,
+                "state": "missing", "reason": "snapshot_not_supplied"}
+    latest = latest_by_gate(runs)
+    run = latest.get(gate)
+    if run is None:
+        return {"gate": gate, "sha": sha, "present": False,
+                "state": "missing", "reason": "gate_absent_from_snapshot"}
+    summary = {
+        "gate": gate, "sha": sha, "present": True,
+        "state": gate_state(run),
+        "status": run.get("status"), "conclusion": run.get("conclusion"),
+        "run_id": run.get("id"), "started_at": run.get("started_at"),
+        "completed_at": run.get("completed_at"),
+    }
+    summary["evidence_sha256"] = _canonical_sha(summary)
+    return summary
+
+
+def _strict_bool(value: Any, name: str) -> bool:
+    if type(value) is not bool:
+        raise InvalidInput(f"{name} must be a strict bool, got {value!r}")
+    return value
+
+
+def execute_repair_lane(
+    lane: dict[str, Any], *, mode: str = "dry_run",
+    authorized: bool = False, external_authorized: bool = False,
+    runners: dict[str, Any] | None = None,
+    head_runs: list[dict[str, Any]] | None = None,
+    base_runs: list[dict[str, Any]] | None = None,
+    head_sha: str | None = None, base_sha: str | None = None,
+    today: datetime.date | None = None,
+) -> dict[str, Any]:
+    """Execute (or dry-run) one repair lane with hash-chained receipts.
+
+    Dry-run calls no runner and retires nothing.  Execute requires
+    ``authorized is True`` (strict bool) before any runner is touched;
+    the external CI-dispatch step additionally requires
+    ``external_authorized is True`` and is only ever delegated to the
+    injected runner — this organ performs no live GitHub action.
+    The first failure, unmet precondition, missing runner or missing
+    authorization stops the lane by name; later steps are recorded
+    ``not_run_stopped`` rather than silently skipped.
+    """
+    if mode not in ("dry_run", "execute"):
+        raise InvalidInput(f"mode must be dry_run or execute, got {mode!r}")
+    _strict_bool(authorized, "authorized")
+    _strict_bool(external_authorized, "external_authorized")
+    plan = build_repair_execution_plan(lane, head_sha=head_sha,
+                                       base_sha=base_sha)
+    runners = runners or {}
+    if not all(callable(runner) for runner in runners.values()):
+        raise InvalidInput("runners must map step_id to a callable")
+    today = today or datetime.date.today()
+    base_evidence = _snapshot_summary(base_runs, lane["gate"], base_sha)
+    head_evidence = _snapshot_summary(head_runs, lane["gate"], head_sha)
+    comparison = None
+    if head_runs is not None and base_runs is not None and head_runs:
+        report = compare(head_runs, base_runs, today=today,
+                         head_sha=head_sha, base_sha=base_sha)
+        gate_row = next((g for g in report["gates"]
+                         if g["gate"] == lane["gate"]), None)
+        comparison = {
+            "verdict": report["verdict"],
+            "gate_classification": (gate_row["classification"]
+                                    if gate_row else "missing_on_head"),
+            "head_state": gate_row["head_state"] if gate_row else "missing",
+            "base_state": (gate_row["base_state"] if gate_row else None),
+            "attribution_receipt_sha256": report["receipt_sha256"],
+        }
+
+    receipts: list[dict[str, Any]] = []
+    prev_sha = plan["plan_receipt_sha256"]
+    stop_reason = None
+    succeeded: set[str] = set()
+
+    def record(step, status, detail, evidence=None):
+        nonlocal prev_sha
+        receipt = {
+            "index": step["index"], "step_id": step["step_id"],
+            "status": status, "detail": detail,
+            "evidence": evidence or {},
+            "prev_receipt_sha256": prev_sha,
+        }
+        receipt["evidence_sha256"] = _canonical_sha(receipt["evidence"])
+        receipt["receipt_sha256"] = _canonical_sha(receipt)
+        prev_sha = receipt["receipt_sha256"]
+        receipts.append(receipt)
+        return receipt
+
+    if mode == "execute" and authorized is not True:
+        stop_reason = "blocked_unauthorized: execute mode requires " \
+                      "authorized to be exactly True; no runner was called"
+
+    for step in plan["steps"]:
+        step_id = step["step_id"]
+        if mode == "dry_run":
+            record(step, "planned",
+                   "dry-run: step planned, no runner called, no state "
+                   "changed", {"preconditions": step["preconditions"],
+                               "rollback": step["rollback"]["action"]})
+            continue
+        if stop_reason is not None:
+            record(step, "not_run_stopped", stop_reason)
+            continue
+        unmet = [p for p in step["preconditions"]
+                 if p.endswith("_succeeded")
+                 and p[: -len("_succeeded")] not in succeeded]
+        if step_id == "capture_baseline_evidence" and base_runs is None:
+            unmet.append("base_snapshot_supplied")
+        if step_id == "capture_head_evidence" and head_runs is None:
+            unmet.append("head_snapshot_supplied")
+        if unmet:
+            stop_reason = (f"stopped_precondition_unmet:{step_id}:"
+                           + ",".join(unmet))
+            record(step, "stopped", stop_reason)
+            continue
+        if step["locality"] == "external" and external_authorized is not True:
+            stop_reason = (
+                f"stopped_external_authorization_required:{step_id}: "
+                "live GitHub actions are named external steps and are "
+                "never performed by this organ")
+            record(step, "stopped", stop_reason,
+                   {"external_action": step["external_action"]})
+            continue
+        if step["requires_injected_runner"]:
+            runner = runners.get(step_id)
+            if runner is None:
+                stop_reason = (f"stopped_runner_not_injected:{step_id}: "
+                               "execution machinery has no effect without "
+                               "an operator-injected runner")
+                record(step, "stopped", stop_reason)
+                continue
+            try:
+                result = runner(step, {"lane": lane, "plan": plan,
+                                       "head_sha": head_sha,
+                                       "base_sha": base_sha})
+            except Exception as exc:  # runner failure stops, named
+                stop_reason = (f"stopped_step_failed:{step_id}:"
+                               f"runner_exception:{type(exc).__name__}:{exc}")
+                record(step, "failed", stop_reason)
+                continue
+            if (not isinstance(result, dict)
+                    or result.get("status") not in ("succeeded", "failed")
+                    or not isinstance(result.get("evidence", {}), dict)):
+                stop_reason = (f"stopped_step_failed:{step_id}:"
+                               "runner_result_invalid")
+                record(step, "failed", stop_reason)
+                continue
+            if result["status"] == "failed":
+                stop_reason = (f"stopped_step_failed:{step_id}:"
+                               + str(result.get("detail") or "runner_failed"))
+                record(step, "failed", stop_reason,
+                       result.get("evidence") or {})
+                continue
+            succeeded.add(step_id)
+            record(step, "succeeded",
+                   str(result.get("detail") or "runner reported success"),
+                   result.get("evidence") or {})
+            continue
+        # Internal local machinery: evidence, comparison, decision, packet.
+        if step_id == "capture_baseline_evidence":
+            evidence, detail = base_evidence, "baseline snapshot captured"
+        elif step_id == "capture_head_evidence":
+            evidence, detail = head_evidence, "head snapshot captured"
+        elif step_id == "compare_verification_rerun":
+            if comparison is None:
+                stop_reason = ("stopped_precondition_unmet:"
+                               "compare_verification_rerun:"
+                               "head_and_base_snapshots_required")
+                record(step, "stopped", stop_reason)
+                continue
+            evidence, detail = comparison, "head-vs-base rerun compared"
+        elif step_id == "retirement_decision":
+            evidence = _retirement_decision(
+                mode, succeeded, head_evidence, comparison)
+            detail = evidence["reason"]
+        else:  # owner_handoff_packet
+            evidence = {"packet_generated": True}
+            detail = "owner handoff packet generated in report"
+        succeeded.add(step_id)
+        record(step, "succeeded", detail, evidence)
+
+    retirement = _retirement_decision(mode, succeeded, head_evidence,
+                                      comparison)
+    if mode == "dry_run":
+        verdict = "dry_run_planned"
+    elif stop_reason is not None:
+        verdict = stop_reason.split(":", 1)[0]
+    elif retirement["eligible"]:
+        verdict = "completed_retirement_eligible"
+    else:
+        verdict = "completed_not_retired"
+    handoff = {
+        "owner": lane["owner"], "gate": lane["gate"],
+        "lane_id": lane["lane_id"],
+        "root_cause_class": lane["root_cause_class"],
+        "successor_branch": lane["successor_branch"],
+        "verdict": verdict, "mode": mode,
+        "stop_reason": stop_reason,
+        "retirement": retirement,
+        "blocking_condition": lane["blocking_condition"],
+        "evidence_needed": lane["evidence_needed"],
+        "verification_command": lane["verification_command"],
+        "verification_run": lane["verification_run"],
+        "review_by": lane["review_by"],
+        "rollback_plan": [
+            {"step_id": s["step_id"], "rollback": s["rollback"]["action"]}
+            for s in plan["steps"]],
+        "receipt_head_sha256": prev_sha,
+        "next_action": (
+            "delete the ledger entry in a separately reviewed PR"
+            if retirement["eligible"] else
+            "owner works the named stop/blocking condition; the entry "
+            "stays in the ledger"),
+        "auto_delete": False,
+    }
+    report: dict[str, Any] = {
+        "schema": REPAIR_EXEC_SCHEMA, "mode": mode, "verdict": verdict,
+        "gate": lane["gate"], "owner": lane["owner"],
+        "lane_id": lane["lane_id"], "head_sha": head_sha,
+        "base_sha": base_sha, "today": today.isoformat(),
+        "authorized": authorized, "external_authorized": external_authorized,
+        "auto_delete": False, "plan": plan, "receipts": receipts,
+        "stop_reason": stop_reason,
+        "base_evidence": base_evidence, "head_evidence": head_evidence,
+        "comparison": comparison, "retirement": retirement,
+        "handoff_packet": handoff,
+    }
+    report["receipt_sha256"] = _canonical_sha(
+        {k: v for k, v in report.items() if k != "handoff_packet"})
+    handoff["report_receipt_sha256"] = report["receipt_sha256"]
+    return report
+
+
+def _retirement_decision(mode, succeeded, head_evidence, comparison):
+    """Eligible only on proven passing head evidence after full success."""
+    required = {s[0] for s in REPAIR_STEPS} - {
+        "retirement_decision", "owner_handoff_packet"}
+    if mode != "execute":
+        reason = "dry-run retires nothing; no evidence was executed on"
+    elif not required.issubset(succeeded):
+        reason = ("execution did not complete every step: missing "
+                  + ",".join(sorted(required - succeeded)))
+    elif head_evidence.get("state") != "pass":
+        reason = (f"head evidence state is {head_evidence.get('state')!r}; "
+                  "pending, skipped, missing, unknown or failing "
+                  "evidence never retires debt")
+    elif not comparison or comparison["gate_classification"] not in (
+            "fixed", "still_passing"):
+        reason = ("head-vs-base comparison does not prove the gate "
+                  f"fixed or still passing: {comparison}")
+    else:
+        return {"eligible": True, "auto_delete": False,
+                "action": "delete_entry_in_reviewed_pr",
+                "reason": "completed passing head check-run for the exact "
+                          "gate, head-vs-base comparison clean, every "
+                          "execution step succeeded"}
+    return {"eligible": False, "auto_delete": False,
+            "action": "keep_entry", "reason": reason}
+
+
+def verify_receipt_chain(report: dict[str, Any]) -> dict[str, Any]:
+    """Recompute the hash chain; name the first broken receipt."""
+    prev_sha = report["plan"]["plan_receipt_sha256"]
+    plan = {k: v for k, v in report["plan"].items()
+            if k != "plan_receipt_sha256"}
+    if _canonical_sha(plan) != prev_sha:
+        return {"valid": False, "broken_at": "plan"}
+    for receipt in report["receipts"]:
+        body = {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+        if (receipt.get("prev_receipt_sha256") != prev_sha
+                or _canonical_sha(body) != receipt.get("receipt_sha256")
+                or _canonical_sha(receipt.get("evidence") or {})
+                != receipt.get("evidence_sha256")):
+            return {"valid": False, "broken_at": receipt.get("step_id")}
+        prev_sha = receipt["receipt_sha256"]
+    return {"valid": True, "broken_at": None, "receipt_head_sha256": prev_sha}
+
+
+def repair_execution_index(paydown_report: dict[str, Any]) -> dict[str, Any]:
+    """Dry-run execution plan for every repair lane in a paydown report."""
+    if paydown_report.get("schema") != PAYDOWN_SCHEMA:
+        raise InvalidInput(f"paydown schema must be {PAYDOWN_SCHEMA!r}")
+    executions = [
+        execute_repair_lane(entry["repair_lane"], mode="dry_run",
+                            head_sha=paydown_report.get("head_sha"),
+                            base_sha=paydown_report.get("base_sha"))
+        for entry in paydown_report["plan"] if entry.get("repair_lane")
+    ]
+    index: dict[str, Any] = {
+        "schema": REPAIR_EXEC_INDEX_SCHEMA,
+        "source_schema": PAYDOWN_SCHEMA,
+        "source_receipt_sha256": paydown_report.get("receipt_sha256"),
+        "head_sha": paydown_report.get("head_sha"),
+        "base_sha": paydown_report.get("base_sha"),
+        "mode": "dry_run", "auto_delete": False,
+        "total_lanes": len(executions),
+        "retirement_eligible": sum(
+            1 for item in executions if item["retirement"]["eligible"]),
+        "executions": executions,
+    }
+    index["receipt_sha256"] = _canonical_sha(index)
+    return index
+
+
+def render_repair_execution_markdown(report: dict[str, Any]) -> str:
+    lines = [
+        f"## Gate repair execution: `{report['verdict']}`",
+        "",
+        f"Gate `{report['gate']}` · owner `{report['owner']}` · mode "
+        f"`{report['mode']}` · receipt `{report['receipt_sha256'][:12]}` "
+        "· auto-delete: never",
+        "",
+        "| # | Step | Locality | Receipt | Detail |",
+        "|---|---|---|---|---|",
+    ]
+    steps = {s["step_id"]: s for s in report["plan"]["steps"]}
+    for receipt in report["receipts"]:
+        lines.append(
+            f"| {receipt['index']} | `{receipt['step_id']}` | "
+            f"{steps[receipt['step_id']]['locality']} | "
+            f"{receipt['status']} | {receipt['detail']} |")
+    retirement = report["retirement"]
+    lines += [
+        "",
+        f"Retirement eligible: {retirement['eligible']} — "
+        f"{retirement['reason']}",
+        f"Owner handoff: `{report['handoff_packet']['owner']}` next: "
+        f"{report['handoff_packet']['next_action']}",
+    ]
+    if report["stop_reason"]:
+        lines.append(f"Stopped: {report['stop_reason']}")
+    return "\n".join(lines) + "\n"
+
+
 def _load_json(path: str) -> Any:
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -768,6 +1255,18 @@ def main(argv: list[str] | None = None) -> int:
     paydown_cmd.add_argument("--exclude-prefix", action="append", default=[])
     paydown_cmd.add_argument("--head-sha")
     paydown_cmd.add_argument("--base-sha")
+    repair_cmd = sub.add_parser("repair-execute")
+    repair_cmd.add_argument("--plan", required=True)
+    repair_cmd.add_argument("--gate")
+    repair_cmd.add_argument("--mode", default="dry_run",
+                            choices=("dry_run", "execute"))
+    repair_cmd.add_argument("--authorized", action="store_true")
+    repair_cmd.add_argument("--external-authorized", action="store_true")
+    repair_cmd.add_argument("--head")
+    repair_cmd.add_argument("--base")
+    repair_cmd.add_argument("--today")
+    repair_cmd.add_argument("--out")
+    repair_cmd.add_argument("--markdown")
     args = parser.parse_args(argv)
 
     try:
@@ -795,6 +1294,48 @@ def main(argv: list[str] | None = None) -> int:
                 Path(args.markdown).write_text(markdown, encoding="utf-8")
             print(markdown, end="")
             return 2 if plan["blocked"] else 0
+        if args.command == "repair-execute":
+            paydown_report = _load_json(args.plan)
+            if (not isinstance(paydown_report, dict)
+                    or paydown_report.get("schema") != PAYDOWN_SCHEMA
+                    or not isinstance(paydown_report.get("plan"), list)):
+                raise InvalidInput(f"plan schema must be {PAYDOWN_SCHEMA!r}")
+            if args.gate is None:
+                index = repair_execution_index(paydown_report)
+                if args.out:
+                    Path(args.out).write_text(
+                        json.dumps(index, indent=2) + "\n", encoding="utf-8")
+                print(f"gate repair execution index: {index['total_lanes']} "
+                      f"lanes dry-run planned, "
+                      f"{index['retirement_eligible']} retirement eligible, "
+                      f"receipt {index['receipt_sha256'][:12]}")
+                return 0
+            lane = next((e["repair_lane"] for e in paydown_report["plan"]
+                         if e["gate"] == args.gate and e.get("repair_lane")),
+                        None)
+            if lane is None:
+                raise InvalidInput(f"no repair lane for gate {args.gate!r}")
+            execution = execute_repair_lane(
+                lane, mode=args.mode, authorized=args.authorized,
+                external_authorized=args.external_authorized,
+                head_runs=(extract_check_runs(_load_json(args.head))
+                           if args.head else None),
+                base_runs=(extract_check_runs(_load_json(args.base))
+                           if args.base else None),
+                head_sha=paydown_report.get("head_sha"),
+                base_sha=paydown_report.get("base_sha"),
+                today=_parse_date(args.today, "--today")
+                if args.today else None,
+            )
+            if args.out:
+                Path(args.out).write_text(
+                    json.dumps(execution, indent=2) + "\n", encoding="utf-8")
+            markdown = render_repair_execution_markdown(execution)
+            if args.markdown:
+                Path(args.markdown).write_text(markdown, encoding="utf-8")
+            print(markdown, end="")
+            return 0 if execution["verdict"] in (
+                "dry_run_planned", "completed_retirement_eligible") else 2
         entries = validate_ledger(_load_json(args.debt)) if args.debt else []
         report = compare(
             extract_check_runs(_load_json(args.head)),

@@ -1,0 +1,3137 @@
+{
+  "schema": "gate-repair-execution-index/v1",
+  "source_schema": "gate-debt-paydown/v2",
+  "source_receipt_sha256": "8c3baa3c2cac9c014582125b203a346d5fa11b7beaf9f199e22f5b50fa327adc",
+  "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+  "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+  "mode": "dry_run",
+  "auto_delete": false,
+  "total_lanes": 7,
+  "retirement_eligible": 0,
+  "executions": [
+    {
+      "schema": "gate-repair-execution/v1",
+      "mode": "dry_run",
+      "verdict": "dry_run_planned",
+      "gate": "ci / layering (gate)",
+      "owner": "merlin-seam",
+      "lane_id": "paydown-merlin-seam-ci-layering-gate",
+      "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+      "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+      "today": "2026-12-26",
+      "authorized": false,
+      "external_authorized": false,
+      "auto_delete": false,
+      "plan": {
+        "schema": "gate-repair-execution/v1",
+        "lane_id": "paydown-merlin-seam-ci-layering-gate",
+        "gate": "ci / layering (gate)",
+        "owner": "merlin-seam",
+        "root_cause_class": "layering_contract_violation",
+        "successor_branch": "anu/gate-repair-merlin-seam-ci-layering-gate",
+        "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "auto_delete": false,
+        "max_steps": 8,
+        "steps": [
+          {
+            "index": 1,
+            "step_id": "capture_baseline_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "base check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 2,
+            "step_id": "apply_repair_change",
+            "kind": "repair_change",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "evidence_capture": [
+              "runner receipt naming files changed on the successor branch"
+            ],
+            "rollback": {
+              "action": "revert the successor-branch commit(s); the debt entry stays",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 3,
+            "step_id": "run_local_verification",
+            "kind": "local_verification",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "evidence_capture": [
+              "exact verification command output summary from the runner"
+            ],
+            "rollback": {
+              "action": "none: verification is read-only; a red result stops the lane",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": "python3 -m pytest tests/test_layering.py",
+            "external_action": null
+          },
+          {
+            "index": 4,
+            "step_id": "dispatch_exact_head_ci",
+            "kind": "external_ci_dispatch",
+            "locality": "external",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "external",
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "evidence_capture": [
+              "dispatched run identity for the exact successor head"
+            ],
+            "rollback": {
+              "action": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / layering (gate)' to complete with conclusion success; queued or pending is not green"
+          },
+          {
+            "index": 5,
+            "step_id": "capture_head_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "head check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 6,
+            "step_id": "compare_verification_rerun",
+            "kind": "head_vs_base_comparison",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "evidence_capture": [
+              "head-vs-base attribution for the exact gate"
+            ],
+            "rollback": {
+              "action": "none: comparison is a pure function of the two snapshots",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 7,
+            "step_id": "retirement_decision",
+            "kind": "retirement_decision",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "evidence_capture": [
+              "proven passing head evidence, or the named reason it is absent"
+            ],
+            "rollback": {
+              "action": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 8,
+            "step_id": "owner_handoff_packet",
+            "kind": "handoff",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "evidence_capture": [
+              "packet naming owner, verdict, next action and receipt head"
+            ],
+            "rollback": {
+              "action": "none: the packet is a report, it changes no state",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          }
+        ],
+        "plan_receipt_sha256": "92cd10752b940a14e38bc540e35ae2e8247a07dc21010b9fca10363bab6dfbed"
+      },
+      "receipts": [
+        {
+          "index": 1,
+          "step_id": "capture_baseline_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "92cd10752b940a14e38bc540e35ae2e8247a07dc21010b9fca10363bab6dfbed",
+          "evidence_sha256": "58458d39492dfe19f9a489e20aca2fd4594bbac96653bc9b3b3feef265ee4b37",
+          "receipt_sha256": "165f3b7f756a7d46b9216e6c17d5d5b8a7b4bf7c35e710f2273fcf35aa4129f1"
+        },
+        {
+          "index": 2,
+          "step_id": "apply_repair_change",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          "prev_receipt_sha256": "165f3b7f756a7d46b9216e6c17d5d5b8a7b4bf7c35e710f2273fcf35aa4129f1",
+          "evidence_sha256": "13ea7518f1df514d8edeb51e5fa8c7367bb43aa0f0793f2fbb3075ad63a0d143",
+          "receipt_sha256": "78c1a553cb9c083e758e5cc7add7254dcd7fcbe551010d13e8b084902f1bb2ee"
+        },
+        {
+          "index": 3,
+          "step_id": "run_local_verification",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          "prev_receipt_sha256": "78c1a553cb9c083e758e5cc7add7254dcd7fcbe551010d13e8b084902f1bb2ee",
+          "evidence_sha256": "c67ca98a6da095476c2ccc619abf575bae09986e1ad9bbed0739d3703c89beb6",
+          "receipt_sha256": "48b332d254eb322f75c2d5e48d463d94191cf5ca9f0fb8ebf20d40c69982fb90"
+        },
+        {
+          "index": 4,
+          "step_id": "dispatch_exact_head_ci",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          "prev_receipt_sha256": "48b332d254eb322f75c2d5e48d463d94191cf5ca9f0fb8ebf20d40c69982fb90",
+          "evidence_sha256": "fa30082c9afce688eb527744ffa7a7ca47984c6f2f937efd5a4681c8878dc016",
+          "receipt_sha256": "58ab56fe40919a1fee5ed391cbca198ab7929c3964b91de9cf548334b419d799"
+        },
+        {
+          "index": 5,
+          "step_id": "capture_head_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "58ab56fe40919a1fee5ed391cbca198ab7929c3964b91de9cf548334b419d799",
+          "evidence_sha256": "c793f071ae51ce70de013720e7026c01d483b0eb091c432206eb900087d09c21",
+          "receipt_sha256": "cb03edce611e1fe97611434918ef494c7e87092b99c8f3d3ada636de4358ee47"
+        },
+        {
+          "index": 6,
+          "step_id": "compare_verification_rerun",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          "prev_receipt_sha256": "cb03edce611e1fe97611434918ef494c7e87092b99c8f3d3ada636de4358ee47",
+          "evidence_sha256": "f1dbc0a072aa8102dd8d4db67f88803fda08cc20c51097b83986c9670f07dd1b",
+          "receipt_sha256": "e86c63322ca47ecb9ed31192a3b41bd0b812562fadb5567c30ccb9ff3c7c66dc"
+        },
+        {
+          "index": 7,
+          "step_id": "retirement_decision",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          "prev_receipt_sha256": "e86c63322ca47ecb9ed31192a3b41bd0b812562fadb5567c30ccb9ff3c7c66dc",
+          "evidence_sha256": "82c3685d3a215aea0d8e8843e765deb53f8736d7eaed24314a3bea815acdeb1c",
+          "receipt_sha256": "c7909cf8363737eb4301fc960f6ec7255c2c5c37c5227fd00b746f82c6856764"
+        },
+        {
+          "index": 8,
+          "step_id": "owner_handoff_packet",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "rollback": "none: the packet is a report, it changes no state"
+          },
+          "prev_receipt_sha256": "c7909cf8363737eb4301fc960f6ec7255c2c5c37c5227fd00b746f82c6856764",
+          "evidence_sha256": "b2e797b2d1d37de8145e6122d8ef66f2327de805ae1be8852c32d96dda0e9df0",
+          "receipt_sha256": "06d6399becd2611a609593e2e2e2530ea1730dcde0ad5078fe5ed783e47740f8"
+        }
+      ],
+      "stop_reason": null,
+      "base_evidence": {
+        "gate": "ci / layering (gate)",
+        "sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "head_evidence": {
+        "gate": "ci / layering (gate)",
+        "sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "comparison": null,
+      "retirement": {
+        "eligible": false,
+        "auto_delete": false,
+        "action": "keep_entry",
+        "reason": "dry-run retires nothing; no evidence was executed on"
+      },
+      "handoff_packet": {
+        "owner": "merlin-seam",
+        "gate": "ci / layering (gate)",
+        "lane_id": "paydown-merlin-seam-ci-layering-gate",
+        "root_cause_class": "layering_contract_violation",
+        "successor_branch": "anu/gate-repair-merlin-seam-ci-layering-gate",
+        "verdict": "dry_run_planned",
+        "mode": "dry_run",
+        "stop_reason": null,
+        "retirement": {
+          "eligible": false,
+          "auto_delete": false,
+          "action": "keep_entry",
+          "reason": "dry-run retires nothing; no evidence was executed on"
+        },
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / layering (gate)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / layering (gate)' proving the failure was pre-existing, or that the base has since been fixed",
+          "layering violation list on the successor head diffed against the base list, showing the standing violations removed and no new violation added",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m pytest tests/test_layering.py",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / layering (gate)' to complete with conclusion success; queued or pending is not green",
+        "review_by": "2027-01-24",
+        "rollback_plan": [
+          {
+            "step_id": "capture_baseline_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "apply_repair_change",
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          {
+            "step_id": "run_local_verification",
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          {
+            "step_id": "dispatch_exact_head_ci",
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          {
+            "step_id": "capture_head_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "compare_verification_rerun",
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          {
+            "step_id": "retirement_decision",
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          {
+            "step_id": "owner_handoff_packet",
+            "rollback": "none: the packet is a report, it changes no state"
+          }
+        ],
+        "receipt_head_sha256": "06d6399becd2611a609593e2e2e2530ea1730dcde0ad5078fe5ed783e47740f8",
+        "next_action": "owner works the named stop/blocking condition; the entry stays in the ledger",
+        "auto_delete": false,
+        "report_receipt_sha256": "6a8f12143b49543ea719f5951b59914d7592e74c8d411c571b2449306c1d297e"
+      },
+      "receipt_sha256": "6a8f12143b49543ea719f5951b59914d7592e74c8d411c571b2449306c1d297e"
+    },
+    {
+      "schema": "gate-repair-execution/v1",
+      "mode": "dry_run",
+      "verdict": "dry_run_planned",
+      "gate": "ci / lint-ratchet (gate)",
+      "owner": "striker-ci-gates",
+      "lane_id": "paydown-striker-ci-gates-ci-lint-ratchet-gate",
+      "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+      "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+      "today": "2026-12-26",
+      "authorized": false,
+      "external_authorized": false,
+      "auto_delete": false,
+      "plan": {
+        "schema": "gate-repair-execution/v1",
+        "lane_id": "paydown-striker-ci-gates-ci-lint-ratchet-gate",
+        "gate": "ci / lint-ratchet (gate)",
+        "owner": "striker-ci-gates",
+        "root_cause_class": "lint_ratchet_ceiling_debt",
+        "successor_branch": "anu/gate-repair-striker-ci-gates-ci-lint-ratchet-gate",
+        "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "auto_delete": false,
+        "max_steps": 8,
+        "steps": [
+          {
+            "index": 1,
+            "step_id": "capture_baseline_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "base check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 2,
+            "step_id": "apply_repair_change",
+            "kind": "repair_change",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "evidence_capture": [
+              "runner receipt naming files changed on the successor branch"
+            ],
+            "rollback": {
+              "action": "revert the successor-branch commit(s); the debt entry stays",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 3,
+            "step_id": "run_local_verification",
+            "kind": "local_verification",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "evidence_capture": [
+              "exact verification command output summary from the runner"
+            ],
+            "rollback": {
+              "action": "none: verification is read-only; a red result stops the lane",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": "python3 -m nomorals.tools.ruff_ratchet",
+            "external_action": null
+          },
+          {
+            "index": 4,
+            "step_id": "dispatch_exact_head_ci",
+            "kind": "external_ci_dispatch",
+            "locality": "external",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "external",
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "evidence_capture": [
+              "dispatched run identity for the exact successor head"
+            ],
+            "rollback": {
+              "action": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / lint-ratchet (gate)' to complete with conclusion success; queued or pending is not green"
+          },
+          {
+            "index": 5,
+            "step_id": "capture_head_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "head check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 6,
+            "step_id": "compare_verification_rerun",
+            "kind": "head_vs_base_comparison",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "evidence_capture": [
+              "head-vs-base attribution for the exact gate"
+            ],
+            "rollback": {
+              "action": "none: comparison is a pure function of the two snapshots",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 7,
+            "step_id": "retirement_decision",
+            "kind": "retirement_decision",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "evidence_capture": [
+              "proven passing head evidence, or the named reason it is absent"
+            ],
+            "rollback": {
+              "action": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 8,
+            "step_id": "owner_handoff_packet",
+            "kind": "handoff",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "evidence_capture": [
+              "packet naming owner, verdict, next action and receipt head"
+            ],
+            "rollback": {
+              "action": "none: the packet is a report, it changes no state",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          }
+        ],
+        "plan_receipt_sha256": "bf63f22766b22afaf44a3f89d177af29e140ac94aeb69a30355f43981f31ee70"
+      },
+      "receipts": [
+        {
+          "index": 1,
+          "step_id": "capture_baseline_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "bf63f22766b22afaf44a3f89d177af29e140ac94aeb69a30355f43981f31ee70",
+          "evidence_sha256": "58458d39492dfe19f9a489e20aca2fd4594bbac96653bc9b3b3feef265ee4b37",
+          "receipt_sha256": "cc8668b39fc1b4480e57b038dc726ec8aad9b129f70729d10f70f8debd6ec5a2"
+        },
+        {
+          "index": 2,
+          "step_id": "apply_repair_change",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          "prev_receipt_sha256": "cc8668b39fc1b4480e57b038dc726ec8aad9b129f70729d10f70f8debd6ec5a2",
+          "evidence_sha256": "13ea7518f1df514d8edeb51e5fa8c7367bb43aa0f0793f2fbb3075ad63a0d143",
+          "receipt_sha256": "c42a35ead772df7fe02aa1e976d45f6be060b2ad33471a2493b9bfe70e7add74"
+        },
+        {
+          "index": 3,
+          "step_id": "run_local_verification",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          "prev_receipt_sha256": "c42a35ead772df7fe02aa1e976d45f6be060b2ad33471a2493b9bfe70e7add74",
+          "evidence_sha256": "c67ca98a6da095476c2ccc619abf575bae09986e1ad9bbed0739d3703c89beb6",
+          "receipt_sha256": "ae2a3c300e605f0e456fd7231c651215ad92154b3bf32a8673059d945436ee37"
+        },
+        {
+          "index": 4,
+          "step_id": "dispatch_exact_head_ci",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          "prev_receipt_sha256": "ae2a3c300e605f0e456fd7231c651215ad92154b3bf32a8673059d945436ee37",
+          "evidence_sha256": "fa30082c9afce688eb527744ffa7a7ca47984c6f2f937efd5a4681c8878dc016",
+          "receipt_sha256": "92e0ee6613a8b6b82522c64fc01c89ce50a48a1fe070177117f59126b33d7e85"
+        },
+        {
+          "index": 5,
+          "step_id": "capture_head_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "92e0ee6613a8b6b82522c64fc01c89ce50a48a1fe070177117f59126b33d7e85",
+          "evidence_sha256": "c793f071ae51ce70de013720e7026c01d483b0eb091c432206eb900087d09c21",
+          "receipt_sha256": "984e8aa6b8af47c831db8d7dcd06255aa7c44d6b6f7e67eda0163f8a4ed47f71"
+        },
+        {
+          "index": 6,
+          "step_id": "compare_verification_rerun",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          "prev_receipt_sha256": "984e8aa6b8af47c831db8d7dcd06255aa7c44d6b6f7e67eda0163f8a4ed47f71",
+          "evidence_sha256": "f1dbc0a072aa8102dd8d4db67f88803fda08cc20c51097b83986c9670f07dd1b",
+          "receipt_sha256": "ae85d7943fdd7908fc13699b8d73d0035e46ff51285c7a541ca90b157be83ee5"
+        },
+        {
+          "index": 7,
+          "step_id": "retirement_decision",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          "prev_receipt_sha256": "ae85d7943fdd7908fc13699b8d73d0035e46ff51285c7a541ca90b157be83ee5",
+          "evidence_sha256": "82c3685d3a215aea0d8e8843e765deb53f8736d7eaed24314a3bea815acdeb1c",
+          "receipt_sha256": "2445507ebcdc39f156df5acf1d08be8696045cf92c697ce348c9d7cf50f40dee"
+        },
+        {
+          "index": 8,
+          "step_id": "owner_handoff_packet",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "rollback": "none: the packet is a report, it changes no state"
+          },
+          "prev_receipt_sha256": "2445507ebcdc39f156df5acf1d08be8696045cf92c697ce348c9d7cf50f40dee",
+          "evidence_sha256": "b2e797b2d1d37de8145e6122d8ef66f2327de805ae1be8852c32d96dda0e9df0",
+          "receipt_sha256": "1b029a8be9699b24faa84b703b0c8cf878600e4ad88d4088965b70ed3deb0abe"
+        }
+      ],
+      "stop_reason": null,
+      "base_evidence": {
+        "gate": "ci / lint-ratchet (gate)",
+        "sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "head_evidence": {
+        "gate": "ci / lint-ratchet (gate)",
+        "sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "comparison": null,
+      "retirement": {
+        "eligible": false,
+        "auto_delete": false,
+        "action": "keep_entry",
+        "reason": "dry-run retires nothing; no evidence was executed on"
+      },
+      "handoff_packet": {
+        "owner": "striker-ci-gates",
+        "gate": "ci / lint-ratchet (gate)",
+        "lane_id": "paydown-striker-ci-gates-ci-lint-ratchet-gate",
+        "root_cause_class": "lint_ratchet_ceiling_debt",
+        "successor_branch": "anu/gate-repair-striker-ci-gates-ci-lint-ratchet-gate",
+        "verdict": "dry_run_planned",
+        "mode": "dry_run",
+        "stop_reason": null,
+        "retirement": {
+          "eligible": false,
+          "auto_delete": false,
+          "action": "keep_entry",
+          "reason": "dry-run retires nothing; no evidence was executed on"
+        },
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / lint-ratchet (gate)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / lint-ratchet (gate)' proving the failure was pre-existing, or that the base has since been fixed",
+          "ruff finding counts per code at or below the recorded ceilings, with ceilings only ever lowered, never raised",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.ruff_ratchet",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / lint-ratchet (gate)' to complete with conclusion success; queued or pending is not green",
+        "review_by": "2027-01-24",
+        "rollback_plan": [
+          {
+            "step_id": "capture_baseline_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "apply_repair_change",
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          {
+            "step_id": "run_local_verification",
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          {
+            "step_id": "dispatch_exact_head_ci",
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          {
+            "step_id": "capture_head_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "compare_verification_rerun",
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          {
+            "step_id": "retirement_decision",
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          {
+            "step_id": "owner_handoff_packet",
+            "rollback": "none: the packet is a report, it changes no state"
+          }
+        ],
+        "receipt_head_sha256": "1b029a8be9699b24faa84b703b0c8cf878600e4ad88d4088965b70ed3deb0abe",
+        "next_action": "owner works the named stop/blocking condition; the entry stays in the ledger",
+        "auto_delete": false,
+        "report_receipt_sha256": "8cc834cf278ed2f7ecc789273ad374a0687293ddb2bae69e87764293d52e66ca"
+      },
+      "receipt_sha256": "8cc834cf278ed2f7ecc789273ad374a0687293ddb2bae69e87764293d52e66ca"
+    },
+    {
+      "schema": "gate-repair-execution/v1",
+      "mode": "dry_run",
+      "verdict": "dry_run_planned",
+      "gate": "ci / CI (py3.11, shard 0)",
+      "owner": "striker-error-ratchet",
+      "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-11-shard-0",
+      "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+      "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+      "today": "2026-12-26",
+      "authorized": false,
+      "external_authorized": false,
+      "auto_delete": false,
+      "plan": {
+        "schema": "gate-repair-execution/v1",
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-11-shard-0",
+        "gate": "ci / CI (py3.11, shard 0)",
+        "owner": "striker-error-ratchet",
+        "root_cause_class": "error_scan_bare_except_e101",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-11-shard-0",
+        "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "auto_delete": false,
+        "max_steps": 8,
+        "steps": [
+          {
+            "index": 1,
+            "step_id": "capture_baseline_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "base check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 2,
+            "step_id": "apply_repair_change",
+            "kind": "repair_change",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "evidence_capture": [
+              "runner receipt naming files changed on the successor branch"
+            ],
+            "rollback": {
+              "action": "revert the successor-branch commit(s); the debt entry stays",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 3,
+            "step_id": "run_local_verification",
+            "kind": "local_verification",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "evidence_capture": [
+              "exact verification command output summary from the runner"
+            ],
+            "rollback": {
+              "action": "none: verification is read-only; a red result stops the lane",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": "python3 -m nomorals.tools.error_scan nomorals/",
+            "external_action": null
+          },
+          {
+            "index": 4,
+            "step_id": "dispatch_exact_head_ci",
+            "kind": "external_ci_dispatch",
+            "locality": "external",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "external",
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "evidence_capture": [
+              "dispatched run identity for the exact successor head"
+            ],
+            "rollback": {
+              "action": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.11, shard 0)' to complete with conclusion success; queued or pending is not green"
+          },
+          {
+            "index": 5,
+            "step_id": "capture_head_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "head check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 6,
+            "step_id": "compare_verification_rerun",
+            "kind": "head_vs_base_comparison",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "evidence_capture": [
+              "head-vs-base attribution for the exact gate"
+            ],
+            "rollback": {
+              "action": "none: comparison is a pure function of the two snapshots",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 7,
+            "step_id": "retirement_decision",
+            "kind": "retirement_decision",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "evidence_capture": [
+              "proven passing head evidence, or the named reason it is absent"
+            ],
+            "rollback": {
+              "action": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 8,
+            "step_id": "owner_handoff_packet",
+            "kind": "handoff",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "evidence_capture": [
+              "packet naming owner, verdict, next action and receipt head"
+            ],
+            "rollback": {
+              "action": "none: the packet is a report, it changes no state",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          }
+        ],
+        "plan_receipt_sha256": "4abe8c7af5486544905d287491e33d7696103695be1404e10e19602a568f4ee2"
+      },
+      "receipts": [
+        {
+          "index": 1,
+          "step_id": "capture_baseline_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "4abe8c7af5486544905d287491e33d7696103695be1404e10e19602a568f4ee2",
+          "evidence_sha256": "58458d39492dfe19f9a489e20aca2fd4594bbac96653bc9b3b3feef265ee4b37",
+          "receipt_sha256": "b941d17c4ca7d229c4f9025900baa98b009713896509662cf618803f6aee1bba"
+        },
+        {
+          "index": 2,
+          "step_id": "apply_repair_change",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          "prev_receipt_sha256": "b941d17c4ca7d229c4f9025900baa98b009713896509662cf618803f6aee1bba",
+          "evidence_sha256": "13ea7518f1df514d8edeb51e5fa8c7367bb43aa0f0793f2fbb3075ad63a0d143",
+          "receipt_sha256": "25bb89874f7db940b57f172cdf9530aa624004c97f7e0d541bfd714d597ea13b"
+        },
+        {
+          "index": 3,
+          "step_id": "run_local_verification",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          "prev_receipt_sha256": "25bb89874f7db940b57f172cdf9530aa624004c97f7e0d541bfd714d597ea13b",
+          "evidence_sha256": "c67ca98a6da095476c2ccc619abf575bae09986e1ad9bbed0739d3703c89beb6",
+          "receipt_sha256": "acfd14d3285721dd3be38974e399bb3527c49d7b78ecc78947c976bec1ad06a3"
+        },
+        {
+          "index": 4,
+          "step_id": "dispatch_exact_head_ci",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          "prev_receipt_sha256": "acfd14d3285721dd3be38974e399bb3527c49d7b78ecc78947c976bec1ad06a3",
+          "evidence_sha256": "fa30082c9afce688eb527744ffa7a7ca47984c6f2f937efd5a4681c8878dc016",
+          "receipt_sha256": "756cd0226b8f6e5f4b9f55828b694857a434ba4d937e6a0984517592ad321a5f"
+        },
+        {
+          "index": 5,
+          "step_id": "capture_head_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "756cd0226b8f6e5f4b9f55828b694857a434ba4d937e6a0984517592ad321a5f",
+          "evidence_sha256": "c793f071ae51ce70de013720e7026c01d483b0eb091c432206eb900087d09c21",
+          "receipt_sha256": "5f656073c23c74dfca017e3ba2816b6316b5e2f5db2503b52c948b1fc4e692cb"
+        },
+        {
+          "index": 6,
+          "step_id": "compare_verification_rerun",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          "prev_receipt_sha256": "5f656073c23c74dfca017e3ba2816b6316b5e2f5db2503b52c948b1fc4e692cb",
+          "evidence_sha256": "f1dbc0a072aa8102dd8d4db67f88803fda08cc20c51097b83986c9670f07dd1b",
+          "receipt_sha256": "72cc9840e6c3c1afeb92a9250b36f4b8a059ba6253f1fb15efa9e2eec6b1fbcd"
+        },
+        {
+          "index": 7,
+          "step_id": "retirement_decision",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          "prev_receipt_sha256": "72cc9840e6c3c1afeb92a9250b36f4b8a059ba6253f1fb15efa9e2eec6b1fbcd",
+          "evidence_sha256": "82c3685d3a215aea0d8e8843e765deb53f8736d7eaed24314a3bea815acdeb1c",
+          "receipt_sha256": "9cc5586b3dbbc15a767f9dbecf1d3da5dc98663ad9a27202bc7466823ad30512"
+        },
+        {
+          "index": 8,
+          "step_id": "owner_handoff_packet",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "rollback": "none: the packet is a report, it changes no state"
+          },
+          "prev_receipt_sha256": "9cc5586b3dbbc15a767f9dbecf1d3da5dc98663ad9a27202bc7466823ad30512",
+          "evidence_sha256": "b2e797b2d1d37de8145e6122d8ef66f2327de805ae1be8852c32d96dda0e9df0",
+          "receipt_sha256": "c43b10d89afd4341deda31529d6dab42bab7318c97a82640d564e7648b701783"
+        }
+      ],
+      "stop_reason": null,
+      "base_evidence": {
+        "gate": "ci / CI (py3.11, shard 0)",
+        "sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "head_evidence": {
+        "gate": "ci / CI (py3.11, shard 0)",
+        "sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "comparison": null,
+      "retirement": {
+        "eligible": false,
+        "auto_delete": false,
+        "action": "keep_entry",
+        "reason": "dry-run retires nothing; no evidence was executed on"
+      },
+      "handoff_packet": {
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.11, shard 0)",
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-11-shard-0",
+        "root_cause_class": "error_scan_bare_except_e101",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-11-shard-0",
+        "verdict": "dry_run_planned",
+        "mode": "dry_run",
+        "stop_reason": null,
+        "retirement": {
+          "eligible": false,
+          "auto_delete": false,
+          "action": "keep_entry",
+          "reason": "dry-run retires nothing; no evidence was executed on"
+        },
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / CI (py3.11, shard 0)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / CI (py3.11, shard 0)' proving the failure was pre-existing, or that the base has since been fixed",
+          "error-scan report with zero E101 bare-except findings outside the vendored trees",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.error_scan nomorals/",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.11, shard 0)' to complete with conclusion success; queued or pending is not green",
+        "review_by": "2027-01-24",
+        "rollback_plan": [
+          {
+            "step_id": "capture_baseline_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "apply_repair_change",
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          {
+            "step_id": "run_local_verification",
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          {
+            "step_id": "dispatch_exact_head_ci",
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          {
+            "step_id": "capture_head_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "compare_verification_rerun",
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          {
+            "step_id": "retirement_decision",
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          {
+            "step_id": "owner_handoff_packet",
+            "rollback": "none: the packet is a report, it changes no state"
+          }
+        ],
+        "receipt_head_sha256": "c43b10d89afd4341deda31529d6dab42bab7318c97a82640d564e7648b701783",
+        "next_action": "owner works the named stop/blocking condition; the entry stays in the ledger",
+        "auto_delete": false,
+        "report_receipt_sha256": "f9f43e328be60d24d43a7cc96da44e1d8d7c5a838ceb5a6038a6d11a559497c7"
+      },
+      "receipt_sha256": "f9f43e328be60d24d43a7cc96da44e1d8d7c5a838ceb5a6038a6d11a559497c7"
+    },
+    {
+      "schema": "gate-repair-execution/v1",
+      "mode": "dry_run",
+      "verdict": "dry_run_planned",
+      "gate": "ci / CI (py3.11, shard 1)",
+      "owner": "striker-error-ratchet",
+      "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-11-shard-1",
+      "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+      "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+      "today": "2026-12-26",
+      "authorized": false,
+      "external_authorized": false,
+      "auto_delete": false,
+      "plan": {
+        "schema": "gate-repair-execution/v1",
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-11-shard-1",
+        "gate": "ci / CI (py3.11, shard 1)",
+        "owner": "striker-error-ratchet",
+        "root_cause_class": "error_scan_bare_except_e101_and_shard_timeout",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-11-shard-1",
+        "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "auto_delete": false,
+        "max_steps": 8,
+        "steps": [
+          {
+            "index": 1,
+            "step_id": "capture_baseline_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "base check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 2,
+            "step_id": "apply_repair_change",
+            "kind": "repair_change",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "evidence_capture": [
+              "runner receipt naming files changed on the successor branch"
+            ],
+            "rollback": {
+              "action": "revert the successor-branch commit(s); the debt entry stays",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 3,
+            "step_id": "run_local_verification",
+            "kind": "local_verification",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "evidence_capture": [
+              "exact verification command output summary from the runner"
+            ],
+            "rollback": {
+              "action": "none: verification is read-only; a red result stops the lane",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": "python3 -m nomorals.tools.error_scan nomorals/",
+            "external_action": null
+          },
+          {
+            "index": 4,
+            "step_id": "dispatch_exact_head_ci",
+            "kind": "external_ci_dispatch",
+            "locality": "external",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "external",
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "evidence_capture": [
+              "dispatched run identity for the exact successor head"
+            ],
+            "rollback": {
+              "action": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.11, shard 1)' to complete with conclusion success; queued or pending is not green"
+          },
+          {
+            "index": 5,
+            "step_id": "capture_head_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "head check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 6,
+            "step_id": "compare_verification_rerun",
+            "kind": "head_vs_base_comparison",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "evidence_capture": [
+              "head-vs-base attribution for the exact gate"
+            ],
+            "rollback": {
+              "action": "none: comparison is a pure function of the two snapshots",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 7,
+            "step_id": "retirement_decision",
+            "kind": "retirement_decision",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "evidence_capture": [
+              "proven passing head evidence, or the named reason it is absent"
+            ],
+            "rollback": {
+              "action": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 8,
+            "step_id": "owner_handoff_packet",
+            "kind": "handoff",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "evidence_capture": [
+              "packet naming owner, verdict, next action and receipt head"
+            ],
+            "rollback": {
+              "action": "none: the packet is a report, it changes no state",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          }
+        ],
+        "plan_receipt_sha256": "0a5663f29d7ebe19e1a783613b9eff87f7d11feea62307b82a089bb81a1d8a37"
+      },
+      "receipts": [
+        {
+          "index": 1,
+          "step_id": "capture_baseline_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "0a5663f29d7ebe19e1a783613b9eff87f7d11feea62307b82a089bb81a1d8a37",
+          "evidence_sha256": "58458d39492dfe19f9a489e20aca2fd4594bbac96653bc9b3b3feef265ee4b37",
+          "receipt_sha256": "4223f78eeecc83886585ba5f1e21564b9503ecef879c2c98837f41c166506109"
+        },
+        {
+          "index": 2,
+          "step_id": "apply_repair_change",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          "prev_receipt_sha256": "4223f78eeecc83886585ba5f1e21564b9503ecef879c2c98837f41c166506109",
+          "evidence_sha256": "13ea7518f1df514d8edeb51e5fa8c7367bb43aa0f0793f2fbb3075ad63a0d143",
+          "receipt_sha256": "789d2a6f02c9e934adc18cf77f50b15b1761698361171eb8b5a275a151803e67"
+        },
+        {
+          "index": 3,
+          "step_id": "run_local_verification",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          "prev_receipt_sha256": "789d2a6f02c9e934adc18cf77f50b15b1761698361171eb8b5a275a151803e67",
+          "evidence_sha256": "c67ca98a6da095476c2ccc619abf575bae09986e1ad9bbed0739d3703c89beb6",
+          "receipt_sha256": "2335867e74eb2da79de7d1512b0fc2531c2cd995a324f2816593c51a52f37c0e"
+        },
+        {
+          "index": 4,
+          "step_id": "dispatch_exact_head_ci",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          "prev_receipt_sha256": "2335867e74eb2da79de7d1512b0fc2531c2cd995a324f2816593c51a52f37c0e",
+          "evidence_sha256": "fa30082c9afce688eb527744ffa7a7ca47984c6f2f937efd5a4681c8878dc016",
+          "receipt_sha256": "9385b61fcd596966cad6712abfe3483ab37478620cd8ed40e4528ff4abacdc6f"
+        },
+        {
+          "index": 5,
+          "step_id": "capture_head_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "9385b61fcd596966cad6712abfe3483ab37478620cd8ed40e4528ff4abacdc6f",
+          "evidence_sha256": "c793f071ae51ce70de013720e7026c01d483b0eb091c432206eb900087d09c21",
+          "receipt_sha256": "5df4e4e2a47fc8b550e5aaf4673787e61defe64868270ffacb20b455c688d2b8"
+        },
+        {
+          "index": 6,
+          "step_id": "compare_verification_rerun",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          "prev_receipt_sha256": "5df4e4e2a47fc8b550e5aaf4673787e61defe64868270ffacb20b455c688d2b8",
+          "evidence_sha256": "f1dbc0a072aa8102dd8d4db67f88803fda08cc20c51097b83986c9670f07dd1b",
+          "receipt_sha256": "d5b8ebd7071016c6f91d5f219b7a28e89870fdce24eb8217d1d95e79bfe58141"
+        },
+        {
+          "index": 7,
+          "step_id": "retirement_decision",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          "prev_receipt_sha256": "d5b8ebd7071016c6f91d5f219b7a28e89870fdce24eb8217d1d95e79bfe58141",
+          "evidence_sha256": "82c3685d3a215aea0d8e8843e765deb53f8736d7eaed24314a3bea815acdeb1c",
+          "receipt_sha256": "e157d0fb4f3be6479515a468fceeb1ad3bc2676ed649f9625464684c7c871cd5"
+        },
+        {
+          "index": 8,
+          "step_id": "owner_handoff_packet",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "rollback": "none: the packet is a report, it changes no state"
+          },
+          "prev_receipt_sha256": "e157d0fb4f3be6479515a468fceeb1ad3bc2676ed649f9625464684c7c871cd5",
+          "evidence_sha256": "b2e797b2d1d37de8145e6122d8ef66f2327de805ae1be8852c32d96dda0e9df0",
+          "receipt_sha256": "48ab5dd1a37b322b52d4e4458d223086815120c17550c1f369b77aa1f453d560"
+        }
+      ],
+      "stop_reason": null,
+      "base_evidence": {
+        "gate": "ci / CI (py3.11, shard 1)",
+        "sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "head_evidence": {
+        "gate": "ci / CI (py3.11, shard 1)",
+        "sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "comparison": null,
+      "retirement": {
+        "eligible": false,
+        "auto_delete": false,
+        "action": "keep_entry",
+        "reason": "dry-run retires nothing; no evidence was executed on"
+      },
+      "handoff_packet": {
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.11, shard 1)",
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-11-shard-1",
+        "root_cause_class": "error_scan_bare_except_e101_and_shard_timeout",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-11-shard-1",
+        "verdict": "dry_run_planned",
+        "mode": "dry_run",
+        "stop_reason": null,
+        "retirement": {
+          "eligible": false,
+          "auto_delete": false,
+          "action": "keep_entry",
+          "reason": "dry-run retires nothing; no evidence was executed on"
+        },
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / CI (py3.11, shard 1)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / CI (py3.11, shard 1)' proving the failure was pre-existing, or that the base has since been fixed",
+          "error-scan report with zero E101 bare-except findings outside the vendored trees",
+          "shard runtime inside the 90-minute suite cap with executed-vs-collected counts matching, on the exact successor head",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.error_scan nomorals/",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.11, shard 1)' to complete with conclusion success; queued or pending is not green",
+        "review_by": "2027-01-24",
+        "rollback_plan": [
+          {
+            "step_id": "capture_baseline_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "apply_repair_change",
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          {
+            "step_id": "run_local_verification",
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          {
+            "step_id": "dispatch_exact_head_ci",
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          {
+            "step_id": "capture_head_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "compare_verification_rerun",
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          {
+            "step_id": "retirement_decision",
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          {
+            "step_id": "owner_handoff_packet",
+            "rollback": "none: the packet is a report, it changes no state"
+          }
+        ],
+        "receipt_head_sha256": "48ab5dd1a37b322b52d4e4458d223086815120c17550c1f369b77aa1f453d560",
+        "next_action": "owner works the named stop/blocking condition; the entry stays in the ledger",
+        "auto_delete": false,
+        "report_receipt_sha256": "a81b75f8f269397b8c75cf1a42bcd582becb3bce9da5684283a13ee34de961ce"
+      },
+      "receipt_sha256": "a81b75f8f269397b8c75cf1a42bcd582becb3bce9da5684283a13ee34de961ce"
+    },
+    {
+      "schema": "gate-repair-execution/v1",
+      "mode": "dry_run",
+      "verdict": "dry_run_planned",
+      "gate": "ci / CI (py3.12, shard 0)",
+      "owner": "striker-error-ratchet",
+      "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-12-shard-0",
+      "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+      "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+      "today": "2026-12-26",
+      "authorized": false,
+      "external_authorized": false,
+      "auto_delete": false,
+      "plan": {
+        "schema": "gate-repair-execution/v1",
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-12-shard-0",
+        "gate": "ci / CI (py3.12, shard 0)",
+        "owner": "striker-error-ratchet",
+        "root_cause_class": "error_scan_bare_except_e101",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-12-shard-0",
+        "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "auto_delete": false,
+        "max_steps": 8,
+        "steps": [
+          {
+            "index": 1,
+            "step_id": "capture_baseline_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "base check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 2,
+            "step_id": "apply_repair_change",
+            "kind": "repair_change",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "evidence_capture": [
+              "runner receipt naming files changed on the successor branch"
+            ],
+            "rollback": {
+              "action": "revert the successor-branch commit(s); the debt entry stays",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 3,
+            "step_id": "run_local_verification",
+            "kind": "local_verification",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "evidence_capture": [
+              "exact verification command output summary from the runner"
+            ],
+            "rollback": {
+              "action": "none: verification is read-only; a red result stops the lane",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": "python3 -m nomorals.tools.error_scan nomorals/",
+            "external_action": null
+          },
+          {
+            "index": 4,
+            "step_id": "dispatch_exact_head_ci",
+            "kind": "external_ci_dispatch",
+            "locality": "external",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "external",
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "evidence_capture": [
+              "dispatched run identity for the exact successor head"
+            ],
+            "rollback": {
+              "action": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.12, shard 0)' to complete with conclusion success; queued or pending is not green"
+          },
+          {
+            "index": 5,
+            "step_id": "capture_head_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "head check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 6,
+            "step_id": "compare_verification_rerun",
+            "kind": "head_vs_base_comparison",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "evidence_capture": [
+              "head-vs-base attribution for the exact gate"
+            ],
+            "rollback": {
+              "action": "none: comparison is a pure function of the two snapshots",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 7,
+            "step_id": "retirement_decision",
+            "kind": "retirement_decision",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "evidence_capture": [
+              "proven passing head evidence, or the named reason it is absent"
+            ],
+            "rollback": {
+              "action": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 8,
+            "step_id": "owner_handoff_packet",
+            "kind": "handoff",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "evidence_capture": [
+              "packet naming owner, verdict, next action and receipt head"
+            ],
+            "rollback": {
+              "action": "none: the packet is a report, it changes no state",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          }
+        ],
+        "plan_receipt_sha256": "80d3598aaeccd2aa623011e17ecc741647c65d495b9394e022bde45d234e6098"
+      },
+      "receipts": [
+        {
+          "index": 1,
+          "step_id": "capture_baseline_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "80d3598aaeccd2aa623011e17ecc741647c65d495b9394e022bde45d234e6098",
+          "evidence_sha256": "58458d39492dfe19f9a489e20aca2fd4594bbac96653bc9b3b3feef265ee4b37",
+          "receipt_sha256": "032e4fc003046a7856d3f9b08b39d8c93c5ccb1be16956f51ec26c33436f40ca"
+        },
+        {
+          "index": 2,
+          "step_id": "apply_repair_change",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          "prev_receipt_sha256": "032e4fc003046a7856d3f9b08b39d8c93c5ccb1be16956f51ec26c33436f40ca",
+          "evidence_sha256": "13ea7518f1df514d8edeb51e5fa8c7367bb43aa0f0793f2fbb3075ad63a0d143",
+          "receipt_sha256": "d93343a1c8d68b6c6ea69b275a302355a77a264bf2a797807a2007e6d2369cd7"
+        },
+        {
+          "index": 3,
+          "step_id": "run_local_verification",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          "prev_receipt_sha256": "d93343a1c8d68b6c6ea69b275a302355a77a264bf2a797807a2007e6d2369cd7",
+          "evidence_sha256": "c67ca98a6da095476c2ccc619abf575bae09986e1ad9bbed0739d3703c89beb6",
+          "receipt_sha256": "011af8a7008b87fd8a165a70739492bde1229912a4882a5874b974281c8160c9"
+        },
+        {
+          "index": 4,
+          "step_id": "dispatch_exact_head_ci",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          "prev_receipt_sha256": "011af8a7008b87fd8a165a70739492bde1229912a4882a5874b974281c8160c9",
+          "evidence_sha256": "fa30082c9afce688eb527744ffa7a7ca47984c6f2f937efd5a4681c8878dc016",
+          "receipt_sha256": "732ff95162831ef3b98f5459b487f5673e55b52c2269ad3b7cca9f7d4f4b9c50"
+        },
+        {
+          "index": 5,
+          "step_id": "capture_head_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "732ff95162831ef3b98f5459b487f5673e55b52c2269ad3b7cca9f7d4f4b9c50",
+          "evidence_sha256": "c793f071ae51ce70de013720e7026c01d483b0eb091c432206eb900087d09c21",
+          "receipt_sha256": "319a483bd0b726885479ed45d7dde0363d82f54ee45e98aedb85724682718ea5"
+        },
+        {
+          "index": 6,
+          "step_id": "compare_verification_rerun",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          "prev_receipt_sha256": "319a483bd0b726885479ed45d7dde0363d82f54ee45e98aedb85724682718ea5",
+          "evidence_sha256": "f1dbc0a072aa8102dd8d4db67f88803fda08cc20c51097b83986c9670f07dd1b",
+          "receipt_sha256": "e662c4ceabf8f2c20406a12ace35a01a995a1a8b304a4ca721ee17e6724923bc"
+        },
+        {
+          "index": 7,
+          "step_id": "retirement_decision",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          "prev_receipt_sha256": "e662c4ceabf8f2c20406a12ace35a01a995a1a8b304a4ca721ee17e6724923bc",
+          "evidence_sha256": "82c3685d3a215aea0d8e8843e765deb53f8736d7eaed24314a3bea815acdeb1c",
+          "receipt_sha256": "08e0f448657425f56deffe8d4dca3a4a526f20f7c2a99342da7f70f8e30cbbf3"
+        },
+        {
+          "index": 8,
+          "step_id": "owner_handoff_packet",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "rollback": "none: the packet is a report, it changes no state"
+          },
+          "prev_receipt_sha256": "08e0f448657425f56deffe8d4dca3a4a526f20f7c2a99342da7f70f8e30cbbf3",
+          "evidence_sha256": "b2e797b2d1d37de8145e6122d8ef66f2327de805ae1be8852c32d96dda0e9df0",
+          "receipt_sha256": "6c7d4a8077ca94f907f58302a728642e3e44d88611972d3f34b28905541770f2"
+        }
+      ],
+      "stop_reason": null,
+      "base_evidence": {
+        "gate": "ci / CI (py3.12, shard 0)",
+        "sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "head_evidence": {
+        "gate": "ci / CI (py3.12, shard 0)",
+        "sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "comparison": null,
+      "retirement": {
+        "eligible": false,
+        "auto_delete": false,
+        "action": "keep_entry",
+        "reason": "dry-run retires nothing; no evidence was executed on"
+      },
+      "handoff_packet": {
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.12, shard 0)",
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-12-shard-0",
+        "root_cause_class": "error_scan_bare_except_e101",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-12-shard-0",
+        "verdict": "dry_run_planned",
+        "mode": "dry_run",
+        "stop_reason": null,
+        "retirement": {
+          "eligible": false,
+          "auto_delete": false,
+          "action": "keep_entry",
+          "reason": "dry-run retires nothing; no evidence was executed on"
+        },
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / CI (py3.12, shard 0)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / CI (py3.12, shard 0)' proving the failure was pre-existing, or that the base has since been fixed",
+          "error-scan report with zero E101 bare-except findings outside the vendored trees",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.error_scan nomorals/",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.12, shard 0)' to complete with conclusion success; queued or pending is not green",
+        "review_by": "2027-01-24",
+        "rollback_plan": [
+          {
+            "step_id": "capture_baseline_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "apply_repair_change",
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          {
+            "step_id": "run_local_verification",
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          {
+            "step_id": "dispatch_exact_head_ci",
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          {
+            "step_id": "capture_head_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "compare_verification_rerun",
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          {
+            "step_id": "retirement_decision",
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          {
+            "step_id": "owner_handoff_packet",
+            "rollback": "none: the packet is a report, it changes no state"
+          }
+        ],
+        "receipt_head_sha256": "6c7d4a8077ca94f907f58302a728642e3e44d88611972d3f34b28905541770f2",
+        "next_action": "owner works the named stop/blocking condition; the entry stays in the ledger",
+        "auto_delete": false,
+        "report_receipt_sha256": "5ca82af1ff08f20dbb717162a02dedf9c8c8c159e29b25b3e2286e3aef1b22c8"
+      },
+      "receipt_sha256": "5ca82af1ff08f20dbb717162a02dedf9c8c8c159e29b25b3e2286e3aef1b22c8"
+    },
+    {
+      "schema": "gate-repair-execution/v1",
+      "mode": "dry_run",
+      "verdict": "dry_run_planned",
+      "gate": "ci / CI (py3.12, shard 1)",
+      "owner": "striker-error-ratchet",
+      "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-12-shard-1",
+      "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+      "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+      "today": "2026-12-26",
+      "authorized": false,
+      "external_authorized": false,
+      "auto_delete": false,
+      "plan": {
+        "schema": "gate-repair-execution/v1",
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-12-shard-1",
+        "gate": "ci / CI (py3.12, shard 1)",
+        "owner": "striker-error-ratchet",
+        "root_cause_class": "error_scan_bare_except_e101",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-12-shard-1",
+        "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "auto_delete": false,
+        "max_steps": 8,
+        "steps": [
+          {
+            "index": 1,
+            "step_id": "capture_baseline_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "base check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 2,
+            "step_id": "apply_repair_change",
+            "kind": "repair_change",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "evidence_capture": [
+              "runner receipt naming files changed on the successor branch"
+            ],
+            "rollback": {
+              "action": "revert the successor-branch commit(s); the debt entry stays",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 3,
+            "step_id": "run_local_verification",
+            "kind": "local_verification",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "evidence_capture": [
+              "exact verification command output summary from the runner"
+            ],
+            "rollback": {
+              "action": "none: verification is read-only; a red result stops the lane",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": "python3 -m nomorals.tools.error_scan nomorals/",
+            "external_action": null
+          },
+          {
+            "index": 4,
+            "step_id": "dispatch_exact_head_ci",
+            "kind": "external_ci_dispatch",
+            "locality": "external",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "external",
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "evidence_capture": [
+              "dispatched run identity for the exact successor head"
+            ],
+            "rollback": {
+              "action": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.12, shard 1)' to complete with conclusion success; queued or pending is not green"
+          },
+          {
+            "index": 5,
+            "step_id": "capture_head_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "head check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 6,
+            "step_id": "compare_verification_rerun",
+            "kind": "head_vs_base_comparison",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "evidence_capture": [
+              "head-vs-base attribution for the exact gate"
+            ],
+            "rollback": {
+              "action": "none: comparison is a pure function of the two snapshots",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 7,
+            "step_id": "retirement_decision",
+            "kind": "retirement_decision",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "evidence_capture": [
+              "proven passing head evidence, or the named reason it is absent"
+            ],
+            "rollback": {
+              "action": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 8,
+            "step_id": "owner_handoff_packet",
+            "kind": "handoff",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "evidence_capture": [
+              "packet naming owner, verdict, next action and receipt head"
+            ],
+            "rollback": {
+              "action": "none: the packet is a report, it changes no state",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          }
+        ],
+        "plan_receipt_sha256": "e66c4c0a7a7b42f78722aec570f4486e635429f749a5fead8d1eaa3748431ab4"
+      },
+      "receipts": [
+        {
+          "index": 1,
+          "step_id": "capture_baseline_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "e66c4c0a7a7b42f78722aec570f4486e635429f749a5fead8d1eaa3748431ab4",
+          "evidence_sha256": "58458d39492dfe19f9a489e20aca2fd4594bbac96653bc9b3b3feef265ee4b37",
+          "receipt_sha256": "34dc6f6262bcfbcf5d6ceb2cda2973b50dfb52e011f1dd87062217934f82dcb9"
+        },
+        {
+          "index": 2,
+          "step_id": "apply_repair_change",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          "prev_receipt_sha256": "34dc6f6262bcfbcf5d6ceb2cda2973b50dfb52e011f1dd87062217934f82dcb9",
+          "evidence_sha256": "13ea7518f1df514d8edeb51e5fa8c7367bb43aa0f0793f2fbb3075ad63a0d143",
+          "receipt_sha256": "f38ba612ed4743a57bb5a923c1a8ab134d2eed4164e7d819155aa43cbfe1e06d"
+        },
+        {
+          "index": 3,
+          "step_id": "run_local_verification",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          "prev_receipt_sha256": "f38ba612ed4743a57bb5a923c1a8ab134d2eed4164e7d819155aa43cbfe1e06d",
+          "evidence_sha256": "c67ca98a6da095476c2ccc619abf575bae09986e1ad9bbed0739d3703c89beb6",
+          "receipt_sha256": "e153799f978eb126de87d68ba02c77d3b4803f98b0f6ed219d5c9bd6055485e9"
+        },
+        {
+          "index": 4,
+          "step_id": "dispatch_exact_head_ci",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          "prev_receipt_sha256": "e153799f978eb126de87d68ba02c77d3b4803f98b0f6ed219d5c9bd6055485e9",
+          "evidence_sha256": "fa30082c9afce688eb527744ffa7a7ca47984c6f2f937efd5a4681c8878dc016",
+          "receipt_sha256": "de1bd690a8137ea19ecc3170576b11ce9eabd16ab0efe95189e4624d64278942"
+        },
+        {
+          "index": 5,
+          "step_id": "capture_head_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "de1bd690a8137ea19ecc3170576b11ce9eabd16ab0efe95189e4624d64278942",
+          "evidence_sha256": "c793f071ae51ce70de013720e7026c01d483b0eb091c432206eb900087d09c21",
+          "receipt_sha256": "b973a855a997264d1f8b415cfe42f4c1c67f32312554d7b6b29a056eaded4aa1"
+        },
+        {
+          "index": 6,
+          "step_id": "compare_verification_rerun",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          "prev_receipt_sha256": "b973a855a997264d1f8b415cfe42f4c1c67f32312554d7b6b29a056eaded4aa1",
+          "evidence_sha256": "f1dbc0a072aa8102dd8d4db67f88803fda08cc20c51097b83986c9670f07dd1b",
+          "receipt_sha256": "a3f72a8fb2783b1e99f8ab08c63a25dff61bc471200098055da4abe8fcf3bbfc"
+        },
+        {
+          "index": 7,
+          "step_id": "retirement_decision",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          "prev_receipt_sha256": "a3f72a8fb2783b1e99f8ab08c63a25dff61bc471200098055da4abe8fcf3bbfc",
+          "evidence_sha256": "82c3685d3a215aea0d8e8843e765deb53f8736d7eaed24314a3bea815acdeb1c",
+          "receipt_sha256": "924b25d4d47b9d4a3777093166d5161b13432e69382fafb6c21a13c94db424bf"
+        },
+        {
+          "index": 8,
+          "step_id": "owner_handoff_packet",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "rollback": "none: the packet is a report, it changes no state"
+          },
+          "prev_receipt_sha256": "924b25d4d47b9d4a3777093166d5161b13432e69382fafb6c21a13c94db424bf",
+          "evidence_sha256": "b2e797b2d1d37de8145e6122d8ef66f2327de805ae1be8852c32d96dda0e9df0",
+          "receipt_sha256": "967d82e79323b00ce2138d52adc606bc7711d55c77844cca694ff7dd6137e5ac"
+        }
+      ],
+      "stop_reason": null,
+      "base_evidence": {
+        "gate": "ci / CI (py3.12, shard 1)",
+        "sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "head_evidence": {
+        "gate": "ci / CI (py3.12, shard 1)",
+        "sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "comparison": null,
+      "retirement": {
+        "eligible": false,
+        "auto_delete": false,
+        "action": "keep_entry",
+        "reason": "dry-run retires nothing; no evidence was executed on"
+      },
+      "handoff_packet": {
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.12, shard 1)",
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-12-shard-1",
+        "root_cause_class": "error_scan_bare_except_e101",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-12-shard-1",
+        "verdict": "dry_run_planned",
+        "mode": "dry_run",
+        "stop_reason": null,
+        "retirement": {
+          "eligible": false,
+          "auto_delete": false,
+          "action": "keep_entry",
+          "reason": "dry-run retires nothing; no evidence was executed on"
+        },
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / CI (py3.12, shard 1)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / CI (py3.12, shard 1)' proving the failure was pre-existing, or that the base has since been fixed",
+          "error-scan report with zero E101 bare-except findings outside the vendored trees",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.error_scan nomorals/",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.12, shard 1)' to complete with conclusion success; queued or pending is not green",
+        "review_by": "2027-01-24",
+        "rollback_plan": [
+          {
+            "step_id": "capture_baseline_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "apply_repair_change",
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          {
+            "step_id": "run_local_verification",
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          {
+            "step_id": "dispatch_exact_head_ci",
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          {
+            "step_id": "capture_head_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "compare_verification_rerun",
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          {
+            "step_id": "retirement_decision",
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          {
+            "step_id": "owner_handoff_packet",
+            "rollback": "none: the packet is a report, it changes no state"
+          }
+        ],
+        "receipt_head_sha256": "967d82e79323b00ce2138d52adc606bc7711d55c77844cca694ff7dd6137e5ac",
+        "next_action": "owner works the named stop/blocking condition; the entry stays in the ledger",
+        "auto_delete": false,
+        "report_receipt_sha256": "ce63f512800f3525d67452de5359779cd5bad6f1514a2211be9c39a77ffb875f"
+      },
+      "receipt_sha256": "ce63f512800f3525d67452de5359779cd5bad6f1514a2211be9c39a77ffb875f"
+    },
+    {
+      "schema": "gate-repair-execution/v1",
+      "mode": "dry_run",
+      "verdict": "dry_run_planned",
+      "gate": "ci / secret-scan (gate)",
+      "owner": "striker-privacy",
+      "lane_id": "paydown-striker-privacy-ci-secret-scan-gate",
+      "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+      "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+      "today": "2026-12-26",
+      "authorized": false,
+      "external_authorized": false,
+      "auto_delete": false,
+      "plan": {
+        "schema": "gate-repair-execution/v1",
+        "lane_id": "paydown-striker-privacy-ci-secret-scan-gate",
+        "gate": "ci / secret-scan (gate)",
+        "owner": "striker-privacy",
+        "root_cause_class": "secret_scan_allowlist_adjudication",
+        "successor_branch": "anu/gate-repair-striker-privacy-ci-secret-scan-gate",
+        "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "auto_delete": false,
+        "max_steps": 8,
+        "steps": [
+          {
+            "index": 1,
+            "step_id": "capture_baseline_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "base check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 2,
+            "step_id": "apply_repair_change",
+            "kind": "repair_change",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "evidence_capture": [
+              "runner receipt naming files changed on the successor branch"
+            ],
+            "rollback": {
+              "action": "revert the successor-branch commit(s); the debt entry stays",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 3,
+            "step_id": "run_local_verification",
+            "kind": "local_verification",
+            "locality": "local",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "execute",
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "evidence_capture": [
+              "exact verification command output summary from the runner"
+            ],
+            "rollback": {
+              "action": "none: verification is read-only; a red result stops the lane",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": "python3 -m nomorals.tools.secret_scan",
+            "external_action": null
+          },
+          {
+            "index": 4,
+            "step_id": "dispatch_exact_head_ci",
+            "kind": "external_ci_dispatch",
+            "locality": "external",
+            "requires_injected_runner": true,
+            "requires_authorization": true,
+            "authorization_scope": "external",
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "evidence_capture": [
+              "dispatched run identity for the exact successor head"
+            ],
+            "rollback": {
+              "action": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / secret-scan (gate)' to complete with conclusion success; queued or pending is not green"
+          },
+          {
+            "index": 5,
+            "step_id": "capture_head_evidence",
+            "kind": "evidence_snapshot",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "evidence_capture": [
+              "head check-run snapshot summary for the exact gate, hashed"
+            ],
+            "rollback": {
+              "action": "none: read-only evidence capture, nothing to undo",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 6,
+            "step_id": "compare_verification_rerun",
+            "kind": "head_vs_base_comparison",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "evidence_capture": [
+              "head-vs-base attribution for the exact gate"
+            ],
+            "rollback": {
+              "action": "none: comparison is a pure function of the two snapshots",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 7,
+            "step_id": "retirement_decision",
+            "kind": "retirement_decision",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "evidence_capture": [
+              "proven passing head evidence, or the named reason it is absent"
+            ],
+            "rollback": {
+              "action": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          },
+          {
+            "index": 8,
+            "step_id": "owner_handoff_packet",
+            "kind": "handoff",
+            "locality": "local",
+            "requires_injected_runner": false,
+            "requires_authorization": false,
+            "authorization_scope": null,
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "evidence_capture": [
+              "packet naming owner, verdict, next action and receipt head"
+            ],
+            "rollback": {
+              "action": "none: the packet is a report, it changes no state",
+              "auto_rollback": false
+            },
+            "bounded": {
+              "max_attempts": 1,
+              "retries": 0
+            },
+            "command": null,
+            "external_action": null
+          }
+        ],
+        "plan_receipt_sha256": "03c31354801e14bb8d1f9ec0a55af182645c0e3e7092af211b2ab93e349c078c"
+      },
+      "receipts": [
+        {
+          "index": 1,
+          "step_id": "capture_baseline_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "lane_validated",
+              "base_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "03c31354801e14bb8d1f9ec0a55af182645c0e3e7092af211b2ab93e349c078c",
+          "evidence_sha256": "58458d39492dfe19f9a489e20aca2fd4594bbac96653bc9b3b3feef265ee4b37",
+          "receipt_sha256": "c0f8d55e42b9854a50de3636321b514b2efccd9f79f49ad270b15e78cfee6804"
+        },
+        {
+          "index": 2,
+          "step_id": "apply_repair_change",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_baseline_evidence_succeeded",
+              "execute_authorized"
+            ],
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          "prev_receipt_sha256": "c0f8d55e42b9854a50de3636321b514b2efccd9f79f49ad270b15e78cfee6804",
+          "evidence_sha256": "13ea7518f1df514d8edeb51e5fa8c7367bb43aa0f0793f2fbb3075ad63a0d143",
+          "receipt_sha256": "1520a89aa14a861ff3d0ff9b47c87fa347847b763f08ddae506ff0a59d4d3204"
+        },
+        {
+          "index": 3,
+          "step_id": "run_local_verification",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "apply_repair_change_succeeded"
+            ],
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          "prev_receipt_sha256": "1520a89aa14a861ff3d0ff9b47c87fa347847b763f08ddae506ff0a59d4d3204",
+          "evidence_sha256": "c67ca98a6da095476c2ccc619abf575bae09986e1ad9bbed0739d3703c89beb6",
+          "receipt_sha256": "b8fac7ff185acfa7e4b9f25a657709866263c6afdfa67925e4e65ddfe9263a52"
+        },
+        {
+          "index": 4,
+          "step_id": "dispatch_exact_head_ci",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "run_local_verification_succeeded",
+              "external_authorized"
+            ],
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          "prev_receipt_sha256": "b8fac7ff185acfa7e4b9f25a657709866263c6afdfa67925e4e65ddfe9263a52",
+          "evidence_sha256": "fa30082c9afce688eb527744ffa7a7ca47984c6f2f937efd5a4681c8878dc016",
+          "receipt_sha256": "025589e6c146ae042b13a7b10c82918e5409d7391ae29f96e9a4adc8ecf5b8af"
+        },
+        {
+          "index": 5,
+          "step_id": "capture_head_evidence",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "dispatch_exact_head_ci_succeeded",
+              "head_snapshot_supplied"
+            ],
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          "prev_receipt_sha256": "025589e6c146ae042b13a7b10c82918e5409d7391ae29f96e9a4adc8ecf5b8af",
+          "evidence_sha256": "c793f071ae51ce70de013720e7026c01d483b0eb091c432206eb900087d09c21",
+          "receipt_sha256": "1b742295cec4c8496d4a145b27e1aeface5bd9b1397428d10998c264ed1e19d6"
+        },
+        {
+          "index": 6,
+          "step_id": "compare_verification_rerun",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "capture_head_evidence_succeeded"
+            ],
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          "prev_receipt_sha256": "1b742295cec4c8496d4a145b27e1aeface5bd9b1397428d10998c264ed1e19d6",
+          "evidence_sha256": "f1dbc0a072aa8102dd8d4db67f88803fda08cc20c51097b83986c9670f07dd1b",
+          "receipt_sha256": "ad3db32ebd552a5e77dd43d1df3680205cc74ea7e99e5e6fc9b455dc032f86b3"
+        },
+        {
+          "index": 7,
+          "step_id": "retirement_decision",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "compare_verification_rerun_succeeded"
+            ],
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          "prev_receipt_sha256": "ad3db32ebd552a5e77dd43d1df3680205cc74ea7e99e5e6fc9b455dc032f86b3",
+          "evidence_sha256": "82c3685d3a215aea0d8e8843e765deb53f8736d7eaed24314a3bea815acdeb1c",
+          "receipt_sha256": "9e283bfcdba62e4b684ef29b10e8fbedf782e4632dbd646a08748d5c8ea44f0d"
+        },
+        {
+          "index": 8,
+          "step_id": "owner_handoff_packet",
+          "status": "planned",
+          "detail": "dry-run: step planned, no runner called, no state changed",
+          "evidence": {
+            "preconditions": [
+              "retirement_decision_succeeded"
+            ],
+            "rollback": "none: the packet is a report, it changes no state"
+          },
+          "prev_receipt_sha256": "9e283bfcdba62e4b684ef29b10e8fbedf782e4632dbd646a08748d5c8ea44f0d",
+          "evidence_sha256": "b2e797b2d1d37de8145e6122d8ef66f2327de805ae1be8852c32d96dda0e9df0",
+          "receipt_sha256": "e476ba56e73a64d12103b37f00b8991550e14bb58d48acefba35a0870629c89a"
+        }
+      ],
+      "stop_reason": null,
+      "base_evidence": {
+        "gate": "ci / secret-scan (gate)",
+        "sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "head_evidence": {
+        "gate": "ci / secret-scan (gate)",
+        "sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+        "present": false,
+        "state": "missing",
+        "reason": "snapshot_not_supplied"
+      },
+      "comparison": null,
+      "retirement": {
+        "eligible": false,
+        "auto_delete": false,
+        "action": "keep_entry",
+        "reason": "dry-run retires nothing; no evidence was executed on"
+      },
+      "handoff_packet": {
+        "owner": "striker-privacy",
+        "gate": "ci / secret-scan (gate)",
+        "lane_id": "paydown-striker-privacy-ci-secret-scan-gate",
+        "root_cause_class": "secret_scan_allowlist_adjudication",
+        "successor_branch": "anu/gate-repair-striker-privacy-ci-secret-scan-gate",
+        "verdict": "dry_run_planned",
+        "mode": "dry_run",
+        "stop_reason": null,
+        "retirement": {
+          "eligible": false,
+          "auto_delete": false,
+          "action": "keep_entry",
+          "reason": "dry-run retires nothing; no evidence was executed on"
+        },
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / secret-scan (gate)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / secret-scan (gate)' proving the failure was pre-existing, or that the base has since been fixed",
+          "hash-allowlist adjudication record for every excused hit, with no secret pattern weakened or removed to go green",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.secret_scan",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / secret-scan (gate)' to complete with conclusion success; queued or pending is not green",
+        "review_by": "2027-01-24",
+        "rollback_plan": [
+          {
+            "step_id": "capture_baseline_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "apply_repair_change",
+            "rollback": "revert the successor-branch commit(s); the debt entry stays"
+          },
+          {
+            "step_id": "run_local_verification",
+            "rollback": "none: verification is read-only; a red result stops the lane"
+          },
+          {
+            "step_id": "dispatch_exact_head_ci",
+            "rollback": "none available to this organ: never cancels CI; a superseded run is left to concurrency and named in the handoff packet"
+          },
+          {
+            "step_id": "capture_head_evidence",
+            "rollback": "none: read-only evidence capture, nothing to undo"
+          },
+          {
+            "step_id": "compare_verification_rerun",
+            "rollback": "none: comparison is a pure function of the two snapshots"
+          },
+          {
+            "step_id": "retirement_decision",
+            "rollback": "keep the ledger entry; deletion only ever happens in a separately reviewed PR, auto_delete remains false"
+          },
+          {
+            "step_id": "owner_handoff_packet",
+            "rollback": "none: the packet is a report, it changes no state"
+          }
+        ],
+        "receipt_head_sha256": "e476ba56e73a64d12103b37f00b8991550e14bb58d48acefba35a0870629c89a",
+        "next_action": "owner works the named stop/blocking condition; the entry stays in the ledger",
+        "auto_delete": false,
+        "report_receipt_sha256": "f312dc7570fe4f0a57b900e3e3231c9e64c5619acc152b62ea35081c782fdf99"
+      },
+      "receipt_sha256": "f312dc7570fe4f0a57b900e3e3231c9e64c5619acc152b62ea35081c782fdf99"
+    }
+  ],
+  "receipt_sha256": "cc6c922910c40edb8c518aaf6c3ee87168b4bae1d0d57a0bea54b1cfd7b56fd1"
+}

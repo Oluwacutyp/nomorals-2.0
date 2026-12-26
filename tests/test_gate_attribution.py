@@ -573,3 +573,309 @@ def test_committed_plan_repair_lanes_cover_every_keep_gate():
     assert classes["secret_scan_allowlist_adjudication"] == 1
     assert classes["error_scan_bare_except_e101"] == 3
     assert classes["error_scan_bare_except_e101_and_shard_timeout"] == 1
+
+
+# --- repair execution successor (stacked on the repair lanes) ---
+
+from nomorals.tools.gate_attribution import (
+    build_repair_execution_plan,
+    execute_repair_lane,
+    render_repair_execution_markdown,
+    repair_execution_index,
+    validate_repair_lane,
+    verify_receipt_chain,
+)
+
+EXEC_INDEX = LEDGER.parent / "gate-repair-execution.json"
+
+
+def layering_lane():
+    entry = reasoned_debt("ci / layering (gate)", "merlin-seam",
+                          "Standing layering contract failure on main.")
+    plan = paydown([entry], [run("ci / layering (gate)", "failure")],
+                   [run("ci / layering (gate)", "failure")], today=TODAY)
+    return plan["plan"][0]["repair_lane"]
+
+
+def ok_runner(calls):
+    def runner(step, context):
+        calls.append(step["step_id"])
+        return {"status": "succeeded", "detail": "done",
+                "evidence": {"step": step["step_id"]}}
+    return runner
+
+
+def all_runners(calls):
+    runner = ok_runner(calls)
+    return {step_id: runner for step_id in (
+        "apply_repair_change", "run_local_verification",
+        "dispatch_exact_head_ci")}
+
+
+def execute_happy(head_conclusion="success", head_status="completed",
+                  base_conclusion="failure"):
+    calls = []
+    report = execute_repair_lane(
+        layering_lane(), mode="execute", authorized=True,
+        external_authorized=True, runners=all_runners(calls),
+        head_runs=[run("ci / layering (gate)", head_conclusion,
+                       status=head_status)],
+        base_runs=[run("ci / layering (gate)", base_conclusion)],
+        head_sha="head1", base_sha="base1", today=TODAY)
+    return report, calls
+
+
+def test_execution_plan_is_bounded_with_preconditions_and_rollback():
+    plan = build_repair_execution_plan(layering_lane(), head_sha="h",
+                                       base_sha="b")
+    assert plan["max_steps"] == len(plan["steps"]) == 8
+    assert plan["auto_delete"] is False
+    for step in plan["steps"]:
+        assert step["preconditions"] and step["evidence_capture"]
+        assert step["rollback"]["action"]
+        assert step["rollback"]["auto_rollback"] is False
+        assert step["bounded"] == {"max_attempts": 1, "retries": 0}
+    external = [s for s in plan["steps"] if s["locality"] == "external"]
+    assert [s["step_id"] for s in external] == ["dispatch_exact_head_ci"]
+    assert external[0]["authorization_scope"] == "external"
+    assert "queued or pending is not green" in external[0]["external_action"]
+    verify = next(s for s in plan["steps"]
+                  if s["step_id"] == "run_local_verification")
+    assert verify["command"] == "python3 -m pytest tests/test_layering.py"
+    # Deterministic plan receipt.
+    assert build_repair_execution_plan(
+        layering_lane(), head_sha="h", base_sha="b"
+    )["plan_receipt_sha256"] == plan["plan_receipt_sha256"]
+    bad = dict(layering_lane(), auto_delete=True)
+    with pytest.raises(InvalidInput):
+        validate_repair_lane(bad)
+
+
+def test_dry_run_calls_no_runner_and_retires_nothing():
+    calls = []
+    report = execute_repair_lane(
+        layering_lane(), mode="dry_run", runners=all_runners(calls),
+        head_runs=[run("ci / layering (gate)", "success")],
+        base_runs=[run("ci / layering (gate)", "failure")], today=TODAY)
+    assert calls == []
+    assert report["verdict"] == "dry_run_planned"
+    assert all(r["status"] == "planned" for r in report["receipts"])
+    assert report["retirement"]["eligible"] is False
+    assert report["auto_delete"] is False
+    assert verify_receipt_chain(report)["valid"] is True
+
+
+def test_execute_requires_strict_bool_authorization():
+    lane = layering_lane()
+    for bad in (1, "yes", None):
+        with pytest.raises(InvalidInput):
+            execute_repair_lane(lane, mode="execute", authorized=bad)
+        with pytest.raises(InvalidInput):
+            execute_repair_lane(lane, mode="execute", authorized=True,
+                                external_authorized=bad)
+    with pytest.raises(InvalidInput):
+        execute_repair_lane(lane, mode="yolo", authorized=True)
+    calls = []
+    report = execute_repair_lane(
+        lane, mode="execute", authorized=False,
+        runners=all_runners(calls),
+        head_runs=[run("ci / layering (gate)", "success")],
+        base_runs=[run("ci / layering (gate)", "failure")], today=TODAY)
+    assert calls == []
+    assert report["verdict"] == "blocked_unauthorized"
+    assert report["retirement"]["eligible"] is False
+
+
+def test_execute_happy_path_retires_only_on_proven_pass_and_hands_off():
+    report, calls = execute_happy()
+    assert calls == ["apply_repair_change", "run_local_verification",
+                     "dispatch_exact_head_ci"]
+    assert report["verdict"] == "completed_retirement_eligible"
+    assert all(r["status"] == "succeeded" for r in report["receipts"])
+    assert report["comparison"]["gate_classification"] == "fixed"
+    assert report["head_evidence"]["state"] == "pass"
+    assert report["base_evidence"]["state"] == "fail"
+    assert report["retirement"] == {
+        "eligible": True, "auto_delete": False,
+        "action": "delete_entry_in_reviewed_pr",
+        "reason": report["retirement"]["reason"]}
+    packet = report["handoff_packet"]
+    assert packet["owner"] == "merlin-seam"
+    assert packet["auto_delete"] is False
+    assert "reviewed PR" in packet["next_action"]
+    assert len(packet["rollback_plan"]) == 8
+    assert packet["receipt_head_sha256"] == \
+        report["receipts"][-1]["receipt_sha256"]
+    assert verify_receipt_chain(report)["valid"] is True
+    markdown = render_repair_execution_markdown(report)
+    assert "completed_retirement_eligible" in markdown
+    assert "auto-delete: never" in markdown
+
+
+def test_pending_skipped_or_failing_head_never_retires():
+    for conclusion, status in ((None, "queued"), ("skipped", "completed"),
+                               ("failure", "completed")):
+        report, _calls = execute_happy(head_conclusion=conclusion,
+                                       head_status=status)
+        assert report["verdict"] == "completed_not_retired", conclusion
+        assert report["retirement"]["eligible"] is False
+        assert report["retirement"]["action"] == "keep_entry"
+        assert "never retires debt" in report["retirement"]["reason"]
+
+
+def test_step_failure_stops_named_and_later_steps_do_not_run():
+    calls = []
+
+    def failing(step, context):
+        calls.append(step["step_id"])
+        return {"status": "failed", "detail": "violations remain",
+                "evidence": {"violations": 3}}
+
+    runners = all_runners(calls)
+    runners["run_local_verification"] = failing
+    report = execute_repair_lane(
+        layering_lane(), mode="execute", authorized=True,
+        external_authorized=True, runners=runners,
+        head_runs=[run("ci / layering (gate)", "success")],
+        base_runs=[run("ci / layering (gate)", "failure")], today=TODAY)
+    assert report["verdict"] == "stopped_step_failed"
+    assert "run_local_verification" in report["stop_reason"]
+    assert "violations remain" in report["stop_reason"]
+    statuses = {r["step_id"]: r["status"] for r in report["receipts"]}
+    assert statuses["apply_repair_change"] == "succeeded"
+    assert statuses["run_local_verification"] == "failed"
+    assert statuses["dispatch_exact_head_ci"] == "not_run_stopped"
+    assert "dispatch_exact_head_ci" not in calls
+    assert report["retirement"]["eligible"] is False
+    assert verify_receipt_chain(report)["valid"] is True
+    # A raising runner and an invalid runner result stop the same way.
+    def boom(step, context):
+        raise RuntimeError("disk gone")
+
+    for bad_runner in (boom, lambda step, context: {"status": "maybe"}):
+        runners = all_runners([])
+        runners["apply_repair_change"] = bad_runner
+        stopped = execute_repair_lane(
+            layering_lane(), mode="execute", authorized=True,
+            external_authorized=True, runners=runners,
+            head_runs=[run("ci / layering (gate)", "success")],
+            base_runs=[run("ci / layering (gate)", "failure")], today=TODAY)
+        assert stopped["verdict"] == "stopped_step_failed"
+        assert stopped["retirement"]["eligible"] is False
+
+
+def test_external_step_requires_separate_authorization_and_runner():
+    calls = []
+    report = execute_repair_lane(
+        layering_lane(), mode="execute", authorized=True,
+        external_authorized=False, runners=all_runners(calls),
+        head_runs=[run("ci / layering (gate)", "success")],
+        base_runs=[run("ci / layering (gate)", "failure")], today=TODAY)
+    assert report["verdict"] == \
+        "stopped_external_authorization_required"
+    assert "dispatch_exact_head_ci" not in calls
+    assert "never performed by this organ" in report["stop_reason"]
+    # Authorized but no injected runner: still no live action, named stop.
+    report = execute_repair_lane(
+        layering_lane(), mode="execute", authorized=True,
+        external_authorized=True, runners={},
+        head_runs=[run("ci / layering (gate)", "success")],
+        base_runs=[run("ci / layering (gate)", "failure")], today=TODAY)
+    assert report["verdict"] == "stopped_runner_not_injected"
+    assert "apply_repair_change" in report["stop_reason"]
+
+
+def test_missing_baseline_snapshot_stops_on_precondition():
+    calls = []
+    report = execute_repair_lane(
+        layering_lane(), mode="execute", authorized=True,
+        external_authorized=True, runners=all_runners(calls),
+        head_runs=[run("ci / layering (gate)", "success")],
+        base_runs=None, today=TODAY)
+    assert calls == []
+    assert report["verdict"] == "stopped_precondition_unmet"
+    assert "base_snapshot_supplied" in report["stop_reason"]
+    assert report["base_evidence"]["state"] == "missing"
+
+
+def test_receipt_chain_detects_tampering():
+    report, _calls = execute_happy()
+    tampered = json.loads(json.dumps(report))
+    tampered["receipts"][2]["detail"] = "rewritten history"
+    verdict = verify_receipt_chain(tampered)
+    assert verdict["valid"] is False
+    assert verdict["broken_at"] == "run_local_verification"
+    tampered = json.loads(json.dumps(report))
+    tampered["plan"]["gate"] = "ci / other (gate)"
+    assert verify_receipt_chain(tampered)["broken_at"] == "plan"
+
+
+def test_new_failure_comparison_blocks_retirement():
+    # Head passes but the comparison is against a passing base while
+    # another gate regressed: gate itself is still_passing, so use a
+    # failing head over a passing base for the regression shape.
+    report, _calls = execute_happy(head_conclusion="failure",
+                                   base_conclusion="success")
+    assert report["comparison"]["gate_classification"] == "new_failure"
+    assert report["retirement"]["eligible"] is False
+    assert report["verdict"] == "completed_not_retired"
+
+
+def test_committed_execution_index_covers_every_keep_lane_dry_run():
+    index = json.loads(EXEC_INDEX.read_text(encoding="utf-8"))
+    plan = json.loads(PAYDOWN_PLAN.read_text(encoding="utf-8"))
+    assert index["schema"] == "gate-repair-execution-index/v1"
+    assert index["mode"] == "dry_run"
+    assert index["auto_delete"] is False
+    assert index["total_lanes"] == plan["repair_lanes"]["total"] == 7
+    assert index["retirement_eligible"] == 0
+    assert index["source_receipt_sha256"] == plan["receipt_sha256"]
+    gates = {item["gate"] for item in index["executions"]}
+    assert gates == {e["gate"] for e in plan["plan"] if e["repair_lane"]}
+    for item in index["executions"]:
+        assert item["verdict"] == "dry_run_planned"
+        assert item["retirement"]["eligible"] is False
+        assert verify_receipt_chain(item)["valid"] is True
+        assert item["handoff_packet"]["owner"] == item["owner"]
+    # Regenerating from the committed plan reproduces the index receipt
+    # apart from the generation date carried in each execution.
+    regenerated = repair_execution_index(plan)
+    assert regenerated["total_lanes"] == index["total_lanes"]
+    assert [i["plan"]["plan_receipt_sha256"]
+            for i in regenerated["executions"]] == \
+        [i["plan"]["plan_receipt_sha256"] for i in index["executions"]]
+
+
+def test_repair_execute_cli_exit_codes(tmp_path):
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(PAYDOWN_PLAN.read_text(encoding="utf-8"))
+    out, md = tmp_path / "exec.json", tmp_path / "exec.md"
+    assert main(["repair-execute", "--plan", str(plan_path),
+                 "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["total_lanes"] == 7
+    argv = ["repair-execute", "--plan", str(plan_path),
+            "--gate", "ci / layering (gate)", "--out", str(out),
+            "--markdown", str(md)]
+    assert main(argv) == 0
+    assert json.loads(out.read_text())["verdict"] == "dry_run_planned"
+    assert "Gate repair execution" in md.read_text()
+    # CLI execute injects no runners and performs no live action: it
+    # stops by name (2), unauthorized also stops by name (2).
+    head, base = tmp_path / "h.json", tmp_path / "b.json"
+    head.write_text(json.dumps(
+        {"check_runs": [run("ci / layering (gate)", "success")]}))
+    base.write_text(json.dumps(
+        {"check_runs": [run("ci / layering (gate)", "failure")]}))
+    execute_argv = argv + ["--mode", "execute", "--authorized",
+                           "--external-authorized", "--head", str(head),
+                           "--base", str(base), "--today", "2026-12-26"]
+    assert main(execute_argv) == 2
+    stopped = json.loads(out.read_text())
+    assert stopped["verdict"] == "stopped_runner_not_injected"
+    assert stopped["retirement"]["eligible"] is False
+    assert main(argv + ["--mode", "execute"]) == 2
+    assert json.loads(out.read_text())["verdict"] == "blocked_unauthorized"
+    assert main(["repair-execute", "--plan", str(plan_path),
+                 "--gate", "ci / nope (gate)"]) == 3
+    plan_path.write_text("not json")
+    assert main(argv) == 3
