@@ -35,6 +35,7 @@ handle messages and listings uniformly.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import urllib.parse
@@ -43,7 +44,9 @@ from typing import Any
 from ..core.limits import register_cap
 
 __all__ = [
-    "SIGNAL_DESCRIPTORS", "STRUCTURAL_CHECKS", "assess",
+    "BRAND_DOMAINS", "LINK_MODES", "SHORTENERS",
+    "SIGNAL_DESCRIPTORS", "STRUCTURAL_CHECKS", "SUSPICIOUS_TLDS",
+    "THRESHOLD_MODES", "assess",
     "assess_listing", "assess_url", "caps", "extract_urls",
     "merge_link_verdict", "status",
 ]
@@ -198,16 +201,24 @@ LINK_MODES = ("heuristic", "feeds", "off")
 
 def _env_float(name: str, default: float) -> float:
     try:
-        return float(os.environ.get(name, "") or default)
+        value = float(os.environ.get(name, "") or default)
     except (TypeError, ValueError):
         return default
+    # nan/inf from the environment must never reach the scoring
+    # scale: nan comparisons are all False (everything "ok"),
+    # inf makes a threshold unreachable. Fall back, named in
+    # caps()["env_warnings"].
+    return value if math.isfinite(value) else default
 
 
 def _env_int(name: str, default: int) -> int:
     try:
-        return int(float(os.environ.get(name, "") or default))
+        value = float(os.environ.get(name, "") or default)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(value):
+        return default
+    return int(value)
 
 
 #: Scam caps already env-driven via :func:`caps` (defaults 0 =
@@ -231,27 +242,62 @@ def caps() -> dict[str, Any]:
     """Effective limits/thresholds. Every cap is configurable via
     ``NM_SCAM_*`` and defaults to unlimited (0) — nothing here
     silently truncates an assessment."""
+    warnings: list[str] = []
     mode = (os.environ.get("NM_SCAM_THRESHOLD_MODE")
             or "corroboration").strip().lower()
     if mode not in THRESHOLD_MODES and mode != "custom":
+        warnings.append(
+            f"NM_SCAM_THRESHOLD_MODE={mode!r} is not "
+            "corroboration|strict|lenient|custom — using "
+            "corroboration")
         mode = "corroboration"
     review_at, suspicious_at = THRESHOLD_MODES.get(
         mode, (_REVIEW_AT, _SUSPICIOUS_AT))
     link_mode = (os.environ.get("NM_SCAM_LINK_MODE")
                  or "heuristic").strip().lower()
     if link_mode not in LINK_MODES:
+        warnings.append(
+            f"NM_SCAM_LINK_MODE={link_mode!r} is not "
+            "heuristic|feeds|off — using heuristic")
         link_mode = "heuristic"
+    eff_review = _env_float("NM_SCAM_REVIEW_AT", review_at)
+    eff_suspicious = _env_float("NM_SCAM_SUSPICIOUS_AT",
+                                 suspicious_at)
+    if eff_review <= 0 or eff_suspicious <= 0 \
+            or eff_review > eff_suspicious:
+        warnings.append(
+            "NM_SCAM_REVIEW_AT/NM_SCAM_SUSPICIOUS_AT must satisfy "
+            f"0 < review <= suspicious (got {eff_review}/"
+            f"{eff_suspicious}) — using the {mode} scale "
+            f"{review_at}/{suspicious_at}")
+        eff_review, eff_suspicious = review_at, suspicious_at
+    eff_overlap = _env_float("NM_SCAM_OVERLAP_AT", _OVERLAP_AT)
+    if not 0 < eff_overlap <= 1:
+        warnings.append(
+            f"NM_SCAM_OVERLAP_AT={eff_overlap} is outside (0, 1] "
+            f"— using {_OVERLAP_AT}")
+        eff_overlap = _OVERLAP_AT
+    caps_out: dict[str, int] = {}
+    for key in ("NM_SCAM_MAX_TEXT_CHARS", "NM_SCAM_MAX_URLS",
+                "NM_SCAM_MAX_REASONS"):
+        value = _env_int(key, 0)
+        if value < 0:
+            warnings.append(
+                f"{key}={value} is negative — caps are >= 0 "
+                "(0 = unlimited); using 0")
+            value = 0
+        caps_out[key] = value
     return {
         "threshold_mode": mode,
-        "review_at": _env_float("NM_SCAM_REVIEW_AT", review_at),
-        "suspicious_at": _env_float("NM_SCAM_SUSPICIOUS_AT",
-                                     suspicious_at),
-        "overlap_at": _env_float("NM_SCAM_OVERLAP_AT", _OVERLAP_AT),
+        "review_at": eff_review,
+        "suspicious_at": eff_suspicious,
+        "overlap_at": eff_overlap,
         "link_mode": link_mode,
         # 0 = unlimited (the default for every cap).
-        "max_text_chars": _env_int("NM_SCAM_MAX_TEXT_CHARS", 0),
-        "max_urls": _env_int("NM_SCAM_MAX_URLS", 0),
-        "max_reasons": _env_int("NM_SCAM_MAX_REASONS", 0),
+        "max_text_chars": caps_out["NM_SCAM_MAX_TEXT_CHARS"],
+        "max_urls": caps_out["NM_SCAM_MAX_URLS"],
+        "max_reasons": caps_out["NM_SCAM_MAX_REASONS"],
+        "env_warnings": warnings,
         "env": {
             "NM_SCAM_THRESHOLD_MODE":
                 "corroboration|strict|lenient|custom",
@@ -295,7 +341,7 @@ _SUSPICIOUS_TLDS = frozenset({
 _CREDENTIAL_PATH_RE = re.compile(
     r"/(login|signin|sign-in|verify|verification|secure|account|"
     r"update|confirm|wallet|otp)\b", re.IGNORECASE)
-_URL_RE = re.compile(r"https?://[^\s<>\"')\]]+|www\.[^\s<>\"')\]]+",
+_URL_RE = re.compile(r"https?://[^\s<>\"'\]]+|www\.[^\s<>\"'\]]+",
                      re.IGNORECASE)
 _IP_HOST_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 _LEET = str.maketrans({"0": "o", "1": "l", "3": "e", "4": "a",
@@ -315,20 +361,58 @@ STRUCTURAL_CHECKS: dict[str, tuple[int, str]] = {
 }
 
 
+#: Public read-only views of the structural catalogues, for
+#: surfaces that page them (the organ stays the one owner).
+BRAND_DOMAINS = _BRAND_DOMAINS
+SHORTENERS = _SHORTENERS
+SUSPICIOUS_TLDS = _SUSPICIOUS_TLDS
+
+
 def extract_urls(text: str) -> list[str]:
     """Every http(s)/www URL in ``text``, deduped, in order."""
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
     seen: list[str] = []
-    for match in _URL_RE.finditer(text or ""):
-        url = match.group(0).rstrip(".,;:!?)]}\u201d\u2019")
+    for match in _URL_RE.finditer(text):
+        url = match.group(0)
+        # Strip sentence punctuation, but keep a closing paren
+        # that balances an opening one inside the URL itself.
+        while url and url[-1] in ".,;:!?]}\u201d\u2019":
+            url = url[:-1]
+        while url.endswith(")") \
+                and url.count(")") > url.count("("):
+            url = url[:-1]
         if url and url not in seen:
             seen.append(url)
     return seen
 
 
+def _redact_url(raw: str) -> str:
+    """URL with any userinfo stripped — a link the owner pastes
+    may carry credentials (user:password@host) that must never
+    echo into results, reasons or feed records."""
+    parsed = urllib.parse.urlparse(
+        raw if "://" in raw else "https://" + raw)
+    if not parsed.netloc or "@" not in parsed.netloc:
+        return raw
+    host = parsed.hostname or ""
+    netloc = host
+    try:
+        if parsed.port:
+            netloc = f"{host}:{parsed.port}"
+    except ValueError:
+        netloc = host
+    return urllib.parse.urlunparse(
+        (parsed.scheme, netloc, parsed.path, parsed.params,
+         parsed.query, parsed.fragment))
+
+
 def assess_url(url: str) -> dict[str, Any]:
     """Offline structural scoring of one URL (heuristic only — no
     feed, no fetch; the feed ladder lives in group_scamlink)."""
-    raw = (url or "").strip()
+    if not isinstance(url, str):
+        raise TypeError("url must be a string")
+    raw = url.strip()
     parsed = urllib.parse.urlparse(
         raw if "://" in raw else "https://" + raw)
     host = (parsed.hostname or "").lower().rstrip(".")
@@ -343,8 +427,8 @@ def assess_url(url: str) -> dict[str, Any]:
                 f"{STRUCTURAL_CHECKS[check_id][1]}")
 
     if not host:
-        return {"url": raw, "host": "", "flags": flags,
-                "reasons": reasons, "weight": 0}
+        return {"url": _redact_url(raw), "host": "", "flags": flags,
+                "reasons": reasons, "weight": 0, "valid": False}
     labels = host.split(".")
     registrable = ".".join(labels[-2:]) if len(labels) >= 2 else host
     if _IP_HOST_RE.match(host):
@@ -352,7 +436,9 @@ def assess_url(url: str) -> dict[str, Any]:
     if any(label.startswith("xn--") for label in labels):
         _flag("url_punycode", host)
     if "@" in (parsed.netloc or ""):
-        _flag("url_at_sign", raw[:80])
+        # Host only: the raw URL may carry userinfo credentials
+        # (user:password@host) that must never echo into reasons.
+        _flag("url_at_sign", host)
     if registrable in _SHORTENERS:
         _flag("url_shortener", host)
     if labels[-1] in _SUSPICIOUS_TLDS:
@@ -373,7 +459,13 @@ def assess_url(url: str) -> dict[str, Any]:
             continue
         core = labels[-2] if len(labels) >= 2 else labels[0]
         core_parts = core.split("-")
-        if brand in core_parts and core != brand:
+        if core == brand:
+            # The brand itself on a registrable domain that is
+            # not the brand's (paypal.xyz, google.top): the
+            # official-domain check above already continued for
+            # the real domains, so this is a lookalike.
+            _flag("url_lookalike_brand", f"{brand} in {host}")
+        elif brand in core_parts and core != brand:
             _flag("url_lookalike_brand", f"{brand} in {host}")
         elif core.translate(_LEET) == brand and core != brand:
             _flag("url_lookalike_brand", f"{core} imitates {brand}")
@@ -381,8 +473,8 @@ def assess_url(url: str) -> dict[str, Any]:
                  for p in core_parts):
             _flag("url_lookalike_brand", f"{core} imitates {brand}")
     weight = sum(STRUCTURAL_CHECKS[f][0] for f in flags)
-    return {"url": raw, "host": host, "flags": flags,
-            "reasons": reasons, "weight": weight}
+    return {"url": _redact_url(raw), "host": host, "flags": flags,
+            "reasons": reasons, "weight": weight, "valid": True}
 
 
 def _tokens(text: str) -> set[str]:
@@ -426,7 +518,11 @@ def _matched_descriptors(text: str, evidence: list[str] | None,
             reasons.append(
                 f"{descriptor['id']} ({descriptor['kind']}): matched example "
                 f"{hit_example!r} — {descriptor['description']}")
+    seen_evidence: set[str] = set()
     for ev in evidence or []:
+        if str(ev) in seen_evidence:
+            continue
+        seen_evidence.add(str(ev))
         descriptor = _DESCRIPTORS_BY_ID.get(str(ev))
         if descriptor is None:
             reasons.append(f"unknown evidence {ev!r} ignored")
@@ -465,27 +561,75 @@ def assess(text: str, kind: str = "message",
     surfaces (they merge the group scam-link feed verdict via
     :func:`merge_link_verdict`) — this core never touches network.
     """
+    # Validation before any scoring: garbage types and silent
+    # defaults are refused by name. A bare-string evidence would
+    # iterate characters, a bogus mode used to fall back quietly,
+    # suspicious_at=0 made clean text "suspicious", and a negative
+    # overlap matched every descriptor.
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    if not isinstance(kind, str) or not kind.strip():
+        raise TypeError("kind must be a non-empty string")
+    if evidence is not None:
+        if isinstance(evidence, (str, bytes)) \
+                or not isinstance(evidence, (list, tuple)):
+            raise TypeError(
+                "evidence must be a list of descriptor ids")
+        for item in evidence:
+            if not isinstance(item, str):
+                raise TypeError(
+                    "evidence entries must be descriptor id strings")
     cfg = caps()
-    if threshold_mode:
+    if threshold_mode is not None and threshold_mode != "":
+        if not isinstance(threshold_mode, str):
+            raise TypeError("threshold_mode must be a string")
         mode = threshold_mode.strip().lower()
+        if mode not in THRESHOLD_MODES and mode != "custom":
+            raise ValueError(
+                f"unknown threshold_mode {threshold_mode!r} "
+                "(want corroboration|strict|lenient|custom)")
+        cfg["threshold_mode"] = mode
         if mode in THRESHOLD_MODES:
-            cfg["threshold_mode"] = mode
             cfg["review_at"], cfg["suspicious_at"] = THRESHOLD_MODES[mode]
-    if review_at is not None:
-        cfg["review_at"] = float(review_at)
-    if suspicious_at is not None:
-        cfg["suspicious_at"] = float(suspicious_at)
-    if overlap_at is not None:
-        cfg["overlap_at"] = float(overlap_at)
-    if link_mode and link_mode.strip().lower() in LINK_MODES:
-        cfg["link_mode"] = link_mode.strip().lower()
+    for label, value in (("review_at", review_at),
+                         ("suspicious_at", suspicious_at),
+                         ("overlap_at", overlap_at)):
+        if value is None:
+            continue
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            raise TypeError(f"{label} must be a finite number")
+        cfg[label] = float(value)
+    if cfg["review_at"] <= 0 or cfg["suspicious_at"] <= 0 \
+            or cfg["review_at"] > cfg["suspicious_at"]:
+        raise ValueError(
+            "thresholds must satisfy 0 < review_at <= "
+            f"suspicious_at (got {cfg['review_at']}/"
+            f"{cfg['suspicious_at']})")
+    if not 0 < cfg["overlap_at"] <= 1:
+        raise ValueError("overlap_at must be in (0, 1]")
+    if link_mode is not None and link_mode != "":
+        if not isinstance(link_mode, str):
+            raise TypeError("link_mode must be a string")
+        mode = link_mode.strip().lower()
+        if mode not in LINK_MODES:
+            raise ValueError(
+                f"unknown link_mode {link_mode!r} "
+                "(want heuristic|feeds|off)")
+        cfg["link_mode"] = mode
     for key, value in (("max_text_chars", max_text_chars),
                        ("max_urls", max_urls),
                        ("max_reasons", max_reasons)):
-        if value is not None:
-            cfg[key] = int(value)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{key} must be an integer")
+        if value < 0:
+            raise ValueError(f"{key} must be >= 0 (0 = unlimited)")
+        cfg[key] = value
 
-    body = text or ""
+    body = text
     notes: list[str] = []
     cap_chars = cfg["max_text_chars"]
     if cap_chars and len(body) > cap_chars:
@@ -554,6 +698,14 @@ def assess(text: str, kind: str = "message",
     }
 
 
+def _safe_score(value: Any) -> float:
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return score if math.isfinite(score) else 0.0
+
+
 def merge_link_verdict(result: dict[str, Any],
                        verdict: Any) -> dict[str, Any]:
     """Merge a group scam-link feed verdict into an assessment.
@@ -565,17 +717,34 @@ def merge_link_verdict(result: dict[str, Any],
     ``clean``/``unknown`` are recorded honestly and never upgrade
     or clear the heuristic verdict on their own.
     """
+    if not isinstance(result, dict):
+        raise TypeError("result must be an assessment dict")
     if isinstance(verdict, dict):
         get = verdict.get
     else:
         get = lambda k, d=None: getattr(verdict, k, d)  # noqa: E731
-    state = str(get("verdict") or "unknown")
+    state = str(get("verdict") or "unknown").strip().lower()
     detail = str(get("detail") or "")
-    sources = list(get("sources") or [])
-    url = str(get("url") or "")
+    raw_sources = get("sources") or []
+    if isinstance(raw_sources, str):
+        # One source name, not an iterable of characters.
+        sources = [raw_sources] if raw_sources else []
+    elif isinstance(raw_sources, (list, tuple)):
+        sources = [str(item) for item in raw_sources]
+    else:
+        sources = []
+    url = _redact_url(str(get("url") or ""))
+    if state not in ("bad", "suspicious", "clean", "unknown"):
+        detail = (f"unrecognised feed verdict {state!r} treated "
+                  f"as unknown; {detail}").strip()
+        state = "unknown"
     out = dict(result)
-    out["flags"] = list(result.get("flags") or [])
-    out["reasons"] = list(result.get("reasons") or [])
+    raw_flags = result.get("flags")
+    out["flags"] = list(raw_flags) \
+        if isinstance(raw_flags, (list, tuple)) else []
+    raw_reasons = result.get("reasons")
+    out["reasons"] = [str(r) for r in raw_reasons] \
+        if isinstance(raw_reasons, (list, tuple)) else []
     feeds = list(result.get("link_feeds") or [])
     feeds.append({"url": url, "verdict": state, "detail": detail,
                   "sources": sources})
@@ -587,7 +756,7 @@ def merge_link_verdict(result: dict[str, Any],
             f"link_feed_bad (feed): {url} — {detail} "
             f"[sources: {', '.join(sources) or 'feed'}]")
         out["verdict"] = "suspicious"
-        out["score"] = max(float(out.get("score") or 0.0), 0.95)
+        out["score"] = max(_safe_score(out.get("score")), 0.95)
         out["heuristic"] = False
     elif state == "suspicious":
         if "link_feed_suspicious" not in out["flags"]:
@@ -597,7 +766,7 @@ def merge_link_verdict(result: dict[str, Any],
             f"[sources: {', '.join(sources) or 'feed'}]")
         if out.get("verdict") == "ok":
             out["verdict"] = "review"
-        out["score"] = max(float(out.get("score") or 0.0), 0.4)
+        out["score"] = max(_safe_score(out.get("score")), 0.4)
     elif state == "clean":
         out["reasons"].append(
             f"link feeds clean for {url} "
@@ -669,7 +838,12 @@ def assess_listing(url_or_text: str, *, check_listing_fn: Any = None,
     signals still run, with a reason saying the property check was
     not supplied.
     """
-    generic = assess(url_or_text or "", kind="listing",
+    if not isinstance(url_or_text, str):
+        raise TypeError("url_or_text must be a string")
+    if assess_kwargs is not None \
+            and not isinstance(assess_kwargs, dict):
+        raise TypeError("assess_kwargs must be a dict")
+    generic = assess(url_or_text, kind="listing",
                      **(assess_kwargs or {}))
     if check_listing_fn is None:
         generic = dict(generic)
@@ -678,29 +852,44 @@ def assess_listing(url_or_text: str, *, check_listing_fn: Any = None,
             "(pass check_listing_fn=...); generic signals only"]
         return generic
     try:
-        report = check_listing_fn(url_or_text or "", **kwargs)
+        report = check_listing_fn(url_or_text, **kwargs)
     except Exception as exc:  # noqa: BLE001 — property module unavailable
         generic = dict(generic)
         generic["reasons"] = generic["reasons"] + [
             f"property.scam.check_listing unavailable ({exc}); generic signals only"]
         return generic
-    listing_flags = [f.code for f in report.flags]
+    report_flags = getattr(report, "flags", None)
+    if not isinstance(report_flags, (list, tuple)):
+        generic = dict(generic)
+        generic["reasons"] = generic["reasons"] + [
+            "property.scam.check_listing returned no flag list; "
+            "generic signals only"]
+        return generic
+    listing_flags = [str(getattr(f, "code", "") or "")
+                     for f in report_flags]
+    listing_flags = [code for code in listing_flags if code]
     # Merge: generic descriptor flags + property check codes, deduped.
     flags: list[str] = list(generic["flags"])
     for code in listing_flags:
         if code not in flags:
             flags.append(code)
     reasons = list(generic["reasons"])
-    for f in report.flags:
+    for f in report_flags:
+        evidence_text = str(getattr(f, "evidence", "") or "")
         reasons.append(
-            f"property:{f.code} ({f.severity}): {f.message}"
-            + (f" — {f.evidence}" if f.evidence else ""))
+            f"property:{getattr(f, 'code', '')} "
+            f"({getattr(f, 'severity', '')}): "
+            f"{getattr(f, 'message', '')}"
+            + (f" — {evidence_text}" if evidence_text else ""))
     # Property score is 0..100 with higher = safer; invert it.
-    listing_score = round(1.0 - max(0, min(100, report.score)) / 100.0, 4)
+    raw_listing_score = _safe_score(getattr(report, "score", 0))
+    listing_score = round(
+        1.0 - max(0.0, min(100.0, raw_listing_score)) / 100.0, 4)
     combined = round(min(1.0, max(generic["score"], listing_score)), 4)
-    if report.verdict.startswith("likely scam"):
+    report_verdict = str(getattr(report, "verdict", "") or "")
+    if report_verdict.startswith("likely scam"):
         verdict = "suspicious"
-    elif report.verdict.startswith("check carefully"):
+    elif report_verdict.startswith("check carefully"):
         verdict = "review" if combined < 0.6 else "suspicious"
     elif generic["verdict"] == "suspicious":
         verdict = "suspicious"
@@ -715,9 +904,9 @@ def assess_listing(url_or_text: str, *, check_listing_fn: Any = None,
         "reasons": reasons,
         "kind": "listing",
         "matched_weight": generic["matched_weight"],
-        "listing_score": report.score,
-        "listing_verdict": report.verdict,
-        "listing_url": report.url,
+        "listing_score": getattr(report, "score", None),
+        "listing_verdict": report_verdict,
+        "listing_url": str(getattr(report, "url", "") or ""),
         "urls": generic.get("urls", []),
         "threshold_mode": generic.get("threshold_mode"),
         "link_mode": generic.get("link_mode"),

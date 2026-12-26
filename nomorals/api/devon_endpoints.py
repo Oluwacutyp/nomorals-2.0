@@ -525,6 +525,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/evidence", "devon_evidence"),
     ("GET", "/v1/devon/hashcrack", "devon_hashcrack"),
     ("POST", "/v1/devon/hashcrack", "devon_hashcrack"),
+    ("GET", "/v1/devon/scam", "devon_scam"),
+    ("POST", "/v1/devon/scam", "devon_scam"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -722,6 +724,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/evidence": "Evidence ask/table/ris + reads (JSON {action, question, review_id, query, max_papers, limit, offset}; ask/table/ris POST-only so the research question never rides a query string, ask retrieves from OpenAlex/Semantic Scholar/arXiv and records the review, max_papers 0 = unlimited, no papers 404, every source down or corrupt/unwritable review store 503, organ failure 502)",
     "GET /v1/devon/hashcrack": "Hashcrack status/home/actions/algorithms/modes/corpus reads paged (?action=algorithms&limit=2&offset=2 | ?action=corpus | ?action=status; offline md5/sha1/sha256/sha512/ntlm organ, corpus counts only, provenance named)",
     "POST /v1/devon/hashcrack": "Hashcrack detect/hash/mutate/markov/crack/benchmark/corpus_list/learn/forget/generate + reads (JSON {action, target, word, algo, mode, wordlist, charset, query, output, min_len, max_len, max_candidates, threads, count, secs, limit, offset}; content-bearing actions POST-only so digests/words never ride a query string, batch crack tests every candidate against all digests, max_candidates 0 = unlimited, wordlist/output confined to the workspace, missing wordlist or unknown learned word 404, workspace escape or existing output 403, corrupt learned store 503, organ failure 502, digests/taught words never echoed)",
+    "GET /v1/devon/scam": "Scam status/home/actions/descriptors/kinds/checks/brands/shorteners/thresholds/caps reads paged (?action=descriptors&query=otp&limit=2&offset=2 | ?action=checks | ?action=status; descriptor + structural-link catalogues only, scoring is stateless and reads create nothing, heuristic patterns not proof, provenance named)",
+    "POST /v1/devon/scam": "Scam assess/listing/url/urls + reads (JSON {action, text, url, kind, evidence, threshold_mode, link_mode, query, review_at, suspicious_at, overlap_at, max_text_chars, max_urls, max_reasons, limit, offset}; content-bearing actions POST-only so a message or link never rides a query string, listing delegates to property checks, link_mode=feeds runs the live feed ladder, caps 0 = unlimited, hostless link 404, organ failure 502, assessed text/links never echoed)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -7491,6 +7495,103 @@ class DevonEndpoints:
                                 or "evidence_failed"),
                             str(out.get("error")
                                 or "evidence failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_scam(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 194: composed scam query; GET reads only
+        # (status/home/actions/descriptors/kinds/checks/brands/
+        # shorteners/thresholds/caps — the organ catalogues),
+        # assess/listing/url/urls POST-only so a message or link
+        # never rides a query string. Scoring is stateless: no
+        # store is opened, and validation runs before any
+        # scoring or feed-network touch.
+        from nomorals.tools.scam import scam_is_write, scam_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and scam_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"scam {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        raw_query = src.get("query")
+        if raw_query is not None \
+                and not isinstance(raw_query, str):
+            raise HttpError(400, "bad_input",
+                            "query must be a string")
+        fields["query"] = raw_query or ""
+        if is_post:
+            for name_ in ("text", "url", "kind",
+                          "threshold_mode", "link_mode"):
+                raw = src.get(name_)
+                if raw is not None \
+                        and not isinstance(raw, str):
+                    raise HttpError(400, "bad_input",
+                                    f"{name_} must be a string")
+                fields[name_] = raw
+            raw_evidence = src.get("evidence")
+            if raw_evidence is not None and (
+                    not isinstance(raw_evidence, list)
+                    or not all(isinstance(e, str)
+                               for e in raw_evidence)):
+                raise HttpError(
+                    400, "bad_input",
+                    "evidence must be a list of descriptor ids")
+            fields["evidence"] = raw_evidence
+            for name_ in ("max_text_chars", "max_urls",
+                          "max_reasons"):
+                raw = src.get(name_)
+                if isinstance(raw, bool) \
+                        or isinstance(raw, float):
+                    raise HttpError(400, "bad_input",
+                                    f"{name_} must be an integer")
+                try:
+                    fields[name_] = int(raw) \
+                        if raw not in (None, "") else None
+                except (TypeError, ValueError):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} must be an integer") from None
+            for name_ in ("review_at", "suspicious_at",
+                          "overlap_at"):
+                raw = src.get(name_)
+                if raw is not None and (
+                        isinstance(raw, bool)
+                        or not isinstance(raw, (int, float))):
+                    raise HttpError(400, "bad_input",
+                                    f"{name_} must be a number")
+                fields[name_] = raw
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = scam_query(action=action, home=home, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "scam_failed"),
+                            str(out.get("error")
+                                or "scam failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
