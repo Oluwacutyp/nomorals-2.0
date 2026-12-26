@@ -15780,3 +15780,429 @@ class Delivery674AuditWatchTests(unittest.TestCase):
                         dead[self.AUDIT_RECEIPT]}))
         self.assertEqual(code, 200)
         self.assertTrue(_json.loads(payload)["valid"])
+
+
+class Delivery674AuditWatchDeliveryTests(
+        unittest.TestCase):
+    """Delivery + verify over PR697 audit-watch receipts
+    (stacked on #697): injected sender only, receipt-only
+    over HTTP, strict-bool authorize, dedupe/cooldown,
+    bounded retry/dead-letter, hash verify re-derives
+    refusing forged authority, fixture != live,
+    ack/watch != fixed, secret refusal without echo,
+    caps refuse named, plain-word parity, GET pure-read
+    and POST parity."""
+
+    AWATCH = fabric.DELIVERY674_AUDIT_WATCH_ACTION
+    PLAN = fabric.DELIVERY674_AUDIT_WATCH_DELIVERY_PLAN_ACTION  # noqa: E501
+    DELIVER = fabric.DELIVERY674_AUDIT_WATCH_DELIVER_ACTION
+    VERIFY = fabric.DELIVERY674_AUDIT_WATCH_DELIVERY_VERIFY_ACTION  # noqa: E501
+    B = ("hardening_watch" + "_delivery_audit_watch" * 9)
+    AWATCH_RECEIPT = B + "_delivery_audit_watch_receipt"
+    REPORT = B + "_delivery_audit_watch_delivery_report"
+    PRIOR = B + "_delivery_audit_watch_delivery_prior"
+    NOWP = B + "_delivery_audit_watch_delivery_now"
+    NOW = "2026-12-26T00:00:00+00:00"
+
+    def _watch_receipt(self):
+        base = Delivery674AuditWatchTests()
+        _b, _w, _r, audit = base._clean_audit()
+        watch = fabric.watch_delivery674_audit(None, audit)
+        self.assertEqual(watch["event_names"], ["baseline"])
+        return base, audit, watch
+
+    @staticmethod
+    def _policy(**over):
+        policy = {
+            "channels": [{
+                "channel_id": "ops", "kind": "team_chat",
+                "target_ref": "ops-room"}],
+            "max_attempts": 2, "retry_backoff_s": 30}
+        policy.update(over)
+        return policy
+
+    def _deliver(self, watch, policy=None, **kw):
+        return fabric.deliver_delivery674_audit_watch_delivery(  # noqa: E501
+            watch, policy or self._policy(),
+            now=self.NOW, **kw)
+
+    @staticmethod
+    def _copy(value):
+        import copy as _copy_module
+        return _copy_module.deepcopy(value)
+
+    def test_plan_blocked_and_no_sender_receipt_only(self):
+        _base, _audit, watch = self._watch_receipt()
+        plan = fabric.plan_delivery674_audit_watch_delivery(
+            watch, self._policy(), now=self.NOW)
+        self.assertEqual(plan["envelopes_total"], 1)
+        self.assertEqual(
+            plan["delivery"],
+            "planned_only_no_external_send")
+        self.assertFalse(plan["external_send_claimed"])
+        self.assertNotIn(
+            "target_ref", plan["envelopes"][0])
+        blocked = self._deliver(watch)
+        self.assertEqual(
+            blocked["outcome_counts"],
+            {"blocked_unauthorized": 1})
+        self.assertFalse(blocked["fixed_claimed"])
+        self.assertFalse(blocked["external_send_claimed"])
+        rung = self._deliver(
+            watch, authorized=True,
+            external_authorized=True)
+        self.assertEqual(
+            rung["outcome_counts"],
+            {"rung_down_no_sender_injected": 1})
+        self.assertEqual(rung["live_deliveries"], 0)
+        verified = fabric.verify_delivery674_audit_watch_delivery(  # noqa: E501
+            rung, watch, self._policy(), now=self.NOW)
+        self.assertTrue(verified["valid"], verified)
+        self.assertTrue(verified["rederived_envelopes"])
+        self.assertFalse(verified["fixed_claimed"])
+
+    def test_injected_sender_ack_not_fixed_and_dedupe(self):
+        _base, _audit, watch = self._watch_receipt()
+        calls = []
+
+        def sender(envelope):
+            calls.append(envelope)
+            return {"status": "acked",
+                    "evidence_label": "live"}
+
+        report = self._deliver(
+            watch, authorized=True,
+            external_authorized=True, sender=sender)
+        self.assertEqual(
+            report["outcome_counts"], {"delivered_live": 1})
+        self.assertEqual(
+            report["outcomes"][0]["proof_level"], "acked")
+        self.assertTrue(
+            report["outcomes"][0]["ack_is_not_fixed"])
+        self.assertFalse(report["fixed_claimed"])
+        self.assertEqual(calls[0]["target_ref"], "ops-room")
+        self.assertNotIn(
+            "ops-room", str(report["envelopes"]))
+        again = self._deliver(
+            watch, authorized=True,
+            external_authorized=True, sender=sender,
+            prior_delivery=report)
+        self.assertEqual(
+            again["outcome_counts"],
+            {"duplicate_skipped": 1})
+        self.assertEqual(len(calls), 1)
+        verified = fabric.verify_delivery674_audit_watch_delivery(  # noqa: E501
+            again, watch, self._policy(),
+            prior_delivery=report, now=self.NOW)
+        self.assertTrue(verified["valid"], verified)
+
+    def test_fixture_never_live(self):
+        _base, _audit, watch = self._watch_receipt()
+        policy = self._policy(fixture=True, max_attempts=1)
+        refused = self._deliver(
+            watch, policy, authorized=True,
+            external_authorized=True,
+            sender=lambda e: {"status": "delivered",
+                              "evidence_label": "live"})
+        self.assertEqual(
+            refused["outcome_counts"], {"failed": 1})
+        self.assertIn(
+            "fixture_as_live_refused",
+            refused["outcomes"][0]["detail"])
+        self.assertEqual(refused["live_deliveries"], 0)
+        fixture = self._deliver(
+            watch, policy, authorized=True,
+            external_authorized=True,
+            sender=lambda e: {"status": "acked",
+                              "evidence_label": "fixture"})
+        self.assertEqual(
+            fixture["outcome_counts"],
+            {"delivered_fixture": 1})
+        self.assertFalse(fixture["outcomes"][0]["live"])
+        self.assertTrue(fixture["outcomes"][0]["fixture"])
+        verified = fabric.verify_delivery674_audit_watch_delivery(  # noqa: E501
+            fixture, watch, policy, now=self.NOW)
+        self.assertTrue(verified["valid"], verified)
+
+    def test_strict_bool_and_secret_refusal_no_echo(self):
+        _base, _audit, watch = self._watch_receipt()
+        for kw in ({"authorized": "yes"},
+                   {"authorized": 1},
+                   {"authorized": True,
+                    "external_authorized": "true"}):
+            with self.assertRaises(ValueError):
+                self._deliver(watch, **kw)
+        secret = "ghp_" + "g" * 24
+        with self.assertRaises(ValueError) as caught:
+            self._deliver(watch, authorized=secret)
+        self.assertNotIn("g" * 24, str(caught.exception))
+        policy = self._policy()
+        policy["channels"][0]["target_ref"] = secret
+        with self.assertRaises(ValueError) as caught:
+            fabric.plan_delivery674_audit_watch_delivery(
+                watch, policy, now=self.NOW)
+        self.assertNotIn("g" * 24, str(caught.exception))
+        forged = self._copy(watch[self.AWATCH_RECEIPT])
+        forged["note"] = secret
+        with self.assertRaises(ValueError) as caught:
+            fabric.plan_delivery674_audit_watch_delivery(
+                forged, self._policy(), now=self.NOW)
+        self.assertNotIn("g" * 24, str(caught.exception))
+
+    def test_retry_dead_letter_and_cooldown(self):
+        _base, _audit, watch = self._watch_receipt()
+        calls = []
+
+        def sender(envelope):
+            calls.append(envelope["attempt"])
+            return {"status": "failed",
+                    "evidence_label": "live"}
+
+        report = self._deliver(
+            watch, authorized=True,
+            external_authorized=True, sender=sender)
+        self.assertEqual(calls, [1, 2])
+        self.assertEqual(
+            report["outcome_counts"], {"dead_letter": 1})
+        self.assertEqual(len(report["retry_plan"]), 1)
+        self.assertEqual(
+            report["retry_plan"][0]["backoff_s"], 30)
+        self.assertEqual(
+            report["retry_plan"][0]["next_attempt"], 2)
+        cooled = fabric.deliver_delivery674_audit_watch_delivery(  # noqa: E501
+            watch, self._policy(cooldown_s=3600),
+            authorized=True, external_authorized=True,
+            sender=sender, prior_delivery=report,
+            now="2026-12-26T00:00:10+00:00")
+        self.assertEqual(
+            cooled["outcome_counts"],
+            {"suppressed_cooldown": 1})
+        self.assertEqual(calls, [1, 2])
+        verified = fabric.verify_delivery674_audit_watch_delivery(  # noqa: E501
+            report, watch, self._policy(), now=self.NOW)
+        self.assertTrue(verified["valid"], verified)
+
+    def test_verify_refuses_forged_authority_rehashed(self):
+        _base, _audit, watch = self._watch_receipt()
+        report = self._deliver(
+            watch, authorized=True,
+            external_authorized=True,
+            sender=lambda e: {"status": "acked",
+                              "evidence_label": "live"})
+
+        def rehash(forged):
+            forged["report_receipt_sha256"] = fabric._sha({
+                "plan": forged["plan_receipt_sha256"],
+                "outcomes": forged["outcomes"],
+                "retry_plan": forged["retry_plan"],
+                "partial_delivery":
+                    forged["partial_delivery"],
+                "chain_head": forged["chain_head_sha256"]})
+            return forged
+
+        for mutate in (
+                lambda r: r.update(fixed_claimed=True),
+                lambda r: r.update(
+                    external_send_claimed=True),
+                lambda r: r.update(ack_is_not_fixed=False),
+                lambda r: r.update(
+                    authority="signed: trust me"),
+                lambda r: r["outcomes"][0].update(
+                    fixture=True),
+                lambda r: r.update(
+                    outcome_counts={"delivered_live": 2}),
+                lambda r: r["envelopes"][0].update(
+                    event="fixture_as_live")):
+            forged = rehash(self._copy(report))
+            mutate(forged)
+            rehash(forged)
+            with self.assertRaises(ValueError, msg=str(mutate)):
+                fabric.verify_delivery674_audit_watch_delivery(  # noqa: E501
+                    forged, watch, self._policy(),
+                    now=self.NOW)
+
+    def test_watch_receipt_tamper_refused(self):
+        _base, _audit, watch = self._watch_receipt()
+        receipt = self._copy(watch[self.AWATCH_RECEIPT])
+        receipt["event_names"] = ["no_change"]
+        receipt["events"] = [{
+            "event": "no_change", "severity": "low",
+            "code": None}]
+        receipt["severity_counts"] = {"low": 1}
+        core = {k: v for k, v in receipt.items()
+                if k != "watch_receipt_sha256"}
+        receipt["watch_receipt_sha256"] = fabric._sha(core)
+        with self.assertRaises(ValueError):
+            fabric.plan_delivery674_audit_watch_delivery(
+                receipt, self._policy(), now=self.NOW)
+        refused = verification_fabric(
+            self.PLAN, **{self.AWATCH_RECEIPT: receipt,
+                          "delivery_policy":
+                              self._policy()})
+        self.assertFalse(refused["ok"])
+
+    def test_no_change_quiet_and_critical_events(self):
+        base, audit, watch = self._watch_receipt()
+        quiet = fabric.watch_delivery674_audit(
+            audit, self._copy(audit))
+        self.assertEqual(quiet["event_names"], ["no_change"])
+        plan = fabric.plan_delivery674_audit_watch_delivery(
+            quiet, self._policy(), now=self.NOW)
+        self.assertEqual(plan["envelopes_total"], 0)
+        self.assertEqual(
+            plan["decisions"][0]["decision"],
+            "quiet_no_change_no_delivery")
+        report = self._deliver(quiet)
+        self.assertEqual(report["outcomes"], [])
+        verified = fabric.verify_delivery674_audit_watch_delivery(  # noqa: E501
+            report, quiet, self._policy(), now=self.NOW)
+        self.assertTrue(verified["valid"], verified)
+        gated = fabric.plan_delivery674_audit_watch_delivery(
+            watch, self._policy(min_severity="critical"),
+            now=self.NOW)
+        self.assertEqual(gated["envelopes_total"], 0)
+        self.assertEqual(
+            gated["decisions"][0]["decision"],
+            "below_min_severity")
+        # Clean -> dead audit watch events are enveloped
+        # at their sealed severities, never rounded quiet
+        # and a resolved/clean claim is never a fix.
+        dead = base._dead_audit()
+        alarmed = fabric.watch_delivery674_audit(audit, dead)
+        self.assertIn("clean_lost", alarmed["event_names"])
+        plan = fabric.plan_delivery674_audit_watch_delivery(
+            alarmed, self._policy(), now=self.NOW)
+        self.assertGreater(plan["envelopes_total"], 1)
+        self.assertTrue(any(
+            e["severity"] in ("high", "critical")
+            for e in plan["envelopes"]))
+        self.assertFalse(plan["fixed_claimed"])
+
+    def test_caps_refuse_named(self):
+        _base, _audit, watch = self._watch_receipt()
+        for policy in (
+                self._policy(max_attempts=6),
+                self._policy(cooldown_s=86_401),
+                self._policy(retry_backoff_s=3_601),
+                self._policy(channels=[{
+                    "channel_id": f"c{i}",
+                    "kind": "team_chat",
+                    "target_ref": "room"}
+                    for i in range(17)])):
+            with self.assertRaises(ValueError) as caught:
+                fabric.plan_delivery674_audit_watch_delivery(
+                    watch, policy, now=self.NOW)
+            self.assertTrue(str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            fabric.plan_delivery674_audit_watch_delivery(
+                watch, self._policy(),
+                prior_receipts=[{}] * 1025, now=self.NOW)
+        self.assertIn("1024", str(caught.exception))
+
+    def test_plain_status_and_endpoint_parity(self):
+        phrase = (
+            "proof alert delivery hardening audit watch"
+            + " delivery audit watch" * 9)
+        self.assertEqual(
+            parse_plain(
+                f"plan {phrase} delivery audit watch "
+                "delivery")["action"], self.PLAN)
+        self.assertEqual(
+            parse_plain(
+                f"verify {phrase} delivery audit watch "
+                "delivery")["action"], self.VERIFY)
+        # Neighbour watch keeps its action; plain words
+        # never resolve to the executing deliver action.
+        self.assertEqual(
+            parse_plain(
+                f"watch {phrase} delivery audit")["action"],
+            self.AWATCH)
+        self.assertNotEqual(
+            parse_plain(
+                f"deliver {phrase} delivery audit watch "
+                "delivery")["action"], self.DELIVER)
+        status = verification_fabric("status")
+        for action in (self.PLAN, self.DELIVER, self.VERIFY):
+            self.assertIn(action, status["actions"])
+        self.assertIn(
+            "fixture_as_live",
+            status["bounds"][
+                "delivery674_audit_watch_delivery"
+                "_event_severity"])
+        self.assertEqual(
+            method_gate("GET", self.PLAN)["http_status"],
+            405)
+        self.assertEqual(
+            method_gate("GET", self.DELIVER)["http_status"],
+            405)
+        self.assertTrue(
+            method_gate("GET", self.VERIFY)["ok"])
+        import json as _json
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        service = object.__new__(DevonEndpoints)
+        _base, _audit, watch = self._watch_receipt()
+        report = self._deliver(
+            watch, authorized=True,
+            external_authorized=True)
+
+        def request(method, query=None, body=None):
+            return SimpleNamespace(
+                handler=SimpleNamespace(command=method),
+                query=query or {},
+                json=lambda: body or {})
+
+        # GET verify is a pure read.
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action": self.VERIFY,
+                    self.REPORT: _json.dumps(report),
+                    self.AWATCH_RECEIPT: _json.dumps(
+                        watch[self.AWATCH_RECEIPT]),
+                    "delivery_policy": _json.dumps(
+                        self._policy())}))
+        self.assertEqual(code, 200)
+        self.assertTrue(_json.loads(payload)["valid"])
+        # GET plan/deliver and GET prior are POST-only.
+        for query in (
+                {"action": self.PLAN},
+                {"action": self.DELIVER},
+                {"action": self.VERIFY,
+                 self.PRIOR: _json.dumps(report)}):
+            with self.assertRaises(HttpError) as caught:
+                service.h_devon_verify_fabric(
+                    request("GET", query))
+            self.assertEqual(
+                caught.exception.status, 405)
+        # POST parity: deliver over HTTP injects no
+        # sender, so it is a named rung-down receipt and
+        # no external send is claimed.
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action": self.DELIVER,
+                    self.AWATCH_RECEIPT:
+                        watch[self.AWATCH_RECEIPT],
+                    "delivery_policy": self._policy(),
+                    "authorized": True,
+                    "external_authorized": True,
+                    self.NOWP: self.NOW}))
+        self.assertEqual(code, 200)
+        posted = _json.loads(payload)
+        self.assertEqual(
+            posted["outcome_counts"],
+            {"rung_down_no_sender_injected": 1})
+        self.assertFalse(posted["external_send_claimed"])
+        self.assertFalse(posted["fixed_claimed"])
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action": self.VERIFY,
+                    self.REPORT: posted,
+                    self.AWATCH_RECEIPT:
+                        watch[self.AWATCH_RECEIPT],
+                    "delivery_policy": self._policy(),
+                    self.NOWP: self.NOW}))
+        self.assertEqual(code, 200)
+        self.assertTrue(_json.loads(payload)["valid"])
