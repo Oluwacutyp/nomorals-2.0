@@ -1290,6 +1290,136 @@ def _doh_delivery_status(
             "fixed": False}
 
 
+_DOH_DELIVERY_AUDIT_STALE_MAX_S = 86400.0
+_DOH_DELIVERY_AUDIT_FINDINGS = frozenset({
+    "receipt_chain_broken", "dead_letter_present",
+    "delivery_stale", "encoded_proof_stale",
+    "fixture_delivery_present", "counter_mismatch"})
+
+
+def _doh_delivery_audit(now=None, stale_after_s=900.0):
+    """Read-only audit over delivery state; sends nothing.
+
+    Closed-vocabulary findings only: broken receipt chain,
+    dead letters present, deliveries still planned/attempted
+    past ``stale_after_s`` (age from planned monotonic stamp),
+    encoded-only proof past the same bound, fixture
+    deliveries present (labelled, never proof of receipt),
+    and counter/state mismatch. Counts by state/proof/channel
+    and hashed delivery ids only -- never a recipient ref,
+    hostname, chunk text or raw error. ``audit_id`` is an
+    unkeyed hash over the canonical core; ack/audit is not
+    fixed and the alert stays unresolved. Bounds refuse by
+    name, never clamp. Point-in-time in-process state only:
+    a restart loses it, and this audit proves no external
+    delivery happened.
+    """
+    if isinstance(stale_after_s, bool) or not isinstance(
+            stale_after_s, (int, float)) \
+            or stale_after_s != stale_after_s \
+            or stale_after_s in (float("inf"), float("-inf")):
+        return {"ok": False, "status": "refused",
+                "error_kind": "stale_after_not_finite_number",
+                "external_send_performed": False, "fixed": False}
+    if stale_after_s < 0:
+        return {"ok": False, "status": "refused",
+                "error_kind": "stale_after_negative",
+                "external_send_performed": False, "fixed": False}
+    if stale_after_s > _DOH_DELIVERY_AUDIT_STALE_MAX_S:
+        return {"ok": False, "status": "refused",
+                "error_kind": "stale_after_cap_exceeded",
+                "external_send_performed": False, "fixed": False}
+    moment = float(time.monotonic() if now is None else now)
+    with _DOH_CACHE_LOCK:
+        deliveries = [dict(row) for row in _DOH_DELIVERIES]
+        dead = [dict(row) for row in _DOH_DEAD_LETTERS]
+        counters = dict(_DOH_DELIVERY_COUNTERS)
+        receipts = [dict(row) for row in _DOH_DELIVERY_RECEIPTS]
+    chain_valid = _doh_delivery_chain_verify()
+    by_state, by_proof, by_channel = {}, {}, {}
+    stale_ids, encoded_stale_ids, fixture_ids = [], [], []
+    for row in deliveries:
+        for bucket, key in ((by_state, row["state"]),
+                            (by_proof, row["proof_level"]),
+                            (by_channel, row["channel"])):
+            bucket[key] = bucket.get(key, 0) + 1
+        age = moment - float(row["planned_at_monotonic"])
+        if row["state"] in ("planned", "attempted") \
+                and age > stale_after_s:
+            stale_ids.append(row["delivery_id"])
+        if row["proof_level"] == "encoded" \
+                and row["state"] != "dead_lettered" \
+                and age > stale_after_s:
+            encoded_stale_ids.append(row["delivery_id"])
+        if row["sender_kind"] == "fixture":
+            fixture_ids.append(row["delivery_id"])
+    findings = []
+    if not chain_valid:
+        findings.append("receipt_chain_broken")
+    if dead:
+        findings.append("dead_letter_present")
+    if stale_ids:
+        findings.append("delivery_stale")
+    if encoded_stale_ids:
+        findings.append("encoded_proof_stale")
+    if fixture_ids:
+        findings.append("fixture_delivery_present")
+    if counters.get("dead_lettered", 0) < len(dead) \
+            or counters.get("planned", 0) < len(deliveries):
+        findings.append("counter_mismatch")
+    core = {
+        "deliveries": len(deliveries),
+        "receipts": len(receipts),
+        "dead_letters": len(dead),
+        "by_state": dict(sorted(by_state.items())),
+        "by_proof_level": dict(sorted(by_proof.items())),
+        "by_channel": dict(sorted(by_channel.items())),
+        "receipt_chain_valid": chain_valid,
+        "stale_after_s": float(stale_after_s),
+        "stale_delivery_ids": sorted(stale_ids),
+        "encoded_stale_delivery_ids": sorted(encoded_stale_ids),
+        "fixture_delivery_ids": sorted(fixture_ids),
+        "counters": counters,
+        "findings": findings,
+        "meaning": "delivery_audit_not_fixed",
+        "fixed": False, "resolved": False,
+        "external_send_performed": False,
+    }
+    audit_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True, separators=(",", ":"),
+        default=str).encode("utf-8")).hexdigest()[:16]
+    status = "clean" if not findings else "attention"
+    return {"ok": status == "clean", "status": status,
+            "audit_id": audit_id, **core}
+
+
+def _doh_delivery_audit_verify(receipt, now=None):
+    """Re-derive the delivery audit at ``now`` and compare.
+
+    A stale receipt (state moved since), softened findings,
+    unknown keys, or a claimed fixed/resolved/external-send
+    refuse by name. ``now`` must match the audit moment for
+    age-bound findings to re-derive identically.
+    """
+    if not isinstance(receipt, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["receipt_not_mapping"]}
+    fresh = _doh_delivery_audit(
+        now=now, stale_after_s=receipt.get("stale_after_s", 900.0))
+    if fresh.get("status") == "refused":
+        return {"ok": False, "status": "refused",
+                "reasons": [fresh["error_kind"]]}
+    reasons = []
+    if set(receipt) != set(fresh):
+        reasons.append("receipt_keys_mismatch")
+    for key in sorted(set(fresh) & set(receipt)):
+        if receipt[key] != fresh[key]:
+            reasons.append(f"{key}_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": reasons, "audit_id": fresh["audit_id"]}
+
+
 def _doh_cache_stats() -> dict[str, Any]:
     """Thread-safe snapshot of pin-cache size, caps and counters."""
     with _DOH_CACHE_LOCK:
