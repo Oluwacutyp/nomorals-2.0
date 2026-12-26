@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -98,9 +99,52 @@ _INTENT_CUES: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+def _clean_str(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _clean_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value.strip())
+    return None
+
+
+def _clean_str_list(value: Any) -> list[str]:
+    """A string is one item, never char-split; garbage drops."""
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        return [v.strip() for v in value
+                if isinstance(v, str) and v.strip()]
+    return []
+
+
+def _author_names(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if not isinstance(value, (list, tuple)):
+        return []
+    names = []
+    for author in value:
+        if isinstance(author, dict):
+            name = _clean_str(author.get("name"))
+        else:
+            name = _clean_str(author)
+        if name:
+            names.append(name)
+    return names
+
+
 def _default_home(home: str | Path | None) -> Path:
     if home:
-        return Path(home)
+        if not isinstance(home, (str, Path)):
+            raise ValueError(
+                f"home must be a string, got {type(home).__name__}")
+        return Path(home).expanduser()
     from ..core.paths import nm_home
     return nm_home()
 
@@ -111,19 +155,20 @@ def _default_fetch_json(url: str, timeout: int = TIMEOUT) -> Any | None:
             url, headers={"User-Agent": UA, "Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", "replace"))
-    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+    except (urllib.error.URLError, TimeoutError, ValueError,
+            OSError, TypeError, AttributeError):
         return None
 
 
-def _norm_doi(value: str) -> str:
-    value = (value or "").strip()
+def _norm_doi(value: Any) -> str:
+    value = _clean_str(value)
     value = re.sub(r"^https?://(dx\.)?doi\.org/", "", value, flags=re.I)
     value = re.sub(r"^doi:\s*", "", value, flags=re.I)
     return value
 
 
-def _looks_like_doi(query: str) -> bool:
-    return bool(_DOI_RE.search(query or ""))
+def _looks_like_doi(query: Any) -> bool:
+    return bool(_DOI_RE.search(_clean_str(query)))
 
 
 # ── records ────────────────────────────────────────────────────────────────
@@ -148,46 +193,50 @@ class CitationEdge:
     contexts: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_s2(cls, data: dict[str, Any]) -> CitationEdge:
-        paper = data.get("citingPaper") or {}
-        intents = [str(i) for i in (data.get("intents") or []) if i]
-        contexts = [str(c) for c in (data.get("contexts") or []) if c]
+    def from_s2(cls, data: Any) -> CitationEdge:
+        data = data if isinstance(data, dict) else {}
+        paper = data.get("citingPaper")
+        paper = paper if isinstance(paper, dict) else {}
+        intents = _clean_str_list(data.get("intents"))
+        contexts = _clean_str_list(data.get("contexts"))
         if not intents and contexts:
             intent = classify_citation_intent(contexts)
             if intent != "other":
                 intents = [intent]
         return cls(
-            citing_title=(paper.get("title") or "").strip(),
-            citing_authors=[(a or {}).get("name", "")
-                            for a in (paper.get("authors") or [])],
-            citing_year=paper.get("year"),
-            citing_citations=paper.get("citationCount"),
-            influential=bool(data.get("isInfluential")),
+            citing_title=_clean_str(paper.get("title")),
+            citing_authors=_author_names(paper.get("authors")),
+            citing_year=_clean_int(paper.get("year")),
+            citing_citations=_clean_int(paper.get("citationCount")),
+            influential=data.get("isInfluential") is True,
             intents=intents,
             contexts=contexts,
         )
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "citing_title": self.citing_title,
-            "citing_authors": list(self.citing_authors),
-            "citing_year": self.citing_year,
-            "citing_citations": self.citing_citations,
-            "influential": self.influential,
-            "intents": list(self.intents),
-            "contexts": list(self.contexts),
+            "citing_title": _clean_str(self.citing_title),
+            "citing_authors": _clean_str_list(self.citing_authors),
+            "citing_year": _clean_int(self.citing_year),
+            "citing_citations": _clean_int(self.citing_citations),
+            "influential": self.influential is True,
+            "intents": _clean_str_list(self.intents),
+            "contexts": _clean_str_list(self.contexts),
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> CitationEdge:
+    def from_dict(cls, data: Any) -> CitationEdge:
+        data = data if isinstance(data, dict) else {}
         return cls(
-            citing_title=str(data.get("citing_title") or ""),
-            citing_authors=[str(a) for a in (data.get("citing_authors") or [])],
-            citing_year=data.get("citing_year"),
-            citing_citations=data.get("citing_citations"),
-            influential=bool(data.get("influential")),
-            intents=[str(i) for i in (data.get("intents") or [])],
-            contexts=[str(c) for c in (data.get("contexts") or [])],
+            citing_title=_clean_str(data.get("citing_title")),
+            citing_authors=_clean_str_list(
+                data.get("citing_authors")),
+            citing_year=_clean_int(data.get("citing_year")),
+            citing_citations=_clean_int(
+                data.get("citing_citations")),
+            influential=data.get("influential") is True,
+            intents=_clean_str_list(data.get("intents")),
+            contexts=_clean_str_list(data.get("contexts")),
         )
 
 
@@ -219,59 +268,73 @@ class PaperRecord:
     fetched_at: str = ""
 
     @classmethod
-    def from_s2(cls, data: dict[str, Any]) -> PaperRecord:
-        title = (data.get("title") or "").strip()
+    def from_s2(cls, data: Any) -> PaperRecord:
+        data = data if isinstance(data, dict) else {}
+        title = _clean_str(data.get("title"))
         if not title:
             raise ValueError("a Semantic Scholar record needs a title")
-        tldr = data.get("tldr") or {}
-        tldr_text = (tldr.get("text") or "").strip()
-        ext = data.get("externalIds") or {}
-        oa = data.get("openAccessPdf") or {}
+        tldr = data.get("tldr")
+        tldr = tldr if isinstance(tldr, dict) else {}
+        tldr_text = _clean_str(tldr.get("text"))
+        ext = data.get("externalIds")
+        ext = ext if isinstance(ext, dict) else {}
+        oa = data.get("openAccessPdf")
+        oa = oa if isinstance(oa, dict) else {}
         return cls(
-            paper_id=str(data.get("paperId") or ""),
+            paper_id=_clean_str(data.get("paperId")),
             title=title,
-            authors=[(a or {}).get("name", "")
-                     for a in (data.get("authors") or [])],
-            venue=str(data.get("venue") or ""),
-            year=data.get("year"),
-            doi=_norm_doi(ext.get("DOI") or ""),
-            arxiv_id=str(ext.get("ArXiv") or ""),
-            url=str(data.get("url") or ""),
-            abstract=(data.get("abstract") or "").strip(),
-            citation_count=data.get("citationCount"),
-            reference_count=data.get("referenceCount"),
-            influential_citation_count=data.get("influentialCitationCount"),
-            fields_of_study=[str(f) for f in
-                             (data.get("fieldsOfStudy") or []) if f],
+            authors=_author_names(data.get("authors")),
+            venue=_clean_str(data.get("venue")),
+            year=_clean_int(data.get("year")),
+            doi=_norm_doi(ext.get("DOI")),
+            arxiv_id=_clean_str(ext.get("ArXiv")),
+            url=_clean_str(data.get("url")),
+            abstract=_clean_str(data.get("abstract")),
+            citation_count=_clean_int(data.get("citationCount")),
+            reference_count=_clean_int(data.get("referenceCount")),
+            influential_citation_count=_clean_int(
+                data.get("influentialCitationCount")),
+            fields_of_study=_clean_str_list(
+                data.get("fieldsOfStudy")),
             tldr=tldr_text,
-            tldr_model=str(tldr.get("model") or ""),
+            tldr_model=_clean_str(tldr.get("model")),
             tldr_source="semantic-scholar" if tldr_text else "none",
-            open_access_pdf=(oa.get("url") or None),
-            external_ids={str(k): str(v) for k, v in ext.items() if v},
+            open_access_pdf=_clean_str(oa.get("url")) or None,
+            external_ids={str(k): v.strip()
+                          for k, v in ext.items()
+                          if isinstance(v, str) and v.strip()},
         )
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "paper_id": self.paper_id,
-            "title": self.title,
-            "authors": list(self.authors),
-            "venue": self.venue,
-            "year": self.year,
-            "doi": self.doi,
-            "arxiv_id": self.arxiv_id,
-            "url": self.url,
-            "abstract": self.abstract,
-            "citation_count": self.citation_count,
-            "reference_count": self.reference_count,
-            "influential_citation_count": self.influential_citation_count,
-            "fields_of_study": list(self.fields_of_study),
-            "tldr": self.tldr,
-            "tldr_model": self.tldr_model,
-            "tldr_source": self.tldr_source,
-            "open_access_pdf": self.open_access_pdf,
-            "external_ids": dict(self.external_ids),
-            "influential": [e.to_dict() for e in self.influential],
-            "fetched_at": self.fetched_at,
+            "paper_id": _clean_str(self.paper_id),
+            "title": _clean_str(self.title),
+            "authors": _clean_str_list(self.authors),
+            "venue": _clean_str(self.venue),
+            "year": _clean_int(self.year),
+            "doi": _clean_str(self.doi),
+            "arxiv_id": _clean_str(self.arxiv_id),
+            "url": _clean_str(self.url),
+            "abstract": _clean_str(self.abstract),
+            "citation_count": _clean_int(self.citation_count),
+            "reference_count": _clean_int(self.reference_count),
+            "influential_citation_count": _clean_int(
+                self.influential_citation_count),
+            "fields_of_study": _clean_str_list(
+                self.fields_of_study),
+            "tldr": _clean_str(self.tldr),
+            "tldr_model": _clean_str(self.tldr_model),
+            "tldr_source": _clean_str(self.tldr_source) or "none",
+            "open_access_pdf": _clean_str(
+                self.open_access_pdf) or None,
+            "external_ids": {str(k): v for k, v in
+                             self.external_ids.items()
+                             if isinstance(v, str)}
+            if isinstance(self.external_ids, dict) else {},
+            "influential": [e.to_dict() for e in self.influential
+                            if isinstance(e, CitationEdge)]
+            if isinstance(self.influential, (list, tuple)) else [],
+            "fetched_at": _clean_str(self.fetched_at),
         }
 
     @classmethod
@@ -308,15 +371,12 @@ class PaperRecord:
             if isinstance(data.get("url"), str) else "",
             abstract=data.get("abstract")
             if isinstance(data.get("abstract"), str) else "",
-            citation_count=data.get("citation_count"),
-            reference_count=data.get("reference_count"),
-            influential_citation_count=data.get(
-                "influential_citation_count"),
-            fields_of_study=[f for f in
-                             data.get("fields_of_study") or []
-                             if isinstance(f, str)]
-            if isinstance(data.get("fields_of_study"),
-                          (list, tuple)) else [],
+            citation_count=_clean_int(data.get("citation_count")),
+            reference_count=_clean_int(data.get("reference_count")),
+            influential_citation_count=_clean_int(
+                data.get("influential_citation_count")),
+            fields_of_study=_clean_str_list(
+                data.get("fields_of_study")),
             tldr=data.get("tldr")
             if isinstance(data.get("tldr"), str) else "",
             tldr_model=data.get("tldr_model")
@@ -351,7 +411,7 @@ def classify_citation_intent(contexts: list[str]) -> str:
     mean it cites the origin. Nothing matching is "other" — never
     a confident label from no evidence.
     """
-    text = " ".join(contexts or []).lower()
+    text = " ".join(_clean_str_list(contexts)).lower()
     if not text.strip():
         return "other"
     for intent, cues in _INTENT_CUES:
@@ -367,7 +427,7 @@ def local_tldr(abstract: str) -> str:
     raises — an abstract too short to summarize returns its first
     sentence, and an empty abstract returns "".
     """
-    abstract = (abstract or "").strip()
+    abstract = _clean_str(abstract)
     if not abstract:
         return ""
     try:
@@ -389,6 +449,9 @@ def ensure_tldr(record: PaperRecord) -> PaperRecord:
     later read. A record with neither gets tldr "" and source
     "none", named honestly by the reply.
     """
+    if not isinstance(record, PaperRecord):
+        raise ValueError("ensure_tldr needs a PaperRecord")
+    record.tldr = _clean_str(record.tldr)
     if record.tldr:
         return record
     text = local_tldr(record.abstract)
@@ -426,22 +489,31 @@ def fetch_paper_record(
     record. Never raises: a dead source or an unknown paper returns
     (None, reason) — no record is ever invented.
     """
+    if fetch_json is not None and not callable(fetch_json):
+        return None, ("Semantic Scholar: unavailable — the "
+                      "fetcher is not callable. No record invented.")
     fetch_json = fetch_json or _default_fetch_json
-    query = (query or "").strip()
+    query = _clean_str(query)
     if not query:
         return None, "no paper given — hand me a title or a DOI"
+    def _fetch(url: str) -> Any:
+        try:
+            return fetch_json(url)
+        except Exception:  # noqa: BLE001 — a dead source is named
+            return None
+
     paper_id: str | None = None
     if _looks_like_doi(query):
         paper_id = f"DOI:{_norm_doi(query)}"
     elif re.fullmatch(r"[0-9a-f]{40}", query):
         paper_id = query
     if paper_id is not None:
-        data = fetch_json(_record_url(paper_id))
+        data = _fetch(_record_url(paper_id))
         if data is None:
             return None, ("Semantic Scholar: unavailable — no response "
                           "(rate limit 100 req/5min unauthenticated). "
                           "No record invented.")
-        if not isinstance(data, dict) or not (data.get("title") or "").strip():
+        if not isinstance(data, dict) or not _clean_str(data.get("title")):
             return None, (f"Semantic Scholar: no paper for '{query}' "
                           "— the DOI or id is unknown there.")
         try:
@@ -450,20 +522,22 @@ def fetch_paper_record(
         except ValueError:
             return None, (f"Semantic Scholar: no usable record for "
                           f"'{query}'.")
-    data = fetch_json(_search_url(query, 1, "paperId"))
+    data = _fetch(_search_url(query, 1, "paperId"))
     if not isinstance(data, dict):
         return None, ("Semantic Scholar: unavailable — no response "
                       "(rate limit 100 req/5min unauthenticated). "
                       "No record invented.")
-    hits = [h for h in (data.get("data") or []) if isinstance(h, dict)]
+    hits = [h for h in data.get("data") or []
+            if isinstance(h, dict)] \
+        if isinstance(data.get("data"), list) else []
     if not hits:
         return None, f"Semantic Scholar: no paper for '{query}'."
-    full = fetch_json(_record_url(str(hits[0].get("paperId") or "")))
+    full = _fetch(_record_url(_clean_str(hits[0].get("paperId"))))
     if full is None:
         return None, ("Semantic Scholar: unavailable — no response "
                       "(rate limit 100 req/5min unauthenticated). "
                       "No record invented.")
-    if not isinstance(full, dict) or not (full.get("title") or "").strip():
+    if not isinstance(full, dict) or not _clean_str(full.get("title")):
         return None, (f"Semantic Scholar: no full record for "
                       f"'{query}'.")
     try:
@@ -477,22 +551,31 @@ def search_records(
         query: str, *, limit: int = 5,
         fetch_json: Callable[..., Any] | None = None) -> tuple[list[dict[str, Any]], str]:
     """Thin search rows (id, title, year, authors) for a topic."""
+    if fetch_json is not None and not callable(fetch_json):
+        return [], ("Semantic Scholar: unavailable — the "
+                    "fetcher is not callable. No results invented.")
     fetch_json = fetch_json or _default_fetch_json
-    query = (query or "").strip()
+    query = _clean_str(query)
     if not query:
         return [], "no topic given"
-    data = fetch_json(_search_url(query, limit, SEARCH_FIELDS))
+    limit = _clean_int(limit)
+    limit = max(1, min(limit, 1000)) if limit else 5
+    try:
+        data = fetch_json(_search_url(query, limit, SEARCH_FIELDS))
+    except Exception:  # noqa: BLE001 — named, never invented
+        data = None
     if not isinstance(data, dict):
         return [], ("Semantic Scholar: unavailable — no response "
                     "(rate limit 100 req/5min unauthenticated). "
                     "No results invented.")
+    hits = data.get("data")
     rows = [{
-        "paper_id": str(h.get("paperId") or ""),
-        "title": (h.get("title") or "").strip(),
-        "year": h.get("year"),
-        "authors": [(a or {}).get("name", "")
-                    for a in (h.get("authors") or [])],
-    } for h in (data.get("data") or []) if isinstance(h, dict)]
+        "paper_id": _clean_str(h.get("paperId")),
+        "title": _clean_str(h.get("title")),
+        "year": _clean_int(h.get("year")),
+        "authors": _author_names(h.get("authors")),
+    } for h in hits if isinstance(h, dict)] \
+        if isinstance(hits, list) else []
     rows = [r for r in rows if r["paper_id"] and r["title"]]
     if not rows:
         return [], f"Semantic Scholar: no papers for '{query}'."
@@ -509,9 +592,14 @@ def fetch_influential_citations(
     own, or the local classifier's when the API carries none).
     Never raises — a dead source returns [].
     """
-    fetch_json = fetch_json or _default_fetch_json
-    if not (paper_id or "").strip():
+    if fetch_json is not None and not callable(fetch_json):
         return []
+    fetch_json = fetch_json or _default_fetch_json
+    paper_id = _clean_str(paper_id)
+    if not paper_id:
+        return []
+    limit = _clean_int(limit)
+    limit = limit if limit and limit > 0 else 100
     url = (f"{S2_BASE}/paper/"
            f"{urllib.parse.quote(paper_id, safe='')}/citations?"
            + urllib.parse.urlencode(
@@ -523,8 +611,10 @@ def fetch_influential_citations(
         return []
     if not isinstance(data, dict):
         return []
+    hits = data.get("data")
     edges = [CitationEdge.from_s2(c)
-             for c in (data.get("data") or []) if isinstance(c, dict)]
+             for c in hits if isinstance(c, dict)] \
+        if isinstance(hits, list) else []
     influential = [e for e in edges if e.influential and e.citing_title]
     influential.sort(key=lambda e: (-(e.citing_citations or 0),
                                     e.citing_title))
@@ -542,40 +632,88 @@ class PaperRecordStore:
     generated one — so the TLDR is generated once and reused on
     every later read. A feed is a watched topic: the tick checks it
     against Semantic Scholar search and reports only papers the
-    store has never seen.
+    store has never seen. A corrupt store is quarantined aside
+    (``<path>.corrupt-<epoch>``) and re-seeded, never silently
+    emptied; ``quarantined`` names the aside path. Garbage rows
+    inside a valid shape are skipped/cleaned on load.
     """
 
     def __init__(self, path: str | Path = "") -> None:
+        if path and not isinstance(path, (str, Path)):
+            raise ValueError(
+                f"store path must be a string, "
+                f"got {type(path).__name__}")
         self.path = str(path) if path else str(
             _default_home(None) / "data" / RECORD_FILENAME)
         self._data: dict[str, Any] = {"records": {}, "feeds": {}}
+        self.quarantined = ""
         self._load()
 
     def _load(self) -> None:
+        if not Path(self.path).exists():
+            return
         try:
             raw = Path(self.path).read_text(encoding="utf-8")
             data = json.loads(raw)
-            if isinstance(data, dict):
-                if isinstance(data.get("records"), dict):
-                    self._data["records"] = data["records"]
-                if isinstance(data.get("feeds"), dict):
-                    self._data["feeds"] = data["feeds"]
-        except (OSError, ValueError):
+            if not isinstance(data, dict) or not isinstance(
+                    data.get("records", {}), dict) or not isinstance(
+                    data.get("feeds", {}), dict):
+                raise ValueError(
+                    "paper-record store shape is corrupt")
+            feeds: dict[str, Any] = {}
+            for topic, state in data.get("feeds", {}).items():
+                if not isinstance(topic, str) or not topic.strip():
+                    continue
+                state = state if isinstance(state, dict) else {}
+                feeds[topic.strip().lower()] = {
+                    "last_checked": _clean_str(
+                        state.get("last_checked")),
+                    "seen_ids": sorted(set(_clean_str_list(
+                        state.get("seen_ids")))),
+                }
+            self._data = {
+                "records": {
+                    str(k): v
+                    for k, v in data.get("records", {}).items()
+                    if isinstance(v, dict)},
+                "feeds": feeds,
+            }
+        except (OSError, ValueError, TypeError) as exc:
+            _log.warning("paper-record store corrupt at %s: %s — "
+                         "quarantining and re-seeding",
+                         self.path, exc)
+            try:
+                stamp = int(time.time())
+                aside = Path(self.path).with_name(
+                    f"{Path(self.path).name}.corrupt-{stamp}")
+                Path(self.path).replace(aside)
+                self.quarantined = str(aside)
+            except OSError:
+                _log.debug("could not quarantine corrupt store",
+                           exc_info=True)
             self._data = {"records": {}, "feeds": {}}
 
     def _save(self) -> None:
         path = Path(self.path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps(self._data, indent=2),
+                       encoding="utf-8")
         tmp.replace(path)
 
     def save(self, record: PaperRecord) -> None:
-        self._data["records"][record.paper_id] = record.to_dict()
+        if not isinstance(record, PaperRecord) \
+                or not _clean_str(record.paper_id):
+            raise ValueError(
+                "a stored paper record needs a paper_id")
+        self._data["records"][_clean_str(record.paper_id)] = \
+            record.to_dict()
         self._save()
 
     def get(self, paper_id: str) -> PaperRecord | None:
-        row = self._data["records"].get(paper_id or "")
+        if not isinstance(paper_id, str):
+            return None
+        row = self._data["records"].get(paper_id.strip())
         if not isinstance(row, dict):
             return None
         try:
@@ -585,18 +723,24 @@ class PaperRecordStore:
 
     def list(self) -> list[dict[str, Any]]:
         rows = []
-        for row in self._data["records"].values():
-            if isinstance(row, dict):
-                rows.append({
-                    "paper_id": str(row.get("paper_id") or ""),
-                    "title": str(row.get("title") or ""),
-                    "year": row.get("year"),
-                    "citation_count": row.get("citation_count"),
-                })
+        for key, row in self._data["records"].items():
+            if not isinstance(row, dict):
+                continue
+            paper_id = _clean_str(row.get("paper_id")) or str(key)
+            title = _clean_str(row.get("title"))
+            if not paper_id and not title:
+                continue
+            rows.append({
+                "paper_id": paper_id,
+                "title": title,
+                "year": _clean_int(row.get("year")),
+                "citation_count": _clean_int(
+                    row.get("citation_count")),
+            })
         return rows
 
     def watch(self, topic: str) -> bool:
-        topic = (topic or "").strip().lower()
+        topic = _clean_str(topic).lower()
         if not topic:
             return False
         if topic not in self._data["feeds"]:
@@ -606,7 +750,7 @@ class PaperRecordStore:
         return True
 
     def unwatch(self, topic: str) -> bool:
-        topic = (topic or "").strip().lower()
+        topic = _clean_str(topic).lower()
         if topic in self._data["feeds"]:
             del self._data["feeds"][topic]
             self._save()
@@ -617,8 +761,12 @@ class PaperRecordStore:
         return sorted(self._data["feeds"])
 
     def feed_state(self, topic: str) -> dict[str, Any] | None:
-        state = self._data["feeds"].get((topic or "").strip().lower())
-        return dict(state) if isinstance(state, dict) else None
+        state = self._data["feeds"].get(_clean_str(topic).lower())
+        if not isinstance(state, dict):
+            return None
+        return {"last_checked": _clean_str(
+                    state.get("last_checked")),
+                "seen_ids": _clean_str_list(state.get("seen_ids"))}
 
 
 def open_record_store(home: str | Path | None = None) -> PaperRecordStore:
@@ -632,23 +780,31 @@ def check_feeds(
     """Check every watched topic; report only papers never seen.
 
     Returns [(topic, [new rows])] for topics with new papers; topics
-    with nothing new are silent. Seen ids persist, so a paper is
-    reported exactly once.
+    with nothing new are silent. Seen ids and the check stamp
+    persist on every successful check, so a paper is reported
+    exactly once. A dead source leaves the feed state untouched —
+    the next tick retries instead of marking it checked.
     """
-    fetch_json = fetch_json or _default_fetch_json
+    if not isinstance(store, PaperRecordStore):
+        raise ValueError("check_feeds needs a PaperRecordStore")
     found: list[tuple[str, list[dict[str, Any]]]] = []
+    checked = False
     for topic in store.feeds():
         state = store.feed_state(topic) or {}
-        seen = set(state.get("seen_ids") or [])
-        rows, _note = search_records(topic, limit=10, fetch_json=fetch_json)
+        seen = set(_clean_str_list(state.get("seen_ids")))
+        rows, note = search_records(topic, limit=10,
+                                    fetch_json=fetch_json)
+        if "unavailable" in note:
+            continue
         new = [r for r in rows if r["paper_id"] not in seen]
         seen.update(r["paper_id"] for r in rows)
         state["seen_ids"] = sorted(seen)
         state["last_checked"] = datetime.now(UTC).isoformat()
         store._data["feeds"][topic] = state
+        checked = True
         if new:
             found.append((topic, new))
-    if found:
+    if checked:
         store._save()
     return found
 
@@ -704,17 +860,25 @@ def ensure_paper_feed_job(scheduler: Any, *,
 # ── reply rendering ────────────────────────────────────────────────────────
 
 
-def _fmt_count(value: int | None) -> str:
-    return f"{value:,}" if isinstance(value, int) else "?"
+def _fmt_count(value: Any) -> str:
+    count = _clean_int(value)
+    return f"{count:,}" if count is not None else "?"
 
 
 def format_record_reply(result: dict[str, Any]) -> str:
     """One chat/CLI rendering for any paper-record result."""
     if not isinstance(result, dict) or not result.get("ok"):
-        error = str((result or {}).get("error") or "paper record failed")
-        return f"paper record failed: {error}"
-    record = result.get("record")
-    if not isinstance(record, PaperRecord):
+        error = _clean_str(
+            result.get("error")) if isinstance(result, dict) else ""
+        return f"paper record failed: {error or 'paper record failed'}"
+    raw = result.get("record")
+    if isinstance(raw, dict):
+        record = PaperRecord.from_dict(raw)
+    elif isinstance(raw, PaperRecord):
+        record = PaperRecord.from_dict(raw.to_dict())
+    else:
+        return "paper record failed: no record in the answer"
+    if not record.title:
         return "paper record failed: no record in the answer"
     lines = [f"📄 {record.title}"]
     authors = ", ".join(record.authors[:6])

@@ -152,7 +152,8 @@ def _cmd_scholar(args: argparse.Namespace, context: Any) -> int:
         record = stored
     else:
         record = ensure_tldr(record)
-        store.save(record)
+        if record.paper_id:
+            store.save(record)
     if record.paper_id:
         record.influential = fetch_influential_citations(record.paper_id)
         store.save(record)
