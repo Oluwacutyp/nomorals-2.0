@@ -28,9 +28,15 @@ default ``~/.nomorals/team_os.json``):
 - receipts: every mutation appends a hash-chained receipt naming the
   true acting member, so the board's history is tamper-evident.
 
+- rendering: ``render_board`` renders the current board (or a
+  supplied hash-verified export snapshot) as escaped markdown,
+  script-free html, or ascii, deterministically ordered with
+  per-section caps whose truncation is named in the output.
+
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
-never save. ``status`` / ``board`` / ``export_board`` sweep expired claims,
+never save. ``status`` / ``board`` / ``export_board`` / ``render_board``
+(current board) sweep expired claims,
 emit handover and expansion lanes and append receipts, so they
 are writes (``Capability.DB_WRITE``) and POST-only at the HTTP
 surface. ``import_board`` / ``migrate_claims`` are writes too;
@@ -79,6 +85,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import html
 import json
 import os
 import posixpath
@@ -111,6 +118,10 @@ MAX_DEPENDS = 32
 MAX_HISTORY_PER_LANE = 64
 MAX_TEXT = 2000
 MAX_STORE_BYTES = 16 * 1024 * 1024
+MAX_RENDER_ITEMS = 512
+DEFAULT_RENDER_ITEMS = 100
+MAX_RENDER_CHARS = 200_000
+RENDER_FORMATS = ("markdown", "html", "ascii")
 DEFAULT_TTL_SECONDS = 3600
 MIN_TTL_SECONDS = 60
 MAX_TTL_SECONDS = 7 * 24 * 3600
@@ -1260,6 +1271,397 @@ def _export_board(state, params, now):
             "train": len(snapshot["train"])}
 
 
+# ------------------------------------------------------------- rendering
+
+_RENDER_ALIASES = {"md": "markdown", "markdown": "markdown",
+                   "html": "html", "ascii": "ascii", "text": "ascii",
+                   "txt": "ascii", "plain": "ascii"}
+_RENDER_CONTENT_TYPES = {"markdown": "text/markdown",
+                         "html": "text/html",
+                         "ascii": "text/plain"}
+
+
+def _render_format(value):
+    fmt = _RENDER_ALIASES.get(
+        str(value or "markdown").strip().lower())
+    if fmt is None:
+        raise TeamOSError(
+            "format must be markdown|html|ascii "
+            "(aliases md|text|txt)")
+    return fmt
+
+
+def _clean(value):
+    """One-line text: control chars and whitespace runs collapse,
+    so a title can never break out of its table cell or line."""
+    text = "" if value is None else str(value)
+    text = "".join(ch if ch >= " " and ch != "\x7f" else " "
+                   for ch in text)
+    return " ".join(text.split())
+
+
+def _escape_md(value):
+    text = re.sub(r"([\\`*\[\]<>|~])", r"\\\1", _clean(value))
+    # Intra-word underscores (ids, hashes, max_items) are literal
+    # in CommonMark; boundary underscores can open emphasis.
+    return re.sub(r"(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])",
+                  r"\\_", text)
+
+
+def _escape_html(value):
+    return html.escape(_clean(value), quote=True)
+
+
+def _escape_ascii(value):
+    return _clean(value).encode("ascii", "replace").decode("ascii")
+
+
+_ESCAPERS = {"markdown": _escape_md, "html": _escape_html,
+             "ascii": _escape_ascii}
+
+
+def _sorted_items(items, key):
+    return sorted((i for i in items if isinstance(i, dict)),
+                  key=key)
+
+
+def _lane_sort_key(lane):
+    created = lane.get("created_at")
+    return (created if isinstance(created, (int, float))
+            and not isinstance(created, bool) else 0.0,
+            str(lane.get("id") or ""))
+
+
+def _render_blocks(snapshot, source, max_items, truncated):
+    """Format-neutral blocks; every user string stays raw here and
+    is escaped by the per-format renderer, never before."""
+    members = _sorted_items(snapshot.get("members") or [],
+                            lambda m: str(m.get("name") or ""))
+    lanes = _sorted_items(snapshot.get("lanes") or [],
+                          _lane_sort_key)
+    decisions = _sorted_items(snapshot.get("decisions") or [],
+                              _lane_sort_key)
+    train = [e for e in (snapshot.get("train") or [])
+             if isinstance(e, dict)]
+    board = snapshot.get("board") or {}
+    receipts = snapshot.get("receipts") or {}
+    by_id = {str(lane.get("id")): lane for lane in lanes}
+    load = {str(m.get("name")): 0 for m in members}
+    for lane in lanes:
+        if lane.get("state") in ("active", "blocked") \
+                and str(lane.get("owner")) in load:
+            load[str(lane.get("owner"))] += 1
+    idle = set(board.get("idle_members") or
+               [n for n, count in load.items() if count == 0])
+
+    def cap(section, rows):
+        if len(rows) > max_items:
+            truncated[section] = len(rows) - max_items
+            return rows[:max_items]
+        return rows
+
+    def trunc_note(section, total):
+        omitted = truncated.get(section, 0)
+        if omitted:
+            return [("p", f"Truncated: {omitted} of {total} "
+                           f"{section} rows omitted "
+                           f"(cap max_items={max_items} per "
+                           "section).")]
+        return []
+
+    blocks = [("h1", "Team OS board"),
+              ("p", f"Source: {source}; exported_at: "
+                    f"{snapshot.get('exported_at')}; "
+                    f"snapshot_hash: "
+                    f"{snapshot.get('snapshot_hash')}"),
+              ("p", f"Receipts: {receipts.get('count', 0)}; "
+                    f"receipt head: {receipts.get('head_hash')}"),
+              ("p", f"Members: {len(members)}; lanes: "
+                    f"{len(lanes)}; decisions: {len(decisions)}; "
+                    f"merge train: {len(train)}")]
+
+    blocks.append(("h2", "Members and departments"))
+    rows = [[str(m.get("name") or ""),
+             ", ".join(sorted(str(d) for d in
+                              (m.get("departments") or [])))
+             or "-",
+             str(load.get(str(m.get("name")), 0)),
+             "idle" if str(m.get("name")) in idle else "busy"]
+            for m in members]
+    blocks.append(("table",
+                   ["Member", "Departments", "Active lanes",
+                    "State"],
+                   cap("members", rows)))
+    blocks += trunc_note("members", len(rows))
+
+    blocks.append(("h2", "Lanes by state"))
+    counts = {state: sum(1 for lane in lanes
+                         if lane.get("state") == state)
+              for state in LANE_STATES}
+    blocks.append(("table", ["State", "Lanes"],
+                   [[state, str(counts[state])]
+                    for state in LANE_STATES]))
+    for state in LANE_STATES:
+        in_state = [lane for lane in lanes
+                    if lane.get("state") == state]
+        if not in_state:
+            continue
+        blocks.append(("h3", f"{state} ({len(in_state)})"))
+        rows = []
+        for lane in in_state:
+            blocker = lane.get("blocker") or {}
+            owner = lane.get("owner") or (
+                f"suggested: {lane.get('suggested_owner')}"
+                if lane.get("suggested_owner") else "-")
+            rows.append([
+                str(lane.get("id") or ""),
+                str(lane.get("title") or ""),
+                str(lane.get("department") or ""),
+                str(owner),
+                ", ".join(sorted(str(f) for f in
+                                 (lane.get("files") or [])))
+                or "-",
+                (f"{blocker.get('kind')}: "
+                 f"{blocker.get('detail') or ''}".strip()
+                 if blocker else "-"),
+                ", ".join(sorted(str(x) for x in
+                                 (lane.get("successors") or [])))
+                or "-"])
+        section = f"lanes:{state}"
+        blocks.append(("table",
+                       ["Lane", "Title", "Department", "Owner",
+                        "Files", "Blocker", "Successors"],
+                       cap(section, rows)))
+        blocks += trunc_note(section, len(rows))
+
+    blocks.append(("h2", "Blocked lanes and successors"))
+    blocked = [lane for lane in lanes
+               if lane.get("state") == "blocked"]
+    if not blocked:
+        blocks.append(("p", "No blocked lanes."))
+    else:
+        rows = []
+        for lane in blocked:
+            blocker = lane.get("blocker") or {}
+            successors = []
+            for sid in sorted(str(x) for x in
+                              (lane.get("successors") or [])):
+                child = by_id.get(sid)
+                successors.append(
+                    f"{sid} - {child.get('title')} "
+                    f"[{child.get('state')}, suggested: "
+                    f"{child.get('suggested_owner')}]"
+                    if child else f"{sid} (not on board)")
+            rows.append([str(lane.get("id") or ""),
+                         str(lane.get("title") or ""),
+                         str(blocker.get("kind") or "unknown"),
+                         str(blocker.get("detail") or ""),
+                         "; ".join(successors) or "none emitted"])
+        blocks.append(("table",
+                       ["Lane", "Title", "Blocker kind", "Detail",
+                        "Successors"],
+                       cap("blocked", rows)))
+        blocks += trunc_note("blocked", len(rows))
+
+    blocks.append(("h2", "Idle assignments"))
+    assignments = _sorted_items(
+        board.get("idle_assignments") or [],
+        lambda a: str(a.get("member") or ""))
+    if not assignments:
+        blocks.append(("p", "No idle members."))
+    else:
+        rows = [[str(a.get("member") or ""),
+                 str(a.get("lane") or ""),
+                 str(a.get("title") or "")]
+                for a in assignments]
+        blocks.append(("table", ["Member", "Lane", "Title"],
+                       cap("idle_assignments", rows)))
+        blocks += trunc_note("idle_assignments", len(rows))
+
+    blocks.append(("h2", "Merge train readiness"))
+    view = board.get("merge_train")
+    if not isinstance(view, list) or len(view) != len(train):
+        landed = {str(e.get("ref")) for e in train
+                  if e.get("state") == "landed"}
+        view = []
+        for entry in train:
+            waiting = [str(d) for d in
+                       (entry.get("depends_on") or [])
+                       if str(d) not in landed]
+            view.append({**entry,
+                         "ready": entry.get("state") != "landed"
+                         and not waiting,
+                         "waiting_on": waiting})
+    if not view:
+        blocks.append(("p", "Merge train is empty."))
+    else:
+        rows = []
+        for index, entry in enumerate(view, 1):
+            if entry.get("state") == "landed":
+                readiness = "landed"
+            elif entry.get("ready"):
+                readiness = "ready"
+            else:
+                readiness = "waiting"
+            rows.append([str(index), str(entry.get("ref") or ""),
+                         str(entry.get("title") or ""),
+                         str(entry.get("state") or ""),
+                         readiness,
+                         ", ".join(str(d) for d in
+                                   (entry.get("waiting_on")
+                                    or [])) or "-",
+                         str(entry.get("lane") or "-")])
+        blocks.append(("table",
+                       ["#", "Ref", "Title", "State", "Readiness",
+                        "Waiting on", "Lane"],
+                       cap("merge_train", rows)))
+        blocks += trunc_note("merge_train", len(rows))
+
+    blocks.append(("h2", "Decisions"))
+    if not decisions:
+        blocks.append(("p", "No decisions."))
+    else:
+        rows = []
+        for decision in decisions:
+            positions = [p for p in
+                         (decision.get("positions") or [])
+                         if isinstance(p, dict)]
+            tally = ", ".join(
+                f"{stance} "
+                f"{sum(1 for p in positions if p.get('stance') == stance)}"
+                for stance in STANCES)
+            outcome = decision.get("outcome") or {}
+            rows.append([str(decision.get("id") or ""),
+                         str(decision.get("title") or ""),
+                         str(decision.get("state") or ""),
+                         str(decision.get("proposer") or ""),
+                         tally,
+                         str(outcome.get("text") or "-")
+                         if isinstance(outcome, dict) else "-"])
+        blocks.append(("table",
+                       ["Decision", "Title", "State", "Proposer",
+                        "Positions", "Outcome"],
+                       cap("decisions", rows)))
+        blocks += trunc_note("decisions", len(rows))
+    return blocks
+
+
+def _render_text_blocks(blocks, fmt):
+    esc = _ESCAPERS[fmt]
+    lines = []
+    for block in blocks:
+        kind = block[0]
+        if kind in ("h1", "h2", "h3"):
+            level = int(kind[1])
+            if fmt == "markdown":
+                lines += ["#" * level + " " + esc(block[1]), ""]
+            else:
+                title = esc(block[1])
+                lines += [title,
+                          ("=" if level == 1 else "-")
+                          * max(3, len(title)), ""]
+        elif kind == "p":
+            lines += [esc(block[1]), ""]
+        elif kind == "table":
+            headers, rows = block[1], block[2]
+            if fmt == "markdown":
+                lines.append("| " + " | ".join(
+                    esc(h) for h in headers) + " |")
+                lines.append("| " + " | ".join(
+                    "---" for _ in headers) + " |")
+                for row in rows:
+                    lines.append("| " + " | ".join(
+                        esc(cell) for cell in row) + " |")
+            else:
+                lines.append(" | ".join(esc(h) for h in headers))
+                lines.append("-+-".join("-" * max(3, len(esc(h)))
+                                        for h in headers))
+                for row in rows:
+                    lines.append(" | ".join(
+                        esc(cell) for cell in row))
+            if not rows:
+                lines.append("(none)")
+            lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _render_html_blocks(blocks):
+    esc = _escape_html
+    out = ["<section class=\"team-os-board\">"]
+    for block in blocks:
+        kind = block[0]
+        if kind in ("h1", "h2", "h3"):
+            out.append(f"<{kind}>{esc(block[1])}</{kind}>")
+        elif kind == "p":
+            out.append(f"<p>{esc(block[1])}</p>")
+        elif kind == "table":
+            headers, rows = block[1], block[2]
+            out.append("<table><thead><tr>" + "".join(
+                f"<th>{esc(h)}</th>" for h in headers)
+                + "</tr></thead><tbody>")
+            for row in rows:
+                out.append("<tr>" + "".join(
+                    f"<td>{esc(cell)}</td>" for cell in row)
+                    + "</tr>")
+            if not rows:
+                out.append("<tr><td>(none)</td></tr>")
+            out.append("</tbody></table>")
+    out.append("</section>")
+    return "\n".join(out) + "\n"
+
+
+def _render_board(state, params, now):
+    """Render the current board, or a supplied hash-verified
+    export snapshot, as markdown / html / ascii. Deterministic
+    ordering; per-section and total caps truncate with the
+    omission named, never silently. HTML carries no script and
+    every board string is escaped in every format."""
+    fmt = _render_format(params.get("format"))
+    max_items = params.get("max_items", DEFAULT_RENDER_ITEMS)
+    if max_items is None:
+        max_items = DEFAULT_RENDER_ITEMS
+    if not isinstance(max_items, int) \
+            or isinstance(max_items, bool) \
+            or not 1 <= max_items <= MAX_RENDER_ITEMS:
+        raise TeamOSError(
+            f"max_items must be an integer in "
+            f"[1, {MAX_RENDER_ITEMS}]")
+    if params.get("board") is not None:
+        snapshot = _validated_snapshot(params.get("board"))
+        source = "supplied_snapshot"
+    else:
+        snapshot = _board_snapshot(state, now)
+        source = "current_board"
+    truncated: dict[str, int] = {}
+    blocks = _render_blocks(snapshot, source, max_items, truncated)
+    rendered = (_render_html_blocks(blocks) if fmt == "html"
+                else _render_text_blocks(blocks, fmt))
+    truncated_chars = 0
+    if len(rendered) > MAX_RENDER_CHARS:
+        footer = (f"\nTruncated: render capped at "
+                  f"{MAX_RENDER_CHARS} chars.\n")
+        truncated_chars = len(rendered) - MAX_RENDER_CHARS
+        rendered = (rendered[:MAX_RENDER_CHARS - len(footer)]
+                    + footer)
+    receipts = snapshot.get("receipts") or {}
+    return {"format": fmt,
+            "content_type": _RENDER_CONTENT_TYPES[fmt],
+            "rendered": rendered,
+            "source": source,
+            "snapshot_hash": snapshot.get("snapshot_hash"),
+            "receipt_head": receipts.get("head_hash"),
+            "receipts": receipts.get("count", 0),
+            "counts": {
+                "members": len(snapshot.get("members") or []),
+                "lanes": len(snapshot.get("lanes") or []),
+                "decisions": len(snapshot.get("decisions") or []),
+                "train": len(snapshot.get("train") or [])},
+            "caps": {"max_items_per_section": max_items,
+                     "max_chars": MAX_RENDER_CHARS},
+            "truncated": truncated,
+            "truncated_chars": truncated_chars}
+
+
 def _object_param(value, field):
     if isinstance(value, str):
         if len(value) > 1_048_576:
@@ -1731,6 +2133,10 @@ _PLAIN = (
     (re.compile(r"^heartbeat (?P<lane>\S+)"
                 r"(?: by (?P<member>\S+))?$", re.IGNORECASE),
      "heartbeat"),
+    (re.compile(r"^(?:render|show) board"
+                r"(?: as (?P<format>markdown|md|html|ascii|"
+                r"text|txt))?$", re.IGNORECASE),
+     "render_board"),
     (re.compile(r"^block (?P<lane>\S+) on (?P<blocker_kind>\w+)"
                 r"(?: by (?P<member>\S+))?"
                 r"(?:\s*:\s*(?P<detail>.+))?$", re.IGNORECASE),
@@ -1765,7 +2171,8 @@ def _plain(query: str) -> tuple[str, dict[str, Any]]:
             return action, params
     raise TeamOSError(
         "plain words not understood; try 'status board', 'who is "
-        "idle', 'export board', 'claim <title> for <member>', "
+        "idle', 'export board', 'render board as "
+        "markdown/html/ascii', 'claim <title> for <member>', "
         "'heartbeat <lane> by <member>', "
         "'block <lane> on ci by <member>: <detail>', "
         "'land <lane> by <member>: <evidence>', 'handover <lane> "
@@ -1786,12 +2193,16 @@ _ACTIONS = {
 #: Pure reads: never mutate, never save, safe on HTTP GET.
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
                 "decisions")
-#: Writes: status/board/export_board sweep and generate work, so
-#: they sit with the mutations and are POST-only at the HTTP
-#: surface. import_board/migrate_claims are in _ACTIONS; their
-#: dry_run plans mutate nothing and are never saved.
+#: Writes: status/board/export_board/render_board sweep and
+#: generate work (rendering the current board snapshots the
+#: writing board), so they sit with the mutations and are
+#: POST-only at the HTTP surface; rendering a supplied
+#: snapshot mutates nothing and is never saved.
+#: import_board/migrate_claims are in _ACTIONS; their dry_run
+#: plans mutate nothing and are never saved.
 WRITE_ACTIONS = tuple(_ACTIONS) + ("status", "board",
-                                   "export_board", "plain")
+                                   "export_board", "render_board",
+                                   "plain")
 
 
 def team_os_is_write(action: Any) -> bool:
@@ -1812,6 +2223,7 @@ def team_os(action: str = "snapshot", query: str = "",
             dry_run: bool = False, conflict_policy: str = "refuse",
             source: str = "", create_members: bool = True,
             emit_successors: bool = True,
+            format: str = "", max_items: int = DEFAULT_RENDER_ITEMS,
             ttl_seconds: int = DEFAULT_TTL_SECONDS,
             override: Any = False, path: str | None = None,
             now: float | None = None) -> dict[str, Any]:
@@ -1821,7 +2233,8 @@ def team_os(action: str = "snapshot", query: str = "",
     are receipted under the true actor; pure reads (``snapshot`` and
     friends) never mutate or save. ``status``/``board`` are writes:
     they sweep expiries and generate successor/expansion lanes;
-    ``export_board`` likewise (it snapshots the writing board).
+    ``export_board``/``render_board`` likewise (they snapshot
+    the writing board; a supplied-snapshot render saves nothing).
     ``import_board``/``migrate_claims`` require a named member
     known to the existing or incoming board unless ``dry_run``."""
     try:
@@ -1833,6 +2246,8 @@ def team_os(action: str = "snapshot", query: str = "",
             raise TeamOSError("ttl_seconds must be an integer")
         action = action.strip().lower().replace("-", "_")
         action = {"board_snapshot": "export_board",
+                  "board_render": "render_board",
+                  "render": "render_board",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
         moment = _now(now)
@@ -1850,6 +2265,7 @@ def team_os(action: str = "snapshot", query: str = "",
                   "source": source,
                   "create_members": create_members,
                   "emit_successors": emit_successors,
+                  "format": format, "max_items": max_items,
                   "ttl_seconds": ttl_seconds, "override": override}
         if action == "plain":
             action, plain_params = _plain(query)
@@ -1882,12 +2298,18 @@ def team_os(action: str = "snapshot", query: str = "",
                     elif action == "export_board":
                         result = _export_board(state, params,
                                                moment)
+                    elif action == "render_board":
+                        result = _render_board(state, params,
+                                               moment)
                     else:
                         result = _ACTIONS[action](state, params,
                                                   moment)
-                    if not (action in ("import_board",
-                                       "migrate_claims")
-                            and params.get("dry_run") is True):
+                    if not ((action in ("import_board",
+                                        "migrate_claims")
+                             and params.get("dry_run") is True)
+                            or (action == "render_board"
+                                and params.get("board")
+                                is not None)):
                         _archive(state)
                         _save(store, state)
             else:
@@ -1916,7 +2338,8 @@ def register(registry: Any) -> None:
             "receipts, merge-train state with computed readiness, a "
             "pure-read snapshot, a writing status board that "
             "sweeps expiries and assigns every idle member a lane, "
-            "hash-verified board export/import, and legacy claim "
+            "hash-verified board export/import, markdown/html/ascii "
+            "board rendering, and legacy claim "
             "migration (import/migration require a named member "
             "known to the board unless dry_run). "
             "Blocked and landed lanes emit parallel successor lanes "
@@ -1939,6 +2362,7 @@ def register(registry: Any) -> None:
             "status": Capability.DB_WRITE,
             "board": Capability.DB_WRITE,
             "export_board": Capability.DB_WRITE,
+            "render_board": Capability.DB_WRITE,
         },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
@@ -1949,7 +2373,8 @@ def register(registry: Any) -> None:
             "outputs": ["team.status-board", "team.successor-lane",
                         "team.decision-receipt", "team.merge-train",
                         "team.board-snapshot",
-                        "team.claim-migration"],
+                        "team.claim-migration",
+                        "team.board-render"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -1959,9 +2384,10 @@ def register(registry: Any) -> None:
             "action": "str — register|claim|heartbeat|block|unblock|"
                       "land|release|handover|propose|position|decide|"
                       "train_add|train_land|status|board|"
-                      "export_board|import_board|migrate_claims "
-                      "(writes) | snapshot|train|verify|members|"
-                      "lanes|decisions (pure reads) | plain",
+                      "export_board|render_board|import_board|"
+                      "migrate_claims (writes) | snapshot|train|"
+                      "verify|members|lanes|decisions (pure "
+                      "reads) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
                       "mutations; lane owner unless override)",
@@ -1999,8 +2425,13 @@ def register(registry: Any) -> None:
                               "migrated claims",
             "emit_successors": "bool — emit successors for "
                                "migrated blocked/landed claims",
+            "format": "str — markdown|html|ascii (render_board)",
+            "max_items": "int — per-section render cap, "
+                         "truncation named (render_board)",
         },
         examples=["status board", "who is idle", "export board",
+                  "render board as markdown",
+                  "render board as html",
                   "claim ci queue audit for Striker",
                   "block lane-3-ci-audit on ci by Striker: 59 runs",
                   "land lane-3-ci-audit by Striker: PR merged abc"],
@@ -2020,6 +2451,8 @@ def register(registry: Any) -> None:
                      conflict_policy: str = "refuse",
                      source: str = "", create_members: bool = True,
                      emit_successors: bool = True,
+                     format: str = "",
+                     max_items: int = DEFAULT_RENDER_ITEMS,
                      ttl_seconds: int = DEFAULT_TTL_SECONDS,
                      override: Any = False) -> dict[str, Any]:
         return team_os(
@@ -2033,5 +2466,6 @@ def register(registry: Any) -> None:
             depends_on=depends_on, board=board, claims=claims,
             dry_run=dry_run, conflict_policy=conflict_policy,
             source=source, create_members=create_members,
-            emit_successors=emit_successors,
-            ttl_seconds=ttl_seconds, override=override)
+            emit_successors=emit_successors, format=format,
+            max_items=max_items, ttl_seconds=ttl_seconds,
+            override=override)

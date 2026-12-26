@@ -411,6 +411,187 @@ class TeamOSTests(unittest.TestCase):
         self.assertEqual(out["lane"]["state"], "active")
         self.assertIsNone(out["lane"]["blocker"])
 
+    def _rich_board(self):
+        lane = self.claim(
+            title="<script>alert(1)</script> | caf\u00e9",
+            files=["nomorals/tools/team_os.py"])["lane"]["id"]
+        blocked = self.call("block", lane=lane, member="anu-muse",
+                            blocker_kind="ci",
+                            detail="queued <b>& runs")
+        assert blocked["ok"], blocked
+        for kw in ({"ref": "PR65", "title": "board migration",
+                    "lane": lane},
+                   {"ref": "PR66", "title": "render successor",
+                    "depends_on": ["PR65"]}):
+            trained = self.call("train_add", member="anu-muse", **kw)
+            assert trained["ok"], trained
+        decision = self.call("propose", member="merlin",
+                             title="Render order",
+                             proposal="markdown first")
+        self.call("position", decision=decision["decision"]["id"],
+                  member="striker", stance="support",
+                  argument="plain text travels")
+        return lane
+
+    def test_render_board_formats_and_sections(self):
+        lane = self._rich_board()
+        expected = {"markdown": "text/markdown",
+                    "html": "text/html", "ascii": "text/plain"}
+        for fmt, content_type in expected.items():
+            out = self.call("render_board", format=fmt)
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["format"], fmt)
+            self.assertEqual(out["content_type"], content_type)
+            rendered = out["rendered"]
+            for needle in ("Members and departments", "anu-muse",
+                            "queue", "Lanes by state", "blocked",
+                            "Blocked lanes and successors", lane,
+                            "Idle assignments", "Merge train "
+                            "readiness", "PR65", "ready", "PR66",
+                            "waiting", "Decisions", "Render order",
+                            "receipt head", out["receipt_head"]):
+                self.assertIn(needle, rendered, (fmt, needle))
+            self.assertEqual(out["source"], "current_board")
+            self.assertEqual(out["counts"]["members"], 4)
+
+    def test_render_board_escaping_no_script(self):
+        self._rich_board()
+        html_out = self.call("render_board", format="html")
+        self.assertNotIn("<script>", html_out["rendered"])
+        self.assertIn("&lt;script&gt;", html_out["rendered"])
+        self.assertIn("&lt;b&gt;&amp;", html_out["rendered"])
+        md = self.call("render_board", format="markdown")
+        self.assertIn("\\<script\\>", md["rendered"])
+        self.assertIn("\\|", md["rendered"])
+        ascii_out = self.call("render_board", format="text")
+        self.assertEqual(ascii_out["format"], "ascii")
+        ascii_out["rendered"].encode("ascii")  # must not raise
+        self.assertNotIn("caf\u00e9", ascii_out["rendered"])
+
+    def test_render_board_plain_words(self):
+        self._rich_board()
+        for query, fmt in (("render board", "markdown"),
+                           ("render board as markdown", "markdown"),
+                           ("render board as html", "html"),
+                           ("show board as ascii", "ascii")):
+            out = team_os(action="plain", query=query,
+                          path=self.path, now=self.now)
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["action"], "render_board")
+            self.assertEqual(out["format"], fmt)
+
+    def test_render_board_deterministic_and_snapshot(self):
+        self._rich_board()
+        first = self.call("render_board", format="markdown")
+        second = self.call("render_board", format="markdown")
+        self.assertEqual(first["rendered"], second["rendered"])
+        snapshot = self.call("export_board")["snapshot"]
+        other = os.path.join(self.tmp.name, "render-only.json")
+        out = team_os(action="render_board", format="html",
+                      board=snapshot, path=other, now=self.now)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["source"], "supplied_snapshot")
+        self.assertEqual(out["snapshot_hash"],
+                         snapshot["snapshot_hash"])
+        self.assertFalse(os.path.exists(other))
+        tampered = json.loads(json.dumps(snapshot))
+        tampered["members"][0]["name"] = "forged"
+        refused = team_os(action="render_board", board=tampered,
+                          path=other, now=self.now)
+        self.assertFalse(refused["ok"])
+
+    def test_render_board_caps_named_and_bad_input(self):
+        self._rich_board()
+        out = self.call("render_board", format="markdown",
+                        max_items=1)
+        self.assertTrue(out["ok"], out)
+        self.assertGreater(out["truncated"]["members"], 0)
+        self.assertIn("Truncated:", out["rendered"])
+        self.assertIn("max_items=1 per section", out["rendered"])
+        self.assertEqual(out["caps"]["max_items_per_section"], 1)
+        for kw in ({"format": "pdf"}, {"max_items": 0},
+                   {"max_items": 513}, {"max_items": True}):
+            refused = self.call("render_board", **kw)
+            self.assertFalse(refused["ok"], kw)
+
+    def test_registry_wrapper_forwards_board_claims_and_render(self):
+        from nomorals.tools.team_os import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kw):
+                captured["name"] = name
+                captured["kw"] = kw
+
+                def deco(fn):
+                    captured["fn"] = fn
+                    return fn
+                return deco
+
+        register(FakeRegistry())
+        self.assertEqual(captured["name"], "team_os")
+        fn = captured["fn"]
+        snapshot = self.call("export_board")["snapshot"]
+        os.environ["NOMORALS_TEAM_OS_PATH"] = self.path
+        try:
+            dry = fn(action="import_board", board=snapshot,
+                     dry_run=True, conflict_policy="skip")
+            self.assertTrue(dry["ok"], dry)
+            self.assertTrue(dry["dry_run"])
+            migrated = fn(
+                action="migrate_claims", dry_run=True,
+                source="wrapper-test",
+                claims=[{"id": "w-1", "title": "Wrapper lane",
+                         "owner": "merlin", "status": "queued"}])
+            self.assertTrue(migrated["ok"], migrated)
+            self.assertEqual(len(migrated["migrated"]), 1)
+            rendered = fn(action="render_board", format="html",
+                          max_items=2)
+            self.assertTrue(rendered["ok"], rendered)
+            self.assertEqual(rendered["format"], "html")
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+
+    def test_endpoint_render_post_only_and_post_render(self):
+        from types import SimpleNamespace
+
+        from nomorals.api.devon_endpoints import DevonEndpoints
+        self._rich_board()
+        endpoint = DevonEndpoints.__new__(DevonEndpoints)
+        os.environ["NOMORALS_TEAM_OS_PATH"] = self.path
+        try:
+            def request(command, query=None, body=None):
+                return SimpleNamespace(
+                    handler=SimpleNamespace(command=command),
+                    query=query or {}, json=lambda: body or {})
+
+            # Current-board render sweeps/generates: POST-only
+            # under the fix-head GET rule, never a GET read.
+            with self.assertRaises(Exception) as ctx:
+                endpoint.h_devon_team_os(request(
+                    "GET", {"action": "render_board"}))
+            self.assertIn("POST-only", str(ctx.exception))
+            status, _, payload = endpoint.h_devon_team_os(request(
+                "POST", body={"action": "render_board",
+                              "format": "html", "max_items": 5}))
+            self.assertEqual(status, 200)
+            out = json.loads(payload)
+            self.assertEqual(out["format"], "html")
+            self.assertIn("Team OS board", out["rendered"])
+            with self.assertRaises(Exception) as ctx:
+                endpoint.h_devon_team_os(request(
+                    "GET", {"action": "claim", "member": "merlin",
+                            "title": "sneaky"}))
+            self.assertIn("POST-only", str(ctx.exception))
+            status, _, payload = endpoint.h_devon_team_os(request(
+                "POST", body={"action": "render_board",
+                              "format": "ascii"}))
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(payload)["format"],
+                             "ascii")
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+
 
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
