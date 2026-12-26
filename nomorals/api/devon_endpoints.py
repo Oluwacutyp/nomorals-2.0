@@ -678,7 +678,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/universal-devon": "Universal God Devon status/tool-birth/coverage/ultra-light/critical-thinker receipts, silent_skips=0, fixture never live (?action=status)",
-    "POST /v1/devon/universal-devon": "Universal God Devon birth/coverage/ultralight/think/plan/verify/corpus/audit/watch (JSON {action, goal, gap, proposed_tool, proof, scenarios, steps, alternatives, corpus, receipts})",
+    "POST /v1/devon/universal-devon": "Universal God Devon birth/coverage/ultralight/think/plan/verify/corpus/audit/watch/deliver/deliver_verify plan-only no sender injection (JSON {action, goal, gap, proposed_tool, proof, scenarios, steps, alternatives, corpus, receipts, receipt})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",

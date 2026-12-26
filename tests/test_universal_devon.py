@@ -195,6 +195,64 @@ class UniversalDevonTests(unittest.TestCase):
                               receipts=[{}] * 201)
         self.assertFalse(big["ok"])
 
+    def test_deliver_plan_only_no_sender(self):
+        cov = universal_devon(action="coverage", scenarios=[
+            {"id": "a", "covered_by": "alpha"}])
+        out = universal_devon(action="deliver", receipts=[cov],
+                              authorize=True)
+        self.assertTrue(out["plan_only"])
+        self.assertEqual(out["reason"], "no_sender_injected_plan_only")
+        self.assertFalse(out["external_send_claimed"])
+        self.assertFalse(out["fixed_claimed"])
+        self.assertEqual(out["envelope"]["inline_receipts"], [])
+        self.assertTrue(universal_devon(
+            action="deliver_verify", receipt=out)["valid"])
+
+    def test_deliver_injected_sender_strict_bool(self):
+        cov = universal_devon(action="coverage", scenarios=[
+            {"id": "a", "covered_by": "alpha"}])
+        calls = []
+        out = universal_devon(action="deliver", receipts=[cov],
+                              sender=lambda e: calls.append(e) or "ok",
+                              authorize=True)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(out["sent_to_injected_sender"])
+        self.assertFalse(out["external_send_claimed"])
+        loose = universal_devon(action="deliver", receipts=[cov],
+                                sender=lambda e: calls.append(e),
+                                authorize=1)
+        self.assertTrue(loose["plan_only"])
+        self.assertEqual(len(calls), 1)
+
+    def test_deliver_dirty_advisory_never_gate(self):
+        out = universal_devon(action="deliver", receipts=[
+            {"kind": "scenario_coverage", "total": 3, "covered": 1,
+             "gaps_named": 1, "silent_skips": 0,
+             "fixture": True, "live": True}], authorize=True)
+        self.assertIn("critical_receipts_present",
+                      out["envelope"]["events"])
+        self.assertFalse(out["gating_authorized"])
+        self.assertFalse(out["fixed_claimed"])
+
+    def test_deliver_verify_forgery_refused(self):
+        cov = universal_devon(action="coverage", scenarios=[
+            {"id": "a", "covered_by": "alpha"}])
+        out = universal_devon(action="deliver", receipts=[cov])
+        forged = dict(out, external_send_claimed=True,
+                      fixed_claimed=True)
+        bad = universal_devon(action="deliver_verify", receipt=forged)
+        self.assertFalse(bad["valid"])
+        self.assertIn("external_send_claimed_forged", bad["critical"])
+
+    def test_deliver_plain_words(self):
+        cov = universal_devon(action="coverage", scenarios=[
+            {"id": "a", "covered_by": "alpha"}])
+        out = universal_devon(
+            query="deliver the universal devon watch summary",
+            receipts=[cov])
+        self.assertEqual(out["action"], "deliver")
+        self.assertTrue(out["plan_only"])
+
 
 if __name__ == "__main__":
     unittest.main()

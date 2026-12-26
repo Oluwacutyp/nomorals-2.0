@@ -31,7 +31,8 @@ from typing import Any
 __all__ = ["register", "universal_devon", "tool_birth",
            "scenario_coverage", "ultralight_measure",
            "critical_think", "verify_receipt", "heldout_corpus",
-           "audit_receipts", "watch_receipts"]
+           "audit_receipts", "watch_receipts",
+           "deliver_watch", "deliver_verify"]
 
 MAX_SCENARIOS = 500
 MAX_ALTERNATIVES = 50
@@ -459,8 +460,104 @@ def watch_receipts(receipts: Any = None) -> dict[str, Any]:
     return {"ok": True, "action": "watch", **receipt}
 
 
+def deliver_watch(receipts: Any = None, sender: Any = None,
+                  authorize: Any = None) -> dict[str, Any]:
+    """Summary-only delivery of the watch to an injected sender.
+
+    Registry/HTTP cannot inject a sender, so plan-only there.
+    Dirty watch delivers an advisory summary, never a gate.
+    external_send_claimed/fixed_claimed always False.
+    """
+    watch = watch_receipts(receipts)
+    if not watch.get("ok"):
+        return watch
+    audit = audit_receipts(receipts)
+    envelope = {
+        "kind": "universal_devon_delivery_envelope",
+        "events": list(watch["events"]),
+        "critical_count": watch["critical_count"],
+        "silent_skips": watch["silent_skips"],
+        "silent_skips_unknown": audit["silent_skips_unknown"],
+        "receipts": audit["receipts"], "kinds": audit["kinds"],
+        "audit_hash": audit["receipt_hash"],
+        "watch_hash": watch["receipt_hash"],
+        "summary_only": True, "inline_receipts": [],
+    }
+    envelope["delivery_key"] = _hash(envelope)
+    sent = False
+    sender_hash = None
+    if authorize is not True:
+        reason = "authorize_not_strict_true_plan_only"
+    elif sender is None:
+        reason = "no_sender_injected_plan_only"
+    elif not callable(sender):
+        reason = "sender_not_callable_plan_only"
+    else:
+        result = sender(dict(envelope))
+        sender_hash = _hash({"sender_result": repr(result)})
+        sent, reason = True, "injected_sender_called_once"
+    receipt = {
+        "kind": "universal_devon_delivery", "envelope": envelope,
+        "delivery_key": envelope["delivery_key"],
+        "sent_to_injected_sender": sent, "plan_only": not sent,
+        "reason": reason, "sender_result_hash": sender_hash,
+        "external_send_claimed": False, "fixed_claimed": False,
+        "gating_authorized": False,
+        "fixture_counts_as_live": False, "silent_skips": 0,
+        "live": False, "fixture": False,
+    }
+    receipt["receipt_hash"] = _hash(receipt)
+    return {"ok": True, "action": "deliver", **receipt}
+
+
+def deliver_verify(receipt: Any = None) -> dict[str, Any]:
+    try:
+        rec = _parse(receipt, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be JSON object")
+    if not isinstance(rec, dict) or "receipt_hash" not in rec:
+        return _err("bad_input", "delivery receipt_hash required")
+    body = {k: v for k, v in rec.items()
+            if k not in ("ok", "action", "receipt_hash")}
+    critical = []
+    if _hash(body) != rec["receipt_hash"]:
+        critical.append("receipt_hash_mismatch")
+    env = rec.get("envelope")
+    if isinstance(env, dict):
+        env_body = {k: v for k, v in env.items()
+                    if k != "delivery_key"}
+        if _hash(env_body) != env.get("delivery_key"):
+            critical.append("delivery_key_mismatch")
+        if rec.get("delivery_key") != env.get("delivery_key"):
+            critical.append("delivery_key_receipt_mismatch")
+        if env.get("inline_receipts"):
+            critical.append("inline_receipts_present")
+    else:
+        critical.append("envelope_missing")
+    if rec.get("external_send_claimed"):
+        critical.append("external_send_claimed_forged")
+    if rec.get("fixed_claimed"):
+        critical.append("fixed_claimed_forged")
+    if rec.get("gating_authorized"):
+        critical.append("gating_authorized_forged")
+    if rec.get("fixture") and rec.get("live"):
+        critical.append("fixture_claimed_live")
+    if rec.get("fixture_counts_as_live"):
+        critical.append("fixture_counts_as_live_claim")
+    if rec.get("sent_to_injected_sender") and \
+            not rec.get("sender_result_hash"):
+        critical.append("sent_without_sender_hash")
+    if rec.get("plan_only") and rec.get("sender_result_hash"):
+        critical.append("plan_only_with_sender_hash")
+    return {"ok": True, "action": "deliver_verify",
+            "valid": not critical, "critical": critical,
+            "external_send_claimed": False, "fixed_claimed": False,
+            "live": False, "fixture": False}
+
+
 _ACTIONS = ("status", "birth", "coverage", "ultralight", "think",
-            "plan", "verify", "corpus", "audit", "watch")
+            "plan", "verify", "corpus", "audit", "watch",
+            "deliver", "deliver_verify")
 
 
 def universal_devon(action: str = "status", query: str = "",
@@ -472,7 +569,8 @@ def universal_devon(action: str = "status", query: str = "",
                     baseline_tokens: Any = None,
                     question: str = "", alternatives: Any = None,
                     receipt: Any = None, corpus: Any = None,
-                    receipts: Any = None) -> dict[str, Any]:
+                    receipts: Any = None, sender: Any = None,
+                    authorize: Any = None) -> dict[str, Any]:
     act = (action or "status").strip().lower()
     q = (query or "").strip().lower()
     if act == "status" and q:
@@ -487,6 +585,8 @@ def universal_devon(action: str = "status", query: str = "",
             act = "think"
         elif "corpus" in q or "held" in q:
             act = "corpus"
+        elif "deliver" in q:
+            act = "deliver"
         elif "audit" in q:
             act = "audit"
         elif "watch" in q:
@@ -501,7 +601,8 @@ def universal_devon(action: str = "status", query: str = "",
                 "receipts": ["tool_birth", "scenario_coverage",
                              "ultralight_measure", "critical_think",
                              "heldout_corpus", "universal_devon_audit",
-                             "universal_devon_watch"],
+                             "universal_devon_watch",
+                             "universal_devon_delivery"],
                 "silent_skips": 0, "live": False, "fixture": False}
     if act == "birth":
         return tool_birth(goal, gap, proposed_tool, proof, registry_names)
@@ -520,6 +621,11 @@ def universal_devon(action: str = "status", query: str = "",
         return audit_receipts(receipts)
     if act == "watch":
         return watch_receipts(receipts)
+    if act == "deliver":
+        return deliver_watch(receipts, sender=sender,
+                             authorize=authorize)
+    if act == "deliver_verify":
+        return deliver_verify(receipt)
     if act == "plan":
         cov = scenario_coverage(scenarios)
         if not cov.get("ok"):
@@ -577,7 +683,7 @@ def register(registry: Any) -> None:
             "idempotency": "true", "surfaces": ["brain", "http"]}},
         parameters={
             "action": "str — status|birth|coverage|ultralight|think|"
-                      "plan|verify|corpus|audit|watch",
+                      "plan|verify|corpus|audit|watch|deliver|deliver_verify",
             "query": "str — plain words",
             "goal": "str", "gap": "str — named capability gap",
             "proposed_tool": "JSON {name}",
@@ -589,11 +695,13 @@ def register(registry: Any) -> None:
             "alternatives": "JSON list [{id, argument, score, risks}]",
             "corpus": "JSON list [{id, split, fixture, source, "
                       "provenance, covered_by|gap}]",
-            "receipts": "JSON list of receipts to audit/watch",
+            "receipts": "JSON list of receipts to audit/watch/deliver",
+            "receipt": "JSON delivery receipt to verify",
         },
         examples=["birth a new tool for this gap",
                   "scenario coverage for all cases",
-                  "ultra light measure this reasoning"],
+                  "ultra light measure this reasoning",
+                  "deliver the universal devon watch summary"],
     )
     def universal_devon_tool(action: str = "status", query: str = "",
                              goal: str = "", gap: str = "",
