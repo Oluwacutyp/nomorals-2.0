@@ -8,19 +8,33 @@ import json
 import pytest
 
 from nomorals.platform_gaps import SlashCommand
-from nomorals.social.chat.route_router import (
-    DuplicateDeliveryError, RouteHealth)
+from nomorals.social.chat.route_router import DuplicateDeliveryError, RouteHealth
 from nomorals.social.chat.transport_seams import (
-    GAP_WIRING, DeliveryUnknown, FakeRouteTransport, HealthTracker,
-    RouteUnsupported, SecretRef, TransportConfig, TransportConfigError,
-    TransportPool, TransportRefusal, TransportUnavailable,
-    build_gap_services, build_transport_pool, classify_reply,
-    make_baileys_transport, make_discord_transport,
-    make_telegram_bot_transport, make_telegram_userbot_transport,
-    make_wa_cloud_transport, make_whatsmeow_transport, parse_secret_ref,
-    redact_secrets, wa_gap_bridge_cmd)
-from nomorals.social.chat.wave26_adapters import (
-    birthday_text_intent, emoji_reaction_intent)
+    GAP_WIRING,
+    DeliveryUnknown,
+    FakeRouteTransport,
+    HealthTracker,
+    RouteUnsupported,
+    SecretRef,
+    TransportConfig,
+    TransportConfigError,
+    TransportPool,
+    TransportRefusal,
+    TransportUnavailable,
+    build_gap_services,
+    build_transport_pool,
+    classify_reply,
+    make_baileys_transport,
+    make_discord_transport,
+    make_telegram_bot_transport,
+    make_telegram_userbot_transport,
+    make_wa_cloud_transport,
+    make_whatsmeow_transport,
+    parse_secret_ref,
+    redact_secrets,
+    wa_gap_bridge_cmd,
+)
+from nomorals.social.chat.wave26_adapters import birthday_text_intent, emoji_reaction_intent
 
 RAW_TG_TOKEN = "123456789:" + "A" * 35
 
@@ -236,8 +250,7 @@ def test_discord_rest_envelope_send_and_react():
 
 def test_discord_send_media_rest_only_is_unsupported_not_faked():
     transport = make_discord_transport(lambda p, pl: {"ok": True})
-    from nomorals.social.chat.wave26_adapters import (
-        birthday_cake_sticker_intent, plan)
+    from nomorals.social.chat.wave26_adapters import birthday_cake_sticker_intent, plan
     envelopes, _ = plan(birthday_cake_sticker_intent(
         tenant_id="t", platform="discord", chat_id="5",
         intent={}, sticker_path="/tmp/cake.webp"))

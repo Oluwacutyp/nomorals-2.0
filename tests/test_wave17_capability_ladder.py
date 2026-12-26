@@ -18,8 +18,13 @@ from pathlib import Path
 
 import pytest
 
-from nomorals.capability_ladder import (MISSIONS, ClaimError, provider_gate,
-                                        run_ladder, validate_claims)
+from nomorals.capability_ladder import (
+    MISSIONS,
+    ClaimError,
+    provider_gate,
+    run_ladder,
+    validate_claims,
+)
 from nomorals.capability_ladder.variants import VARIANT_BUILDERS
 
 REPO = Path(__file__).resolve().parents[1]

@@ -37,7 +37,6 @@ from nomorals.voice.tts import (
     select_backends,
 )
 
-
 # --------------------------------------------------------------------------
 # fakes
 

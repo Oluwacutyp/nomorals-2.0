@@ -17,7 +17,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 from nomorals.wisdom import (
-    Answer,
     CanonCorpus,
     CorpusError,
     EmbeddingError,
@@ -735,8 +734,8 @@ class IngestorSweepTests(unittest.TestCase):
             ing.search("x", sources=("atlantis",))
 
     def test_search_all_fail_raises(self):
-        from nomorals.wisdom.errors import IngestError
         from nomorals.core.errors import NoMoralsError
+        from nomorals.wisdom.errors import IngestError
 
         def boom(url):
             raise NoMoralsError("down", retryable=False)

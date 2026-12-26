@@ -11,8 +11,8 @@ import pkgutil
 import nomorals.impossible as impossible_pkg
 from nomorals.impossible import _learning
 from nomorals.impossible.constants import (
-    C,
     MATERIALS,
+    C,
     Material,
     get_material,
     pareto_front,

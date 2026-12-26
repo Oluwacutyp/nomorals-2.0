@@ -20,8 +20,6 @@ import ast
 import collections
 import pathlib
 
-import pytest
-
 from nomorals.core.lanes import audit_work_kind_declarations, work_kind
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -254,12 +252,11 @@ def test_io_and_unknown_migrated_pools_run():
     assert parallel_map(lambda n: n + 1, [1, 2, 3],
                         workers=2) == [2, 3, 4]
 
-    from nomorals.security.social_enum import enum_username
-
     # No network: an empty wanted set via unknown site filter is
     # not available, so just pin the migrated constructor shape by
     # importing the declared pool class it now uses.
     import nomorals.security.social_enum as social_enum
+    from nomorals.security.social_enum import enum_username
     assert social_enum.FarmThreadPoolExecutor is not None
     assert callable(enum_username)
 

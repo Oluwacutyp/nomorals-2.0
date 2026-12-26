@@ -446,7 +446,7 @@ def test_endpoint_and_brain_tool_parity(tmp_path, monkeypatch):
     assert exc.value.status == 403
     monkeypatch.setattr(tool_module, "_CLIENT", client)
 
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/voicestudio",
             "devon_voicestudio") in ROUTES
     assert ("POST", "/v1/devon/voicestudio",

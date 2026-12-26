@@ -23,8 +23,7 @@ import time
 
 import pytest
 
-from nomorals.core.farm_executor import (
-    FarmThreadPoolExecutor, farm_thread_pool_stats)
+from nomorals.core.farm_executor import FarmThreadPoolExecutor, farm_thread_pool_stats
 
 
 def _job(i):

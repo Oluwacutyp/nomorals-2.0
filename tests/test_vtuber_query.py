@@ -15,17 +15,19 @@ from nomorals.media.vtuber.act import Act
 from nomorals.media.vtuber.character import Character
 from nomorals.media.vtuber.errors import VtuberError
 from nomorals.tools.vtuber import (
-    VTUBER_QUERY_ACTIONS, format_vtuber_query, register,
-    vtuber_is_write, vtuber_query)
+    VTUBER_QUERY_ACTIONS,
+    format_vtuber_query,
+    register,
+    vtuber_is_write,
+    vtuber_query,
+)
 
 
 @pytest.fixture(autouse=True)
 def _clean_all(monkeypatch):
     monkeypatch.setenv("NM_VTUBER_SAY_TTS", "off")
-    from nomorals.media.cloudcam.registry import (
-        reset_sessions as reset_cloudcam)
-    from nomorals.media.rig.registry import (
-        reset_sessions as reset_rig)
+    from nomorals.media.cloudcam.registry import reset_sessions as reset_cloudcam
+    from nomorals.media.rig.registry import reset_sessions as reset_rig
     reset_shows()
     reset_cloudcam()
     reset_rig()
@@ -407,7 +409,7 @@ def test_endpoint_brain_chat_cli_parity(tmp_path, monkeypatch):
                                    command=command))
         assert exc.value.status == code, (query, body)
 
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/vtuber", "devon_vtuber") in ROUTES
     assert ("POST", "/v1/devon/vtuber",
             "devon_vtuber") in ROUTES
@@ -442,8 +444,7 @@ def test_endpoint_brain_chat_cli_parity(tmp_path, monkeypatch):
         tools["vtuber"](action="live", node="demo",
                         params={"detach": "false"})
 
-    from nomorals.agents.partner.runtime_mocap import (
-        RuntimeMocapMixin)
+    from nomorals.agents.partner.runtime_mocap import RuntimeMocapMixin
     mixin = RuntimeMocapMixin()
     assert "characters:" in mixin._control_vtuber("list", "t")
     assert '"act": "opener"' in mixin._control_vtuber(

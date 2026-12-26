@@ -1,6 +1,5 @@
 """Wave 165: vectorcraft parity composition."""
-from nomorals.tools.vectorcraft import (
-    format_vectorcraft_query, vectorcraft_query)
+from nomorals.tools.vectorcraft import format_vectorcraft_query, vectorcraft_query
 
 
 def _runner(calls):

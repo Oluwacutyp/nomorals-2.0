@@ -176,7 +176,7 @@ def test_media_jobs_failure_and_cancel_labels():
 
 
 def test_craft_run_ok_field_and_levels_honesty():
-    from nomorals.craft.levels import cap_claim, derive_level, LevelFacts
+    from nomorals.craft.levels import LevelFacts, cap_claim, derive_level
     assert cap_claim("L5", []) == 0
     assert derive_level(LevelFacts()).level is None
     # run_goal's ok contract is exercised via department QA; here we

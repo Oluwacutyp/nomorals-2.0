@@ -23,13 +23,14 @@ import threading
 import time
 from types import SimpleNamespace
 
-from nomorals.community.economy_jobs import (
-    deliver_pending_sparks, run_economy_claim_tick_once)
-from nomorals.social.chat.group_surface import (
-    GroupStore, GroupSurface)
+from nomorals.community.economy_jobs import deliver_pending_sparks, run_economy_claim_tick_once
+from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 from nomorals.social.chat.notification_ledger import (
-    NotificationLedger, content_fingerprint,
-    is_own_system_notification, redact_phones)
+    NotificationLedger,
+    content_fingerprint,
+    is_own_system_notification,
+    redact_phones,
+)
 from nomorals.social.chat.typography import Card, render_card
 
 NOW = time.time() - (time.time() % 86400) + 12 * 3600
@@ -372,8 +373,7 @@ def test_gateway_bot_start_delivers_pending_once(tmp_path):
     """End-to-end door: /start sparks in a bot DM delivers the
     queued card through the gateway, then the menu turn still
     dispatches; a second /start re-sends nothing."""
-    from nomorals.social.chat.base import (
-        ChatAdapter, ChatMessage, ChatRef, SendResult)
+    from nomorals.social.chat.base import ChatAdapter, ChatMessage, ChatRef, SendResult
     from nomorals.social.chat.gateway import ChatGateway
 
     class Adapter(ChatAdapter):

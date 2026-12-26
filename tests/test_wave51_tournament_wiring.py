@@ -55,8 +55,7 @@ class _ArenaCase(unittest.TestCase):
             kind, tail, ctx, arena=self.arena, now=now)
 
     def menu_text(self, text, ctx=None, now=NOW):
-        from nomorals.arena.binding import (
-            handle_arena_menu_text)
+        from nomorals.arena.binding import handle_arena_menu_text
         if ctx is None:
             self._seq += 1
             ctx = _ctx(message_id=f"m{self._seq}")
@@ -64,8 +63,7 @@ class _ArenaCase(unittest.TestCase):
             text, ctx, arena=self.arena, now=now)
 
     def hub(self):
-        from nomorals.arena.departments import (
-            resolve_departments)
+        from nomorals.arena.departments import resolve_departments
         return resolve_departments(arena=self.arena)
 
     def fund(self, member="ada", amount=20000, tenant=TENANT):
@@ -78,10 +76,8 @@ class _ArenaCase(unittest.TestCase):
 class CatalogPinningTests(_ArenaCase):
     def test_tournament_catalog_pinned_everywhere(self):
         from nomorals.arena import binding, departments
-        from nomorals.arena.tournament import (
-            tournament_integrator_bundle)
-        from nomorals.social.chat import control, parity, \
-            wa_routes
+        from nomorals.arena.tournament import tournament_integrator_bundle
+        from nomorals.social.chat import control, parity, wa_routes
 
         bundle = tournament_integrator_bundle()
         kinds = [e["command"] for e in bundle["catalog"]]

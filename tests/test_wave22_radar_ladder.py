@@ -7,20 +7,30 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from nomorals.capability_ladder.daily import (
-    DAILY_JOB, TICK_TOOL, ensure_daily_ladder, ensure_daily_ladder_job,
-    register_daily_tick_tool, run_daily_tick)
+    DAILY_JOB,
+    TICK_TOOL,
+    ensure_daily_ladder,
+    ensure_daily_ladder_job,
+    run_daily_tick,
+)
 from nomorals.capability_ladder.evolution import load_history
 from nomorals.core.lanes import IDLE_CATEGORIES
 from nomorals.tech_radar import TechRadar, TechRadarDepartment
 from nomorals.tech_radar.producers import (
-    DepartmentBenchmarkProducer, DependencyDriftProducer,
-    LiveFetcherProducer, PlatformMatrixProducer, ProducerContext,
-    StaleAssumptionProducer, default_producers, ladder_inputs,
-    producer_idle_schedule, run_local_producers, run_producers,
-    write_ladder_inputs)
+    DepartmentBenchmarkProducer,
+    DependencyDriftProducer,
+    LiveFetcherProducer,
+    PlatformMatrixProducer,
+    ProducerContext,
+    StaleAssumptionProducer,
+    default_producers,
+    ladder_inputs,
+    producer_idle_schedule,
+    run_local_producers,
+    run_producers,
+    write_ladder_inputs,
+)
 
 NOW = 1_800_000_000.0
 

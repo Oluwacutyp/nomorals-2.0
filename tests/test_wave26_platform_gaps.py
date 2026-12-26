@@ -13,11 +13,26 @@ from pathlib import Path
 import pytest
 
 from nomorals.platform_gaps import (
-    ComponentRow, DiscordBotRoute, FakeTransport, GapError,
-    LinkPreviewOptions, SlashCommand, CommandOption, TelegramGapService,
-    WhatsAppGapService, build_deep_link, build_startapp_link, button,
-    compute_permissions, modal, parse_deep_link, parse_start_payload,
-    permission_bits, select_menu, verify_login_widget, voice_speed_plan,
+    CommandOption,
+    ComponentRow,
+    DiscordBotRoute,
+    FakeTransport,
+    GapError,
+    LinkPreviewOptions,
+    SlashCommand,
+    TelegramGapService,
+    WhatsAppGapService,
+    build_deep_link,
+    build_startapp_link,
+    button,
+    compute_permissions,
+    modal,
+    parse_deep_link,
+    parse_start_payload,
+    permission_bits,
+    select_menu,
+    verify_login_widget,
+    voice_speed_plan,
 )
 from nomorals.tech_radar.platform_parity import CATALOG, counts, verify_evidence
 

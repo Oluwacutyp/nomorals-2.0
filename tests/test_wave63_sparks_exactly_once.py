@@ -22,14 +22,11 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from nomorals.community.economy_jobs import (
-    run_economy_claim_tick_once)
-from nomorals.social.chat.group_surface import (
-    GroupStore, GroupSurface)
-from nomorals.social.chat.notification_ledger import (
-    NotificationLedger)
-
+from nomorals.community.economy_jobs import run_economy_claim_tick_once
+from nomorals.social.chat.group_surface import GroupStore, GroupSurface
+from nomorals.social.chat.notification_ledger import NotificationLedger
 from tests.frozen_clock import MIDDAY_TS as NOW  # noon anchor; every consumer takes now=
+
 BOT = "telegram-bot:-100111"
 USERBOT = "telegram:-100111"
 DM = "telegram-bot:111"
@@ -219,8 +216,7 @@ def test_ephemeral_adapter_parses_and_carries_buttons():
 
 
 def _rt(surface):
-    from nomorals.agents.partner.runtime_group import (
-        RuntimeGroupMixin)
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     class _RT(RuntimeGroupMixin):
         pass
@@ -268,8 +264,7 @@ def test_dm_scoped_buttons_actually_claim(tmp_path):
     assert "not in" in str(getattr(out, "text", out))
     assert surface.economy.balance(BOT, "999") == stranger_before
     # the actual button action (scope token) resolves in DM too
-    from nomorals.social.chat.notification_ledger import (
-        group_scope_token)
+    from nomorals.social.chat.notification_ledger import group_scope_token
 
     out = rt._control_balance(_dm_msg(), group_scope_token(BOT))
     assert "group command" not in str(getattr(out, "text", out))

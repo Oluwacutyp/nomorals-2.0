@@ -13,9 +13,16 @@ from __future__ import annotations
 import unittest
 
 from nomorals.agents.weather import (
-    CurrentConditions, DayForecast, GeocodeUnavailable, Place,
-    Weather, WeatherAlert, format_weather_query, parse_hourly,
-    weather_query)
+    CurrentConditions,
+    DayForecast,
+    GeocodeUnavailable,
+    Place,
+    Weather,
+    WeatherAlert,
+    format_weather_query,
+    parse_hourly,
+    weather_query,
+)
 
 LAGOS = Place("Lagos", 6.52, 3.37, "Africa/Lagos", "Nigeria", "Lagos")
 ACCRA = Place("Accra", 5.60, -0.19, "Africa/Accra", "Ghana", "")

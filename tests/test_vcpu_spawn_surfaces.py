@@ -13,12 +13,9 @@ from __future__ import annotations
 
 import argparse
 import statistics
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-
-import pytest
 
 from nomorals.workspace import Workspace
 from nomorals.workspace.spawn import (

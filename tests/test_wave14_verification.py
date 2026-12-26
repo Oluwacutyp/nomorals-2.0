@@ -15,15 +15,6 @@ import json
 import pytest
 
 import nomorals.verification as ver
-import nomorals.verification.department
-import nomorals.verification.direction
-import nomorals.verification.domains
-import nomorals.verification.intake
-import nomorals.verification.ledger
-import nomorals.verification.matrix
-import nomorals.verification.qa
-import nomorals.verification.records
-import nomorals.verification.report
 from nomorals.verification import department as dept
 from nomorals.verification.matrix import _apply_ledger
 from nomorals.verification.records import Row

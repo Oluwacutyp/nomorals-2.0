@@ -12,43 +12,95 @@ from pathlib import Path
 import pytest
 
 from nomorals.device_takeover.apps import AppAutomator, backend_for
-from nomorals.device_takeover.benchmark import (run_benchmark,
-                                                surpass_matrix)
+from nomorals.device_takeover.benchmark import run_benchmark, surpass_matrix
 from nomorals.device_takeover.department import (
-    capability_matrix, qa_self_check, run_device_takeover_department,
-    self_proof, sizing, specialist_registry)
+    capability_matrix,
+    qa_self_check,
+    run_device_takeover_department,
+    self_proof,
+    sizing,
+    specialist_registry,
+)
 from nomorals.device_takeover.deployment import (
-    Deployer, ManyHands, PerfectRecall, beyond_human_profile,
-    deploy_fanout, stephanie_system_example)
+    Deployer,
+    ManyHands,
+    PerfectRecall,
+    beyond_human_profile,
+    deploy_fanout,
+    stephanie_system_example,
+)
 from nomorals.device_takeover.devices import (
-    CAPABILITIES, Device, DeviceKind, DeviceRegistry, Display,
-    OSKind, Transport, best_route, capability_plan, route_failover,
-    sizing_for)
-from nomorals.device_takeover.drivers import (
-    DriverRegistry, UnboundDriver, make_fake_device)
+    CAPABILITIES,
+    Device,
+    DeviceKind,
+    DeviceRegistry,
+    Display,
+    OSKind,
+    Transport,
+    best_route,
+    capability_plan,
+    route_failover,
+    sizing_for,
+)
+from nomorals.device_takeover.drivers import DriverRegistry, UnboundDriver, make_fake_device
 from nomorals.device_takeover.errors import (
-    AmbiguousGroundingError, DriverUnboundError, GroundingError,
-    NotGrantedError, OwnerActiveError, SovereigntyError,
-    StoppedError)
+    AmbiguousGroundingError,
+    DriverUnboundError,
+    GroundingError,
+    NotGrantedError,
+    OwnerActiveError,
+    SovereigntyError,
+    StoppedError,
+)
 from nomorals.device_takeover.games import (
-    GameLoop, GameProfile, SkillMemory, install_fake_game,
-    intent_to_action)
+    GameLoop,
+    GameProfile,
+    SkillMemory,
+    install_fake_game,
+    intent_to_action,
+)
 from nomorals.device_takeover.host import (
-    FakeHostLeg, HostEmbodiment, HostSubsystem, SUBSYSTEMS,
-    UnboundHostLeg, native_presence_plan, os_internals_map)
+    SUBSYSTEMS,
+    FakeHostLeg,
+    HostEmbodiment,
+    HostSubsystem,
+    UnboundHostLeg,
+    native_presence_plan,
+    os_internals_map,
+)
 from nomorals.device_takeover.inputs import (
-    Click, GamepadInput, InputExecutor, KeyPress, Pinch, Swipe,
-    TouchTap, parse_chord, smooth_path, translate_action,
-    typing_plan)
-from nomorals.device_takeover.loop import (
-    ScriptedPlanner, TaskSpec, TakeoverLoop, run_parallel)
+    Click,
+    GamepadInput,
+    InputExecutor,
+    KeyPress,
+    Pinch,
+    Swipe,
+    TouchTap,
+    parse_chord,
+    smooth_path,
+    translate_action,
+    typing_plan,
+)
+from nomorals.device_takeover.loop import ScriptedPlanner, TakeoverLoop, TaskSpec, run_parallel
 from nomorals.device_takeover.provision import (
-    ProvisionRoute, Provisioner, ToolNeed, known_tool_catalogue)
+    Provisioner,
+    ProvisionRoute,
+    ToolNeed,
+    known_tool_catalogue,
+)
 from nomorals.device_takeover.sovereignty import OwnerGate, Scope
 from nomorals.device_takeover.vision import (
-    CoordinateMapper, Element, Frame, Rect, VisionPipeline,
-    describe_frame, diff_frames, find_elements, ground,
-    wait_for_stable)
+    CoordinateMapper,
+    Element,
+    Frame,
+    Rect,
+    VisionPipeline,
+    describe_frame,
+    diff_frames,
+    find_elements,
+    ground,
+    wait_for_stable,
+)
 
 OWNER = "stephanie"
 

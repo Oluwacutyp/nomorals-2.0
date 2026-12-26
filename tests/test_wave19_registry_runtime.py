@@ -12,7 +12,6 @@ stop/restart) feeding the bot-primary/companion-fallback
 router.  Hidden members stay unknown; announcements deliver
 exactly once; no real traffic, no credentials anywhere.
 """
-import asyncio
 import os
 import sys
 import threading
@@ -20,14 +19,27 @@ import threading
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.community.companion_sync import (
-    AnnouncementOutbox, BotMtprotoProvisioning,
-    BotMtprotoSyncEngine, CompanionSyncConfig, ConsentStore,
-    FloodWaitError, GroupSyncPolicyStore, IdentityLedger,
-    MtprotoSessionConfig, MtprotoSessionSource,
-    RegistrySyncRuntime, RosterSyncRouter, classify_mtproto_error)
+    AnnouncementOutbox,
+    BotMtprotoProvisioning,
+    BotMtprotoSyncEngine,
+    CompanionSyncConfig,
+    ConsentStore,
+    FloodWaitError,
+    GroupSyncPolicyStore,
+    IdentityLedger,
+    MtprotoSessionConfig,
+    MtprotoSessionSource,
+    RegistrySyncRuntime,
+    RosterSyncRouter,
+    classify_mtproto_error,
+)
 from nomorals.community.member_registry import (
-    CallableRosterAdapter, MemberRegistry, MemberRegistryRuntime,
-    RegistryRuntimeConfig, RosterFetch)
+    CallableRosterAdapter,
+    MemberRegistry,
+    MemberRegistryRuntime,
+    RegistryRuntimeConfig,
+    RosterFetch,
+)
 
 NOW = 1_800_000_000.0
 G = "telegram:-100123"

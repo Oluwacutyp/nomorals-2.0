@@ -8,7 +8,6 @@ and the `nm wisdom practice --chat` handoff.
 from __future__ import annotations
 
 import io
-import json
 import tempfile
 import threading
 import time
@@ -19,8 +18,7 @@ from types import SimpleNamespace
 from nomorals.agents.partner.runtime_wisdom import RuntimeWisdomMixin
 from nomorals.cmdline.commands.wisdom import _cmd_wisdom
 from nomorals.social.chat.control import help_text, list_catalog, parse_control
-from nomorals.wisdom import (PracticeError, PracticeGuide, SAFETY_TEXT,
-                             WisdomChatManager)
+from nomorals.wisdom import SAFETY_TEXT, PracticeError, PracticeGuide, WisdomChatManager
 from nomorals.wisdom import chat_session as chat_session_mod
 
 

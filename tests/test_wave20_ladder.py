@@ -20,11 +20,17 @@ from pathlib import Path
 
 import pytest
 
-from nomorals.capability_ladder import (MISSIONS, WAVE20_MISSIONS,
-                                        EvolutionError, default_state_dir,
-                                        ledger_path, load_history,
-                                        record_run, run_ladder,
-                                        velocity_report)
+from nomorals.capability_ladder import (
+    MISSIONS,
+    WAVE20_MISSIONS,
+    EvolutionError,
+    default_state_dir,
+    ledger_path,
+    load_history,
+    record_run,
+    run_ladder,
+    velocity_report,
+)
 from nomorals.capability_ladder.variants import VARIANT_BUILDERS
 
 REPO = Path(__file__).resolve().parents[1]

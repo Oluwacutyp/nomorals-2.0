@@ -16,7 +16,6 @@ credentials, no real traffic. State lives under a temp NM_HOME.
 
 from __future__ import annotations
 
-import os
 import stat
 import sys
 import time

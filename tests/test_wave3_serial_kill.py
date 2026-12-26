@@ -10,7 +10,6 @@ defensively; explicit env overrides win.
 """
 from __future__ import annotations
 
-import asyncio
 import threading
 import time
 import uuid

@@ -23,16 +23,28 @@ import pytest
 
 from nomorals.arena.card_photo_lane import CardPhotoLane
 from nomorals.arena.motion_card_delivery import (
-    MOTION_KINDS, arena_moment_card_actions,
-    build_arena_moment_card_packet, build_festival_card_packet,
-    build_motion_card_packet, catalog_entries, control_entries,
-    deliver_motion_card_photo, deliver_telegram_live_edit,
+    MOTION_KINDS,
+    arena_moment_card_actions,
+    build_arena_moment_card_packet,
+    build_festival_card_packet,
+    build_motion_card_packet,
+    catalog_entries,
+    control_entries,
+    deliver_motion_card_photo,
+    deliver_telegram_live_edit,
     deliver_telegram_live_edit_adapter,
-    deliver_whatsapp_motion_card, festival_card_actions,
-    motion_card_media_head, motion_card_reply_note,
-    motion_card_result, motion_wiring_bundle, parse_motion_args,
-    parity_cells, poster_spec, telegram_live_edit_frames,
-    whatsapp_leg_label)
+    deliver_whatsapp_motion_card,
+    festival_card_actions,
+    motion_card_media_head,
+    motion_card_reply_note,
+    motion_card_result,
+    motion_wiring_bundle,
+    parity_cells,
+    parse_motion_args,
+    poster_spec,
+    telegram_live_edit_frames,
+    whatsapp_leg_label,
+)
 from nomorals.designux.card_atelier import pillow_status
 from nomorals.social.chat.live_edit import LiveEditTransport
 

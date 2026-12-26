@@ -15,7 +15,6 @@ Acceptance criteria covered:
 from __future__ import annotations
 
 import io
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,7 +27,6 @@ from nomorals.llm.base import LLMProvider, LLMResponse, Message, SamplingParams,
 from nomorals.llm.providers.mock import MockProvider
 from nomorals.llm.router import LLMRouter
 from nomorals.tools import vision as V
-
 
 # ── fakes ────────────────────────────────────────────────────────────────────
 

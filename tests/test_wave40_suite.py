@@ -1,8 +1,7 @@
 """Wave 40 suite: timeout-chunk bisect root fixes pinned —
 progression capability, classify cache copy law, code-graph
 search prefilter equivalence."""
-from nomorals.core.policy import (
-    PROGRESSION_GRANTABLE, Capability, CapabilitySet, Policy)
+from nomorals.core.policy import PROGRESSION_GRANTABLE, Capability, CapabilitySet, Policy
 
 
 def test_research_advanced_is_grantable_and_registered():

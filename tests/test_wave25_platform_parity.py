@@ -10,9 +10,19 @@ import re
 
 from nomorals.tech_radar.models import SignalKind
 from nomorals.tech_radar.platform_parity import (
-    CATALOG, Feature, ParityStatus, PlatformParityProducer, audit,
-    catalog, catalog_dict, counts, gap_report, main, render_markdown,
-    signals_for_gaps, verify_evidence,
+    CATALOG,
+    Feature,
+    ParityStatus,
+    PlatformParityProducer,
+    audit,
+    catalog,
+    catalog_dict,
+    counts,
+    gap_report,
+    main,
+    render_markdown,
+    signals_for_gaps,
+    verify_evidence,
 )
 
 PLATFORMS = {"whatsapp", "telegram", "discord"}

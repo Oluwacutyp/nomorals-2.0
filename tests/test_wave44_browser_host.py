@@ -11,18 +11,36 @@ import time
 import pytest
 
 from nomorals.device_takeover.browser_host import (
-    BrowserEngine, BrowserHost, BrowserHostError, DisplayMode,
-    ExtensionSpec, FakeBrowserHostDriver, HostDisplayProbe,
-    HostedProfile, LoginState, ProfileLockedError, ProfileRegistry,
-    SecretRefusedError, SessionSnapshot, SessionState,
-    TakeoverActiveError, UnboundBrowserHostDriver, UploadSpec,
-    VaultRef, browser_capabilities, build_launch_plan, plan_display,
-    run_browser_host_self_proof)
+    BrowserEngine,
+    BrowserHost,
+    BrowserHostError,
+    DisplayMode,
+    ExtensionSpec,
+    FakeBrowserHostDriver,
+    HostDisplayProbe,
+    HostedProfile,
+    LoginState,
+    ProfileLockedError,
+    ProfileRegistry,
+    SecretRefusedError,
+    SessionSnapshot,
+    SessionState,
+    TakeoverActiveError,
+    UnboundBrowserHostDriver,
+    UploadSpec,
+    VaultRef,
+    browser_capabilities,
+    build_launch_plan,
+    plan_display,
+    run_browser_host_self_proof,
+)
 from nomorals.device_takeover.devices import DeviceKind, OSKind
-from nomorals.device_takeover.errors import (DriverUnboundError,
-                                             NotGrantedError,
-                                             OwnerActiveError,
-                                             StoppedError)
+from nomorals.device_takeover.errors import (
+    DriverUnboundError,
+    NotGrantedError,
+    OwnerActiveError,
+    StoppedError,
+)
 from nomorals.device_takeover.sovereignty import OwnerGate, Scope
 
 OWNER = "stephanie"

@@ -11,11 +11,19 @@ from datetime import datetime, timezone
 import pytest
 
 from nomorals.arena.tournament import (
-    TACTICS, TOURNAMENT_COMMAND_INTENTS, TournamentHall,
-    allocate_exact, audit_tournament, catalog_entries,
-    control_entries, declared_tournament_commands,
-    generate_championship, parity_cells,
-    resolve_tournament_policy, tournament_integrator_bundle)
+    TACTICS,
+    TOURNAMENT_COMMAND_INTENTS,
+    TournamentHall,
+    allocate_exact,
+    audit_tournament,
+    catalog_entries,
+    control_entries,
+    declared_tournament_commands,
+    generate_championship,
+    parity_cells,
+    resolve_tournament_policy,
+    tournament_integrator_bundle,
+)
 
 T, T2 = "whatsapp:arena-a", "telegram:arena-b"
 NOW = datetime(2026, 1, 5, 12, tzinfo=timezone.utc).timestamp()

@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from nomorals.agents.partner.evolution_binding import (
-    EVOLUTION_IDLE_JOB, bind_production_evolution)
+from nomorals.agents.partner.evolution_binding import EVOLUTION_IDLE_JOB, bind_production_evolution
 from nomorals.capability_ladder.evolution import ledger_path
 
 

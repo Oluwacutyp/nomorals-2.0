@@ -13,8 +13,12 @@ import pytest
 
 from nomorals.anticipation import AnticipationDepartment
 from nomorals.anticipation.drill_wiring import (
-    GUARD_CLAIMS, LiveDrillWiring, ProbeResult, ProofStore,
-    probe_live_guard)
+    GUARD_CLAIMS,
+    LiveDrillWiring,
+    ProbeResult,
+    ProofStore,
+    probe_live_guard,
+)
 from nomorals.anticipation.drills import DRILL_MECHANISMS
 from nomorals.anticipation.engine import AnticipationEngine
 

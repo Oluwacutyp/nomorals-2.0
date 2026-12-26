@@ -11,9 +11,15 @@ from __future__ import annotations
 import pytest
 
 from nomorals.social.chat.live_edit import (
-    ROUTE_CAPABILITIES, LiveEditMode, LiveEditQueue,
-    LiveEditRateLimited, LiveEditSession, LiveEditTransport,
-    adapter_transport, capability_for, open_live_edit,
+    ROUTE_CAPABILITIES,
+    LiveEditMode,
+    LiveEditQueue,
+    LiveEditRateLimited,
+    LiveEditSession,
+    LiveEditTransport,
+    adapter_transport,
+    capability_for,
+    open_live_edit,
 )
 
 BUTTONS = [[("Open", "open:1")]]

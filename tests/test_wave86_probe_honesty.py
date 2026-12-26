@@ -18,8 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.probe_runners import build_probe_runners
-from nomorals.social.chat.base import (
-    ChatKind, ChatMessage, ChatRef, SendResult)
+from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef, SendResult
 from nomorals.social.chat.interactive import InteractiveRegistry
 
 TG_GROUP = "telegram-bot:-100123"
@@ -248,8 +247,7 @@ def test_sparks_ack_coverage_aggregate_and_replay_label():
 # ── drill build digest ───────────────────────────────────────────
 
 def _wiring(tmp_path, **kw):
-    from nomorals.anticipation.drill_wiring import (
-        LiveDrillWiring, ProofStore)
+    from nomorals.anticipation.drill_wiring import LiveDrillWiring, ProofStore
     return LiveDrillWiring(
         store=ProofStore(tmp_path / "drill_proofs.json"), **kw)
 
@@ -291,8 +289,7 @@ def test_drill_health_requires_fresh_or_gap(tmp_path):
 # ── doctor headline ──────────────────────────────────────────────
 
 def test_doctor_sparks_simulation_scoped():
-    from nomorals.community.sparks_proof import (
-        render_sparks_proof, run_sparks_live_proof)
+    from nomorals.community.sparks_proof import render_sparks_proof, run_sparks_live_proof
 
     result = run_sparks_live_proof()
     assert result["sim_ok"] is True

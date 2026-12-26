@@ -6,10 +6,22 @@ from datetime import date, timedelta
 import pytest
 
 from nomorals.designux import (
-    SEASONS, THEME_PICK, THEME_FAMILIES, THEME_NAMES, RotationPolicy,
-    audit_identity, audit_theme, contrast_ratio, identity_for,
-    preview_all, preview_theme, record_pick, rotation_schedule,
-    theme_family, theme_for_day, themed_identity,
+    SEASONS,
+    THEME_FAMILIES,
+    THEME_NAMES,
+    THEME_PICK,
+    RotationPolicy,
+    audit_identity,
+    audit_theme,
+    contrast_ratio,
+    identity_for,
+    preview_all,
+    preview_theme,
+    record_pick,
+    rotation_schedule,
+    theme_family,
+    theme_for_day,
+    themed_identity,
 )
 from nomorals.designux.typography import FONTS
 

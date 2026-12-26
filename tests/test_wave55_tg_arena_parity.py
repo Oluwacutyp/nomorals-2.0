@@ -59,8 +59,7 @@ class _Case(unittest.TestCase):
             arena=self.arena, now=now)
 
     def menu_text(self, text, surface=TG, now=NOW):
-        from nomorals.arena.binding import (
-            handle_arena_menu_text)
+        from nomorals.arena.binding import handle_arena_menu_text
         self._seq += 1
         return handle_arena_menu_text(
             text,
@@ -128,8 +127,7 @@ class HomeDirectoryTests(_Case):
 class SagaIntegrationTests(_Case):
     def test_saga_catalog_pinned_everywhere(self):
         from nomorals.arena import binding, departments
-        from nomorals.social.chat import control, parity
-        from nomorals.social.chat import wa_routes
+        from nomorals.social.chat import control, parity, wa_routes
         kinds = list(binding.SAGA_KINDS)
         self.assertEqual(len(kinds), 5)
         self.assertEqual(list(departments.SAGA_KINDS), kinds)
@@ -190,8 +188,7 @@ class SagaIntegrationTests(_Case):
 
 class NativePayloadGateTests(_Case):
     def test_callback_gate_admits_native_payloads(self):
-        from nomorals.social.chat.control import (
-            callback_may_run)
+        from nomorals.social.chat.control import callback_may_run
         for payload in ("carnival:carnival_pass",
                         "guild:guild_board", "saga:choose_1",
                         "cup:cup_enter", "land:land_districts",
@@ -228,8 +225,7 @@ class BoardMenuTests(_Case):
 
 class ParityRouteTests(unittest.TestCase):
     def test_wa_route_menu_render_for_departments(self):
-        from nomorals.social.chat.wa_routes import (
-            arena_wa_route)
+        from nomorals.social.chat.wa_routes import arena_wa_route
         for kind in ("arena_carnival", "arena_guild",
                      "arena_saga", "arena_board",
                      "arena_land", "arena_rich_list"):
@@ -239,8 +235,7 @@ class ParityRouteTests(unittest.TestCase):
                 "buttons_or_list+numbered", kind)
 
     def test_parity_cells_saga_board_home(self):
-        from nomorals.social.chat.parity import (
-            REQUIRED_CELLS, Verdict)
+        from nomorals.social.chat.parity import REQUIRED_CELLS, Verdict
         cells = {(k, s): v for k, s, v in REQUIRED_CELLS}
         self.assertEqual(
             cells[("arena_saga", "telegram-public")],

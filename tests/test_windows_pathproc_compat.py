@@ -23,7 +23,6 @@ import pytest
 
 from nomorals.core.text import safe_filename
 
-
 # ── safe_filename ───────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("raw,expected", [

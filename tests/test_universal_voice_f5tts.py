@@ -14,10 +14,10 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.voice.tts import (
-    F5TTSBackend,
-    VoiceProfile,
     _BACKEND_SPECS,
     _BACKENDS,
+    F5TTSBackend,
+    VoiceProfile,
     available_backends,
 )
 

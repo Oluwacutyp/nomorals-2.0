@@ -33,7 +33,7 @@ from nomorals.api.deployment_routes import (
     build_identity,
     gateway_remedy_senders,
 )
-from nomorals.api.server import APIServer, OWNER_PRINCIPAL, _make_handler
+from nomorals.api.server import OWNER_PRINCIPAL, APIServer, _make_handler
 from nomorals.social.chat.parity import DispatchContext, ParityDispatcher
 
 REPO = Path(__file__).resolve().parent.parent

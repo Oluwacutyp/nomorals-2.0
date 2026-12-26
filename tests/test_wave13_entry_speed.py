@@ -140,8 +140,7 @@ def test_main_exit_code_contract(monkeypatch):
 
 
 def test_version_parsing():
-    from nomorals.version import (parse_version, version_info,
-                                  version_tuple)
+    from nomorals.version import parse_version, version_info, version_tuple
 
     assert str(version_info) == "0.1.0"
     assert version_tuple == (0, 1, 0)
@@ -189,9 +188,7 @@ def test_redteam_suite_parallel_order_and_serial_override():
 
 
 def test_swarm_pool_concurrent_jobs_and_atomic_claim(tmp_path):
-    from nomorals.media.download_swarm import (SwarmDownloader,
-                                               SwarmPool,
-                                               SwarmQueue)
+    from nomorals.media.download_swarm import SwarmDownloader, SwarmPool, SwarmQueue
 
     data = bytes(range(256)) * (1 << 14)  # 4 MiB
 
@@ -258,8 +255,7 @@ def test_department_speed_proofs_all_spine_departments(tmp_path,
     assert proofs["agents"]["order_preserved"]
     assert proofs["media"]["bytes_ok"]
     # Learning wiring: verdicts recorded under each department.
-    from nomorals.core.department_learning import (
-        department_learning_stats, flush)
+    from nomorals.core.department_learning import department_learning_stats, flush
 
     flush()
     for name in proofs:

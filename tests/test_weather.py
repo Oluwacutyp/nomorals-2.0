@@ -8,13 +8,8 @@ from unittest import mock
 import nomorals.agents.weather as wx
 from nomorals.agents.weather import (
     CurrentConditions,
-    DayForecast,
-    FeedEntry,
     KnowledgeFeed,
-    Place,
     USASituations,
-    Weather,
-    WeatherAlert,
     convert_time,
     format_with_tz,
     now_in_tz,

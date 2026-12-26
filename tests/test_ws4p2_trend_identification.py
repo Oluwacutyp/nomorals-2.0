@@ -31,7 +31,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-
 # ── helpers ────────────────────────────────────────────────────────
 
 
@@ -267,8 +266,7 @@ def _trend_store(base=10000.0):
 
 
 def test_claim_reads_stale_after_its_freshness_window():
-    from nomorals.media.explore import (
-        claim_standing, current_claims, evaluate_trends)
+    from nomorals.media.explore import claim_standing, current_claims, evaluate_trends
 
     store = _trend_store()
     evaluate_trends(store, now=20100.0)
@@ -292,7 +290,7 @@ def test_claim_reads_stale_after_its_freshness_window():
 
 
 def test_evaluation_is_idempotent():
-    from nomorals.media.explore import ExploreStore, evaluate_trends
+    from nomorals.media.explore import evaluate_trends
 
     store = _trend_store()
     first = evaluate_trends(store, now=20100.0)
@@ -420,8 +418,7 @@ def test_candidate_promotes_across_two_sweeps_and_absence_resets():
 
 
 def test_candidate_sheds_after_three_missed_sweeps():
-    from nomorals.media.explore import (
-        ExploreStore, current_claims, evaluate_trends)
+    from nomorals.media.explore import ExploreStore, current_claims, evaluate_trends
 
     store = ExploreStore()
     s1 = _sweep(store, ["gold trading"], at=100.0)
@@ -498,7 +495,6 @@ def test_tool_trends_renders_claims_without_internal_ids(
         tmp_path, monkeypatch):
     import time
 
-    from nomorals.media.explore import ExploreStore
 
     # the tool evaluates against the wall clock, so the evidence
     # is dated recently (inside the trend freshness window)

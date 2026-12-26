@@ -52,8 +52,7 @@ def _bound(menu=None, **kw):
 
 class BudgetTests(unittest.TestCase):
     def test_every_child_wire_fits_signed_budget(self):
-        from nomorals.social.chat.interactive import (
-            CALLBACK_PAYLOAD_LIMIT)
+        from nomorals.social.chat.interactive import CALLBACK_PAYLOAD_LIMIT
         bound = _bound()
         for action_id in LONG_IDS:
             wire = bound.wire_id(action_id)
@@ -91,8 +90,7 @@ class BudgetTests(unittest.TestCase):
                 len(button["callback_data"].encode()), 47)
 
     def test_indirect_tap_dispatches_full_action(self):
-        from nomorals.social.chat.interactive import (
-            TapContext, dispatch_tap)
+        from nomorals.social.chat.interactive import TapContext, dispatch_tap
         bound = _bound()
         seen = []
         result = dispatch_tap(
@@ -117,8 +115,7 @@ class BudgetTests(unittest.TestCase):
 
     def test_legacy_wire_still_resolves(self):
         from nomorals.arena.menus import parse_reply
-        from nomorals.social.chat.interactive import (
-            resolve_wire_action_id)
+        from nomorals.social.chat.interactive import resolve_wire_action_id
         legacy = "ix:deadbeefcafe:carnival_home"
         self.assertEqual(resolve_wire_action_id(legacy),
                          "carnival_home")
@@ -126,8 +123,7 @@ class BudgetTests(unittest.TestCase):
                          "carnival_home")
 
     def test_unknown_indirect_token_is_stale_not_guessed(self):
-        from nomorals.social.chat.interactive import (
-            resolve_wire_action_id, wire_binding_state)
+        from nomorals.social.chat.interactive import resolve_wire_action_id, wire_binding_state
         self.assertEqual(
             resolve_wire_action_id("ix:deadbeefcafe:~0"), "")
         self.assertEqual(
@@ -254,8 +250,7 @@ class LastMileKeyboardTests(_ArenaCase):
     def test_indirect_tap_reaches_carnival_leaf(self):
         # full last mile: stalls menu -> bind -> indirect wire
         # -> dispatch_tap -> handle_arena_menu_text(arena:<id>)
-        from nomorals.social.chat.interactive import (
-            TapContext, dispatch_tap)
+        from nomorals.social.chat.interactive import TapContext, dispatch_tap
         self.command("arena_carnival")
         stalls = self.command("arena_carnival_stalls")
         bound, actions = self.assert_keyboard_survives(stalls)
@@ -289,6 +284,7 @@ class LastMileKeyboardTests(_ArenaCase):
         # the runtime arena hook's prefix gate is the one that
         # silently ate seasonal: taps; pin it beside its peers
         import inspect
+
         from nomorals.agents.partner import runtime
         source = inspect.getsource(
             runtime.PartnerRuntime._arena_menu_hook)

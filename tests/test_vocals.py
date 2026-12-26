@@ -28,7 +28,6 @@ from nomorals.media.vocals import (
     select_voice,
 )
 
-
 # ── helpers ──────────────────────────────────────────────────────────────
 
 def _write_test_wav(path: str, seconds: float = 1.0, sr: int = 44100,

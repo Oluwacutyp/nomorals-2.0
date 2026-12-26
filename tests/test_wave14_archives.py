@@ -12,20 +12,10 @@ from __future__ import annotations
 import importlib
 import json
 import zipfile
-from pathlib import Path
 
 import pytest
 
 import nomorals.archives as archives
-import nomorals.archives.bundle
-import nomorals.archives.core
-import nomorals.archives.department
-import nomorals.archives.digest
-import nomorals.archives.identify
-import nomorals.archives.index
-import nomorals.archives.learning
-import nomorals.archives.pipeline
-import nomorals.archives.safety
 from nomorals.archives import department as dept
 
 

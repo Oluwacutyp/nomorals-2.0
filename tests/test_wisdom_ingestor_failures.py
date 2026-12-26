@@ -79,8 +79,6 @@ import types
 from pathlib import Path
 from unittest import mock
 
-import pytest
-
 from nomorals.media.source_registry import DEFAULT_REGISTRY
 from nomorals.wisdom import ingestor as ing_mod
 from nomorals.wisdom.ingestor import ArchiveIngestor, IngestError

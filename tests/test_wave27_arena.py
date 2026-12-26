@@ -4,19 +4,34 @@ deeper living world (NPCs/factions/news/social dynamics).
 Fake scheduler/transport only; isolated tmp dirs; deterministic
 clocks.  No network, no phone numbers (synthetic member ids).
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytest
 
 from nomorals.arena import (
-    COMMAND_INTENTS, HANDLERS, Arena, catalog_entries, dispatch,
-    dispatch_menu_reply, dry_run_plan, ensure_arena_tick_jobs,
-    help_text, parse_command_text, plan_tick_batch,
-    resolve_command, run_tick_batch, tenant_daily_spec, tick_slot)
+    COMMAND_INTENTS,
+    HANDLERS,
+    Arena,
+    catalog_entries,
+    dispatch,
+    dispatch_menu_reply,
+    ensure_arena_tick_jobs,
+    help_text,
+    parse_command_text,
+    plan_tick_batch,
+    resolve_command,
+    run_tick_batch,
+    tenant_daily_spec,
+    tick_slot,
+)
 from nomorals.arena.commands import parse_amount
 from nomorals.arena.scheduling import (
-    ARENA_TICK_TOOL, catch_up_plan, claim_tick_slot,
-    tenant_jitter_s, validate_spec)
+    ARENA_TICK_TOOL,
+    catch_up_plan,
+    claim_tick_slot,
+    tenant_jitter_s,
+    validate_spec,
+)
 
 T = "whatsapp:arena-a"
 T2 = "telegram:arena-b"

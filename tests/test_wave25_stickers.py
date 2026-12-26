@@ -9,12 +9,29 @@ import threading
 import pytest
 
 from nomorals.stickers import (
-    Actor, CapExceededError, IdentityMap, ManualClock,
-    PermissionDeniedError, Principal, PrincipalKind,
-    QuotaExceededError, Role, StickerConfig, StickerDepartment,
-    StickerError, SurfaceKind, TargetBusyError, TransportError,
-    build_sticker_reaction_payload, cycling_plan, normalize_jid,
-    parse_command, parse_target, resolve_sender, sniff)
+    Actor,
+    CapExceededError,
+    IdentityMap,
+    ManualClock,
+    PermissionDeniedError,
+    Principal,
+    PrincipalKind,
+    QuotaExceededError,
+    Role,
+    StickerConfig,
+    StickerDepartment,
+    StickerError,
+    SurfaceKind,
+    TargetBusyError,
+    TransportError,
+    build_sticker_reaction_payload,
+    cycling_plan,
+    normalize_jid,
+    parse_command,
+    parse_target,
+    resolve_sender,
+    sniff,
+)
 
 ALICE = Actor("5511999@s.whatsapp.net")
 BOB = Actor("5521888@s.whatsapp.net")

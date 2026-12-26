@@ -357,8 +357,7 @@ class CharactersBugFixTests(unittest.TestCase):
             self.assertEqual(over["overwritten"], 2)
 
     def test_casting_negative_n_and_nan(self):
-        from nomorals.characters.casting import (
-            cast_against, cast_for, cast_for_audience, chemistry)
+        from nomorals.characters.casting import cast_against, cast_for, cast_for_audience, chemistry
         from nomorals.characters.character import Character
         chars = [Character(id=f"c{i}", name=f"C{i}",
                            persona={"witty": float("nan")},
@@ -489,8 +488,7 @@ class AccountsBugFixTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 0.25)  # serial >= 0.3s
 
     def test_oauth_refresh_singleflight_and_string_expiry(self):
-        from nomorals.accounts.sessions import (
-            OAuthToken, SessionManager)
+        from nomorals.accounts.sessions import OAuthToken, SessionManager
 
         class _Vault:
             class db:

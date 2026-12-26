@@ -16,12 +16,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.voice import director
 from nomorals.voice.tts import (
+    _BACKEND_SPECS,
+    _BACKENDS,
     Qwen3TTSBackend,
     TagProcessor,
     UniversalTTS,
     VoiceProfile,
-    _BACKEND_SPECS,
-    _BACKENDS,
     available_backends,
 )
 

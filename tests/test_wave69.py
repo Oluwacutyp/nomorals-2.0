@@ -18,16 +18,20 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from nomorals.core.config import load_settings
-from nomorals.llm.base import LLMResponse, Message, SamplingParams
+from nomorals.llm.base import LLMResponse
 from nomorals.training.dataset import decode_example
-from nomorals.training.finetune import (COLAB_BASE_MODELS,
-                                        DEFAULT_PERSONA, MixSource,
-                                        apply_persona, build_persona_mix,
-                                        generate_persona_samples,
-                                        load_persona, write_colab_script)
-from nomorals.training.free_datasets import (_norm_hermes, _norm_ultra,
-                                             catalog, lookup)
+from nomorals.training.finetune import (
+    COLAB_BASE_MODELS,
+    DEFAULT_PERSONA,
+    MixSource,
+    apply_persona,
+    build_persona_mix,
+    generate_persona_samples,
+    load_persona,
+    write_colab_script,
+)
+from nomorals.training.free_datasets import _norm_hermes, _norm_ultra, lookup
+from nomorals.core.config import load_settings
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

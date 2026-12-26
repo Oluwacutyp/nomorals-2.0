@@ -13,13 +13,17 @@ import pytest
 
 from nomorals.platform_gaps import FakeTransport, GapError
 from nomorals.platform_gaps.wave45_partial import (
-    WAVE45_FEATURES, WAVE45_STILL_PARTIAL, DiscordWave45Service,
-    TelegramWave45Service, WhatsAppWave45Service,
-    parse_channel_insights, parse_monoforum_update)
+    WAVE45_FEATURES,
+    WAVE45_STILL_PARTIAL,
+    DiscordWave45Service,
+    TelegramWave45Service,
+    WhatsAppWave45Service,
+    parse_channel_insights,
+    parse_monoforum_update,
+)
 from nomorals.platform_gaps.whatsapp_more import Annotation, ChannelTier
 from nomorals.social.chat.transport_seams import GAP_WIRING
-from nomorals.tech_radar.platform_parity import (
-    catalog, counts, verify_evidence)
+from nomorals.tech_radar.platform_parity import catalog, counts, verify_evidence
 
 CHAT = "123@s.whatsapp.net"
 CHANNEL = "120207123456789012@newsletter"

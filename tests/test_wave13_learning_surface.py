@@ -103,7 +103,8 @@ def test_record_outcome_hot_path_is_fast(home):
 # ---------------------------------------------------------------------------
 
 def test_failure_ledgers_teach_true_labels(home):
-    from nomorals.games import engine_failures, failures as gfail
+    from nomorals.games import engine_failures
+    from nomorals.games import failures as gfail
     from nomorals.maps import failures as mapfail
     from nomorals.memory import failures as memfail
     from nomorals.os import resources_failures as osfail
@@ -235,8 +236,7 @@ def test_os_kernel_and_service_outcomes(home):
 # ---------------------------------------------------------------------------
 
 def test_social_publish_true_labels(home):
-    from nomorals.social.base import (ERROR_AUTH, PlatformAdapter,
-                                      PostResult)
+    from nomorals.social.base import ERROR_AUTH, PlatformAdapter, PostResult
     from nomorals.social.manager import SocialManager
 
     class _Ok(PlatformAdapter):

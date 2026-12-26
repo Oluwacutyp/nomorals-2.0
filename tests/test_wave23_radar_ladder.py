@@ -17,12 +17,25 @@ from nomorals.capability_ladder import MISSIONS, WAVE23_MISSIONS
 from nomorals.capability_ladder.runner import run_ladder, run_mission
 from nomorals.tech_radar import TechRadar
 from nomorals.tech_radar.fetchers import (
-    FeedFetcher, FeedWatch, FetchError, FetchResponse,
-    GitHubReleasesFetcher, HttpClient, PackageWatch,
-    ProviderModelsFetcher, ProviderWatch, PyPIFetcher,
-    WatchlistConfig, build_live_producers, config_from_env,
-    declared_packages, default_watchlist, load_watchlist,
-    parse_feed, run_live_fetchers)
+    FeedFetcher,
+    FeedWatch,
+    FetchError,
+    FetchResponse,
+    GitHubReleasesFetcher,
+    HttpClient,
+    PackageWatch,
+    ProviderModelsFetcher,
+    ProviderWatch,
+    PyPIFetcher,
+    WatchlistConfig,
+    build_live_producers,
+    config_from_env,
+    declared_packages,
+    default_watchlist,
+    load_watchlist,
+    parse_feed,
+    run_live_fetchers,
+)
 
 NOW = 1_800_000_000.0
 SECRET = "test-sentinel-key-not-real"

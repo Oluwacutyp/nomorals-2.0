@@ -29,19 +29,28 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.community.economy_jobs import (
-    deliver_pending_sparks, run_economy_claim_tick_once)
-from nomorals.social.chat.base import (
-    ChatAdapter, ChatKind, ChatMessage, ChatRef, SendResult)
+from nomorals.community.economy_jobs import deliver_pending_sparks, run_economy_claim_tick_once
+from nomorals.social.chat.base import ChatAdapter, ChatKind, ChatMessage, ChatRef, SendResult
 from nomorals.social.chat.gateway import ChatGateway
 from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 from nomorals.social.chat.notification_ledger import (
-    NotificationLedger, canonical_event_key, deliver_pending_sparks
-    as ledger_deliver_pending, is_bot_surface, is_group_chat_id,
-    is_own_account_surface, is_own_system_notification,
-    mark_system_notification, redact_phones)
+    NotificationLedger,
+    canonical_event_key,
+    is_bot_surface,
+    is_group_chat_id,
+    is_own_account_surface,
+    is_own_system_notification,
+    redact_phones,
+)
+from nomorals.social.chat.notification_ledger import (
+    deliver_pending_sparks as ledger_deliver_pending,
+)
 from nomorals.social.chat.route_router import (
-    DuplicateDeliveryError, RouteRequest, RouteRouter, SendOutcome)
+    DuplicateDeliveryError,
+    RouteRequest,
+    RouteRouter,
+    SendOutcome,
+)
 
 NOW = 1_800_000_000.0  # fixed clock: every claim below is deterministic
 PHONE_RE = re.compile(r"\d{7,}")

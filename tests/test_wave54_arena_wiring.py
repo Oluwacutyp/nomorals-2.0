@@ -59,8 +59,7 @@ class _ArenaCase(unittest.TestCase):
             kind, tail, ctx, arena=self.arena, now=now)
 
     def menu_text(self, text, ctx=None, now=NOW):
-        from nomorals.arena.binding import (
-            handle_arena_menu_text)
+        from nomorals.arena.binding import handle_arena_menu_text
         if ctx is None:
             self._seq += 1
             ctx = _ctx(message_id=f"m{self._seq}")
@@ -68,8 +67,7 @@ class _ArenaCase(unittest.TestCase):
             text, ctx, arena=self.arena, now=now)
 
     def hub(self):
-        from nomorals.arena.departments import (
-            resolve_departments)
+        from nomorals.arena.departments import resolve_departments
         return resolve_departments(arena=self.arena)
 
     def fund(self, member="ada", amount=50000, tenant=TENANT):
@@ -88,8 +86,7 @@ class _ArenaCase(unittest.TestCase):
 class CatalogPinningTests(_ArenaCase):
     def test_carnival_catalog_pinned(self):
         from nomorals.arena import binding, departments
-        from nomorals.arena.carnival import (
-            carnival_integrator_bundle)
+        from nomorals.arena.carnival import carnival_integrator_bundle
         bundle = carnival_integrator_bundle()
         kinds = [e["command"] for e in bundle["catalog"]]
         self.assertEqual(len(kinds), 8)
@@ -117,8 +114,7 @@ class CatalogPinningTests(_ArenaCase):
 
     def test_guild_catalog_pinned_and_totals(self):
         from nomorals.arena import binding, departments
-        from nomorals.arena.guilds import (
-            guild_integrator_bundle)
+        from nomorals.arena.guilds import guild_integrator_bundle
         bundle = guild_integrator_bundle()
         kinds = [e["command"] for e in bundle["catalog"]]
         self.assertEqual(len(kinds), 9)
@@ -153,8 +149,7 @@ class CatalogPinningTests(_ArenaCase):
             len(departments.all_catalog_entries()), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
 
     def test_config_policy_keys(self):
-        from nomorals.arena.config import (resolve_config,
-                                           validate_patch)
+        from nomorals.arena.config import resolve_config, validate_patch
         cfg = resolve_config({"carnival": {"pass_fee": 100},
                               "guilds": {"dues": 50}})
         self.assertEqual(cfg["carnival"]["pass_fee"], 100)
@@ -166,8 +161,7 @@ class CatalogPinningTests(_ArenaCase):
 
 class DispatchTests(_ArenaCase):
     def test_every_primary_answers_with_menu_never_silent(self):
-        from nomorals.arena.binding import (CARNIVAL_KINDS,
-                                            GUILD_KINDS)
+        from nomorals.arena.binding import CARNIVAL_KINDS, GUILD_KINDS
         self.fund()
         self.seed_treasury(20000)
         for kind in CARNIVAL_KINDS + GUILD_KINDS:

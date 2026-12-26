@@ -5,9 +5,16 @@ from __future__ import annotations
 import pytest
 
 from nomorals.core.lanes import IDLE_CATEGORIES
-from nomorals.tech_radar import (Benchmark, GateSpec, Maturity, Signal,
-                                 SignalKind, TechRadar,
-                                 TechRadarDepartment, Verdict)
+from nomorals.tech_radar import (
+    Benchmark,
+    GateSpec,
+    Maturity,
+    Signal,
+    SignalKind,
+    TechRadar,
+    TechRadarDepartment,
+    Verdict,
+)
 
 NOW = 1_800_000_000.0
 

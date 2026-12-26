@@ -48,7 +48,6 @@ def _float_to_extended80(value: float) -> bytes:
 def _aiff_bytes(sr: int = 22050, seconds: float = 0.2,
                 little: bool = False) -> bytes:
     """Minimal valid AIFF (big-endian) or AIFF-C/sowt (little-endian)."""
-    import io
 
     n = int(sr * seconds)
     fmt = "<h" if little else ">h"

@@ -19,7 +19,6 @@ from nomorals.core.http import HttpResponse
 from nomorals.wisdom import ArchiveIngestor, IngestError, ManifestEntry
 from nomorals.wisdom import ingestor as ing_mod
 
-
 TEXT = (
     "# Sayings of the Seeker\n\n"
     + "The kingdom of heaven is within you and all around you. " * 60

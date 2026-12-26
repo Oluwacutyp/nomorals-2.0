@@ -8,8 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.wordcraft import (
-    format_wordcraft_query, wordcraft_query)
+from nomorals.tools.wordcraft import format_wordcraft_query, wordcraft_query
 
 FIXTURES = Path(__file__).parent / "fixtures" / "wordcraft"
 

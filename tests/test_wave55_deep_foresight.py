@@ -10,9 +10,19 @@ from __future__ import annotations
 import pytest
 
 from nomorals.anticipation.deep_foresight import (
-    AlternativePlanner, ArmedProbe, CausalHypothesis, DeepForesight,
-    DefiniteFailure, EtaModel, HypothesisBoard, IncidentSeed,
-    ProbeOutcome, RouteLeg, SystemMap, UnknownOutcome, sibling_hunt,
+    AlternativePlanner,
+    ArmedProbe,
+    CausalHypothesis,
+    DeepForesight,
+    DefiniteFailure,
+    EtaModel,
+    HypothesisBoard,
+    IncidentSeed,
+    ProbeOutcome,
+    RouteLeg,
+    SystemMap,
+    UnknownOutcome,
+    sibling_hunt,
 )
 from nomorals.anticipation.world import ActionSpec
 

@@ -12,41 +12,20 @@ import threading
 import time
 import unittest
 
-from nomorals.storage.db import Database
 from nomorals.games import (
     GameEngine,
     GameMind,
     Player,
-    PlayerStore,
-)
-from nomorals.games.economy import GameEconomy
-from nomorals.games.players import Leaderboard
-from nomorals.social.chat.design import name as styled_name
-from nomorals.games.games.easy import (
-    AuctionGame,
-    HangmanGame,
-    NumberGuessGame,
-    SpyGame,
-    TriviaRoyaleGame,
-    TwoTruthsGame,
-    WordChainGame,
-    WyrrGame,
-)
-from nomorals.games.games.medium import (
-    InvestigationGame,
-    KingOfHillGame,
-    MafiaGame,
-    MarketGame,
-    QuizDuelGame,
-    RpgAdventureGame,
-    StoryChainGame,
 )
 from nomorals.games.games.ambitious import (
-    BattleArenaGame,
     EscapeRoomGame,
-    PoliticalGame,
-    WorldGame,
 )
+from nomorals.social.chat.design import name as styled_name
+from nomorals.storage.db import Database
+from nomorals.games.economy import GameEconomy
+from nomorals.games.players import Leaderboard
+from nomorals.games.games.easy import AuctionGame
+from nomorals.games.games.medium import InvestigationGame
 
 
 class Ctx:
@@ -380,9 +359,9 @@ class EasyGamesTests(unittest.TestCase):
         self.assertGreaterEqual(prof.points, 50)
 
     def test_game_registry_has_all_twenty_two(self):
+        from nomorals.games.games.ambitious import AMBITIOUS_GAMES
         from nomorals.games.games.easy import EASY_GAMES
         from nomorals.games.games.medium import MEDIUM_GAMES
-        from nomorals.games.games.ambitious import AMBITIOUS_GAMES
         games = (*EASY_GAMES, *MEDIUM_GAMES, *AMBITIOUS_GAMES)
         names = {g.name for g in games}
         # no name registered twice across the three shelves

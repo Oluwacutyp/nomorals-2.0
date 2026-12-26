@@ -7,8 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from nomorals.wisdom import (PracticeGuide, PracticeError, SAFETY_TEXT,
-                             WisdomError, WisdomKeeper)
+from nomorals.wisdom import SAFETY_TEXT, PracticeError, PracticeGuide, WisdomError, WisdomKeeper
 
 
 def _ctx():

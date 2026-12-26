@@ -42,8 +42,7 @@ class _ArenaCase(unittest.TestCase):
             data_dir=os.path.join(self._tmp.name, "a"),
             economy_dir=os.path.join(self._tmp.name, "e"))
         # fresh design wiring per test (sessions/receipts/sender)
-        from nomorals.social.chat.design_wiring import (
-            DesignWiring)
+        from nomorals.social.chat.design_wiring import DesignWiring
         self.design = DesignWiring()
         self.context = type("Ctx", (), {
             "extras": {"design_wiring": self.design}})()
@@ -97,7 +96,10 @@ class CatalogPinningTests(unittest.TestCase):
         from nomorals.designux import DECLARED_ACTIONS
         from nomorals.social.chat import control, parity, wa_routes
         from nomorals.social.chat.design_wiring import (
-            DESIGN_INTENTS, DESIGN_KINDS, design_catalog_entries)
+            DESIGN_INTENTS,
+            DESIGN_KINDS,
+            design_catalog_entries,
+        )
 
         self.assertEqual(
             [e["action"] for e in DESIGN_INTENTS[1:]],
@@ -134,8 +136,7 @@ class CatalogPinningTests(unittest.TestCase):
             self.assertEqual(parsed.kind, kind)
 
     def test_runtime_literal_dispatch_set_covers_wave33(self):
-        from nomorals.arena.binding import (
-            DESIGN_KINDS, LIFE_KINDS)
+        from nomorals.arena.binding import DESIGN_KINDS, LIFE_KINDS
         src = (REPO / "nomorals" / "agents" / "partner"
                / "runtime.py").read_text()
         start = src.index("    def _handle_control_inner(")
@@ -169,8 +170,7 @@ class CatalogPinningTests(unittest.TestCase):
         self.assertNotEqual(parsed.kind, "arena_life_market")
 
     def test_parity_and_wa_cells(self):
-        from nomorals.arena.binding import (
-            DESIGN_KINDS, LIFE_KINDS)
+        from nomorals.arena.binding import DESIGN_KINDS, LIFE_KINDS
         from nomorals.social.chat import parity, wa_routes
         matrix = parity.build_matrix()
         self.assertEqual(matrix.completeness_errors(), ())
@@ -304,8 +304,7 @@ class LifeDispatchTests(_ArenaCase):
 
     def test_corrupt_snapshot_moved_aside_named(self):
         from nomorals.arena.life_sim import LifeSim
-        from nomorals.arena.tick_hooks import (
-            life_snapshot_path, load_life_snapshot)
+        from nomorals.arena.tick_hooks import life_snapshot_path, load_life_snapshot
         path = life_snapshot_path(self.arena.data_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{not json")

@@ -30,12 +30,22 @@ import pytest
 from nomorals import bridge_artifacts as ba
 from nomorals.social.chat import whatsapp_bridge_rebuild as wbr
 from nomorals.social.chat.wa_lifecycle import (
-    Component, RadarFetchError, WALifecycle, bridge_radar_fetcher,
-    go_proxy_latest_fetcher, npm_latest_fetcher, poll_bridge_currency)
+    Component,
+    RadarFetchError,
+    WALifecycle,
+    bridge_radar_fetcher,
+    go_proxy_latest_fetcher,
+    npm_latest_fetcher,
+    poll_bridge_currency,
+)
 from nomorals.social.chat.whatsapp_bridge_rebuild import (
-    CAPABILITIES, assess_bridge, assess_node_bridge, bridge_pins,
-    go_source_files, plain_word_bridge_update, source_hash,
-    update_bridge_dependencies)
+    CAPABILITIES,
+    assess_bridge,
+    assess_node_bridge,
+    bridge_pins,
+    plain_word_bridge_update,
+    update_bridge_dependencies,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 OLD_WHATSMEOW = "v0.0.0-20261102152715-54038813c47f"
@@ -287,8 +297,7 @@ def test_radar_fetchers_real_shapes():
             {"Version": "v1.64.0"}),
     })
     fetch = bridge_radar_fetcher(send)
-    from nomorals.social.chat.wa_lifecycle import (
-        BRIDGE_CURRENCY_SOURCES)
+    from nomorals.social.chat.wa_lifecycle import BRIDGE_CURRENCY_SOURCES
     docs = {s.component: fetch(s) for s in BRIDGE_CURRENCY_SOURCES}
     assert docs[Component.BAILEYS]["version"] == "7.3.0"
     assert docs[Component.WHATSMEOW]["Version"] == NEW_WHATSMEOW

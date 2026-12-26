@@ -10,14 +10,17 @@ import ast
 import json
 from pathlib import Path
 
-from nomorals.device_takeover.devices import (
-    CAPABILITIES, DeviceKind, OSKind)
+from nomorals.device_takeover.devices import CAPABILITIES, DeviceKind
 from nomorals.device_takeover.drivers import make_fake_device
 from nomorals.device_takeover.errors import SovereigntyError
 from nomorals.device_takeover.tenants import (
-    DeviceTenantError, DeviceTenantRegistry, HostBusyError,
-    TenantIsolationError, UnknownTenantError, profile_tenant_id,
-    run_self_proof)
+    DeviceTenantError,
+    DeviceTenantRegistry,
+    TenantIsolationError,
+    UnknownTenantError,
+    profile_tenant_id,
+    run_self_proof,
+)
 
 SYS = "stephanie"
 

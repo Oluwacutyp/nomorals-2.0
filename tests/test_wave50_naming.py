@@ -8,19 +8,17 @@ menus, or public command lists (git history).
 import importlib
 
 from nomorals.arena import rich_list
-from nomorals.arena.binding import (ALL_ARENA_KINDS,
-                                    classify_arena_verb,
-                                    is_arena_kind)
+from nomorals.arena.binding import ALL_ARENA_KINDS, classify_arena_verb, is_arena_kind
 from nomorals.arena.commands import catalog_entries, resolve_command
 from nomorals.arena.config import resolve_config, validate_patch
-from nomorals.arena.departments import (DEPARTMENT_ACTIONS,
-                                        DEPARTMENT_KINDS,
-                                        resolve_department_command)
+from nomorals.arena.departments import (
+    DEPARTMENT_ACTIONS,
+    DEPARTMENT_KINDS,
+    resolve_department_command,
+)
 from nomorals.arena.engine import quest_events_for
 from nomorals.arena.menus import MENUS, build_menu, parse_reply
-from nomorals.social.chat.control import (ARENA_ALL_COMMANDS,
-                                          LEGACY_COMMAND_ALIASES,
-                                          parse_control)
+from nomorals.social.chat.control import ARENA_ALL_COMMANDS, LEGACY_COMMAND_ALIASES, parse_control
 
 
 def test_canonical_modules_and_hidden_import_aliases():

@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from nomorals.mesh import MeshNode, MeshTasks, NodeRegistry
+from nomorals.mesh import MeshTasks, NodeRegistry
 from nomorals.storage.db import Database
 from nomorals.workspace import Workspace
 from nomorals.workspace.remote_vcpu import RemoteFarm, RemoteWorker
@@ -26,6 +26,7 @@ from nomorals.workspace.spawn import (
     HubEnvelopeRunner,
     LocalProcessPool,
     TaskEnvelope,
+    _callable_add_numbers,
     box_credential_service,
     capacity_from_profile,
     execute_envelope,
@@ -34,12 +35,10 @@ from nomorals.workspace.spawn import (
     poll_and_execute,
     probe_picklable,
     probe_serializable,
-    register_callable,
     register_envelope_handler,
     spawn_metrics,
     store_box_credential,
 )
-from nomorals.workspace.spawn import _callable_add_numbers
 
 
 def _db() -> Database:

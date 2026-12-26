@@ -7,13 +7,17 @@ import pytest
 from nomorals.platform_gaps import build_further_services
 from nomorals.platform_gaps.common import FakeTransport, GapError
 from nomorals.platform_gaps.further_partial import (
-    FURTHER_FEATURES, FURTHER_WIRING, compose_discord_markdown,
-    parse_collectible, parse_giveaway, parse_privacy_rules,
-    validate_buttons, validate_list_message)
-from nomorals.social.chat.transport_seams import (
-    GAP_WIRING, build_gap_services, wa_gap_bridge_cmd)
-from nomorals.tech_radar.platform_parity import (
-    catalog, counts, verify_evidence)
+    FURTHER_FEATURES,
+    FURTHER_WIRING,
+    compose_discord_markdown,
+    parse_collectible,
+    parse_giveaway,
+    parse_privacy_rules,
+    validate_buttons,
+    validate_list_message,
+)
+from nomorals.social.chat.transport_seams import GAP_WIRING, build_gap_services, wa_gap_bridge_cmd
+from nomorals.tech_radar.platform_parity import catalog, counts, verify_evidence
 
 CHAT = "2348012345678@g.us"
 USER = "2348012345678@s.whatsapp.net"

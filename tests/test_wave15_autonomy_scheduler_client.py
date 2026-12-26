@@ -65,8 +65,7 @@ def _mission(goal="m", **extra):
 # ── rename / alias ───────────────────────────────────────────────────
 
 def test_rename_and_deprecated_alias(tmp_path):
-    from nomorals.autonomy.unified import (AutonomyQueueClient,
-                                           UnifiedScheduler)
+    from nomorals.autonomy.unified import AutonomyQueueClient, UnifiedScheduler
 
     assert issubclass(UnifiedScheduler, AutonomyQueueClient)
     with pytest.warns(DeprecationWarning, match="AutonomyQueueClient"):

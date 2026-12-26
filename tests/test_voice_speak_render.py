@@ -12,13 +12,12 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
-import types
 import unittest
 import wave
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from nomorals.voice.tts import UniversalTTS, TagProcessor
+from nomorals.voice.tts import TagProcessor, UniversalTTS
 
 
 class _FakeBackend:

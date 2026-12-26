@@ -20,8 +20,13 @@ import types
 import pytest
 
 from nomorals.core.lanes import (
-    BACKGROUND, IDLE, INTERACTIVE, STANDARD, LaneFull,
-    PriorityLaneExecutor, VirtualCPUFarm, department_pool_stats,
+    BACKGROUND,
+    IDLE,
+    INTERACTIVE,
+    LaneFull,
+    PriorityLaneExecutor,
+    VirtualCPUFarm,
+    department_pool_stats,
     peek_shared_farm,
 )
 
@@ -513,7 +518,6 @@ def test_utilization_before_after_and_dashboard():
 
     # Dashboard surface finds the shared farm + migrated pools
     # even with no adapter attached to the context.
-    from nomorals.cmdline.commands.workspace import _cmd_workspace
     name = dept("dashboard")
     extra = [PriorityLaneExecutor(workers=8, department=dept(f"dash{i}"))
              for i in range(20)]

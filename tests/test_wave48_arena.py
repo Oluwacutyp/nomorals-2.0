@@ -10,9 +10,16 @@ from datetime import datetime, timezone
 import pytest
 
 from nomorals.arena.empire import (
-    EmpireError, EmpireWorld, audit_empire, bulk_quote,
-    catalog_entries, control_entries, format_big, parity_cells,
-    empire_integrator_bundle)
+    EmpireError,
+    EmpireWorld,
+    audit_empire,
+    bulk_quote,
+    catalog_entries,
+    control_entries,
+    empire_integrator_bundle,
+    format_big,
+    parity_cells,
+)
 
 T, T2 = "whatsapp:arena-a", "telegram:arena-b"
 DAY = datetime(2026, 1, 5, 12, tzinfo=timezone.utc).timestamp()

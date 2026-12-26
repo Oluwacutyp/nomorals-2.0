@@ -13,15 +13,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.accounts.creator import (
-    AccountOwnerOptions, resolve_account_owner_options)
+from nomorals.accounts.creator import AccountOwnerOptions, resolve_account_owner_options
 from nomorals.accounts.vault import CredentialVault
 from nomorals.family.registry import family_registry
 from nomorals.social.chat import control, parity
 from nomorals.social.chat.owner_config_command import (
-    OWNER_CONFIG_KINDS, OwnerConfigContext,
-    handle_owner_config_command, parse_owner_config_text,
-    parse_provision_tail, parse_trial_assist_tail)
+    OWNER_CONFIG_KINDS,
+    OwnerConfigContext,
+    handle_owner_config_command,
+    parse_owner_config_text,
+    parse_provision_tail,
+    parse_trial_assist_tail,
+)
 from nomorals.social.chat.tgbot_buttons import check_callback_data
 from nomorals.storage.db import Database
 

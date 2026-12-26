@@ -10,8 +10,15 @@ from pathlib import Path
 import pytest
 
 from nomorals.agents.wise_selfheal_boot import (
-    BootConfig, Probe, WiseBootRegistry, WiseBootRuntimeMixin,
-    WiseBootWiring, claim_intent, render_reply, run_self_proof)
+    BootConfig,
+    Probe,
+    WiseBootRegistry,
+    WiseBootRuntimeMixin,
+    WiseBootWiring,
+    claim_intent,
+    render_reply,
+    run_self_proof,
+)
 
 OWNER = "stephanie"
 

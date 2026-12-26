@@ -7,9 +7,18 @@ from __future__ import annotations
 import pytest
 
 from nomorals.arena.world import (
-    INFRA_AUDIT, PASS_TIERS, PLACES_PRESETS, WORLD_COMMANDS, World,
-    build_places, dispatch_text, economy_hooks, level_cap,
-    pass_perks, shift_gate)
+    INFRA_AUDIT,
+    PASS_TIERS,
+    PLACES_PRESETS,
+    WORLD_COMMANDS,
+    World,
+    build_places,
+    dispatch_text,
+    economy_hooks,
+    level_cap,
+    pass_perks,
+    shift_gate,
+)
 
 T = "whatsapp:120363000000000001@g.us"
 T2 = "telegram:-1002003004006"

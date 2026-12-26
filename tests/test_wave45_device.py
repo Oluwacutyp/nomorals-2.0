@@ -10,20 +10,32 @@ from pathlib import Path
 import pytest
 
 from nomorals.device_takeover.browser_host import (
-    ExtensionSpec, FakeBrowserHostDriver, HostedProfile,
-    LoginBinding)
-from nomorals.device_takeover.devices import (
-    CAPABILITIES, Device, DeviceKind, OSKind)
+    ExtensionSpec,
+    FakeBrowserHostDriver,
+    HostedProfile,
+    LoginBinding,
+)
+from nomorals.device_takeover.devices import CAPABILITIES, DeviceKind, OSKind
 from nomorals.device_takeover.drivers import make_fake_device
-from nomorals.device_takeover.errors import (
-    DriverUnboundError, SovereigntyError, StoppedError)
+from nomorals.device_takeover.errors import DriverUnboundError, SovereigntyError, StoppedError
 from nomorals.device_takeover.play_browse import (
-    DeepTakeover, FakeDeepGameWorld, FakePageLeg, GameSpec,
-    PageElement, PageView, SkillBook, UnboundPageLeg,
-    choose_intent, fuse_perception, parse_say, probe_for_device,
-    run_self_proof, zero_config_plan)
+    DeepTakeover,
+    FakeDeepGameWorld,
+    FakePageLeg,
+    GameSpec,
+    PageElement,
+    PageView,
+    SkillBook,
+    UnboundPageLeg,
+    choose_intent,
+    fuse_perception,
+    parse_say,
+    probe_for_device,
+    run_self_proof,
+    zero_config_plan,
+)
 from nomorals.device_takeover.sovereignty import OwnerGate
-from nomorals.device_takeover.vision import Element, Rect
+from nomorals.device_takeover.vision import Element
 
 OWNER = "stephanie"
 

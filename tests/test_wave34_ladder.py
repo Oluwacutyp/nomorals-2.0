@@ -16,8 +16,7 @@ from pathlib import Path
 
 from nomorals.capability_ladder import MISSIONS, WAVE34_MISSIONS
 from nomorals.capability_ladder.runner import run_ladder, run_mission
-from nomorals.capability_ladder.variants import (
-    HELDOUT_OFFSET, VARIANT_BUILDERS)
+from nomorals.capability_ladder.variants import HELDOUT_OFFSET, VARIANT_BUILDERS
 
 MISSION = "design_fun_themed_generative"
 

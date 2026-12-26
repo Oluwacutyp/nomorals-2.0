@@ -45,15 +45,25 @@ from nomorals.goals.department import (
     batch_update_progress,
     goals_health,
     integrity_audit,
-    learning_stats as goals_learning_stats,
-    metrics as goals_metrics,
-    qa_self_check as goals_qa,
     repair,
-    resolve_workers as goals_workers,
     stale_sweep,
+)
+from nomorals.goals.department import (
+    learning_stats as goals_learning_stats,
+)
+from nomorals.goals.department import (
+    metrics as goals_metrics,
+)
+from nomorals.goals.department import (
+    qa_self_check as goals_qa,
+)
+from nomorals.goals.department import (
+    resolve_workers as goals_workers,
 )
 from nomorals.sources.department import (
     qa_self_check as sources_qa,
+)
+from nomorals.sources.department import (
     refresh_all,
     sources_health,
 )
@@ -70,8 +80,12 @@ from nomorals.sources.software import (
 )
 from nomorals.sources.store import (
     atomic_json_write,
-    metrics as sources_metrics,
     read_json_store,
+)
+from nomorals.sources.store import (
+    metrics as sources_metrics,
+)
+from nomorals.sources.store import (
     resolve_workers as sources_workers,
 )
 from nomorals.sources.watchtower import (

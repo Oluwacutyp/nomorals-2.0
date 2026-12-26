@@ -13,7 +13,6 @@ integrator's — these tests pin this wave's own surfaces
 from __future__ import annotations
 
 import os
-import re
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -74,8 +73,7 @@ class _ArenaCase(unittest.TestCase):
 class CatalogPinningTests(_ArenaCase):
     def test_empire_catalog_pinned_everywhere(self):
         from nomorals.arena import binding, departments
-        from nomorals.arena.empire import (
-            empire_integrator_bundle)
+        from nomorals.arena.empire import empire_integrator_bundle
         from nomorals.social.chat import control, parity, wa_routes
 
         bundle = empire_integrator_bundle()
@@ -422,8 +420,12 @@ class NamingLegacyAliasTests(_ArenaCase):
 
     def test_old_command_names_resolve_same_leaf(self):
         from nomorals.social.chat.control import (
-            ARENA_ALL_COMMANDS, ARENA_EMPIRE_COMMANDS,
-            LEGACY_COMMAND_ALIASES, command_scope, parse_control)
+            ARENA_ALL_COMMANDS,
+            ARENA_EMPIRE_COMMANDS,
+            LEGACY_COMMAND_ALIASES,
+            command_scope,
+            parse_control,
+        )
         self.assertEqual(len(LEGACY_COMMAND_ALIASES), 24)  # +5 wave-50
         for old, new in LEGACY_COMMAND_ALIASES.items():
             self.assertIn(new, ARENA_ALL_COMMANDS)
@@ -442,8 +444,7 @@ class NamingLegacyAliasTests(_ArenaCase):
         self.assertEqual(result.command, "arena_empire")
 
     def test_old_names_absent_from_catalogs(self):
-        from nomorals.arena.departments import (
-            all_catalog_entries, resolve_department_command)
+        from nomorals.arena.departments import all_catalog_entries, resolve_department_command
         names = [e["name"] for e in all_catalog_entries()]
         self.assertFalse(
             [n for n in names if "septorch" in n], names)
@@ -454,6 +455,7 @@ class NamingLegacyAliasTests(_ArenaCase):
 
     def test_legacy_state_file_migrates(self):
         import json
+
         from nomorals.arena.departments import DepartmentHub
         from nomorals.arena.empire import EmpireWorld
         hub = DepartmentHub(self.arena)
@@ -486,8 +488,8 @@ class NamingLegacyAliasTests(_ArenaCase):
 
     def test_legacy_life_config_and_snapshot(self):
         import json
-        from nomorals.arena.config import (
-            resolve_config, validate_patch)
+
+        from nomorals.arena.config import resolve_config, validate_patch
         patch = validate_patch(
             {"lagos_life": {"starting_grant": 5000},
              "preset": "septorch_wat"})
@@ -498,8 +500,7 @@ class NamingLegacyAliasTests(_ArenaCase):
         self.assertEqual(cfg["preset"], "empire_wat")
         self.assertEqual(cfg["life_sim"]["starting_grant"], 7)
         from nomorals.arena.life_sim import LifeSim
-        from nomorals.arena.tick_hooks import (
-            load_life_snapshot, save_life_snapshot)
+        from nomorals.arena.tick_hooks import load_life_snapshot, save_life_snapshot
         life = LifeSim()
         path = save_life_snapshot(life, self._tmp.name)
         self.assertEqual(path.name, "life_sim.json")

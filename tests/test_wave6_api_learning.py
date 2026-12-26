@@ -20,8 +20,7 @@ os.environ["NM_HOME"] = str(Path(_TMP) / "nm-home")
 
 
 def _stats(department: str) -> dict:
-    from nomorals.core.department_learning import (
-        department_learning_stats, flush)
+    from nomorals.core.department_learning import department_learning_stats, flush
 
     flush(timeout=5.0)
     return department_learning_stats(department)
@@ -307,8 +306,11 @@ class LearningWiringTests(unittest.TestCase):
 
     def test_connectors_request_with_retry_labels(self):
         from nomorals.connectors.base import (
-            ConnectorAuthError, ConnectorError,
-            ConnectorRateLimitError, request_with_retry)
+            ConnectorAuthError,
+            ConnectorError,
+            ConnectorRateLimitError,
+            request_with_retry,
+        )
 
         before = _stats("connectors")
         self.assertEqual(

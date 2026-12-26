@@ -71,6 +71,7 @@ def test_trust_cache_monotonic(monkeypatch):
 
 def test_power_history_monotonic(monkeypatch):
     from collections import deque
+
     from nomorals.power.monitor import PowerMonitor, PowerStatus
     mon = PowerMonitor.__new__(PowerMonitor)
     mon._history = deque()

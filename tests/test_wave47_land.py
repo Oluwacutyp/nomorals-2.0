@@ -12,11 +12,21 @@ import pytest
 
 from nomorals.arena.land import LandOffice
 from nomorals.arena.land_card import (
-    DEFAULT_POLICY, FakeLandCardTransport, StampDutyPolicy,
-    audit_land_card, deliver_land_card, district_header_svg,
-    duty_pct_for_share, land_card_quote, parse_land_card_reply,
-    payment_split, quote_from_land_office, scarcity,
-    settlement_legs, stamp_duty_quote)
+    DEFAULT_POLICY,
+    FakeLandCardTransport,
+    StampDutyPolicy,
+    audit_land_card,
+    deliver_land_card,
+    district_header_svg,
+    duty_pct_for_share,
+    land_card_quote,
+    parse_land_card_reply,
+    payment_split,
+    quote_from_land_office,
+    scarcity,
+    settlement_legs,
+    stamp_duty_quote,
+)
 from nomorals.community.group_economy import GroupEconomy
 
 DAY = 1767225600.0  # 2026-01-01 00:00 UTC

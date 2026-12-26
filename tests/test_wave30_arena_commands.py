@@ -198,8 +198,7 @@ class CatalogPinningTests(unittest.TestCase):
 
 class DispatchTests(_ArenaCase):
     def test_every_department_primary_answers(self):
-        from nomorals.arena.departments import (
-            DEPARTMENT_KINDS, DEPARTMENT_MENU_KINDS)
+        from nomorals.arena.departments import DEPARTMENT_KINDS, DEPARTMENT_MENU_KINDS
         for kind in DEPARTMENT_KINDS:
             result = self.handle(
                 kind, ctx=_ctx(message_id=f"m-{kind}",

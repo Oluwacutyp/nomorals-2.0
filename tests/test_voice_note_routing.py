@@ -39,8 +39,7 @@ from unittest import mock
 
 from nomorals.agents.partner.brain import PartnerBrain
 from nomorals.core.http import HttpResponse
-from nomorals.social.chat.base import (
-    ChatKind, ChatMessage, ChatRef, MediaRef)
+from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef, MediaRef
 from nomorals.social.chat.telegram import TelegramBotAdapter
 from nomorals.voice import pingpong as pp
 
@@ -352,8 +351,9 @@ class ShamExplicitOnlyTest(unittest.TestCase):
     def test_sham_never_auto_runs_without_command(self) -> None:
         # No code path calls _sham_identify except the explicit /sham
         # control handler — assert the wiring, not just the absence.
-        from nomorals.agents.partner import runtime_media as rm
         import inspect
+
+        from nomorals.agents.partner import runtime_media as rm
         src = inspect.getsource(rm.RuntimeMediaMixin._control_sham)
         self.assertIn("_sham_identify", src)
         # And _sham_identify is not referenced from brain / runtime

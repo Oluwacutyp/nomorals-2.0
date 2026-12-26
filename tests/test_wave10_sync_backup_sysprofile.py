@@ -13,7 +13,6 @@ all three; standalone proofs run offline in isolated homes.
 from __future__ import annotations
 
 import importlib
-import os
 import sqlite3
 import threading
 import time

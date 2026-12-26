@@ -18,20 +18,29 @@ import pytest
 
 from nomorals.careers import department as careers_dept
 from nomorals.careers import tools as careers_tools
-from nomorals.careers.analytics import (analytics_parallel,
-                                        attention_queue, export_csv,
-                                        import_rows, pipeline_analytics)
+from nomorals.careers.analytics import (
+    analytics_parallel,
+    attention_queue,
+    export_csv,
+    import_rows,
+    pipeline_analytics,
+)
 from nomorals.careers.store import Application, CareerStore, careers_path
 from nomorals.retrieval import department as retrieval_dept
 from nomorals.retrieval import tools as retrieval_tools
 from nomorals.retrieval.index import RetrievalIndex
-from nomorals.retrieval.spine import (HashEmbedder, Hit, RetrievalSpine,
-                                       mmr_rerank, rrf_fuse, tokenize)
+from nomorals.retrieval.spine import (
+    HashEmbedder,
+    Hit,
+    RetrievalSpine,
+    mmr_rerank,
+    rrf_fuse,
+    tokenize,
+)
 from nomorals.reviews import department as reviews_dept
 from nomorals.reviews import tools as reviews_tools
 from nomorals.reviews.archive import ReviewArchive, build_period_review
-from nomorals.reviews.review import (build_monthly_review,
-                                     build_weekly_review)
+from nomorals.reviews.review import build_monthly_review, build_weekly_review
 
 DOCS = [
     {"id": "cats", "text": "cats sleep sixteen hours and groom"},

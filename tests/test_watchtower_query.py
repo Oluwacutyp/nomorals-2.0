@@ -4,8 +4,11 @@ from types import SimpleNamespace
 
 from nomorals.sources.watchtower import ProbeSample, WatchtowerStore
 from nomorals.tools.watchtower import (
-    WATCHTOWER_QUERY_ACTIONS, format_watchtower_query,
-    service_watch, watchtower_query)
+    WATCHTOWER_QUERY_ACTIONS,
+    format_watchtower_query,
+    service_watch,
+    watchtower_query,
+)
 
 
 def _store(tmp_path):

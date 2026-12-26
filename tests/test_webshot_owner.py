@@ -49,17 +49,24 @@ from PIL import Image
 from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 from nomorals.social.chat import webshot
 from nomorals.social.chat.base import ChatKind
-from nomorals.social.chat.group_surface import (
-    GroupStore, GroupSurface)
+from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 from nomorals.social.chat.owner_system import (
-    OwnerAuthorityError, OwnerRegistry, OwnerStoreError,
-    apply_media_watermark, impersonation_check, status_card,
-    verification_card)
-from nomorals.social.chat.typography import (
-    DEFAULT_STAMP_TEXT, resolve_media_mark)
+    OwnerAuthorityError,
+    OwnerRegistry,
+    OwnerStoreError,
+    apply_media_watermark,
+    impersonation_check,
+    status_card,
+    verification_card,
+)
+from nomorals.social.chat.typography import DEFAULT_STAMP_TEXT, resolve_media_mark
 from nomorals.social.chat.webshot import (
-    CaptureResult, ShotOptions, WebshotBook, WebshotStoreError,
-    WebshotUnavailable)
+    CaptureResult,
+    ShotOptions,
+    WebshotBook,
+    WebshotStoreError,
+    WebshotUnavailable,
+)
 
 KEY = "telegram-bot:-1001"
 WA_KEY = "whatsapp:120363@g.us"

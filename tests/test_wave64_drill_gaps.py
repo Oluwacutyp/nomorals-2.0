@@ -12,7 +12,11 @@ wiring leg (D2), never a silent 27.
 import pytest
 
 from nomorals.anticipation.drill_wiring import (
-    GUARD_CLAIMS, LiveDrillWiring, ProofStore, probe_live_guard)
+    GUARD_CLAIMS,
+    LiveDrillWiring,
+    ProofStore,
+    probe_live_guard,
+)
 from nomorals.anticipation.engine import AnticipationEngine
 
 
@@ -56,8 +60,7 @@ def _fake_tree(root):
 
 
 def test_manifest_names_half_applied_missing_extra(tmp_path):
-    from nomorals.version import (build_deploy_manifest,
-                                  verify_deploy_manifest)
+    from nomorals.version import build_deploy_manifest, verify_deploy_manifest
     root = _fake_tree(tmp_path / "pkg")
     manifest = build_deploy_manifest(root)
     assert set(manifest["components"]) == {"alpha", "beta", "entry"}
@@ -79,9 +82,7 @@ def test_manifest_names_half_applied_missing_extra(tmp_path):
 
 
 def test_digest_stamp_mismatch_named_in_handshake(tmp_path):
-    from nomorals.version import (component_digest,
-                                  register_all_components,
-                                  verify_handshake)
+    from nomorals.version import component_digest, register_all_components, verify_handshake
     root = _fake_tree(tmp_path / "pkg")
     stamps = register_all_components(root)
     assert "+" in stamps["alpha"]["version"]
@@ -142,8 +143,7 @@ def test_classifier_shapes(line, expected):
 
 
 def test_scheduling_departments_zero_duration_sites():
-    from nomorals.core.clock import (SCHEDULING_DEPARTMENTS,
-                                     clock_inventory)
+    from nomorals.core.clock import SCHEDULING_DEPARTMENTS, clock_inventory
     inv = clock_inventory(departments=SCHEDULING_DEPARTMENTS)
     assert inv["total"] > 100
     assert inv["duration_sites"] == [], inv["duration_sites"][:5]

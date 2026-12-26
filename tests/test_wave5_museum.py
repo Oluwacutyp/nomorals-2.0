@@ -14,8 +14,6 @@ import time
 import zipfile
 from pathlib import Path
 
-import pytest
-
 import nomorals.museum as museum_pkg
 import nomorals.museum.__main__ as museum_main
 import nomorals.museum_failures as museum_failures

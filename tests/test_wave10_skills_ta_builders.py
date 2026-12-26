@@ -269,6 +269,7 @@ def test_ta_split_embargo_refuses_leakage_params():
 
 def test_ta_quality_report_empty_and_inversions_scored():
     import pandas as pd
+
     from nomorals.ta.data import make_synthetic, quality_report
     empty = quality_report(pd.DataFrame(
         columns=["open", "high", "low", "close", "volume"]))

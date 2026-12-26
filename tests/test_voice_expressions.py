@@ -35,12 +35,12 @@ from nomorals.voice.director import (
     render_plain,
 )
 from nomorals.voice.tts import (
+    _BACKEND_SPECS,
+    _BACKENDS,
     TagProcessor,
     UniversalTTS,
     VoiceLibrary,
     VoiceProfile,
-    _BACKEND_SPECS,
-    _BACKENDS,
     available_backends,
     probe_reference_audio,
     write_wav,
@@ -450,7 +450,7 @@ class ProbeReferenceAudioTest(unittest.TestCase):
 
 class FetchRegistryTest(unittest.TestCase):
     def test_new_models_registered(self):
-        from nomorals.voice.fetch import MODEL_REGISTRY, fetch_model
+        from nomorals.voice.fetch import MODEL_REGISTRY
         for name in ("orpheus", "dia", "qwen3-tts"):
             self.assertIn(name, MODEL_REGISTRY)
         # Corrected id (provisioning registry + docs/PROVISIONING.md):

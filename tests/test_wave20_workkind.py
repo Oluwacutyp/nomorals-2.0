@@ -15,7 +15,9 @@ from __future__ import annotations
 import pytest
 
 from nomorals.core.lanes import (
-    audit_work_kind_declarations, classify_work, declared_work_kind,
+    audit_work_kind_declarations,
+    classify_work,
+    declared_work_kind,
 )
 
 
@@ -56,8 +58,7 @@ def test_bound_method_declarations_survive():
 # -- pool declarations -----------------------------------------------------
 
 def test_command_lane_pool_kinds():
-    from nomorals.agents.partner.command_lanes import (
-        CommandLaneDispatcher)
+    from nomorals.agents.partner.command_lanes import CommandLaneDispatcher
 
     dispatcher = CommandLaneDispatcher()
     try:

@@ -275,7 +275,6 @@ class V11SecondBootTest(unittest.TestCase):
 
     def test_second_open_database_is_silent_on_v11(self) -> None:
         from nomorals.storage.db import open_database
-        from nomorals.storage.migrations import MIGRATIONS, latest_version
 
         with tempfile.TemporaryDirectory(prefix="nm-v11-") as tmp:
             path = Path(tmp) / "test.db"

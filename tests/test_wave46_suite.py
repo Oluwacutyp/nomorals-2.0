@@ -17,10 +17,9 @@ def _isolated_home(tmp_path, monkeypatch):
 
 
 def test_rob_take_clamped_against_misbehaving_rng(tmp_path):
-    from nomorals.social.chat.group_surface import (
-        GroupStore, GroupSurface)
-    from tests.test_group_conflict import _mode, _seed, KEY
+    from nomorals.social.chat.group_surface import GroupStore, GroupSurface
     from tests.frozen_clock import MIDDAY_TS
+    from tests.test_group_conflict import KEY, _mode, _seed
 
     surface = GroupSurface(GroupStore(tmp_path / "g.json").load())
     _mode(surface, KEY, "crime")

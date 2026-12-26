@@ -14,11 +14,15 @@ import pytest
 
 from nomorals.platform_gaps import FakeTransport, GapError
 from nomorals.platform_gaps.wave44_partial import (
-    WAVE44_FEATURES, DiscordWave44Service, TelegramWave44Service,
-    WhatsAppWave44Service, parse_status_music,
-    parse_sticker_pack_message, parse_view_once_message)
-from nomorals.tech_radar.platform_parity import (
-    catalog, counts, parked_routes, verify_evidence)
+    WAVE44_FEATURES,
+    DiscordWave44Service,
+    TelegramWave44Service,
+    WhatsAppWave44Service,
+    parse_status_music,
+    parse_sticker_pack_message,
+    parse_view_once_message,
+)
+from nomorals.tech_radar.platform_parity import catalog, counts, parked_routes, verify_evidence
 
 CHAT = "123@s.whatsapp.net"
 

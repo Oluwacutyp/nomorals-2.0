@@ -426,7 +426,7 @@ class TestSpokenCommand(unittest.TestCase):
         return brain
 
     def _msg(self, **kwargs):
-        from nomorals.social.chat.base import ChatMessage, ChatRef, MediaRef
+        from nomorals.social.chat.base import ChatMessage, ChatRef
 
         return ChatMessage(chat=ChatRef(platform="t", chat_id="c"),
                            incoming=True, **kwargs)

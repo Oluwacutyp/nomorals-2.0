@@ -22,12 +22,9 @@ import os
 import tempfile
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.social.chat import voice_transport as vt
 from nomorals.social.chat.base import ChatKind, ChatRef, MediaRef, SendResult
 from nomorals.social.chat.telegram import TelegramAdapter, TelegramBotAdapter
-
 
 # ── helpers ──────────────────────────────────────────────────────────────
 

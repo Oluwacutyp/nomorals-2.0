@@ -12,11 +12,19 @@ import types
 import pytest
 
 from nomorals.core.lanes import (
-    BACKGROUND, IDLE, STANDARD, LaneFull, VirtualCPUFarm,
+    BACKGROUND,
+    STANDARD,
+    LaneFull,
+    VirtualCPUFarm,
 )
 from nomorals.workspace.remote_vcpu import (
-    BorrowFarm, PeerCapacity, PeerDown, process_pool_peer,
-    remote_farm_peer, RemoteFarm, RemoteWorker,
+    BorrowFarm,
+    PeerCapacity,
+    PeerDown,
+    RemoteFarm,
+    RemoteWorker,
+    process_pool_peer,
+    remote_farm_peer,
 )
 
 
@@ -149,7 +157,8 @@ def test_cooperative_time_slicing_1_thread():
 
 def test_idle_work_labelled_preemptible_and_utilization(tmp_path):
     from nomorals.agents.runtime_vcpu import (
-        IdleWorkRegistry, file_index_idle,
+        IdleWorkRegistry,
+        file_index_idle,
     )
     for i in range(30):
         (tmp_path / f"f{i}.txt").write_text(f"content {i}" * 20)

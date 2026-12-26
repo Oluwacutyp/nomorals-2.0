@@ -11,7 +11,7 @@ import os
 import unittest
 from unittest import mock
 
-from nomorals.llm.base import LLMResponse, Message
+from nomorals.llm.base import Message
 from nomorals.llm.broker import ModelBroker
 from nomorals.llm.capabilities import Capability
 from nomorals.llm.defaults import (

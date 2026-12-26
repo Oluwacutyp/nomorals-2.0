@@ -30,8 +30,7 @@ import unittest
 from pathlib import Path
 
 from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
-from nomorals.social.chat.button_pagination import (
-    is_nav_data, scrub_nav_tokens, strip_nav_buttons)
+from nomorals.social.chat.button_pagination import is_nav_data, scrub_nav_tokens, strip_nav_buttons
 from nomorals.social.chat.whatsapp import WhatsAppAdapter
 
 SELF = "2348011111111@s.whatsapp.net"
@@ -208,9 +207,7 @@ class NavTokenGuardTests(unittest.TestCase):
 
 class BoardMenuTests(unittest.TestCase):
     def test_roll_landlord_rent_buttons_and_numbered(self) -> None:
-        from nomorals.arena.menus import (
-            build_menu, parse_reply, render_numbered,
-            render_whatsapp)
+        from nomorals.arena.menus import build_menu, parse_reply, render_numbered, render_whatsapp
 
         menu = build_menu("board_menu")
         ids = menu.action_ids()

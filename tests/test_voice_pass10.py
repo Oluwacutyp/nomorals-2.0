@@ -21,8 +21,7 @@ from types import SimpleNamespace
 
 from nomorals.agents.partner.brain import PartnerBrain
 from nomorals.core.errors import short_stt_reason
-from nomorals.social.chat.base import (
-    ChatKind, ChatMessage, ChatRef, MediaRef)
+from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef, MediaRef
 from nomorals.voice import pingpong as pp
 
 
@@ -118,8 +117,7 @@ class SttReasonEmptyInputTest(unittest.TestCase):
                          pp._short_stt_reason(ValueError()))
 
     def test_twins_agree_on_empty_inputs(self) -> None:
-        from nomorals.agents.partner.brain import (
-            _short_stt_reason as brain_reason)
+        from nomorals.agents.partner.brain import _short_stt_reason as brain_reason
         for case in ("", None, ValueError(), "Groq timeout"):
             self.assertEqual(pp._short_stt_reason(case),
                              brain_reason(case))

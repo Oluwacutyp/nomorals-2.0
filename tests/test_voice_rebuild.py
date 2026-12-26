@@ -1,14 +1,11 @@
 """Tests for the voice rebuild: design, morphing, biometrics, conversation."""
 
-import json
 import os
 import struct
 import tempfile
 import wave
 
-import pytest
-
-from nomorals.voice.design import describe_to_params, VoiceDesign
+from nomorals.voice.design import VoiceDesign, describe_to_params
 
 
 def _make_wav(path, seconds=2.0, freq=220.0, sr=22050):
@@ -81,7 +78,7 @@ class TestShapeVoice:
         assert not res["ok"]
 
     def test_tone_shaping(self):
-        from nomorals.voice.design import shape_voice, _read_mono_wav
+        from nomorals.voice.design import _read_mono_wav, shape_voice
         with tempfile.TemporaryDirectory() as td:
             src = os.path.join(td, "in.wav")
             out = os.path.join(td, "out.wav")

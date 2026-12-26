@@ -268,8 +268,7 @@ class TestGenuineMarkerStillWorks(unittest.TestCase):
             self.assertIn(SHA_B[:12], note)
             self.assertIn(SHA_A[:12], note)
             self.assertIn("rolled-back pre-update version", note)
-            from nomorals.agents.partner.runtime import (
-                _update_recovery_notice)
+            from nomorals.agents.partner.runtime import _update_recovery_notice
             _title, body = _update_recovery_notice(receipt)
             self.assertIn("Actual state:", body)
             self.assertIn(SHA_B[:12], body)
@@ -307,8 +306,7 @@ class TestGenuineMarkerStillWorks(unittest.TestCase):
                              .exists())
             self.assertIn("NOT the rolled-back version",
                           receipt["state_note"])
-            from nomorals.agents.partner.runtime import (
-                _update_recovery_notice)
+            from nomorals.agents.partner.runtime import _update_recovery_notice
             _title, body = _update_recovery_notice(receipt)
             self.assertNotIn("paired with rolled-back code", body)
             self.assertNotIn("FAILED", _title)

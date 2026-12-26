@@ -190,8 +190,7 @@ def test_tool_register_surface():
             return deco
 
     from nomorals.tools.codews_department import register as reg_codews
-    from nomorals.tools.preferences_department import (
-        register as reg_prefs)
+    from nomorals.tools.preferences_department import register as reg_prefs
 
     for register, tool_name in ((reg_codews, "codews_department"),
                                 (reg_prefs, "preferences_department")):
@@ -420,8 +419,7 @@ def test_preferences_teach_rank_and_person_isolation():
 
 
 def test_preferences_zero_feedback_is_not_disapproval():
-    from nomorals.preferences.feedback import (
-        _feedback_to_bool, learn_from_representation)
+    from nomorals.preferences.feedback import _feedback_to_bool, learn_from_representation
     from nomorals.preferences.store import PreferenceStore
 
     assert _feedback_to_bool(0) is None

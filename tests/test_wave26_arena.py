@@ -8,11 +8,17 @@ from datetime import datetime, timezone
 import pytest
 
 from nomorals.arena import (
-    Arena, PRESETS, build_menu, declared_commands, parse_reply,
-    render_numbered, render_telegram, render_whatsapp)
+    PRESETS,
+    Arena,
+    build_menu,
+    declared_commands,
+    parse_reply,
+    render_numbered,
+    render_telegram,
+    render_whatsapp,
+)
 from nomorals.arena.config import format_money, resolve_config
-from nomorals.arena.events import (
-    calendar_anchors, novelty_score, validate_candidate)
+from nomorals.arena.events import calendar_anchors, novelty_score, validate_candidate
 
 T = "whatsapp:arena-a"
 T2 = "telegram:arena-b"
@@ -676,6 +682,7 @@ def test_board_bankruptcy_prize(arena, tmp_path):
     arena.board_start(T, "ada", gid, now=DAY, op_id="mb-3")
     # white-box: drain ada's game cash, then land on income tax
     import json
+
     from nomorals.community.department import safe_group_stem
     path = tmp_path / "arena" / safe_group_stem(T) / "arena.json"
     state = json.loads(path.read_text())
@@ -841,8 +848,7 @@ def test_seasonal_event_generated_with_season(arena):
 # ── notifications exactly-once ───────────────────────────────────
 
 def test_notification_delivery_exactly_once(arena):
-    from nomorals.social.chat.notification_ledger import \
-        NotificationLedger
+    from nomorals.social.chat.notification_ledger import NotificationLedger
     ledger = NotificationLedger(":memory:")
     sent = []
 

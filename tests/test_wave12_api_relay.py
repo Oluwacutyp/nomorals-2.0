@@ -46,8 +46,12 @@ def test_api_surface_qa_names_undocumented_and_public(learned):
 
 def test_api_surface_docs_deterministic_drift_and_many(learned):
     from nomorals.api.surface import (
-        _proof_server, docs_drift, qa_many, render_many,
-        render_markdown_docs)
+        _proof_server,
+        docs_drift,
+        qa_many,
+        render_many,
+        render_markdown_docs,
+    )
     srv = _proof_server()
     docs = render_markdown_docs(srv)
     assert "_(undocumented)_" in docs and "**public**" in docs

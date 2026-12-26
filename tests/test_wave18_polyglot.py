@@ -9,11 +9,23 @@ from pathlib import Path
 
 import pytest
 
-from nomorals.polyglot import (CONTRACT, MATRIX, BuildCache, benchmark,
-                               build_or_none, content_key, detect, gaps,
-                               make_request, provision, recommend,
-                               run_subprocess_tool, scan_jsonl_python,
-                               scan_text_python, validate_response)
+from nomorals.polyglot import (
+    CONTRACT,
+    MATRIX,
+    BuildCache,
+    benchmark,
+    build_or_none,
+    content_key,
+    detect,
+    gaps,
+    make_request,
+    provision,
+    recommend,
+    run_subprocess_tool,
+    scan_jsonl_python,
+    scan_text_python,
+    validate_response,
+)
 from nomorals.polyglot.contract import ContractError
 from nomorals.polyglot.toolchain import ToolchainStatus
 

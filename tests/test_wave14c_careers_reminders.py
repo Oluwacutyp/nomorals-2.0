@@ -7,7 +7,9 @@ import time
 import nomorals.careers.reminders
 from nomorals.careers import CareerStore
 from nomorals.careers.reminders import (
-    interview_prep, offer_decisions, reminder_plan,
+    interview_prep,
+    offer_decisions,
+    reminder_plan,
 )
 from nomorals.careers.tools import run_careers_tool
 

@@ -16,14 +16,25 @@ from __future__ import annotations
 import pytest
 
 from nomorals.anticipation import (
-    AnticipationDepartment, AnticipationEngine, SelfProposedChange,
-    canary_plan, curriculum_cycle, evaluate_change, evaluate_generated,
-    generate_curriculum, simulate_rollback, teach_generated,
-    weaknesses_from_foresight)
+    AnticipationDepartment,
+    AnticipationEngine,
+    SelfProposedChange,
+    canary_plan,
+    curriculum_cycle,
+    evaluate_change,
+    evaluate_generated,
+    generate_curriculum,
+    simulate_rollback,
+    teach_generated,
+    weaknesses_from_foresight,
+)
 from nomorals.anticipation.scenarios import MECHANISMS
 from nomorals.tech_radar import (
-    TechRadarDepartment, VelocitySample, evolution_velocity_report,
-    velocity_from_ladder_entries)
+    TechRadarDepartment,
+    VelocitySample,
+    evolution_velocity_report,
+    velocity_from_ladder_entries,
+)
 
 DAY = 86400.0
 T0 = 1_700_000_000.0

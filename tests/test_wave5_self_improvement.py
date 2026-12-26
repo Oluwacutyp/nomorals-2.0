@@ -3,8 +3,6 @@ honest verified/unverified, owner force, learning, proof."""
 
 import inspect
 
-import pytest
-
 from nomorals.self_improvement import (
     SPECIALISTS,
     SelfImprovementJob,

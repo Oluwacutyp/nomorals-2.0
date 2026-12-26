@@ -12,6 +12,7 @@ from nomorals.organs_bus import (
     LaneFull,
     PersistedBus,
     TopicLaneExecutor,
+    department,
     health,
     learning_stats,
     metrics,
@@ -21,7 +22,6 @@ from nomorals.organs_bus import (
     resolve_workers,
     self_proof,
 )
-from nomorals.organs_bus import department
 
 
 @pytest.fixture()

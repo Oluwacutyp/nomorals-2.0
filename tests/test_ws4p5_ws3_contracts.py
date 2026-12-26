@@ -37,8 +37,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.frozen_clock import MIDDAY_TS
-
 from nomorals.media.explore import ExploreStore
 from nomorals.media.explore.feed import (
     claims_as_findings,
@@ -50,6 +48,7 @@ from nomorals.media.explore.feed import (
 from nomorals.social import content_pipeline as cp_module
 from nomorals.social.content_pipeline import set_findings_feed, weekly_content
 from nomorals.social.drafts import DraftQueue
+from tests.frozen_clock import MIDDAY_TS
 
 HOUR = 3600.0
 DAY = 86400.0

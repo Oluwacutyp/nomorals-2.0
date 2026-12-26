@@ -12,11 +12,11 @@ import sys
 import types
 import unittest
 from unittest import mock
+from nomorals.search.model import SearchResult
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from nomorals.search.errors import SearchError
-from nomorals.search.model import SearchResult
 from nomorals.search.web import (
     BraveWebSource,
     DdgsWebSource,

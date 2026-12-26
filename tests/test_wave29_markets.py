@@ -5,14 +5,11 @@ seeded clocks/RNG, fake ledger where a ledger is needed.  No
 network, no engine, synthetic member ids.
 """
 import hashlib
-import math
 
 import pytest
 
-from nomorals.arena.casino import (
-    CasinoEngine, crash_point_from_u, odds_from_prob, slot_rtp)
-from nomorals.arena.markets import (
-    ASSET_UNIVERSE, MarketEngine, asset_ids)
+from nomorals.arena.casino import CasinoEngine, crash_point_from_u, odds_from_prob, slot_rtp
+from nomorals.arena.markets import ASSET_UNIVERSE, MarketEngine, asset_ids
 
 T = "whatsapp:arena-a"
 T2 = "telegram:arena-b"

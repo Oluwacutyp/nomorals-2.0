@@ -18,10 +18,10 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.voice.tts import (
-    PiperBackend,
-    VoiceProfile,
     _BACKEND_SPECS,
     _BACKENDS,
+    PiperBackend,
+    VoiceProfile,
     available_backends,
 )
 

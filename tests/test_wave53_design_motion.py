@@ -11,13 +11,29 @@ from datetime import date
 import pytest
 
 from nomorals.designux.motion_cards import (
-    ARENA_MOMENTS, FakeMotionTransport, FunExperiment, MotionCardError,
-    analyse_flash, arena_card, audit_storyboard, build_preview_packet,
-    critique_storyboard, deliver_motion_packet, festival_card,
-    generate_choreography, generation_diversity, kinetic_type_plan,
-    luminance_series, motion_integrator_bundle, motion_variants,
-    plan_fun_experiment, reading_time_ms, required_sample_size,
-    scene_dwell_ms, vestibular_load)
+    ARENA_MOMENTS,
+    FakeMotionTransport,
+    FunExperiment,
+    MotionCardError,
+    analyse_flash,
+    arena_card,
+    audit_storyboard,
+    build_preview_packet,
+    critique_storyboard,
+    deliver_motion_packet,
+    festival_card,
+    generate_choreography,
+    generation_diversity,
+    kinetic_type_plan,
+    luminance_series,
+    motion_integrator_bundle,
+    motion_variants,
+    plan_fun_experiment,
+    reading_time_ms,
+    required_sample_size,
+    scene_dwell_ms,
+    vestibular_load,
+)
 from nomorals.designux.typography import plain
 
 DAY = date(2026, 12, 24)

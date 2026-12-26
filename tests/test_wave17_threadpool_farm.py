@@ -20,8 +20,10 @@ import time
 import pytest
 
 from nomorals.core.farm_executor import (
-    FarmThreadPoolExecutor, farm_thread_pool_stats,
-    thread_pool_farm_mode)
+    FarmThreadPoolExecutor,
+    farm_thread_pool_stats,
+    thread_pool_farm_mode,
+)
 from nomorals.core.lanes import VirtualCPUFarm
 
 
@@ -286,8 +288,7 @@ def test_department_and_priority_derivation(farm):
 # -- idle work -----------------------------------------------------------------
 
 def test_idle_ticker_fills_and_owner_preempts(tmp_path):
-    from nomorals.agents.runtime_vcpu import (
-        IdleWorkRegistry, file_index_idle, module_warm_idle)
+    from nomorals.agents.runtime_vcpu import IdleWorkRegistry, file_index_idle, module_warm_idle
 
     for i in range(60):
         (tmp_path / f"f{i}.txt").write_text("x" * 200)

@@ -7,10 +7,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from nomorals.wisdom import (Answer, HistoryEngine, HistoryError, WisdomError,
-                             WisdomKeeper)
-from nomorals.wisdom.history import _data_path
+from nomorals.wisdom import Answer, HistoryEngine, HistoryError, WisdomError, WisdomKeeper
 from nomorals.wisdom.corpus import ProvenanceHit
+from nomorals.wisdom.history import _data_path
 
 
 def _ctx():

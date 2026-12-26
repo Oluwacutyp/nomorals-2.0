@@ -12,13 +12,11 @@ clock is injectable.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import math
 import sqlite3
 import threading
 import time
-import warnings
 from pathlib import Path
 
 import pytest
@@ -439,8 +437,7 @@ def test_presence_candidate_dedupe_and_delivery_fencing():
 # -- scheduler view / facade / ensure -------------------------------------------
 
 def test_view_interval_zero_refused_and_missed_counts(tmp_path):
-    from nomorals.scheduler.unified_scheduler import (
-        UnifiedJob, UnifiedScheduler)
+    from nomorals.scheduler.unified_scheduler import UnifiedJob, UnifiedScheduler
     with pytest.raises(ValueError):
         UnifiedJob(job_id="bad", kind="interval",
                    recurrence={"type": "interval", "spec": 0})
@@ -461,8 +458,7 @@ def test_view_interval_zero_refused_and_missed_counts(tmp_path):
 
 
 def test_view_due_oldest_first(tmp_path):
-    from nomorals.scheduler.unified_scheduler import (
-        UnifiedJob, UnifiedScheduler)
+    from nomorals.scheduler.unified_scheduler import UnifiedJob, UnifiedScheduler
     now = 1_700_000_000.0
     view = UnifiedScheduler(Path(tmp_path) / "v.json")
     for jid, offset in (("newer", 300), ("older", 100), ("mid", 200)):

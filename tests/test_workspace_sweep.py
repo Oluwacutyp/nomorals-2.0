@@ -9,21 +9,21 @@ Covers the mined-then-built additions:
   sweeps, digest/cards, search/annotate, batch retry
 - Rooms: templates, brief, index, review, fork, tags, cards
 """
-import tempfile
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
-from nomorals.workspace.vcpu import VirtualCPU, VcpuStatus
-from nomorals.workspace.workspace import Workspace
-from nomorals.workspace.inbox import (
-    ActionResult, Inbox, InboxRule, rule_matches,
-)
-from nomorals.workspace.rooms import RoomManager, ROOM_TEMPLATES
 from nomorals.storage.db import Database
-
+from nomorals.workspace.inbox import (
+    ActionResult,
+    Inbox,
+    InboxRule,
+    rule_matches,
+)
+from nomorals.workspace.rooms import ROOM_TEMPLATES, RoomManager
+from nomorals.workspace.vcpu import VirtualCPU
+from nomorals.workspace.workspace import Workspace
 
 # ── helpers ──────────────────────────────────────────────────────────────
 

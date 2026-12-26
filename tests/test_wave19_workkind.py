@@ -20,10 +20,18 @@ from concurrent.futures import Future
 import pytest
 
 from nomorals.core.lanes import (
-    INTERACTIVE, PriorityLaneExecutor, VirtualCPUFarm,
-    audit_work_kind_declarations, classify_work, declare_work_kind,
-    declared_work_kind, normalize_work_kind, register_mesh_borrower,
-    route_declared_work, work_kind, work_routing_stats,
+    INTERACTIVE,
+    PriorityLaneExecutor,
+    VirtualCPUFarm,
+    audit_work_kind_declarations,
+    classify_work,
+    declare_work_kind,
+    declared_work_kind,
+    normalize_work_kind,
+    register_mesh_borrower,
+    route_declared_work,
+    work_kind,
+    work_routing_stats,
 )
 
 
@@ -365,11 +373,16 @@ def test_owner_priority_lane_cpu_route():
 
 def test_polyglot_contract_and_hotpath_declarations():
     from nomorals.polyglot import (
-        MATRIX, make_request, recommend_for_work_kind, scan_text,
-        validate_request, validate_response,
+        MATRIX,
+        make_request,
+        recommend_for_work_kind,
+        scan_text,
+        validate_request,
+        validate_response,
     )
     from nomorals.polyglot.contract import (
-        ContractError, run_subprocess_tool,
+        ContractError,
+        run_subprocess_tool,
     )
     req = make_request("scan", {"x": 1}, work_kind="blocking")
     assert req["work_kind"] == "blocking_native"

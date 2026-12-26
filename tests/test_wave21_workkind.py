@@ -18,7 +18,9 @@ from __future__ import annotations
 import pytest
 
 from nomorals.core.lanes import (
-    audit_work_kind_declarations, classify_work, declared_work_kind,
+    audit_work_kind_declarations,
+    classify_work,
+    declared_work_kind,
 )
 
 
@@ -166,7 +168,6 @@ def test_browser_lane_affinity_truth():
 
 
 def test_social_pairing_loop_affinity():
-    import asyncio
 
     from nomorals.social.telegram_pairing import _Flow
 

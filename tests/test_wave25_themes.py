@@ -10,15 +10,41 @@ import hashlib
 import pytest
 
 from nomorals.themes import (
-    PRESETS, Actor, Argb, ChatKind, ChatRef, CustomImage,
-    FakeThemeTransport, FakeUploadTransport, Intent, LightDarkPair,
-    NotFoundError, PermissionDeniedError, Role, ThemeDepartment,
-    ThemeSetting, TransportError, UnsupportedRouteError, ValidationError,
-    WallpaperKind, authorize, decode_chat_theme_setting, decode_message,
-    decode_protocol_message, derive_wallpaper_keys,
-    encode_chat_theme_setting, encode_message, encode_protocol_message,
-    find_preset, hkdf_sha256, parse_command, parse_fields,
-    prepare_custom_image, route_capability, setting_to_spec, validate_dim,
+    PRESETS,
+    Actor,
+    Argb,
+    ChatKind,
+    ChatRef,
+    CustomImage,
+    FakeThemeTransport,
+    FakeUploadTransport,
+    Intent,
+    LightDarkPair,
+    NotFoundError,
+    PermissionDeniedError,
+    Role,
+    ThemeDepartment,
+    ThemeSetting,
+    TransportError,
+    UnsupportedRouteError,
+    ValidationError,
+    WallpaperKind,
+    authorize,
+    decode_chat_theme_setting,
+    decode_message,
+    decode_protocol_message,
+    derive_wallpaper_keys,
+    encode_chat_theme_setting,
+    encode_message,
+    encode_protocol_message,
+    find_preset,
+    hkdf_sha256,
+    parse_command,
+    parse_fields,
+    prepare_custom_image,
+    route_capability,
+    setting_to_spec,
+    validate_dim,
 )
 from nomorals.themes.wire import WireError
 
@@ -403,8 +429,13 @@ def test_service_unsupported_route_refuses(tmp_path):
 # edit-info=all-members); 1:1 works regardless.  The command actor
 # and the sending account are different principals.
 from nomorals.themes import (  # noqa: E402
-    SENT_UNVERIFIED, SENT_UNVERIFIED_DISCARDED_RISK, CheckStatus,
-    DiscardPredictedError, EditInfoSetting, SenderContext, preflight,
+    SENT_UNVERIFIED,
+    SENT_UNVERIFIED_DISCARDED_RISK,
+    CheckStatus,
+    DiscardPredictedError,
+    EditInfoSetting,
+    SenderContext,
+    preflight,
 )
 
 BOT = "15559990000@s.whatsapp.net"

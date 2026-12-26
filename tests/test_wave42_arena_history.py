@@ -7,8 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.arena.commands import dispatch
-from nomorals.arena.snapshots import (
-    SnapshotCorrupt, SnapshotStore, snapshot_world)
+from nomorals.arena.snapshots import SnapshotCorrupt, SnapshotStore, snapshot_world
 
 DAY = date(2026, 12, 24)
 NOW = datetime(2026, 12, 24, tzinfo=timezone.utc).timestamp()

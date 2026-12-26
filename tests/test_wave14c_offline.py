@@ -20,8 +20,13 @@ import nomorals.offline.sync
 import nomorals.offline.tools
 from nomorals.offline import OfflineQueue, SyncEngine
 from nomorals.offline.matrix import (
-    explain, features_at, matrix_summary, matrix_table, offline_level,
-    register_feature, validate_matrix,
+    explain,
+    features_at,
+    matrix_summary,
+    matrix_table,
+    offline_level,
+    register_feature,
+    validate_matrix,
 )
 from nomorals.offline.queue import OfflineQueueError
 from nomorals.offline.tools import run_offline_tool

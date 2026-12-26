@@ -12,15 +12,16 @@ from __future__ import annotations
 
 import time
 
-from nomorals.community.economy_jobs import (
-    run_economy_claim_tick_once)
+from nomorals.community.economy_jobs import run_economy_claim_tick_once
 from nomorals.community.truth_matrix import (
-    SETTING_TRUTH, digest_decision, digest_policy, game_gate,
-    games_allowed)
-from nomorals.social.chat.group_surface import (
-    GroupStore, GroupSurface)
-from nomorals.social.chat.notification_ledger import (
-    NotificationLedger)
+    SETTING_TRUTH,
+    digest_decision,
+    digest_policy,
+    game_gate,
+    games_allowed,
+)
+from nomorals.social.chat.group_surface import GroupStore, GroupSurface
+from nomorals.social.chat.notification_ledger import NotificationLedger
 
 NOW = time.time() - (time.time() % 86400) + 12 * 3600
 G = "telegram-bot:-100111"
