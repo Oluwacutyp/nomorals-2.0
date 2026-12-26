@@ -367,8 +367,10 @@ class SyncStore:
         updated_at: float | None = None,
     ) -> SyncRecord:
         """Write a value atomically per key (see :meth:`_put_locked`)."""
-        if not key:
+        if not isinstance(key, str) or not key.strip():
             raise ValueError("key is required")
+        if not isinstance(value, dict):
+            raise ValueError("value must be a dict")
         with self._key_lock(key):
             return self._put_locked(key, value, updated_at=updated_at)
 
@@ -413,12 +415,22 @@ class SyncStore:
         return rec
 
     def put_many(self, mapping: dict[str, dict[str, Any]]) -> list[SyncRecord]:
-        """Batch :meth:`put`. One HLC tick per key (causal order kept)."""
+        """Batch :meth:`put`. One HLC tick per key (causal order kept).
+
+        Every entry validates before any write, so a garbage row
+        never leaves a partial batch behind."""
+        if not isinstance(mapping, dict):
+            raise ValueError("mapping must be a dict")
+        for k, v in mapping.items():
+            if not isinstance(k, str) or not k.strip():
+                raise ValueError("key is required")
+            if not isinstance(v, dict):
+                raise ValueError("value must be a dict")
         return [self.put(k, v) for k, v in mapping.items()]
 
     def delete(self, key: str) -> SyncRecord:
         """Write a tombstone atomically per key."""
-        if not key:
+        if not isinstance(key, str) or not key.strip():
             raise ValueError("key is required")
         with self._key_lock(key):
             return self._delete_locked(key)

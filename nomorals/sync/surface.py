@@ -300,6 +300,9 @@ def run_sync(session: SyncSession, direction: str = "both", *,
     """
     from . import producers
 
+    if not isinstance(direction, str):
+        return {"ok": False,
+                "error": "direction must be push, pull or both"}
     direction = (direction or "both").strip().lower()
     if direction not in ("push", "pull", "both"):
         return {"ok": False,
@@ -465,6 +468,10 @@ def ns_op(session: SyncSession, sub: str, *, name: str = "",
           hub_url: str = "", hub: bool = False) -> dict[str, Any]:
     """One namespace verb. ``sub``: list|create|get|put|append|incr|
     merge|conflicts|resolve|delete."""
+    if not isinstance(sub, str):
+        return {"ok": False, "error": "ns verb must be a string"}
+    if isinstance(amount, bool) or not isinstance(amount, int):
+        return {"ok": False, "error": "amount must be an integer"}
     sub = (sub or "list").strip().lower()
     nset = _ns_set(session)
     if sub == "list":
@@ -546,7 +553,7 @@ def ns_op(session: SyncSession, sub: str, *, name: str = "",
             return {"ok": True, "name": name, "item_id": iid,
                     "value": ns.value()}
         if sub == "incr":
-            total = ns.increment(int(amount))
+            total = ns.increment(amount)
             save_namespace(session.store, ns)
             return {"ok": True, "name": name, "total": total}
         if sub == "resolve":
