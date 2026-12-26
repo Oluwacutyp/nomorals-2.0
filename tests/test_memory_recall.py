@@ -662,3 +662,124 @@ class MemoryRecallLedgerWatchDeliveryAuditWatchTests(unittest.TestCase):
         actions = memory_recall()["actions"]
         self.assertIn("deliver_ledger_watch_delivery_audit", actions)
         self.assertIn("deliver_ledger_watch_delivery_watch", actions)
+
+
+class MemoryRecallLedgerWatchDeliveryWatchDeliveryTests(
+        unittest.TestCase):
+    def _receipt(self, attempt=1, sender=None):
+        base = MemoryRecallLedgerWatchDeliveryAuditWatchTests()
+        return base._receipt(attempt, sender=sender)
+    def _alerting(self):
+        # Sent receipt vanishes: audit/watch alerts at threshold.
+        sent = self._receipt(1, sender=lambda r: None)
+        return {"previous": [sent], "current": [],
+                "watch": {"threshold": 1, "consecutive_failures": 0}}
+    def _deliver(self, payload, delivery=None):
+        return call(
+            action="deliver_ledger_watch_delivery_watch_delivery",
+            ledger=json.dumps(payload),
+            delivery=json.dumps(delivery or {"target": "ops"}))
+    def test_alert_needed_receipt_only_sends_nothing(self):
+        out = self._deliver(self._alerting())
+        self.assertTrue(out["watch"]["alert"], out)
+        d = out["delivery"]
+        self.assertEqual(
+            d["kind"], "memory_ledger_watch_delivery_watch_alert")
+        self.assertTrue(d["needed"])
+        self.assertFalse(d["sent"])
+        self.assertFalse(out["external_send"])
+        self.assertFalse(d["sender_injected"])
+        self.assertTrue(d["retryable"])
+        self.assertEqual(d["next_action"], "retry_attempt_2")
+        self.assertFalse(d["live_proven"])
+        self.assertTrue(d["fixture_is_not_live"])
+        self.assertFalse(d["fixed"])
+        self.assertFalse(d["gating_authorized"])
+        self.assertNotIn('"ops"', json.dumps(out))
+    def test_no_alert_no_delivery_needed(self):
+        payload = {"previous": [], "current": [self._receipt(1)],
+                   "watch": {"threshold": 1}}
+        out = self._deliver(payload)
+        self.assertEqual(out["watch"]["verdict"], "pass", out)
+        self.assertFalse(out["delivery"]["needed"])
+        self.assertEqual(out["delivery"]["next_action"],
+                         "no_delivery_needed")
+        self.assertFalse(out["external_send"])
+    def test_dedupe_exhaustion_ack_not_fixed(self):
+        first = self._deliver(self._alerting(),
+                              {"target": "ops", "acknowledged": True})
+        again = self._deliver(
+            self._alerting(),
+            {"target": "ops", "acknowledged": True,
+             "previous_subject_sha256":
+                 first["delivery"]["subject_sha256"]})
+        self.assertTrue(again["delivery"]["deduped"])
+        self.assertFalse(again["delivery"]["needed"])
+        self.assertFalse(again["delivery"]["fixed"])
+        self.assertTrue(again["delivery"]["ack_is_not_fixed"])
+        last = self._deliver(self._alerting(),
+                             {"target": "ops", "attempt": 3})
+        self.assertFalse(last["delivery"]["retryable"])
+        self.assertEqual(last["delivery"]["next_action"],
+                         "exhausted_escalate_host")
+    def test_watch_deduped_alert_suppressed(self):
+        payload = self._alerting()
+        first = self._deliver(payload)
+        payload["watch"] = {
+            "threshold": 1, "consecutive_failures": 1,
+            "last_subject_sha256":
+                first["delivery"]["subject_sha256"],
+            "acknowledged": True}
+        out = self._deliver(payload)
+        self.assertTrue(out["watch"]["deduped"], out)
+        self.assertFalse(out["watch"]["alert"])
+        self.assertFalse(out["delivery"]["needed"])
+        self.assertFalse(out["delivery"]["fixed"])
+    def test_receipt_verifies_ledger_and_injected_sender(self):
+        d = self._deliver(self._alerting())["delivery"]
+        verified = call(action="deliver_verify",
+                        delivery=json.dumps(d))
+        self.assertEqual(verified["verdict"], "pass", verified)
+        ledger = call(action="deliver_ledger",
+                      ledger=json.dumps([d]))
+        self.assertEqual(ledger["verdict"], "pass", ledger)
+        from nomorals.tools.memory_recall import (
+            deliver_ledger_watch_delivery_watch_alert)
+        sent_to = []
+        live = deliver_ledger_watch_delivery_watch_alert(
+            self._alerting(), {"target": "ops"},
+            sender=sent_to.append)
+        self.assertTrue(live["delivery"]["sent"])
+        self.assertTrue(live["external_send"])
+        self.assertEqual(len(sent_to), 1)
+        self.assertEqual(live["delivery"]["next_action"],
+                         "none_already_sent")
+        def boom(_receipt):
+            raise RuntimeError("down")
+        failed = deliver_ledger_watch_delivery_watch_alert(
+            self._alerting(), {"target": "ops"}, sender=boom)
+        self.assertFalse(failed["delivery"]["sent"])
+        self.assertEqual(failed["delivery"]["sender_error"],
+                         "RuntimeError")
+        self.assertTrue(failed["delivery"]["retryable"])
+        forged = dict(d, sent=True, external_send=True)
+        bad = call(action="deliver_verify",
+                   delivery=json.dumps(forged))
+        self.assertEqual(bad["verdict"], "fail")
+    def test_caps_secret_plain_words_status(self):
+        over = self._deliver(self._alerting(),
+                             {"target": "ops", "attempt": 99})
+        self.assertFalse(over["ok"])
+        self.assertEqual(over["error_kind"], "cap_exceeded")
+        token = "api_key" + '="supersecretvalue123"'
+        secret = self._deliver(self._alerting(), {"target": token})
+        self.assertFalse(secret["ok"])
+        self.assertEqual(secret["error_kind"], "secret_refused")
+        self.assertNotIn("supersecretvalue123", json.dumps(secret))
+        out = call(query="deliver ledger watch delivery watch",
+                   ledger=json.dumps(self._alerting()),
+                   delivery=json.dumps({"target": "ops"}))
+        self.assertTrue(out["delivery"]["needed"], out)
+        self.assertIn(
+            "deliver_ledger_watch_delivery_watch_delivery",
+            memory_recall()["actions"])

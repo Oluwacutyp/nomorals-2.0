@@ -39,7 +39,8 @@ __all__ = ["register", "memory_recall", "build_graph", "recall_entries",
            "audit_delivery_ledger", "watch_delivery_ledger",
            "deliver_ledger_watch_alert",
            "audit_ledger_watch_delivery",
-           "watch_ledger_watch_delivery"]
+           "watch_ledger_watch_delivery",
+           "deliver_ledger_watch_delivery_watch_alert"]
 
 MAX_ENTRIES = 500
 MAX_ENTRY_CHARS = 20_000
@@ -1098,6 +1099,99 @@ def watch_ledger_watch_delivery(payload):
             "subject_sha256": cur_audit["subject_sha256"]}
 
 
+def deliver_ledger_watch_delivery_watch_alert(payload, delivery=None,
+                                              sender=None):
+    """Deliver an audit/watch alert via an injected sender only.
+
+    The watch over ledger-watch delivery receipts is re-derived
+    from both snapshots, never trusted from a claimed verdict:
+    delivery is needed only when the re-derived watch alerts
+    (failing streak at threshold, not watch-deduped) and this
+    exact current receipt set was not already delivered
+    (previous_subject_sha256 dedupe). No sender -> receipt-only
+    plan, external_send=False, nothing claimed sent; the tool
+    surface injects no sender, so it sends nothing. Ack is not
+    fixed, fixture is not live, gating stays False, and the
+    target appears only hashed. The receipt carries the fields
+    verify_delivery re-derives and audit_delivery_ledger audits,
+    so the host can append it to a delivery ledger; its
+    audit_sha256 binds kind+subject+verdict+findings, a subject
+    distinct from any single ledger-watch delivery receipt.
+    Secret-bearing target refused without echo; caps refused,
+    never clamped.
+    """
+    delivery = delivery or {}
+    if not isinstance(delivery, dict):
+        return _err("bad_input", "delivery must be an object")
+    target = delivery.get("target", "")
+    attempt = delivery.get("attempt", 1)
+    if not isinstance(target, str) or not target.strip() \
+            or len(target) > 200:
+        return _err("bad_input", "delivery target required (<=200 chars)")
+    if _SECRET_CLAIMED.search(target):
+        return _err("secret_refused", "target secret-shaped; refused")
+    if isinstance(attempt, bool) or not isinstance(attempt, int) \
+            or not 1 <= attempt <= MAX_DELIVERY_ATTEMPTS:
+        return _err("cap_exceeded",
+                    f"attempt must be 1..{MAX_DELIVERY_ATTEMPTS}")
+    watch = watch_ledger_watch_delivery(payload)
+    if not watch.get("ok"):
+        return watch
+    deduped = delivery.get("previous_subject_sha256") == \
+        watch["subject_sha256"]
+    needed = bool(watch["alert"]) and not deduped
+    receipt = {"kind": "memory_ledger_watch_delivery_watch_alert",
+               "audit_sha256": _sha(
+                   {"kind": "memory_ledger_watch_delivery_watch_alert",
+                    "subject_sha256": watch["subject_sha256"],
+                    "verdict": watch["verdict"],
+                    "findings": watch["findings"]}),
+               "subject_sha256": watch["subject_sha256"],
+               "ledger_sha256": watch["subject_sha256"],
+               "verdict": watch["verdict"],
+               "finding_kinds": watch["findings"],
+               "target_sha256": _sha(target),
+               "attempt": attempt, "needed": needed,
+               "deduped": deduped, "alert": watch["alert"],
+               "acknowledged": bool(delivery.get("acknowledged")),
+               "ack_is_not_fixed": True, "fixed": False,
+               "live_proven": False, "fixture": False,
+               "fixture_is_not_live": True,
+               "gating_authorized": False}
+    sent = False; sender_error = None
+    if needed and sender is not None:
+        try:
+            sender(dict(receipt))
+            sent = True
+        except Exception as exc:  # named, never swallowed silently
+            sender_error = type(exc).__name__
+    receipt["sent"] = sent
+    receipt["external_send"] = sent
+    receipt["sender_injected"] = sender is not None
+    receipt["sender_error"] = sender_error
+    receipt["retryable"] = bool(needed and not sent
+                                and attempt < MAX_DELIVERY_ATTEMPTS)
+    if sent:
+        receipt["next_action"] = "none_already_sent"
+    elif needed and attempt >= MAX_DELIVERY_ATTEMPTS:
+        receipt["next_action"] = "exhausted_escalate_host"
+    elif needed:
+        receipt["next_action"] = f"retry_attempt_{attempt + 1}"
+    else:
+        receipt["next_action"] = "no_delivery_needed"
+    receipt["delivery_sha256"] = _sha(receipt)
+    return {"ok": True,
+            "watch": {"verdict": watch["verdict"],
+                      "findings": watch["findings"],
+                      "alert": watch["alert"],
+                      "deduped": watch["deduped"],
+                      "next_action": watch["next_action"],
+                      "watch_state": watch["watch_state"],
+                      "subject_sha256": watch["subject_sha256"]},
+            "delivery": receipt, "external_send": sent,
+            "gating_authorized": False}
+
+
 def memory_recall(action: str = "status", query: str = "",
                   entries: Any = "", audience: Any = "",
                   entry_id: str = "", limit: int = 10,
@@ -1107,7 +1201,10 @@ def memory_recall(action: str = "status", query: str = "",
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        if "audit ledger watch delivery" in q or \
+        if "deliver ledger watch delivery watch" in q or \
+                "ledger watch delivery watch delivery" in q:
+            action = "deliver_ledger_watch_delivery_watch_delivery"
+        elif "audit ledger watch delivery" in q or \
                 "ledger watch delivery audit" in q:
             action = "deliver_ledger_watch_delivery_audit"
         elif "watch ledger watch delivery" in q or \
@@ -1142,7 +1239,8 @@ def memory_recall(action: str = "status", query: str = "",
                             "deliver_ledger", "deliver_ledger_watch",
                             "deliver_ledger_watch_delivery",
                             "deliver_ledger_watch_delivery_audit",
-                            "deliver_ledger_watch_delivery_watch"],
+                            "deliver_ledger_watch_delivery_watch",
+                            "deliver_ledger_watch_delivery_watch_delivery"],
                 "caps": {"entries": MAX_ENTRIES,
                          "entry_chars": MAX_ENTRY_CHARS,
                          "total_chars": MAX_TOTAL_CHARS,
@@ -1159,7 +1257,8 @@ def memory_recall(action: str = "status", query: str = "",
     if action in ("deliver_ledger", "deliver_ledger_watch",
                   "deliver_ledger_watch_delivery",
                   "deliver_ledger_watch_delivery_audit",
-                  "deliver_ledger_watch_delivery_watch"):
+                  "deliver_ledger_watch_delivery_watch",
+                  "deliver_ledger_watch_delivery_watch_delivery"):
         parsed = _parse(ledger, "ledger")
         if parsed is None:
             return _err("bad_input", "ledger is not valid JSON")
@@ -1169,6 +1268,13 @@ def memory_recall(action: str = "status", query: str = "",
             return audit_ledger_watch_delivery(parsed)
         if action == "deliver_ledger_watch_delivery_watch":
             return watch_ledger_watch_delivery(parsed)
+        if action == "deliver_ledger_watch_delivery_watch_delivery":
+            deliv, err = _claimed(delivery, "delivery")
+            if err:
+                return err
+            # No sender on the tool surface: receipt-only plan.
+            return deliver_ledger_watch_delivery_watch_alert(
+                parsed, deliv)
         if action == "deliver_ledger_watch_delivery":
             deliv, err = _claimed(delivery, "delivery")
             if err:
@@ -1292,7 +1398,8 @@ def register(registry: Any) -> None:
             "deliver_ledger, deliver_ledger_watch, "
             "deliver_ledger_watch_delivery, "
             "deliver_ledger_watch_delivery_audit, "
-            "deliver_ledger_watch_delivery_watch."),
+            "deliver_ledger_watch_delivery_watch, "
+            "deliver_ledger_watch_delivery_watch_delivery."),
         capability=Capability.MEM_READ,
         action_capabilities={
             name: Capability.MEM_READ for name in
@@ -1302,7 +1409,8 @@ def register(registry: Any) -> None:
              "deliver_ledger_watch",
              "deliver_ledger_watch_delivery",
              "deliver_ledger_watch_delivery_audit",
-             "deliver_ledger_watch_delivery_watch")},
+             "deliver_ledger_watch_delivery_watch",
+             "deliver_ledger_watch_delivery_watch_delivery")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -1319,7 +1427,8 @@ def register(registry: Any) -> None:
                       "deliver_verify|deliver_ledger|deliver_ledger_watch|"
                       "deliver_ledger_watch_delivery|"
                       "deliver_ledger_watch_delivery_audit|"
-                      "deliver_ledger_watch_delivery_watch",
+                      "deliver_ledger_watch_delivery_watch|"
+                      "deliver_ledger_watch_delivery_watch_delivery",
             "query": "str — plain words / recall query",
             "entries": "JSON list — [{id,text,scope,owner?,group_id?,"
                        "session_id,turn,kind,supersedes[]}]",
@@ -1334,7 +1443,8 @@ def register(registry: Any) -> None:
                      "last_audit_sha256, acknowledged} host state",
             "delivery": "JSON object — {target, attempt, acknowledged, "
                         "previous_audit_sha256, "
-                        "previous_ledger_sha256}; receipt-only, no "
+                        "previous_ledger_sha256, "
+                        "previous_subject_sha256}; receipt-only, no "
                         "external send without injected sender",
             "ledger": "JSON list of delivery receipts for "
                       "deliver_ledger, or {previous, current, watch} "
@@ -1343,7 +1453,8 @@ def register(registry: Any) -> None:
                       "list for deliver_ledger_watch_delivery_audit, "
                       "or {previous, current, watch} receipt "
                       "snapshots for "
-                      "deliver_ledger_watch_delivery_watch; "
+                      "deliver_ledger_watch_delivery_watch and "
+                      "deliver_ledger_watch_delivery_watch_delivery; "
                       "audit/receipt only, sends nothing here",
         },
         examples=["recall memory about the store decision",
