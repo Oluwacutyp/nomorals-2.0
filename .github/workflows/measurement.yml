@@ -29,6 +29,7 @@ on:
       - tests/test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch.py
       - tests/test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery.py
       - tests/test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit.py
+      - tests/test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery.py
       - tests/test_temp_comms.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
@@ -66,6 +67,7 @@ on:
       - tests/test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch.py
       - tests/test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery.py
       - tests/test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit.py
+      - tests/test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
       - tests/test_devon_endpoint_honesty.py

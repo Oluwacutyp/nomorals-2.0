@@ -279,6 +279,23 @@ class RegistryMeasurementTests(unittest.TestCase):
                     is None else
                     "idempotent-audit-watch-delivery-"
                     "audit-watch"),
+                # Delivery audit watch delivery (stacked on
+                # PR #240): injected sender only, strict
+                # authorize, masked/hashed recipients,
+                # dedupe/cooldown, ack != fixed. See
+                # nomorals/tools/ceiling_pin_audit_watch_
+                # delivery_audit_watch_delivery_audit_
+                # watch_delivery_audit_watch_delivery.py.
+                "delegated_ceiling_pin_audit_watch_"
+                "delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery=" + (
+                    "delivery-owed:exact-head-artifact"
+                    if SCHEMA_HANDLER_CEILING[
+                        "undeclared_delegated"]
+                    is None else
+                    "idempotent-audit-watch-delivery-audit-"
+                    "watch-delivery-audit-watch-delivery-"
+                    "audit-watch-delivery"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",
