@@ -29261,6 +29261,589 @@ def render_alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_
             "; refused, never truncated mid-table")
     return rendered
 
+
+# ------------------------------------------------------------------
+# Proof alert delivery audit watch delivery audit watch delivery
+# audit watch delivery audit watch delivery audit watch delivery
+# audit watch delivery audit watch delivery audit watch delivery
+# audit watch delivery audit watch delivery audit watch delivery
+# audit watch delivery audit WATCH successor (stacked on the
+# audit-watch-delivery-audit-watch-delivery-audit-watch-
+# delivery-audit-watch-delivery-audit-watch-delivery-audit-
+# watch-delivery-audit-watch-delivery-audit-watch-delivery-
+# audit-watch-delivery-audit slice, PR #578).
+#
+# One audit-watch-delivery-audit-watch-delivery-audit-watch-
+# delivery-audit-watch-delivery-audit-watch-delivery-audit-
+# watch-delivery-audit-watch-delivery-audit-watch-delivery-
+# audit-watch-delivery-audit-watch-delivery-audit poll
+# compared against caller-
+# owned previous state: the previous receipt is hash-
+# verified strict (tampered state refused named, never
+# compared unverified), thresholds are sealed into a hashed
+# spec, the current audit is hash-verified or re-derived
+# from the audit-watch-delivery-audit-watch-delivery-audit-
+# watch-delivery-audit-watch-delivery-audit-watch-delivery-
+# audit-watch-delivery-audit-watch-delivery-audit-watch
+# receipt + allowlist
+# policy + delivery receipts (else a named rung_down,
+# comparison not claimed), and the result is receipt-only:
+# no scheduler, no persistence, no external send, no sender
+# called.  Ack is never a fix, fixture is never live, caps
+# refuse named, secret-shaped evidence is refused without
+# echo, and the unkeyed sha256 hash proves internal
+# consistency only, never authenticity or live delivery.
+# ------------------------------------------------------------------
+
+ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT = (  # noqa: E501
+    "verification-fabric-proof-alert-delivery-audit-watch-"
+    "delivery-audit-watch-delivery-audit-watch-"
+    "delivery-audit-watch-delivery-audit-watch-"
+    "delivery-audit-watch-delivery-audit-watch-"
+    "delivery-audit-watch-"
+    "delivery-audit-watch-"
+    "delivery-audit-watch-"
+    "delivery-audit-watch-"
+    "delivery-audit-watch/1")
+ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS = (  # noqa: E501
+    "baseline", "no_change", "new_finding", "finding_resolved",
+    "dead_letter_growth", "ack_rate_drop", "fixture_as_live",
+    "recovered", "rung_down")
+
+
+def _audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_snapshot(  # noqa: E501
+        report: dict) -> dict[str, Any]:
+    by_code = dict(report.get("findings_by_code") or {})
+    expected = report.get("expected_envelopes")
+    acked = report.get("acked_deliveries")
+    ack_rate = None
+    if isinstance(expected, int) and expected > 0 \
+            and isinstance(acked, int) \
+            and not isinstance(acked, bool):
+        # Acked counts delivered receipts; duplicates can
+        # exceed the envelope denominator, so the rate caps
+        # at the denominator and ack stays acknowledgement,
+        # never a fix.
+        ack_rate = round(min(acked, expected) / expected, 6)
+    return {
+        "audit_receipt_sha256":
+            report.get("audit_receipt_sha256"),
+        "chain_head_sha256": report.get("chain_head_sha256"),
+        "watch_receipt_sha256":
+            report.get("watch_receipt_sha256"),
+        "verdict": report.get("verdict"),
+        "findings_total": report.get("findings_total"),
+        "findings_by_severity":
+            dict(report.get("findings_by_severity") or {}),
+        "findings_by_code": by_code,
+        "receipts_audited": report.get("receipts_audited"),
+        "expected_envelopes": expected,
+        "dead_letter_count": report.get("dead_lettered"),
+        "acked_deliveries": acked,
+        "ack_rate": ack_rate,
+        "fixture_as_live":
+            by_code.get("fixture_as_live", 0) > 0,
+    }
+
+
+def _validate_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_snapshot(  # noqa: E501
+        snap: Any) -> dict | None:
+    if not isinstance(snap, dict):
+        return None
+    by_code = snap.get("findings_by_code")
+    by_sev = snap.get("findings_by_severity")
+    if not isinstance(by_code, dict) \
+            or not isinstance(by_sev, dict):
+        return None
+    counts = {sev: 0 for sev in ALERT_SEVERITIES}
+    for code, n in by_code.items():
+        if code not in \
+                ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDINGS \
+                or isinstance(n, bool) \
+                or not isinstance(n, int) \
+                or not 0 < n <= MAX_AUDIT_WATCH_FINDINGS:
+            return None
+        counts[ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDINGS[  # noqa: E501
+            code]] += n
+    if by_sev != counts \
+            or snap.get("findings_total") != sum(counts.values()):
+        return None
+    verdict = "clean" if not by_code else "findings"
+    if snap.get("verdict") != verdict:
+        return None
+    for field in ("receipts_audited", "expected_envelopes",
+                  "dead_letter_count", "acked_deliveries"):
+        v = snap.get(field)
+        if isinstance(v, bool) or not isinstance(v, int) \
+                or not 0 <= v <= MAX_AUDIT_WATCH_FINDINGS:
+            return None
+    expected = snap["expected_envelopes"]
+    rate = snap.get("ack_rate")
+    derived = round(
+        min(snap["acked_deliveries"], expected) / expected,
+        6) if expected > 0 else None
+    if rate != derived:
+        return None
+    if snap.get("fixture_as_live") is not (
+            by_code.get("fixture_as_live", 0) > 0):
+        return None
+    if not _is_hash(snap.get("audit_receipt_sha256")):
+        return None
+    return snap
+
+
+def _parse_previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(  # noqa: E501
+        previous: Any) -> dict:
+    """Hash-verified previous state or a named refusal.
+
+    Accepts a prior watch result/receipt or a bare prior
+    audit-watch-delivery-audit-watch-delivery-audit-
+    watch-delivery-audit-watch-delivery-audit-watch-
+    delivery-audit-watch-delivery-audit-watch-delivery-
+    audit-watch-delivery-audit-watch-delivery-audit-watch
+    delivery audit report
+    as the baseline snapshot.
+    Returns {snapshot, previous_hash, spec_sha256, rung_down}.
+    """
+    _refuse_secret_shaped(
+        previous, "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch")  # noqa: E501
+    if isinstance(previous, str):
+        try:
+            previous = json.loads(previous)
+        except ValueError:
+            raise ValueError(
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch must be "  # noqa: E501
+                "an object or its JSON") from None
+    if not isinstance(previous, dict):
+        raise ValueError(
+            "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch must be an "  # noqa: E501
+            "object or its JSON")
+    receipt = previous.get("watch_receipt")
+    if isinstance(receipt, dict):
+        previous = receipt
+    if previous.get("format") == \
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT:  # noqa: E501
+        body = {k: v for k, v in previous.items()
+                if k != "watch_receipt_sha256"}
+        if previous.get("watch_receipt_sha256") != _sha(body):
+            raise ValueError(
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch receipt "  # noqa: E501
+                "hash mismatch; tampered state refused, "
+                "never compared unverified")
+        snap = _validate_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_snapshot(  # noqa: E501
+            previous.get("snapshot"))
+        if snap is None and not previous.get("rung_down"):
+            raise ValueError(
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch snapshot "  # noqa: E501
+                "inconsistent with the closed finding "
+                "vocabulary; refused")
+        return {"snapshot": snap,
+                "previous_hash":
+                    previous["watch_receipt_sha256"],
+                "spec_sha256": (previous.get("spec") or {}).get(
+                    "spec_sha256"),
+                "rung_down": bool(previous.get("rung_down"))}
+    if previous.get("format") == \
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FORMAT:  # noqa: E501
+        verify_alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(  # noqa: E501
+            previous)
+        snap = _audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_snapshot(previous)  # noqa: E501
+        if _validate_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_snapshot(  # noqa: E501
+                snap) is None:
+            raise ValueError(
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch audit "  # noqa: E501
+                "snapshot inconsistent; refused")
+        return {"snapshot": snap,
+                "previous_hash":
+                    previous["audit_receipt_sha256"],
+                "spec_sha256": None, "rung_down": False}
+    raise ValueError(
+        "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch carries no "  # noqa: E501
+        f"{ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT}"  # noqa: E501
+        " or "
+        f"{ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FORMAT}"  # noqa: E501
+        " receipt; refused")
+
+
+def _audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_events(  # noqa: E501
+        spec: dict, prev: dict | None, snap: dict | None,
+        rung_reason: str | None) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+
+    def emit(name: str, **detail: Any) -> None:
+        assert name in \
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS, \
+            name
+        events.append({"event": name, **detail})
+
+    if rung_reason is not None or snap is None:
+        emit("rung_down", reason=rung_reason or "no_current_audit",
+             comparison_claimed=False,
+             carried_snapshot=prev is not None
+             and prev.get("snapshot") is not None)
+        return events
+    if snap["fixture_as_live"]:
+        emit("fixture_as_live",
+             count=snap["findings_by_code"]["fixture_as_live"],
+             note="fixture delivery claimed live; fixture is "
+                  "never live delivery")
+    if prev is None or prev.get("snapshot") is None:
+        if prev is not None and prev.get("rung_down") \
+                and snap["verdict"] == "clean" \
+                and not snap["fixture_as_live"]:
+            emit("recovered",
+                 note="previous poll rung-down, audit clean "
+                      "again; no baseline was carried")
+        else:
+            emit("baseline",
+                 verdict=snap["verdict"],
+                 findings_total=snap["findings_total"],
+                 note="first comparable poll; caller owns "
+                      "this receipt as previous state")
+        return events
+    before = prev["snapshot"]
+    vocab = \
+        ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDINGS  # noqa: E501
+    gated = set(spec["finding_severities"])
+    new_codes, resolved_codes, below = [], [], []
+    for code in sorted(set(before["findings_by_code"])
+                       | set(snap["findings_by_code"])):
+        was = before["findings_by_code"].get(code, 0)
+        now_n = snap["findings_by_code"].get(code, 0)
+        if now_n > was:
+            row = {"code": code,
+                   "severity": vocab[code],
+                   "was": was, "now": now_n}
+            (new_codes if row["severity"] in gated
+             else below).append(row)
+        elif now_n < was:
+            resolved_codes.append(
+                {"code": code, "was": was, "now": now_n})
+    if new_codes:
+        emit("new_finding", findings=new_codes,
+             below_severity=below)
+    if resolved_codes:
+        emit("finding_resolved", findings=resolved_codes,
+             note="finding count fell; ack alone never "
+                  "resolves a finding")
+    dead_was, dead_now = (before.get("dead_letter_count"),
+                          snap.get("dead_letter_count"))
+    if dead_was is not None and dead_now is not None \
+            and dead_now - dead_was >= spec["dead_letter_growth"]:
+        emit("dead_letter_growth", was=dead_was, now=dead_now,
+             growth=dead_now - dead_was,
+             threshold=spec["dead_letter_growth"])
+    rate_was, rate_now = before.get("ack_rate"), snap.get(
+        "ack_rate")
+    triggers = []
+    if rate_was is not None and rate_now is not None \
+            and rate_was - rate_now >= spec["ack_rate_drop"] \
+            and rate_was > rate_now:
+        triggers.append("drop")
+    if rate_now is not None and spec["ack_rate_floor"] > 0 \
+            and rate_now < spec["ack_rate_floor"]:
+        triggers.append("floor")
+    if triggers:
+        emit("ack_rate_drop", was=rate_was, now=rate_now,
+             triggers=triggers,
+             floor=spec["ack_rate_floor"],
+             drop_threshold=spec["ack_rate_drop"],
+             note="ack rate fell; ack is acknowledgement, "
+                  "never a fix")
+    if prev.get("rung_down") and snap["verdict"] == "clean" \
+            and not snap["fixture_as_live"]:
+        emit("recovered",
+             note="previous poll rung-down, audit verdict "
+                  "clean and fixture claim cleared")
+    if not events:
+        emit("no_change", verdict=snap["verdict"],
+             findings_total=snap["findings_total"],
+             below_severity_new=below,
+             dead_letter_unknown=dead_now is None
+             or dead_was is None,
+             ack_rate_unknown=rate_now is None
+             or rate_was is None,
+             note="no gated change at or above the sealed "
+                  "thresholds; below-threshold deltas named")
+    return events
+
+
+def watch_alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(  # noqa: E501
+        audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit: Any = None, *,  # noqa: E501
+        previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch: Any = None,  # noqa: E501
+        audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt: Any = None,  # noqa: E501
+        delivery_policy: Any = None,
+        audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts: Any = None,  # noqa: E501
+        now: str | None = None,
+        audit_cooldown_s: int = 3600,
+        audit_dead_letter_after: int = 3,
+        audit_watch_label: Any = None,
+        audit_watch_ack_rate_floor: Any = None,
+        audit_watch_ack_rate_drop: Any = None,
+        audit_watch_dead_letter_growth: Any = None,
+        audit_watch_finding_severities: Any = None
+        ) -> dict[str, Any]:
+    """One audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit poll vs previous state.  # noqa: E501
+
+    Current audit is the supplied hash-verified
+    ``audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit`` report, or re-derived by  # noqa: E501
+    re-running the audit over the audit-watch-delivery-
+    audit-watch-delivery-audit-watch-delivery-audit-watch-
+    delivery-audit-watch-delivery-audit-watch-delivery-
+    audit-watch-delivery-audit-watch-delivery-audit-watch-
+    delivery-audit-watch-delivery-audit-watch receipt +
+    allowlist
+    policy + delivery receipts.  An underivable or
+    hash-inconsistent current audit is a named ``rung_down``
+    event (comparison not claimed, last comparable snapshot
+    carried forward), never a silent pass.  Receipt-only:
+    nothing is sent, scheduled or persisted."""
+    spec = _audit_watch_spec(
+        audit_watch_label, audit_watch_ack_rate_floor,
+        audit_watch_ack_rate_drop,
+        audit_watch_dead_letter_growth,
+        audit_watch_finding_severities)
+    for name, value in (
+            ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit", audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit),  # noqa: E501
+            ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",  # noqa: E501
+             audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts)):  # noqa: E501
+        _refuse_secret_shaped(value, name)
+    prev = None
+    if previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch is not None:  # noqa: E501
+        prev = _parse_previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(  # noqa: E501
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch)  # noqa: E501
+    snap = None
+    rung_reason = None
+    report = None
+    if audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit is not None:  # noqa: E501
+        try:
+            verify_alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(  # noqa: E501
+                audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit)  # noqa: E501
+            report = audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit  # noqa: E501
+            if isinstance(report, str):
+                report = json.loads(report)
+        except ValueError:
+            rung_reason = "current_audit_hash_inconsistent"
+    elif (audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt  # noqa: E501
+            is not None and delivery_policy is not None):
+        try:
+            report = audit_alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(  # noqa: E501
+                audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt, delivery_policy,  # noqa: E501
+                audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts, now=now,  # noqa: E501
+                cooldown_s=audit_cooldown_s,
+                dead_letter_after=audit_dead_letter_after)
+        except ValueError:
+            rung_reason = "current_audit_underivable"
+    else:
+        rung_reason = "no_current_audit_supplied"
+    if report is not None:
+        snap = _audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_snapshot(report)  # noqa: E501
+        if _validate_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_snapshot(  # noqa: E501
+                snap) is None:
+            snap = None
+            rung_reason = "current_audit_snapshot_inconsistent"
+    events = _audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_events(  # noqa: E501
+        spec, prev, snap, rung_reason)
+    event_names = [e["event"] for e in events]
+    carried = snap
+    if carried is None and prev is not None:
+        carried = prev.get("snapshot")
+    spec_changed = bool(
+        prev is not None and prev.get("spec_sha256")
+        and prev["spec_sha256"] != spec["spec_sha256"])
+    body = {
+        "format":
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT,  # noqa: E501
+        "spec": spec,
+        "previous_hash": prev["previous_hash"] if prev else None,
+        "previous_snapshot":
+            prev.get("snapshot") if prev else None,
+        "previous_rung_down":
+            bool(prev and prev.get("rung_down")),
+        "snapshot": carried,
+        "rung_down": rung_reason is not None,
+        "rung_reason": rung_reason,
+        "spec_changed": spec_changed,
+        "events": events,
+        "event_names": event_names,
+        "delivery": "receipt_only_no_external_send",
+        "authority": "none: unkeyed hash receipt over the "
+                     "comparison, not a signature and not "
+                     "live-delivery proof",
+    }
+    receipt = {**body, "watch_receipt_sha256": _sha(body)}
+    return {
+        "ok": True, "organ": "verification_fabric",
+        "action":
+            "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",  # noqa: E501
+        "format":
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT,  # noqa: E501
+        "events": events, "event_names": event_names,
+        "event_vocabulary": list(
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS),  # noqa: E501
+        "snapshot": carried,
+        "previous_hash": body["previous_hash"],
+        "spec": spec, "spec_changed": spec_changed,
+        "rung_down": rung_reason is not None,
+        "watch_receipt": receipt,
+        "watch_receipt_sha256": receipt["watch_receipt_sha256"],
+        "delivery": "receipt_only_no_external_send",
+        "external_send_claimed": False,
+        "live_delivery_claimed": False,
+        "ack_is_fix": False, "fixture_is_live": False,
+        "authority": body["authority"],
+        "plain_summary": (
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch: "
+            + ", ".join(event_names)
+            + "; receipt-only, nothing sent, ack is never a "
+              "fix and fixture is never live."),
+        "honesty": "comparison over caller-supplied audit "
+                   "evidence; the unkeyed hash proves "
+                   "internal consistency, not authenticity, "
+                   "and no scheduler or persistence is "
+                   "claimed -- the caller owns the receipt",
+    }
+
+
+def verify_alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(  # noqa: E501
+        receipt: Any) -> dict[str, Any]:
+    """Re-derive a watch receipt: hash, spec seal, snapshot
+    consistency and the event list recomputed from the bound
+    previous/current snapshots.  Forged authority refused."""
+    _refuse_secret_shaped(
+        receipt, "audit watch delivery audit watch "
+        "delivery audit watch delivery audit watch "
+        "delivery audit watch delivery audit watch "
+        "delivery audit watch delivery audit watch "
+        "delivery audit watch delivery audit watch "
+        "delivery audit watch delivery audit watch "
+        "delivery audit watch delivery audit watch "
+        "delivery audit watch receipt")
+    if isinstance(receipt, dict) and isinstance(
+            receipt.get("watch_receipt"), dict):
+        receipt = receipt["watch_receipt"]
+    if isinstance(receipt, str):
+        try:
+            receipt = json.loads(receipt)
+        except ValueError:
+            raise ValueError(
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch verify "
+                "needs a "
+                "watch receipt object or its JSON") from None
+    if not isinstance(receipt, dict) or receipt.get("format") \
+            != ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT:  # noqa: E501
+        raise ValueError(
+            "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch verify "
+                "needs a "
+            f"{ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT}"  # noqa: E501
+            " receipt")
+    for claim in ("signed", "authenticated", "signature",
+                  "live_delivery_proven", "authority_granted",
+                  "external_send_claimed"):
+        if receipt.get(claim):
+            raise ValueError(
+                f"forged authority: watch receipts carry no "
+                f"{claim!r} claim; the receipt is an unkeyed "
+                "hash, not a signature")
+    authority = receipt.get("authority")
+    if not isinstance(authority, str) \
+            or not authority.startswith("none:"):
+        raise ValueError(
+            "forged authority: watch authority must read "
+            "'none: ...'; no authority is minted")
+    if receipt.get("delivery") != "receipt_only_no_external_send":
+        raise ValueError(
+            "watch delivery must be receipt-only; an "
+            "external-send claim is forged")
+    spec = receipt.get("spec") or {}
+    sealed = {k: v for k, v in spec.items()
+              if k != "spec_sha256"}
+    if spec.get("spec_sha256") != _sha(sealed):
+        raise ValueError(
+            "watch spec seal mismatch; thresholds were "
+            "changed after sealing, refused")
+    body = {k: v for k, v in receipt.items()
+            if k != "watch_receipt_sha256"}
+    if receipt.get("watch_receipt_sha256") != _sha(body):
+        raise ValueError(
+            "watch receipt hash mismatch; a tampered watch "
+            "receipt is refused")
+    snap = receipt.get("snapshot")
+    if snap is not None \
+            and _validate_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_snapshot(  # noqa: E501
+                snap) is None:
+        raise ValueError(
+            "watch snapshot inconsistent with the closed "
+            "finding vocabulary; refused")
+    prev_snap = receipt.get("previous_snapshot")
+    if prev_snap is not None \
+            and _validate_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_snapshot(  # noqa: E501
+                prev_snap) is None:
+        raise ValueError(
+            "watch previous snapshot inconsistent; refused")
+    prev = None
+    if receipt.get("previous_hash") is not None:
+        prev = {"snapshot": prev_snap,
+                "previous_hash": receipt["previous_hash"],
+                "spec_sha256": None,
+                "rung_down": bool(
+                    receipt.get("previous_rung_down"))}
+    current = None if receipt.get("rung_down") else snap
+    events = _audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_events(  # noqa: E501
+        spec, prev, current, receipt.get("rung_reason"))
+    if events != receipt.get("events") or [
+            e["event"] for e in events] != receipt.get(
+                "event_names"):
+        raise ValueError(
+            "watch events do not re-derive from the bound "
+            "snapshots and sealed spec; refused")
+    return {
+        "ok": True, "organ": "verification_fabric",
+        "action":
+            "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify",  # noqa: E501
+        "format":
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT,  # noqa: E501
+        "valid": True,
+        "event_names": receipt.get("event_names"),
+        "watch_receipt_sha256":
+            receipt["watch_receipt_sha256"],
+        "authority": "none: recomputation proves internal "
+                     "consistency only, not signature or "
+                     "live delivery",
+        "plain_summary": (
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch receipt re-derives: "
+            + ", ".join(receipt.get("event_names") or [])
+            + "; no authority is minted by recomputation."),
+    }
+
 def parse_plain(text: str) -> dict[str, Any] | None:
     cleaned = _normalize_plain(text)
     if not cleaned:
@@ -29282,6 +29865,22 @@ def parse_plain(text: str) -> dict[str, Any] | None:
         action = {"verify": "run", "test": "run", "fuzz": "fuzz",
                   "mutate": "mutate"}.get(verb, "contract")
         return {"action": action, "tool": tool, "seed": seed}
+    if "alert" in cleaned and "audit" in cleaned \
+            and "watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch" in cleaned:  # noqa: E501
+        # Audit-watch-delivery-audit-watch-delivery-audit-
+        # watch-delivery-audit-watch-delivery-audit-watch-
+        # delivery-audit-watch-delivery-audit-watch-
+        # delivery-audit-watch-delivery-audit-watch
+        # delivery-audit watch is a
+        # receipt-only read over caller-owned previous
+        # state; plain words never send or schedule, and
+        # verify/recompute only re-derives the watch
+        # receipt.
+        if "verify" in cleaned or "recompute" in cleaned:
+            return {"action": "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify",  # noqa: E501
+                    "seed": seed}
+        return {"action": "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",  # noqa: E501
+                "seed": seed}
     if "alert" in cleaned and "audit" in cleaned \
             and "watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit" in cleaned:  # noqa: E501
         # Audit-watch-delivery-audit-watch-delivery-audit-
@@ -30090,7 +30689,9 @@ READ_ACTIONS = ("status", "contract", "generate", "mutate",
                 "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan",  # noqa: E501
                 "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",  # noqa: E501
                 "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",  # noqa: E501
-                "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify")  # noqa: E501
+                "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify")  # noqa: E501
 EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "live_sweep_run",
                    "ledger_import", "ledger_paydown_run",
                    "alert_ack", "alert_deliver",
@@ -30264,6 +30865,11 @@ def resolve_action(action: str = "status", text: str = "",
                 "audit watch delivery audit watch delivery "
                 "audit watch delivery audit watch delivery "
                 "audit watch delivery audit watch delivery audit', "
+                "'proof alert delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery "
+                "audit watch delivery audit watch delivery audit watch', "
                 "or 'proof status'")
         if normalized not in ("ask", "status") \
                 and parsed["action"] != normalized:
@@ -30509,6 +31115,8 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                             int = 3600,
                         audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit:  # noqa: E501
                             Any = None,
+                        previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch:  # noqa: E501
+                            Any = None,
                         now: str | None = None) -> dict[str, Any]:
     try:
         resolved = resolve_action(action, text, tool, seed)
@@ -30684,7 +31292,9 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_statuses": list(  # noqa: E501
                         ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_STATUSES),  # noqa: E501
                     "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_findings": dict(  # noqa: E501
-                        ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDINGS)},  # noqa: E501
+                        ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDINGS),  # noqa: E501
+                    "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_events": list(  # noqa: E501
+                        ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS)},  # noqa: E501
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
@@ -30812,6 +31422,46 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                 cooldown_s=audit_cooldown_s,
                 dead_letter_after=audit_dead_letter_after,
                 audit_format=audit_format)
+        if action == "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify":  # noqa: E501
+            if previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch is None:  # noqa: E501
+                return _err(
+                    "alert delivery audit watch delivery "
+                    "audit watch delivery audit watch "
+                    "delivery audit watch delivery audit "
+                    "watch delivery audit watch delivery "
+                    "audit watch delivery audit watch "
+                    "delivery audit watch delivery audit "
+                    "watch delivery audit watch delivery "
+                    "audit watch delivery audit watch "
+                    "delivery audit watch verify needs "
+                    "the previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch "  # noqa: E501
+                    "receipt to re-derive; nothing is "
+                    "trusted without it")
+            return verify_alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+                previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch)  # noqa: E501
+        if action == "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch":  # noqa: E501
+            return watch_alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(  # noqa: E501
+                audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit,  # noqa: E501
+                previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch=
+                previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch,  # noqa: E501
+                audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=
+                audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt,  # noqa: E501
+                delivery_policy=delivery_policy,
+                audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=
+                audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts,  # noqa: E501
+                now=now,
+                audit_cooldown_s=audit_cooldown_s,
+                audit_dead_letter_after=
+                audit_dead_letter_after,
+                audit_watch_label=audit_watch_label,
+                audit_watch_ack_rate_floor=
+                audit_watch_ack_rate_floor,
+                audit_watch_ack_rate_drop=
+                audit_watch_ack_rate_drop,
+                audit_watch_dead_letter_growth=
+                audit_watch_dead_letter_growth,
+                audit_watch_finding_severities=
+                audit_watch_finding_severities)
         if action == "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify":  # noqa: E501
             if audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit is None:
                 return _err(
@@ -33089,7 +33739,25 @@ def register(registry: Any) -> None:
             "delivered critical, closed findings "
             "vocabulary, secret refusal no echo, hash "
             "receipt, verify re-derives refusing forged "
-            "authority, sends nothing, no sender called). "
+            "authority, sends nothing, no sender called), "
+            "and a receipt-only "
+            "audit-watch-delivery-audit-watch-delivery-"
+            "audit-watch-delivery-audit-watch-delivery-"
+            "audit-watch-delivery-audit-watch-delivery-"
+            "audit-watch-delivery-audit-watch-delivery-"
+            "audit-watch-delivery-audit-watch-delivery-"
+            "audit-watch "
+            "(one audit poll vs caller-owned previous "
+            "receipt hash-verified strict, thresholds "
+            "sealed/hashed, baseline/no_change/"
+            "new_finding/finding_resolved/"
+            "dead_letter_growth/ack_rate_drop/"
+            "fixture_as_live/recovered/rung_down, "
+            "current audit hash-verified or re-derived "
+            "else named rung_down, verify re-derives "
+            "refusing forged authority, secret refusal "
+            "no echo, caps refuse named, no scheduler, "
+            "persistence or external send). "
             "This tool is not read-only: "
             "run/fuzz/sweep_run/live_sweep_run/"
             "ledger_paydown_run execute "
@@ -33238,7 +33906,9 @@ def register(registry: Any) -> None:
             "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver|"  # noqa: E501
             "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify|"  # noqa: E501
             "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit|"  # noqa: E501
-            "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify>; "  # noqa: E501
+            "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify|"  # noqa: E501
+            "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch|"  # noqa: E501
+            "alert_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify>; "  # noqa: E501
             "plain words via "
             "text='verify tool <name> seed 7', 'fuzz <name>', "
             "'sweep registry proofs', 'live registry proof "
@@ -33361,7 +34031,13 @@ def register(registry: Any) -> None:
             "audit watch delivery audit watch delivery "
             "audit watch delivery audit watch delivery "
             "audit watch delivery audit watch delivery "
-            "audit watch delivery audit watch delivery audit' "
+            "audit watch delivery audit watch delivery audit', or "
+            "'proof alert delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch delivery "
+            "audit watch delivery audit watch' "
             "(negation/plan-only never executes; "
             "dashboard/alerts/delivery-plan/audit/watch/"
             "watch-delivery-plan/watch-delivery-audit/"
@@ -33452,7 +34128,13 @@ def register(registry: Any) -> None:
             "audit-watch-delivery-audit-watch-delivery-"
             "audit-watch-delivery-audit-watch-delivery-"
             "audit-watch-delivery-audit-watch-delivery-"
-            "audit-watch-delivery-audit "
+            "audit-watch-delivery-audit/"
+            "audit-watch-delivery-audit-watch-delivery-"
+            "audit-watch-delivery-audit-watch-delivery-"
+            "audit-watch-delivery-audit-watch-delivery-"
+            "audit-watch-delivery-audit-watch-delivery-"
+            "audit-watch-delivery-audit-watch-delivery-"
+            "audit-watch "
             "never execute or send, "
             "plain words "
             "never send). "
