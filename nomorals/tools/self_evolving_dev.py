@@ -589,6 +589,7 @@ Hard bounds, stated in every relevant output:
   int-or-null with unsettled_increased/
   unsettled_decreased_named events, never fixed.
 * Board audit-watch delivery successor over PR703 audit/watch: ``board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery`` re-derives the audit-watch now and hands its summary payload to allowlisted targets only through an injected sender under strict-boolean authorization (plain words/HTTP sender_not_injected, never fake a send), dedupe/cooldown, bounded retry/dead-letter, receipt-only, no external send by the organ; ``board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify`` is a pure read. previous_unsettled_targets/watch_unsettled_delta are int-or-null sealed in payload+summary+params with strict-bool require_no_unsettled_increase_delivery guard (unsettled_increase_delivery_refused before any sender call; unknown refuses intact, never zero-filled); ack/watch/cleared != fixed, fixture != live, handed_off != delivered, merge_authorized/fixed_claimed always false.
+* Board delivery audit/audit-watch recount successor over PR749 delivery: ``board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit`` and ``board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch`` are pure reads over the delivery outputs/receipts re-deriving hash/chain, sent-vs-plan-only recount, present-or-null supplied totals (never zero-filled), envelope (dedupe) keys re-derived as payload_hash|recipient|channel with duplicate keys counted critical, forged external-send/fixed/merge/gain/gating claims critical, thresholds sealed at zero (nonzero caller threshold refused); ack != fixed, cleared != fixed, fixture != live, handed_off != delivered, plan-only != sent, merge_authorized/fixed_claimed always false.
 """
 
 from __future__ import annotations
@@ -671,6 +672,8 @@ __all__ = [
 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
     "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
     "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
+    "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",
+    "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
     "remember_lesson",
     "run_experiment", "run_live_experiment", "self_evolving_dev",
     "verify_receipt",
@@ -4628,7 +4631,9 @@ _DELIVERY_READ_ACTIONS = ("board_delivery_status",
 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",
 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
-"board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify")
+"board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
+"board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",
+"board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch")
 _DELIVERY_STATUSES = (
     "handed_off", "pending_ack", "received", "applied",
     "partial_delivery_dead_lettered", "dead_lettered",
@@ -21397,6 +21402,661 @@ def board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit
             "merge_authorized": False,
             "gain_claimed": False}
 
+
+# --- Board delivery audit + audit-watch recount successor over
+# PR749 delivery: pure reads over the delivery outputs/receipts.
+# Sent (handed_off_live/fixture) vs plan-only (every outcome that
+# handed nothing off: duplicate/cooldown suppressed,
+# sender_not_injected, dead-lettered with replay plan) recounted
+# from outcomes; supplied totals are present-or-null (int-or-null,
+# malformed/absent is None, never zero-filled) with recount
+# deltas null when absent. Envelope (dedupe) keys re-derived as
+# payload_hash|recipient|channel per row; duplicate envelope
+# keys counted and critical. Forged external-send / fixed /
+# merge / gain / gating claims are critical. Thresholds are
+# sealed at zero in the hashed core; a caller-supplied nonzero
+# threshold is refused, never used to soften a verdict.
+# ack != fixed, cleared != fixed, fixture != live,
+# handed_off != delivered, fixed_claimed/merge_authorized
+# always false. Neither sends, mutates or saves.
+
+_BOARD_SUCC749_DELIVERY_AUDIT_SCHEMA = "experiment-board-delivery-remediation-execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit/1"
+_BOARD_SUCC749_DELIVERY_AUDIT_WATCH_SCHEMA = "experiment-board-delivery-remediation-execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch/1"
+_BOARD_SUCC749_DELIVERY_AUDIT_SEVERITY = {
+    "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_hash_mismatch": "critical",
+    "payload_hash_mismatch": "critical",
+    "payload_raw_leak": "critical",
+    "fixture_as_live": "critical",
+    "fixed_claimed_mismatch": "critical",
+    "payload_fixed_claimed_mismatch": "critical",
+    "merge_authorized_mismatch": "critical",
+    "payload_merge_authorized_mismatch": "critical",
+    "outcome_vocabulary_mismatch": "critical",
+    "receipt_chain_break": "critical",
+    "outcome_receipt_mismatch": "critical",
+    "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_payload_drift": "critical",
+    "envelope_key_mismatch": "critical",
+    "duplicate_envelope_key": "critical",
+    "external_send_claim_mismatch": "critical",
+    "gain_claimed_mismatch": "critical",
+    "gating_claim_mismatch": "critical",
+    "watch_unsettled_delta_recount_mismatch": "critical",
+    "require_no_unsettled_increase_delivery_mismatch":
+        "critical",
+    "unsettled_increase_delivery_refused_mismatch":
+        "critical",
+    "summary_recount_mismatch": "warning",
+    "verdict_mismatch": "warning",
+    "live_as_fixture": "warning",
+    "dead_lettered_named": "warning",
+    "dead_letter_without_replay_plan": "warning",
+    "unsettled_targets_present": "warning",
+    "plan_only_targets_present": "warning",
+    "sender_not_injected_named": "info",
+    "duplicate_suppressed_named": "info",
+    "cooldown_suppressed_named": "info",
+    "fixture_handed_off_not_live": "info",
+}
+_BOARD_SUCC749_DELIVERY_AUDIT_EVENTS = (
+    "finding_appeared", "finding_cleared_named",
+    "verdict_changed", "handed_off_increased",
+    "handed_off_decreased_named", "sent_increased",
+    "sent_decreased_named", "plan_only_increased",
+    "plan_only_decreased_named",
+    "duplicate_envelope_keys_increased",
+    "duplicate_envelope_keys_decreased_named",
+    "findings_increased", "findings_decreased_named",
+    "critical_findings_appeared",
+    "critical_findings_cleared_named",
+    "unsettled_increased", "unsettled_decreased_named")
+_BOARD_SUCC749_DELIVERY_AUDIT_CORE_FIELDS = (
+    "schema", "audited_at", "audit_watch_delivery_hash",
+    "delivery_verdict", "summary", "findings", "verdict",
+    "fixed_claimed", "merge_authorized")
+_BOARD_SUCC749_DELIVERY_AUDIT_THRESHOLDS = {
+    "critical_findings": 0, "warning_findings": 0,
+    "duplicate_envelope_keys": 0,
+    "envelope_key_mismatches": 0}
+
+
+def _succ749_int_or_null(value, *, signed=False):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if not signed and value < 0:
+        return None
+    return value
+
+
+def _board_succ749_delivery_audit_core(spec, clock):
+    supplied = spec.get("delivery_receipt")
+    if not isinstance(supplied, dict) or supplied.get(
+            "schema") != _BOARD_EXECUTE_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_SCHEMA:
+        return None, _err(
+            "bad_input",
+            "delivery_receipt must be a "
+            f"{_BOARD_EXECUTE_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_SCHEMA} object from board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery")
+    thresholds = spec.get("thresholds")
+    if thresholds is not None and thresholds != _BOARD_SUCC749_DELIVERY_AUDIT_THRESHOLDS:
+        return None, _err(
+            "bad_input",
+            "thresholds are sealed at zero; a nonzero or "
+            "reshaped threshold is refused, never used to "
+            "soften the audit verdict")
+    secret = _secret_value_scan(spec)
+    if secret:
+        return None, _err("bad_input", secret)
+    outcomes = supplied.get("outcomes")
+    if isinstance(outcomes, list) and len(outcomes) > 512:
+        return None, _err(
+            "bad_input",
+            "delivery outcomes cap 512 refused, "
+            "not truncated")
+    findings = []
+
+    def add(kind, detail, recipient=None, channel=None):
+        findings.append({
+            "kind": kind,
+            "severity": _BOARD_SUCC749_DELIVERY_AUDIT_SEVERITY[kind],
+            "recipient": recipient
+            if isinstance(recipient, str) else None,
+            "channel": channel
+            if isinstance(channel, str) else None,
+            "detail": detail})
+
+    _verify_spec = {
+        k: v for k, v in spec.items() if k != "audit"}
+    if isinstance(
+            _verify_spec.get("delivery_receipt"), dict) \
+            and not isinstance(
+                _verify_spec["delivery_receipt"].get(
+                    "summary"), dict):
+        _verify_spec["delivery_receipt"] = {
+            **_verify_spec["delivery_receipt"],
+            "summary": {}}
+    verify = board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify(_verify_spec, clock)
+    if not verify.get("ok"):
+        return None, verify
+    for mismatch in verify["mismatches"]:
+        kind = mismatch if mismatch in _BOARD_SUCC749_DELIVERY_AUDIT_SEVERITY \
+            else "outcome_receipt_mismatch"
+        add(kind, f"verify re-derivation named {mismatch}; "
+                  "unkeyed-hash consistency is not "
+                  "authenticity")
+    # Forged external/fixed/gating claims: any present claim
+    # that is not exactly false is critical, at receipt and
+    # payload level. Absent is present-or-null, not a claim.
+    for holder, label in ((supplied, "receipt"),
+                          (supplied.get("payload")
+                           if isinstance(
+                               supplied.get("payload"), dict)
+                           else {}, "payload")):
+        for key in ("external_send_performed",
+                    "external_send_performed_by_organ"):
+            if key in holder and holder[key] is not False:
+                add("external_send_claim_mismatch",
+                    f"{label} {key}={holder[key]!r} is not "
+                    "false; the organ performs no external "
+                    "send and a forged claim is critical")
+        if "gain_claimed" in holder and \
+                holder["gain_claimed"] is not False:
+            add("gain_claimed_mismatch",
+                f"{label} gain_claimed is not false; "
+                "no gain is claimed by delivery audit")
+        for key in ("fixed_claimed", "merge_authorized"):
+            if key in holder and holder[key] is not False:
+                add("gating_claim_mismatch",
+                    f"{label} {key}={holder[key]!r} is not "
+                    "false; ack != fixed and merge is "
+                    "never authorised by an audit")
+    outcomes = outcomes if isinstance(outcomes, list) else []
+    counts = {}
+    for row in outcomes:
+        if isinstance(row, dict):
+            counts[row.get("outcome")] = \
+                counts.get(row.get("outcome"), 0) + 1
+    sent = counts.get("handed_off_live", 0) + \
+        counts.get("handed_off_fixture", 0)
+    handed = sent
+    settled = handed + counts.get("duplicate_suppressed", 0)
+    plan_only = len(outcomes) - sent
+    if outcomes and settled == len(outcomes):
+        expected = "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_complete"
+    elif settled:
+        expected = "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_partial"
+    else:
+        expected = "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_none_sent"
+    if supplied.get("verdict") != expected:
+        add("verdict_mismatch",
+            f"receipt verdict {supplied.get('verdict')!r} "
+            f"does not recount to {expected!r}")
+    # Envelope keys re-derived; duplicates counted.
+    envelope_keys = []
+    envelope_mismatches = 0
+    for row in outcomes:
+        if not isinstance(row, dict):
+            continue
+        key = row.get("dedupe_key")
+        envelope_keys.append(key)
+        derived = (f"{supplied.get('payload_hash')}|"
+                   f"{row.get('recipient')}|"
+                   f"{row.get('channel')}")
+        if key != derived:
+            envelope_mismatches += 1
+            add("envelope_key_mismatch",
+                "dedupe envelope key does not re-derive "
+                "as payload_hash|recipient|channel",
+                row.get("recipient"), row.get("channel"))
+    seen_keys, duplicate_keys = set(), 0
+    for key in envelope_keys:
+        if key in seen_keys:
+            duplicate_keys += 1
+        seen_keys.add(key)
+    if duplicate_keys:
+        add("duplicate_envelope_key",
+            f"{duplicate_keys} duplicate envelope "
+            "(dedupe) key(s) in one receipt; counted, "
+            "never silently deduped by the audit")
+    payload = supplied.get("payload")
+    if isinstance(payload, dict):
+        leaked = []
+
+        def scan(value, path="payload"):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if key in ("delivery_key", "record_hash",
+                               "records_after") or (
+                            key in ("records", "envelope",
+                                    "tombstones")
+                            and isinstance(item, (list, dict))):
+                        leaked.append(f"{path}.{key}")
+                    scan(item, f"{path}.{key}")
+            elif isinstance(value, list):
+                for item in value[:100]:
+                    scan(item, path)
+        scan(payload)
+        if leaked:
+            add("payload_raw_leak",
+                "delivery audit payload carries raw-record "
+                f"fields {sorted(leaked)[:5]}; summary "
+                "hashes/verdicts/counts only may ride a "
+                "payload")
+    for row in outcomes:
+        if not isinstance(row, dict):
+            continue
+        outcome, recipient, channel = (
+            row.get("outcome"), row.get("recipient"),
+            row.get("channel"))
+        if outcome == "dead_lettered":
+            add("dead_lettered_named",
+                "target dead-lettered after bounded "
+                "attempts; plan-only, named, not delivered",
+                recipient, channel)
+            plan = row.get("replay_plan")
+            if not (isinstance(plan, dict)
+                    and plan.get("action")):
+                add("dead_letter_without_replay_plan",
+                    "dead-letter outcome carries no "
+                    "replay plan", recipient, channel)
+        elif outcome == "sender_not_injected":
+            add("sender_not_injected_named",
+                "no injected sender seam; plan-only, "
+                "nothing sent, no proof advanced",
+                recipient, channel)
+        elif outcome == "duplicate_suppressed":
+            add("duplicate_suppressed_named",
+                "same payload hash already handed off; "
+                "suppressed named, not resent in this "
+                "receipt", recipient, channel)
+        elif outcome == "cooldown_suppressed":
+            add("cooldown_suppressed_named",
+                "inside per-target cooldown; plan-only, "
+                "suppressed named, not sent",
+                recipient, channel)
+        elif outcome == "handed_off_fixture":
+            add("fixture_handed_off_not_live",
+                "fixture seam handed off; fixture is "
+                "never live proof", recipient, channel)
+    if outcomes and settled < len(outcomes):
+        add("unsettled_targets_present",
+            f"{len(outcomes) - settled} target(s) not "
+            "settled (handed off or duplicate-suppressed); "
+            "unsettled is named, never delivered or fixed")
+    if plan_only:
+        add("plan_only_targets_present",
+            f"{plan_only} plan-only target(s) handed "
+            "nothing off in this receipt; plan-only is "
+            "never counted as sent")
+    supplied_summary = supplied.get("summary")
+    supplied_summary = supplied_summary \
+        if isinstance(supplied_summary, dict) else {}
+
+    def present(key, signed=False):
+        return _succ749_int_or_null(
+            supplied_summary.get(key), signed=signed)
+
+    def delta(recount, supplied_value):
+        return (recount - supplied_value
+                if supplied_value is not None else None)
+
+    supplied_targets = present("targets")
+    supplied_handed = present("handed_off")
+    supplied_settled = present("settled_targets")
+    supplied_unsettled = present("unsettled_targets")
+    supplied_previous = present("previous_unsettled_targets")
+    supplied_watch_delta = present(
+        "watch_unsettled_delta", signed=True)
+    severity_counts = {"critical": 0, "warning": 0,
+                       "info": 0}
+    for finding in findings:
+        severity_counts[finding["severity"]] += 1
+    verdict = ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_alert"
+               if severity_counts["critical"]
+               > _BOARD_SUCC749_DELIVERY_AUDIT_THRESHOLDS["critical_findings"] else
+               "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_warning"
+               if severity_counts["warning"]
+               > _BOARD_SUCC749_DELIVERY_AUDIT_THRESHOLDS["warning_findings"] else
+               "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_ok")
+    now = spec.get("now") or _now_iso()
+    if not isinstance(now, str):
+        return None, _err("bad_input", "now must be text")
+    return {
+        "schema": _BOARD_SUCC749_DELIVERY_AUDIT_SCHEMA,
+        "audited_at": now,
+        "audit_watch_delivery_hash":
+            supplied.get("audit_watch_delivery_hash"),
+        "delivery_verdict": supplied.get("verdict"),
+        "summary": {
+            "targets": len(outcomes),
+            "sent_targets": sent,
+            "handed_off": handed,
+            "plan_only_targets": plan_only,
+            "settled_targets": settled,
+            "unsettled_targets": len(outcomes) - settled,
+            "delivery_targets": supplied_targets,
+            "targets_recount_delta":
+                delta(len(outcomes), supplied_targets),
+            "delivery_handed_off": supplied_handed,
+            "handed_off_recount_delta":
+                delta(handed, supplied_handed),
+            "delivery_settled_targets": supplied_settled,
+            "settled_recount_delta":
+                delta(settled, supplied_settled),
+            "delivery_unsettled_targets":
+                supplied_unsettled,
+            "unsettled_recount_delta":
+                delta(len(outcomes) - settled,
+                      supplied_unsettled),
+            "previous_unsettled_targets": supplied_previous,
+            "watch_unsettled_delta": supplied_watch_delta,
+            "duplicate_envelope_keys": duplicate_keys,
+            "envelope_key_mismatches":
+                envelope_mismatches,
+            "thresholds": dict(_BOARD_SUCC749_DELIVERY_AUDIT_THRESHOLDS),
+            "outcome_counts": counts,
+            "severity_counts": severity_counts,
+            "finding_kinds": sorted(
+                {f["kind"] for f in findings})},
+        "findings": findings, "verdict": verdict,
+        "fixed_claimed": False,
+        "merge_authorized": False}, None
+
+
+def board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(
+        spec: Any, clock: Any = None) -> dict[str, Any]:
+    """Pure read: audit a PR749 delivery receipt."""
+    coerced, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(coerced, dict):
+        return _err("bad_input",
+                    "transport must be an object")
+    secret = _secret_value_scan(coerced)
+    if secret:
+        return _err("bad_input", secret)
+    core, problem = _board_succ749_delivery_audit_core(coerced, clock)
+    if problem:
+        return problem
+    audit_hash = _hash(core)
+    lines = ["# Board delivery audit (PR749 delivery "
+             "audit/watch recount)", "",
+             f"- verdict: `{core['verdict']}`",
+             f"- sent: {core['summary']['sent_targets']}"
+             f"  plan_only: "
+             f"{core['summary']['plan_only_targets']}"
+             f"  targets: {core['summary']['targets']}"
+             f"  findings: {len(core['findings'])}",
+             f"- duplicate_envelope_keys: "
+             f"{core['summary']['duplicate_envelope_keys']}",
+             f"- audit_hash: `{audit_hash}`", ""]
+    for finding in core["findings"][:50]:
+        who = finding["recipient"] or "-"
+        lines.append(
+            f"- [{finding['severity']}] {finding['kind']} "
+            f"{who}: {finding['detail']}")
+    lines += ["", "Delivery audit is a pure read: it "
+              "sends, mutates and saves nothing; ack != "
+              "fixed, cleared != fixed, fixture != live, "
+              "handed_off != delivered, plan-only != "
+              "sent, merge not authorized."]
+    return {"ok": True, "action": "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit", **core,
+            "audit_hash": audit_hash,
+            "digest_markdown": "\n".join(lines),
+            "severities": ["critical", "warning", "info"],
+            "finding_kinds_vocabulary":
+                list(_BOARD_SUCC749_DELIVERY_AUDIT_SEVERITY),
+            "external_send_performed": False,
+            "proof_note": "delivery audit re-derives the "
+                          "PR749 delivery receipt, outcome "
+                          "chain, envelope keys and "
+                          "sent-vs-plan-only recount; "
+                          "present-or-null totals are "
+                          "never zero-filled; unkeyed-hash "
+                          "consistency is not "
+                          "authenticity; ack != fixed, "
+                          "cleared != fixed, fixture != "
+                          "live, handed_off != delivered",
+            "gain_claimed": False}
+
+
+def board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+        spec: Any, clock: Any = None) -> dict[str, Any]:
+    """Pure read: diff successive delivery audits."""
+    coerced, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(coerced, dict):
+        return _err("bad_input",
+                    "transport must be an object")
+    secret = _secret_value_scan(coerced)
+    if secret:
+        return _err("bad_input", secret)
+    thresholds = coerced.get("thresholds")
+    if thresholds is not None and \
+            thresholds != _BOARD_SUCC749_DELIVERY_AUDIT_THRESHOLDS:
+        return _err(
+            "bad_input",
+            "thresholds are sealed at zero; a nonzero or "
+            "reshaped threshold is refused")
+    previous = coerced.get("audit")
+    if not isinstance(previous, dict) or previous.get(
+            "schema") != _BOARD_SUCC749_DELIVERY_AUDIT_SCHEMA:
+        return _err(
+            "bad_input",
+            "audit must be a "
+            f"{_BOARD_SUCC749_DELIVERY_AUDIT_SCHEMA} object from board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit")
+    previous_core = {
+        field: previous.get(field) for field in
+        _BOARD_SUCC749_DELIVERY_AUDIT_CORE_FIELDS}
+    try:
+        hash_ok = previous.get(
+            "audit_hash") == _hash(previous_core)
+    except (TypeError, ValueError):
+        hash_ok = False
+    if not hash_ok:
+        return _err(
+            "conflict",
+            "previous delivery audit does not hash-verify; "
+            "watch refuses to diff untrusted receipts")
+    current, problem = _board_succ749_delivery_audit_core(coerced, clock)
+    if problem:
+        return problem
+    current_hash = _hash(current)
+
+    def keys(rows):
+        return {(r.get("kind"), r.get("recipient"),
+                 r.get("channel")) for r in rows or []
+                if isinstance(r, dict)}
+    before, after = keys(previous.get("findings")), \
+        keys(current["findings"])
+    events = []
+    sort_key = lambda item: tuple(str(x or "") for x in item)
+    for kind, recipient, channel in sorted(after - before,
+                                           key=sort_key):
+        events.append({"event": "finding_appeared",
+                       "kind": kind, "recipient": recipient,
+                       "channel": channel,
+                       "detail": "finding present now, "
+                                 "absent previously"})
+    for kind, recipient, channel in sorted(before - after,
+                                           key=sort_key):
+        events.append({"event": "finding_cleared_named",
+                       "kind": kind, "recipient": recipient,
+                       "channel": channel,
+                       "detail": "finding absent now; "
+                                 "cleared named, never "
+                                 "claimed fixed"})
+    prev_summary = previous.get("summary")
+    prev_summary = prev_summary \
+        if isinstance(prev_summary, dict) else {}
+    summary = current["summary"]
+
+    def recount_event(key, increased, decreased, label):
+        prev_value = _succ749_int_or_null(
+            prev_summary.get(key))
+        now_value = summary[key]
+        delta_value = (now_value - prev_value
+                       if prev_value is not None else None)
+        if delta_value is not None and delta_value > 0:
+            events.append({
+                "event": increased, "kind": None,
+                "recipient": None, "channel": None,
+                "detail": f"{label} {prev_value} -> "
+                          f"{now_value}; increase named, "
+                          "never delivered or fixed"})
+        elif delta_value is not None and delta_value < 0:
+            events.append({
+                "event": decreased, "kind": None,
+                "recipient": None, "channel": None,
+                "detail": f"{label} {prev_value} -> "
+                          f"{now_value}; decrease named, "
+                          "never claimed fixed"})
+        return prev_value, delta_value
+
+    prev_unsettled, unsettled_delta = recount_event(
+        "unsettled_targets", "unsettled_increased",
+        "unsettled_decreased_named", "unsettled")
+    prev_sent, sent_delta = recount_event(
+        "sent_targets", "sent_increased",
+        "sent_decreased_named", "sent")
+    prev_plan, plan_delta = recount_event(
+        "plan_only_targets", "plan_only_increased",
+        "plan_only_decreased_named", "plan_only")
+    prev_dup, dup_delta = recount_event(
+        "duplicate_envelope_keys",
+        "duplicate_envelope_keys_increased",
+        "duplicate_envelope_keys_decreased_named",
+        "duplicate_envelope_keys")
+    prev_handed = _succ749_int_or_null(
+        prev_summary.get("handed_off"))
+    handed_delta = (summary["handed_off"] - prev_handed
+                    if prev_handed is not None else None)
+    if handed_delta is not None and handed_delta != 0:
+        events.append({
+            "event": "handed_off_increased"
+                     if handed_delta > 0
+                     else "handed_off_decreased_named",
+            "kind": None, "recipient": None,
+            "channel": None,
+            "detail": f"handed_off {prev_handed} -> "
+                      f"{summary['handed_off']}; "
+                      "handed_off is not delivered"})
+    if previous.get("verdict") != current["verdict"]:
+        events.append({"event": "verdict_changed",
+                       "kind": None, "recipient": None,
+                       "channel": None,
+                       "detail": f"{previous.get('verdict')}"
+                                 f" -> {current['verdict']}"})
+    before_n = len(previous.get("findings") or [])
+    after_n = len(current["findings"])
+    if after_n != before_n:
+        events.append({
+            "event": "findings_increased"
+                     if after_n > before_n
+                     else "findings_decreased_named",
+            "kind": None, "recipient": None,
+            "channel": None,
+            "detail": f"findings {before_n} -> {after_n}; "
+                      "decrease named, not a fixed claim"})
+    prev_sev = prev_summary.get("severity_counts")
+    before_crit = _succ749_int_or_null(
+        prev_sev.get("critical")
+        if isinstance(prev_sev, dict) else None)
+    after_crit = summary["severity_counts"]["critical"]
+    if before_crit is not None and after_crit \
+            and not before_crit:
+        events.append({"event": "critical_findings_appeared",
+                       "kind": None, "recipient": None,
+                       "channel": None,
+                       "detail": f"critical 0 -> {after_crit}"})
+    elif before_crit and not after_crit:
+        events.append({
+            "event": "critical_findings_cleared_named",
+            "kind": None, "recipient": None,
+            "channel": None,
+            "detail": f"critical {before_crit} -> 0; "
+                      "cleared named, not fixed"})
+    if current["verdict"] == "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_alert" \
+            or any(e["event"] in (
+                "finding_appeared",
+                "critical_findings_appeared") for e in events):
+        verdict = "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_alert"
+    elif current["verdict"] == "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_warning" \
+            or events:
+        verdict = "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_warning"
+    else:
+        verdict = "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ok"
+    core = {
+        "schema": _BOARD_SUCC749_DELIVERY_AUDIT_WATCH_SCHEMA,
+        "watched_at": current["audited_at"],
+        "previous_audited_at": previous.get("audited_at"),
+        "previous_audit_hash":
+            previous.get("audit_hash"),
+        "current_audit_hash": current_hash,
+        "previous_verdict": previous.get("verdict"),
+        "current_verdict": current["verdict"],
+        "summary": {
+            "events": len(events),
+            "event_counts": {
+                name: sum(1 for e in events
+                          if e["event"] == name)
+                for name in _BOARD_SUCC749_DELIVERY_AUDIT_EVENTS
+                if any(e["event"] == name for e in events)},
+            "handed_off": summary["handed_off"],
+            "previous_handed_off": prev_handed,
+            "handed_off_delta": handed_delta,
+            "sent_targets": summary["sent_targets"],
+            "previous_sent_targets": prev_sent,
+            "sent_delta": sent_delta,
+            "plan_only_targets":
+                summary["plan_only_targets"],
+            "previous_plan_only_targets": prev_plan,
+            "plan_only_delta": plan_delta,
+            "duplicate_envelope_keys":
+                summary["duplicate_envelope_keys"],
+            "previous_duplicate_envelope_keys": prev_dup,
+            "duplicate_envelope_keys_delta": dup_delta,
+            "previous_unsettled_targets": prev_unsettled,
+            "unsettled_delta": unsettled_delta,
+            "thresholds": dict(_BOARD_SUCC749_DELIVERY_AUDIT_THRESHOLDS),
+            "findings": after_n},
+        "events": events, "verdict": verdict,
+        "fixed_claimed": False, "merge_authorized": False}
+    watch_hash = _hash(core)
+    lines = ["# Board delivery audit watch (PR749 "
+             "delivery audit/watch recount)", "",
+             f"- verdict: `{verdict}`",
+             f"- events: {len(events)}",
+             f"- audit_watch_hash: `{watch_hash}`", ""]
+    for event in events[:50]:
+        lines.append(f"- {event['event']} "
+                     f"{event['kind'] or '-'}: "
+                     f"{event['detail']}")
+    lines += ["", "Delivery audit watch is a pure read: "
+              "it sends, mutates and saves nothing; cleared "
+              "named never fixed; ack != fixed, fixture != "
+              "live, handed_off != delivered, plan-only != "
+              "sent, merge not authorized."]
+    return {"ok": True, "action": "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch", **core,
+            "audit_watch_hash": watch_hash,
+            "current_audit": {
+                **current, "audit_hash": current_hash},
+            "digest_markdown": "\n".join(lines),
+            "event_vocabulary": list(_BOARD_SUCC749_DELIVERY_AUDIT_EVENTS),
+            "external_send_performed": False,
+            "proof_note": "delivery audit watch diffs "
+                          "hash-verified audit receipts "
+                          "re-derived now with "
+                          "sent-vs-plan-only and "
+                          "duplicate-envelope-key recount; "
+                          "present-or-null previous totals "
+                          "are never zero-filled; "
+                          "unkeyed-hash consistency is not "
+                          "authenticity; ack != fixed, "
+                          "cleared != fixed, fixture != "
+                          "live, handed_off != delivered",
+            "gain_claimed": False}
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -21609,6 +22269,10 @@ def recall_lessons(memory: Any, query: str = "",
 #: the "fix" substring inside "prefix".
 _ASK_ROUTES = (
     ("remember", re.compile(r"\bremember\b")),
+    ("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",
+     re.compile(r"^(?:audit board delivery remediation execution watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery|board delivery remediation execution watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit)$")),
+    ("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
+     re.compile(r"^(?:watch board delivery remediation execution watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit|board delivery remediation execution watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch)$")),
     ("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",
      re.compile(r"^(?:audit (?:the )?board delivery remediation execution watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery|board delivery remediation execution watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit)$")),
     ("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
@@ -22046,7 +22710,9 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",
 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
                  "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
-                 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify"):
+                 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
+                 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",
+                 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch"):
         payload = transport if transport is not None \
             else evidence
         if route == "board_delivery_deliver":
@@ -22267,6 +22933,10 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
         if route == "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify":
             return board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify(
                 payload, clock)
+        if route == "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit":
+            return board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(payload, clock)
+        if route == "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch":
+            return board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(payload, clock)
         return board_delivery_status(payload, clock)
     if route in ("board_transport_encode",
                  "board_transport_decode",
@@ -22454,6 +23124,8 @@ def self_evolving_dev(action: str = "status", text: str = "",
 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
                             "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
                             "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
+                            "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",
+                            "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
                             "verify",
                             "remember", "recall", "ask"],
                 "live_sources": sorted(_LIVE_TEMPLATES),
@@ -22814,6 +23486,14 @@ def self_evolving_dev(action: str = "status", text: str = "",
         return board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify(
             transport if transport is not None else evidence,
             clock)
+    if action == "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit":
+        return board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(
+            transport if transport is not None else evidence,
+            clock)
+    if action == "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch":
+        return board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            transport if transport is not None else evidence,
+            clock)
     if action == "verify":
         receipt_value, problem = _coerce(receipt, "receipt", {})
         if problem:
@@ -22902,6 +23582,8 @@ def self_evolving_dev(action: str = "status", text: str = "",
 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch|"
                 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery|"
                 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify|"
+                "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit|"
+                "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch|"
                 "verify|remember|recall|ask")
 
 
@@ -23047,6 +23729,8 @@ def register(registry: Any) -> None:
 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
                 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
                 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
+                "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",
+                "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
                 "verify", "remember", "recall", "ask")
         },
         needs_brain=False,
@@ -23159,6 +23843,8 @@ def register(registry: Any) -> None:
 "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch|"
                       "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery|"
                       "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify|"
+                      "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit|"
+                      "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch|"
                       "verify|"
                       "remember|recall|ask",
             "text": "str — plain-word request or recall query",

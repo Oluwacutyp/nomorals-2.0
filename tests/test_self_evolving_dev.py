@@ -8035,3 +8035,161 @@ class BoardSucc703DeliveryTests(unittest.TestCase):
             "nomorals/api/devon_endpoints.py").read_text()
         self.assertIn("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery", endpoint)
         self.assertIn("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify", endpoint)
+
+
+class BoardSucc749DeliveryAuditTests(unittest.TestCase):
+    def _setup(self, sender=None):
+        base = BoardSucc703DeliveryTests()
+        _b, first, delivered = base._setup()
+        result = base._deliver(first, delivered, sender=sender)
+        self.assertTrue(result["ok"], result)
+        return base, first, delivered, result
+
+    def _audit(self, result, **over):
+        spec = {"delivery_receipt": result,
+                "now": "2026-12-26T06:00:00Z"}
+        spec.update(over)
+        return self_evolving_dev("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit", transport=spec)
+
+    def test_succ749_audit_sent_vs_plan_only(self):
+        def fixture_sender(channel, recipient, text,
+                           index, count, payload_id):
+            return {"ok": True, "external_ref": "fx-succ749"}
+        _base, _first, _delivered, result = self._setup(
+            sender={"file": fixture_sender})
+        audit = self._audit(result)
+        self.assertTrue(audit["ok"], audit)
+        self.assertEqual(audit["summary"]["sent_targets"], 1)
+        self.assertEqual(
+            audit["summary"]["plan_only_targets"], 0)
+        self.assertEqual(
+            audit["summary"]["duplicate_envelope_keys"], 0)
+        self.assertEqual(
+            audit["summary"]["envelope_key_mismatches"], 0)
+        self.assertEqual(audit["summary"]["thresholds"], {
+            "critical_findings": 0, "warning_findings": 0,
+            "duplicate_envelope_keys": 0,
+            "envelope_key_mismatches": 0})
+        self.assertEqual(
+            audit["summary"]["handed_off_recount_delta"], 0)
+        self.assertFalse(audit["fixed_claimed"])
+        self.assertFalse(audit["merge_authorized"])
+        self.assertFalse(audit["external_send_performed"])
+        kinds = {f["kind"] for f in audit["findings"]}
+        self.assertIn("fixture_handed_off_not_live", kinds)
+        _b2, _f2, _d2, none_sent = self._setup()
+        audit2 = self._audit(none_sent)
+        self.assertEqual(audit2["summary"]["sent_targets"], 0)
+        self.assertEqual(
+            audit2["summary"]["plan_only_targets"], 1)
+        kinds2 = {f["kind"] for f in audit2["findings"]}
+        self.assertIn("sender_not_injected_named", kinds2)
+        self.assertIn("plan_only_targets_present", kinds2)
+        self.assertIn("unsettled_targets_present", kinds2)
+
+    def test_succ749_audit_forged_claims_critical(self):
+        _base, _first, _delivered, result = self._setup()
+        for key, value in (
+                ("external_send_performed", True),
+                ("external_send_performed_by_organ", True),
+                ("fixed_claimed", True),
+                ("merge_authorized", True),
+                ("gain_claimed", True)):
+            forged = json.loads(json.dumps(result))
+            forged[key] = value
+            audit = self._audit(forged)
+            self.assertTrue(audit["ok"], audit)
+            crit = {f["kind"] for f in audit["findings"]
+                    if f["severity"] == "critical"}
+            self.assertTrue(crit, (key, audit))
+            self.assertTrue(
+                audit["verdict"].endswith("_audit_alert"),
+                audit["verdict"])
+            self.assertFalse(audit["fixed_claimed"])
+        dup = json.loads(json.dumps(result))
+        dup["outcomes"] = dup["outcomes"] * 2
+        audit = self._audit(dup)
+        self.assertEqual(
+            audit["summary"]["duplicate_envelope_keys"], 1)
+        self.assertIn(
+            "duplicate_envelope_key",
+            {f["kind"] for f in audit["findings"]})
+        bad_key = json.loads(json.dumps(result))
+        bad_key["outcomes"][0]["dedupe_key"] = "forged|key"
+        audit = self._audit(bad_key)
+        self.assertEqual(
+            audit["summary"]["envelope_key_mismatches"], 1)
+        self.assertIn(
+            "envelope_key_mismatch",
+            {f["kind"] for f in audit["findings"]
+             if f["severity"] == "critical"})
+        softened = self._audit(
+            result, thresholds={"critical_findings": 99})
+        self.assertFalse(softened["ok"], softened)
+
+    def test_succ749_audit_present_or_null_watch(self):
+        _base, _first, _delivered, result = self._setup()
+        stripped = json.loads(json.dumps(result))
+        stripped["summary"] = {"targets": "many",
+                               "handed_off": True}
+        audit = self._audit(stripped)
+        self.assertTrue(audit["ok"], audit)
+        self.assertIsNone(
+            audit["summary"]["delivery_targets"])
+        self.assertIsNone(
+            audit["summary"]["targets_recount_delta"])
+        self.assertIsNone(
+            audit["summary"]["delivery_handed_off"])
+        self.assertIsNone(
+            audit["summary"]["previous_unsettled_targets"])
+        self.assertIsNone(
+            audit["summary"]["watch_unsettled_delta"])
+        first_audit = self._audit(result)
+        watch = self_evolving_dev(
+            "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
+            transport={"audit": first_audit,
+                       "delivery_receipt": result,
+                       "now": "2026-12-26T06:05:00Z"})
+        self.assertTrue(watch["ok"], watch)
+        self.assertEqual(watch["summary"]["sent_delta"], 0)
+        self.assertEqual(watch["summary"]["plan_only_delta"], 0)
+        self.assertEqual(
+            watch["summary"]["duplicate_envelope_keys_delta"],
+            0)
+        self.assertFalse(watch["fixed_claimed"])
+        self.assertFalse(watch["merge_authorized"])
+        forged = {**first_audit, "verdict": "forged_verdict"}
+        bad = self_evolving_dev(
+            "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
+            transport={"audit": forged,
+                       "delivery_receipt": result,
+                       "now": "2026-12-26T06:06:00Z"})
+        self.assertFalse(bad["ok"], bad)
+
+    def test_succ749_audit_secret_cap_plain(self):
+        _base, _first, _delivered, result = self._setup()
+        secret = json.loads(json.dumps(result))
+        secret["payload"] = {
+            "detail": "api_key=" + "sk-" + "live-" + "x" * 24}
+        audit = self._audit(secret)
+        self.assertFalse(audit["ok"], audit)
+        self.assertNotIn("sk-live", json.dumps(audit))
+        capped = json.loads(json.dumps(result))
+        capped["outcomes"] = capped["outcomes"] * 600
+        audit = self._audit(capped)
+        self.assertFalse(audit["ok"], audit)
+        self.assertIn("512", json.dumps(audit))
+        plain = self_evolving_dev(
+            "ask", text="audit board delivery remediation execution watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery",
+            transport={"delivery_receipt": result,
+                       "now": "2026-12-26T06:10:00Z"})
+        self.assertTrue(plain["ok"], plain)
+        self.assertEqual(plain["action"], "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit")
+        status = self_evolving_dev("status")
+        self.assertIn("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit", status["actions"])
+        self.assertIn("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch", status["actions"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit", endpoint)
+        self.assertIn("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch", endpoint)
