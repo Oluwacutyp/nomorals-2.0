@@ -4,9 +4,10 @@ honesty pin, and CI policy in one pure organ.
 Why this exists
 ---------------
 The coding system already has boards (blackboard, swarm_board,
-ticket_board), a delegation claim ledger, verdict synthesis over seat
-ballots (open PR536), and deterministic OCR review packets (open
-PR676).  None of those judges the packet an author hands reviewers
+ticket_board), a delegation claim ledger, deterministic OCR review packets (open
+PR676). Seat-ballot verdict synthesis (``agents/verdict_synthesis``)
+is wired in below: every evaluation synthesizes the current-head,
+non-author seat verdicts into ``synthesis`` (advisory only).  None of those judges the packet an author hands reviewers
 before a merge: whether the packet is complete, whether each seat's
 verdict is bound to the *current* head (a verdict on an old head is
 stale, never current), whether the seats are distinct and neither is
@@ -59,6 +60,8 @@ from __future__ import annotations
 
 import re
 from typing import Any
+
+from .verdict_synthesis import synthesize_verdicts
 
 __all__ = ["evaluate_merge_packet", "summarize_packets", "derive_verified_facts", "LEVELS", "SEATS"]
 
@@ -342,6 +345,18 @@ def evaluate_merge_packet(packet: Any, *, policy: str = "advisory",
     if residuals:
         warnings.append("residuals_present")
 
+    # Wired synthesis (advisory): current-head, non-author seats only.
+    # Stale and self verdicts are already blockers above; they never
+    # enter the ballot box, so synthesis cannot launder them.
+    ballots = [
+        {"seat": seat, "choice": verdict["grade"],
+         "evidence": [f"exact head {head}"]}
+        for seat, verdict in seen_seats.items()
+        if verdict["head_sha"].lower() == head
+        and _identity(verdict["reviewer"]) != _identity(packet["author"])]
+    synthesis = synthesize_verdicts(
+        ballots, subject=f"PR{packet['pr']}@{head[:8]}", quorum=2)
+
     # Deterministic, de-duplicated, order-stable.
     blockers = list(dict.fromkeys(blockers))
     warnings = list(dict.fromkeys(warnings))
@@ -351,6 +366,7 @@ def evaluate_merge_packet(packet: Any, *, policy: str = "advisory",
         "blockers": blockers,
         "warnings": warnings,
         "max_level": max_level,
+        "synthesis": synthesis,
         "claimed_level": claimed,
         "counts": {
             "files": len(files),
