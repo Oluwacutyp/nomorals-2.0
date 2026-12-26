@@ -5884,131 +5884,77 @@ class RuntimeReachMixin:
             target = " ".join(rest)
         return self._call_tool("stream", action=verb, target=target, n=n)
 
-    def _life_archive(self) -> Any:
-        """LifeArchive on the durable home path (life-archive wiring)."""
-        from ...life.archive import LifeArchive
-
-        data = self.context.settings.home_path / "data"
-        data.mkdir(parents=True, exist_ok=True)
-        return LifeArchive(str(data / "life.sqlite"))
-
-    def _resolve_life_event(self, archive: Any, ref: str) -> Any:
-        """Exact event id, else unique id-prefix, else None."""
-        ref = (ref or "").strip()
-        hit = archive.get(ref, owner=True)
-        if hit is not None:
-            return hit
-        matches = [e for e in archive.timeline(limit=500, owner=True)
-                   if str(e.get("id", "")).startswith(ref)]
-        return matches[0] if len(matches) == 1 else None
-
-    @staticmethod
-    def _life_lines(events: list) -> list[str]:
-        """One line per event: date, kind, text, source, id."""
-        import datetime as _dt
-
-        wat = _dt.timezone(_dt.timedelta(hours=1))
-        lines = []
-        for event in events:
-            when = _dt.datetime.fromtimestamp(
-                float(event.get("ts") or 0), tz=wat).strftime("%Y-%m-%d %H:%M")
-            line = (f"  {when} — {event.get('kind', '')} — "
-                    f"{event.get('text', '')}")
-            if event.get("source"):
-                line += f" (source: {event['source']}"
-                if event.get("provenance"):
-                    line += f", provenance: {event['provenance']}"
-                line += ")"
-            line += f" [{event.get('id', '')}]"
-            lines.append(line)
-        return lines
-
     def _control_life(self, tail: str, *, chat_key: str = "") -> str:
-        """Life archive: /life list|add|show|search.
+        """Life archive: /life list|add|show|search|status|kinds|sources.
 
-        The audit gap R1-17 organ (nomorals/life/archive.py) had no
-        production importer at all — no way to log or recall a life
-        event. This is its surface. Events live in
-        <home>/data/life.sqlite (the organ's own durable store;
-        the Mongo sidecar port is a cutover concern, not this
-        wiring — the native SQLite path serves the default).
-        Owner-only: the kind is absent from PUBLIC_COMMANDS, so
-        caller_may_run denies non-owners before this runs, and
-        every organ call passes owner=True. Append-only by design:
-        the organ has no delete method and neither does this
-        surface.
+        Wave 223: plain words delegate to the one composed
+        ``life_query`` brain/CLI/endpoint share, over
+        <home>/data/life.sqlite. Owner-only: the kind is absent
+        from PUBLIC_COMMANDS, so caller_may_run denies non-owners
+        before this runs, and the organ passes owner=True.
+        Append-only by design: no delete verb exists. Reads create
+        nothing; extra words refuse instead of being ignored; a
+        0 list count refuses instead of widening.
         """
-        import datetime as _dt
+        from ...life.query import life_query
 
         usage = ("usage: /life list [kind] [n] | add <kind> | <text> "
                  "[| source | provenance | YYYY-MM-DD] | show <id> "
-                 "| search <query>")
+                 "| search <query> | status | kinds | sources")
         parts = (tail or "").strip().split(None, 1)
         verb = parts[0].lower() if parts else "list"
         rest = parts[1] if len(parts) > 1 else ""
-        try:
-            archive = self._life_archive()
-        except Exception as exc:  # noqa: BLE001 - archive never breaks chat
-            return f"life archive unavailable: {exc}"
-        try:
-            if verb in ("list", ""):
-                kind = None
-                limit = 10
-                for token in rest.split():
-                    if token.isdigit():
-                        limit = max(1, int(token))
-                    elif kind is None:
-                        kind = token
-                rows = archive.timeline(limit=limit, kind=kind, owner=True)
-                if not rows:
-                    return ("no events yet — /life add <kind> <text> "
-                            "records one.")
-                lines = [f"life events ({len(rows)}"
-                         + (f" — {kind}" if kind else "") + "):"]
-                lines.extend(self._life_lines(rows))
-                return "\n".join(lines)
-            if verb == "add":
-                fields = [f.strip() for f in rest.split("|")]
-                kind = fields[0] if fields else ""
-                text = fields[1] if len(fields) > 1 else ""
-                if not kind or not text:
-                    return ("usage: /life add <kind> | <text> [| source | "
-                            "provenance | YYYY-MM-DD]")
-                source = fields[2] if len(fields) > 2 and fields[2] else "chat"
-                provenance = fields[3] if len(fields) > 3 else ""
-                ts: float | None = None
-                if len(fields) > 4 and fields[4]:
-                    try:
-                        day = _dt.datetime.strptime(
-                            fields[4], "%Y-%m-%d")
-                    except ValueError:
-                        return ("bad date — use YYYY-MM-DD, e.g. "
-                                "/life add milestone | won the case | "
-                                "journal | court:2026-11-13 | 2026-11-13")
-                    wat = _dt.timezone(_dt.timedelta(hours=1))
-                    ts = day.replace(tzinfo=wat).timestamp()
-                event_id = archive.record_event(
-                    source, kind, text, ts=ts, provenance=provenance,
-                    owner=True)
-                return f"recorded: {event_id} — {kind}"
-            if verb == "show":
-                event = self._resolve_life_event(archive, rest)
-                if event is None:
-                    return (f"no event matching {rest.strip()!r} — "
-                            "/life list shows ids.")
-                return "\n".join(self._life_lines([event]))
-            if verb == "search":
-                if not rest.strip():
-                    return "usage: /life search <query>"
-                rows = archive.search(rest.strip(), owner=True)
-                if not rows:
-                    return (f"no events matching {rest.strip()!r}.")
-                lines = [f"matches ({len(rows)}):"]
-                lines.extend(self._life_lines(rows[:10]))
-                return "\n".join(lines)
+        fields: dict[str, Any] = {"limit": 10}
+        if verb in ("list", ""):
+            verb = "list"
+            for token in rest.split():
+                if token.isdigit():
+                    if "limit_set" in fields or int(token) < 1:
+                        return usage
+                    fields["limit"] = int(token)
+                    fields["limit_set"] = True
+                elif "kind" not in fields:
+                    fields["kind"] = token
+                else:
+                    return usage
+            fields.pop("limit_set", None)
+        elif verb == "add":
+            split = [f.strip() for f in rest.split("|")]
+            if len(split) > 5 or len(split) < 2 \
+                    or not split[0] or not split[1]:
+                return ("usage: /life add <kind> | <text> [| source | "
+                        "provenance | YYYY-MM-DD]")
+            fields.update(kind=split[0], text=split[1])
+            if len(split) > 2 and split[2]:
+                fields["source"] = split[2]
+            if len(split) > 3:
+                fields["provenance"] = split[3]
+            if len(split) > 4 and split[4]:
+                fields["date"] = split[4]
+        elif verb == "show":
+            tokens = rest.split()
+            if len(tokens) != 1:
+                return usage
+            fields["event_id"] = tokens[0]
+        elif verb == "search":
+            if not rest.strip():
+                return "usage: /life search <query>"
+            fields["query"] = rest.strip()
+        elif verb in ("status", "kinds", "sources", "actions",
+                      "home"):
+            if rest.strip():
+                if verb in ("kinds", "sources", "actions"):
+                    fields["query"] = rest.strip()
+                else:
+                    return usage
+        else:
             return usage
-        except (ValueError, KeyError, PermissionError) as exc:
-            return str(exc)
+        out = life_query(verb, context=self.context, **fields)
+        if out.get("ok"):
+            return str(out.get("reply") or "")
+        if out.get("error_kind") == "not_found":
+            return "no event matching — /life list shows ids."
+        return str(out.get("error") or "life failed")
 
     def _prefs_store(self) -> Any:
         """PreferenceStore on the durable home path (preferences wiring)."""
