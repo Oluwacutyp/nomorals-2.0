@@ -781,7 +781,7 @@ class SelfEvolvingDevEndpointTests(unittest.TestCase):
             "GET", {"action": "recall", "text": "robotics"})
         self.assertEqual(status, 200)
         for action in ("gaps", "experiment", "run", "live_run",
-                       "propose",
+                       "promotion_packet", "propose",
                        "evaluate", "verify", "remember"):
             with self.assertRaises(HttpError) as caught:
                 self._call("GET", {"action": action})
@@ -797,7 +797,7 @@ class SelfEvolvingDevEndpointTests(unittest.TestCase):
     def test_get_structured_params_refused(self):
         from nomorals.api.devon_endpoints import HttpError
         for key in ("snapshot", "gap", "evidence", "memory",
-                    "lesson", "receipt", "runner"):
+                    "lesson", "receipt", "runner", "packet"):
             with self.assertRaises(HttpError) as caught:
                 self._call("GET", {"action": "status", key: "{}"})
             self.assertEqual(caught.exception.status, 400, key)
@@ -1099,6 +1099,370 @@ class LiveExperimentTests(unittest.TestCase):
                                "url": "https://evil.example"}})
         self.assertFalse(out["ok"])
         self.assertIn("allowlist", out["error"])
+
+
+def _packet_spec():
+    run_out = self_evolving_dev("run",
+                                runner=copy.deepcopy(RUNNER))
+    assert run_out["ok"], run_out
+    head = "a" * 40
+    return {
+        "proposal_id": RUNNER["proposal_id"],
+        "experiment_id": "exp-run",
+        "gap": {"kind": "missing_capability",
+                "subject": "robotics.plan",
+                "proof_required": "local"},
+        "evidence": run_out["evidence"],
+        "run": run_out["run"], "receipt": run_out["receipt"],
+        "exact_head": {
+            "candidate_head_sha": head, "base_sha": "b" * 40,
+            "measured_head_sha": head,
+            "measurement_ref": "measurement run 123"},
+        "census": {
+            "before": {"tools": 1188, "needs_brain": 83},
+            "after": {"tools": 1188, "needs_brain": 83},
+            "recount_head_sha": head, "expected_tool_delta": 0,
+            "method": "registry census recount"},
+        "breaker_cases": [
+            {"name": "tampered receipts", "status": "pass",
+             "evidence": "receipt verify rejects alteration"},
+            {"name": "second-merger census recount",
+             "status": "passed"}],
+        "changed_files": ["nomorals/tools/self_evolving_dev.py",
+                          "tests/test_self_evolving_dev.py"],
+        "tests": {"passed": 89, "failed": 0,
+                  "command": "python3 -m unittest "
+                             "tests.test_self_evolving_dev"},
+        "risk": {"level": "medium",
+                 "blast_radius": "one tool surface",
+                 "surfaces": ["brain", "http"],
+                 "rollback": "revert the candidate PR; no state "
+                             "migration to undo"},
+    }
+
+
+def _live_packet_spec(fetcher="network"):
+    spec = _packet_spec()
+    source = {
+        "kind": "pypi_package",
+        "url": "https://pypi.org/pypi/requests/json",
+        "host": "pypi.org",
+        "identity": {"package": "requests"},
+        "retrieved_at": "2026-12-26T05:17:52Z",
+        "payload_sha256": "c" * 64, "payload_bytes": 192973,
+        "fetcher": fetcher,
+        "proof_level": "live" if fetcher == "network"
+        else "fixture",
+    }
+    spec["gap"]["proof_required"] = "live"
+    spec["evidence"] = copy.deepcopy(spec["evidence"])
+    spec["evidence"]["proof_required"] = "live"
+    spec["evidence"]["candidate"]["proof_level"] = "live"
+    spec["evidence"]["source"] = source
+    spec["run"] = {**spec["run"], "proof_level": "live",
+                   "source": source}
+    spec["source"] = source
+    spec["receipt"] = evolve_module._receipt(
+        "experiment-live-run", spec["run"])
+    return spec
+
+
+class PromotionPacketTests(unittest.TestCase):
+    def test_packet_promotes_only_to_review(self):
+        out = self_evolving_dev("promotion_packet",
+                                packet=_packet_spec())
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"], "promote_to_review")
+        self.assertEqual(out["missing_evidence"], [])
+        self.assertFalse(out["merge_authorized"])
+        self.assertFalse(out["packet"]["merge_authorized"])
+        self.assertTrue(out["gain_claimed"])
+        packet = out["packet"]
+        self.assertEqual(packet["proof"]["level"], "local")
+        self.assertTrue(packet["exact_head"]["satisfied"])
+        self.assertIn("re-owes", packet["exact_head"]
+                      ["requirement"])
+        self.assertEqual(packet["census"]["delta"]["tools"], 0)
+        self.assertTrue(packet["census"]["satisfied"])
+        checklist = {item["id"]: item["status"] for item in
+                     packet["reviewer_checklist"]}
+        self.assertEqual(checklist["evaluator_gates"], "pass")
+        self.assertEqual(checklist["census_recount"], "pass")
+        # Review itself is still owed; the packet never clears it.
+        self.assertEqual(checklist["breaker_reviewer_clear"],
+                         "owed")
+        self.assertEqual(checklist["seam_reviewer_clear"], "owed")
+        self.assertEqual(checklist["merge_decision"], "owed")
+        verified = self_evolving_dev(
+            "verify", receipt=out["receipt"], evidence=packet)
+        self.assertTrue(verified["valid"], verified)
+
+    def test_packet_deterministic(self):
+        one = self_evolving_dev("promotion_packet",
+                                packet=_packet_spec())
+        two = self_evolving_dev("promotion_packet",
+                                packet=_packet_spec())
+        self.assertEqual(one["packet"]["packet_id"],
+                         two["packet"]["packet_id"])
+        self.assertEqual(one["receipt"], two["receipt"])
+
+    def test_live_packet_earns_live_from_network_source(self):
+        out = self_evolving_dev("promotion_packet",
+                                packet=_live_packet_spec())
+        self.assertEqual(out["verdict"], "promote_to_review", out)
+        proof = out["packet"]["proof"]
+        self.assertEqual(proof["level"], "live")
+        self.assertEqual(proof["basis"],
+                         "network_fetch_with_verified_receipt")
+        checklist = {item["id"]: item["status"] for item in
+                     out["packet"]["reviewer_checklist"]}
+        self.assertEqual(checklist["verify_live_source"], "owed")
+        self.assertFalse(out["merge_authorized"])
+
+    def test_injected_source_caps_at_fixture(self):
+        out = self_evolving_dev(
+            "promotion_packet",
+            packet=_live_packet_spec(fetcher="injected"))
+        self.assertEqual(out["verdict"], "inconclusive")
+        self.assertEqual(out["packet"]["proof"]["level"],
+                         "fixture")
+        self.assertIn("proof_level_below_required",
+                      out["missing_evidence"])
+        self.assertIn("proof_claim_downgraded", out["findings"])
+        self.assertFalse(out["gain_claimed"])
+
+    def test_live_claim_without_source_is_inconclusive(self):
+        spec = _packet_spec()
+        spec["gap"]["proof_required"] = "live"
+        spec["evidence"] = copy.deepcopy(spec["evidence"])
+        spec["evidence"]["proof_required"] = "live"
+        spec["evidence"]["candidate"]["proof_level"] = "live"
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertEqual(out["verdict"], "inconclusive")
+        self.assertIn("live_source_evidence",
+                      out["missing_evidence"])
+        self.assertNotEqual(out["packet"]["proof"]["level"],
+                            "live")
+
+    def test_missing_evidence_is_named_inconclusive(self):
+        out = self_evolving_dev("promotion_packet", packet={})
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"], "inconclusive")
+        for code in ("evaluator_evidence", "receipt_evidence",
+                     "candidate_head_sha", "measured_head_sha",
+                     "measurement_ref", "census_before",
+                     "census_after", "breaker_cases",
+                     "changed_files", "test_results",
+                     "risk_level", "rollback_plan"):
+            self.assertIn(code, out["missing_evidence"])
+        self.assertFalse(out["merge_authorized"])
+        self.assertFalse(out["gain_claimed"])
+
+    def test_exact_head_and_census_mismatch_named(self):
+        spec = _packet_spec()
+        spec["exact_head"]["measured_head_sha"] = "d" * 40
+        spec["census"]["recount_head_sha"] = "d" * 40
+        spec["census"]["after"] = {"tools": 1189,
+                                   "needs_brain": 83}
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertEqual(out["verdict"], "inconclusive")
+        for code in ("exact_head_measurement_mismatch",
+                     "census_recount_head_mismatch",
+                     "census_delta_unexplained"):
+            self.assertIn(code, out["missing_evidence"])
+        self.assertFalse(out["packet"]["exact_head"]["satisfied"])
+        self.assertFalse(out["packet"]["census"]["satisfied"])
+
+    def test_breaker_fail_rejects_not_run_inconclusive(self):
+        spec = _packet_spec()
+        spec["breaker_cases"] = [
+            {"name": "tampered receipts", "status": "fail"}]
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertEqual(out["verdict"], "reject")
+        self.assertIn("breaker_case_failed",
+                      out["packet"]["reject_reasons"])
+        spec = _packet_spec()
+        spec["breaker_cases"] = ["tampered receipts"]
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertEqual(out["verdict"], "inconclusive")
+        self.assertIn("breaker_cases_not_run",
+                      out["missing_evidence"])
+        self.assertEqual(
+            out["packet"]["breaker_cases"][0]["status"],
+            "not_run")
+
+    def test_failing_tests_and_tampered_receipt_reject(self):
+        spec = _packet_spec()
+        spec["tests"] = {"passed": 51, "failed": 1}
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertEqual(out["verdict"], "reject")
+        self.assertIn("tests_failed",
+                      out["packet"]["reject_reasons"])
+        spec = _packet_spec()
+        spec["run"] = {**spec["run"], "trials_executed": 999}
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertEqual(out["verdict"], "reject")
+        self.assertIn("tampered_receipt",
+                      out["packet"]["reject_reasons"])
+        self.assertEqual(out["packet"]["receipt_status"],
+                         "invalid")
+
+    def test_caller_verdict_and_merge_claim_ignored(self):
+        spec = _packet_spec()
+        spec["verdict"] = "merge"
+        spec["merge_authorized"] = True
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertEqual(out["verdict"], "promote_to_review")
+        self.assertFalse(out["merge_authorized"])
+        self.assertIn("caller_verdict_ignored", out["findings"])
+        self.assertIn("caller_merge_authorization_ignored",
+                      out["findings"])
+        # Recomputed evidence beats a claimed evaluation too.
+        spec = _packet_spec()
+        spec["evidence"] = copy.deepcopy(spec["evidence"])
+        spec["evidence"]["candidate"]["successes"] = 1
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertEqual(out["verdict"], "reject")
+
+    def test_inconsistent_supplied_evaluation_inconclusive(self):
+        spec = _packet_spec()
+        del spec["evidence"]
+        evaluation = {
+            "proposal_id": "prop-run",
+            "verdict": "promote_to_review",
+            "gates": {"metrics_present": True,
+                      "proof_level": False},
+            "proof_level": "local", "proof_required": "local",
+            "gain_claimed": True, "merge_authorized": False,
+        }
+        spec["evaluation"] = evaluation
+        spec["run"] = None
+        del spec["run"]
+        spec["receipt"] = evolve_module._receipt(
+            "candidate-evaluation", evaluation)
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertEqual(out["verdict"], "inconclusive")
+        self.assertIn("inconsistent_evaluation",
+                      out["missing_evidence"])
+        self.assertIn("evaluator_gate:proof_level",
+                      out["missing_evidence"])
+        self.assertFalse(out["gain_claimed"])
+
+    def test_risk_rollback_required(self):
+        spec = _packet_spec()
+        spec["risk"] = {"level": "high",
+                        "blast_radius": "every surface",
+                        "surfaces": ["brain"]}
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertEqual(out["verdict"], "inconclusive")
+        self.assertIn("rollback_plan", out["missing_evidence"])
+        self.assertIn("risk_mitigation", out["missing_evidence"])
+        self.assertFalse(out["packet"]["risk"]["satisfied"])
+
+    def test_packet_caps_and_secrets_refused(self):
+        spec = _packet_spec()
+        spec["breaker_cases"] = [
+            {"name": f"case-{i}", "status": "pass"}
+            for i in range(101)]
+        self.assertFalse(self_evolving_dev(
+            "promotion_packet", packet=spec)["ok"])
+        spec = _packet_spec()
+        spec["changed_files"] = [f"f{i}.py" for i in range(201)]
+        self.assertFalse(self_evolving_dev(
+            "promotion_packet", packet=spec)["ok"])
+        spec = _packet_spec()
+        spec["risk"]["api_key"] = "nope"
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertFalse(out["ok"])
+        self.assertIn("secret-shaped", out["error"])
+
+    def test_supplied_evaluation_alone_cannot_promote(self):
+        spec = _packet_spec()
+        evaluation = self_evolving_dev(
+            "evaluate", evidence=spec["evidence"])["evaluation"]
+        del spec["evidence"], spec["run"]
+        spec["evaluation"] = evaluation
+        spec["receipt"] = evolve_module._receipt(
+            "candidate-evaluation", evaluation)
+        out = self_evolving_dev("promotion_packet", packet=spec)
+        self.assertEqual(out["verdict"], "inconclusive")
+        self.assertIn("recomputed_evaluator_evidence",
+                      out["missing_evidence"])
+        self.assertFalse(out["gain_claimed"])
+        self.assertFalse(out["provenance"]["signed"])
+
+    def test_packet_text_and_proof_refusals(self):
+        spec = _packet_spec()
+        spec["title"] = "x" * 241
+        self.assertFalse(self_evolving_dev(
+            "promotion_packet", packet=spec)["ok"])
+        spec = _packet_spec()
+        spec["proof_required"] = "vibes"
+        self.assertFalse(self_evolving_dev(
+            "promotion_packet", packet=spec)["ok"])
+        spec = _packet_spec()
+        spec["changed_files"] = ["ok.py", 42]
+        self.assertFalse(self_evolving_dev(
+            "promotion_packet", packet=spec)["ok"])
+
+    def test_packet_refused_on_get_surface(self):
+        out = self_evolving_dev(
+            "promotion_packet", packet=_packet_spec(),
+            surface="get")
+        self.assertFalse(out["ok"])
+        asked = self_evolving_dev(
+            "ask", text="assemble the promotion packet",
+            evidence=_packet_spec(), surface="get")
+        self.assertFalse(asked["ok"])
+
+    def test_plain_word_and_registry_packet_surface(self):
+        self.assertIn("promotion_packet",
+                      self_evolving_dev()["actions"])
+        out = self_evolving_dev(
+            "ask", text="assemble the promotion packet",
+            evidence=_packet_spec())
+        self.assertEqual(out["verdict"], "promote_to_review")
+        import enum
+        import sys
+        import types
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["AGENT_PLAN"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured.update(kwargs, name=name)
+
+                def decorate(func):
+                    captured["func"] = func
+                    return func
+
+                return decorate
+
+        try:
+            evolve_module.register(FakeRegistry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        self.assertIn("promotion_packet",
+                      captured["action_capabilities"])
+        self.assertIn("promotion.packet",
+                      captured["metadata"]["graph"]["outputs"])
+        self.assertIn("packet", captured["parameters"])
+        out = captured["func"](action="promotion_packet",
+                               packet=_packet_spec())
+        self.assertEqual(out["verdict"], "promote_to_review")
+        self.assertFalse(out["merge_authorized"])
 
 
 if __name__ == "__main__":

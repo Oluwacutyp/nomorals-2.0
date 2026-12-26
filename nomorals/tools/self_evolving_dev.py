@@ -53,6 +53,17 @@ Hard bounds, stated in every relevant output:
 * Unknown stays unknown. Missing graph dimensions, proof levels
   and capabilities are gaps to measure, never defaults dressed as
   facts.
+* ``promotion_packet`` assembles the review packet for one
+  experiment -- evaluator evidence (recomputed from raw evidence
+  when supplied, never a caller-claimed verdict), the proof level
+  the source evidence actually earns (an injected fetcher caps
+  at ``fixture``; ``live`` needs network source evidence tied to
+  a verified run receipt), the exact-head measurement
+  requirement, breaker cases, the census recount, risk/rollback
+  and a reviewer checklist. Missing evidence is named and the
+  verdict is ``inconclusive``; the strongest verdict remains
+  ``promote_to_review`` and ``merge_authorized`` is always
+  ``False``, whatever the caller claims.
 """
 
 from __future__ import annotations
@@ -71,7 +82,8 @@ from typing import Any, Callable
 
 __all__ = [
     "design_experiment", "discover_gaps", "evaluate_candidate",
-    "propose_candidate", "recall_lessons", "remember_lesson",
+    "promotion_packet", "propose_candidate", "recall_lessons",
+    "remember_lesson",
     "run_experiment", "run_live_experiment", "self_evolving_dev",
     "verify_receipt",
     "register",
@@ -1657,6 +1669,689 @@ def run_live_experiment(
     out["verdict"] = out["evaluation"]["verdict"]
     return out
 
+_PACKET_CENSUS_KEYS = ("tools", "needs_brain",
+                       "needs_brain_declared_false", "routes",
+                       "tests", "files")
+_PACKET_RISK_LEVELS = ("low", "medium", "high", "critical")
+_RECOMMENDED_BREAKERS = [
+    "empty and oversized inputs", "duplicate names",
+    "unknown graph dimensions", "tampered receipts",
+    "secret-shaped keys", "rung-down/upstream failure",
+    "second-merger census recount",
+]
+
+
+def _sha40(value: Any) -> str | None:
+    text = str(value or "").strip().lower()
+    return text if re.fullmatch(r"[0-9a-f]{40}", text) else None
+
+
+def _packet_text(value: Any, cap: int = 500) -> str:
+    """Packet text, never coerced or truncated.
+
+    Non-strings read as absent here; overlong/non-string values
+    on known packet fields are refused named by
+    ``_packet_text_problem`` before assembly.
+    """
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    return text if len(text) <= cap else ""
+
+
+def _packet_count(value: Any) -> int:
+    """Strict non-negative int count; anything else reads 0."""
+    return value if _is_int(value) and value >= 0 else 0
+
+
+def _packet_text_problem(spec: dict[str, Any]) -> str | None:
+    fields: list[tuple[str, Any, int]] = [
+        ("proposal_id", spec.get("proposal_id"), 160),
+        ("experiment_id", spec.get("experiment_id"), 160),
+        ("title", spec.get("title"), 240),
+        ("scope", spec.get("scope"), 1000),
+        ("rollback", spec.get("rollback"), 1000),
+    ]
+    gap = spec.get("gap") if isinstance(spec.get("gap"), dict) \
+        else {}
+    fields += [("gap.kind", gap.get("kind"), 120),
+               ("gap.subject", gap.get("subject"), 240)]
+    exact = spec.get("exact_head") \
+        if isinstance(spec.get("exact_head"), dict) else {}
+    fields += [("exact_head.measurement_ref",
+                exact.get("measurement_ref"), 500),
+               ("exact_head.run_id", exact.get("run_id"), 500),
+               ("exact_head.url", exact.get("url"), 500)]
+    census = spec.get("census") \
+        if isinstance(spec.get("census"), dict) else {}
+    fields.append(("census.method", census.get("method"), 500))
+    tests = spec.get("tests") \
+        if isinstance(spec.get("tests"), dict) else {}
+    fields.append(("tests.command", tests.get("command"), 500))
+    risk = spec.get("risk") \
+        if isinstance(spec.get("risk"), dict) else {}
+    fields += [("risk.blast_radius", risk.get("blast_radius"), 500),
+               ("risk.rollback", risk.get("rollback"), 1000),
+               ("risk.mitigation", risk.get("mitigation"), 1000),
+               ("risk.reversibility", risk.get("reversibility"),
+                500)]
+    source = spec.get("source") \
+        if isinstance(spec.get("source"), dict) else {}
+    fields += [("source.url", source.get("url"), 500),
+               ("source.host", source.get("host"), 500),
+               ("source.retrieved_at",
+                source.get("retrieved_at"), 500)]
+    for label, value, cap in fields:
+        if value is None:
+            continue
+        if not isinstance(value, str) or len(value.strip()) > cap:
+            return (f"packet {label} must be a string of "
+                    f"<= {cap} chars, refused not truncated")
+    return None
+
+
+def _census_block(raw: Any) -> dict[str, int] | None:
+    if not isinstance(raw, dict):
+        return None
+    block: dict[str, int] = {}
+    for key in _PACKET_CENSUS_KEYS:
+        if key not in raw:
+            continue
+        value = raw[key]
+        if isinstance(value, bool) \
+                or not isinstance(value, int) or value < 0:
+            return None
+        block[key] = value
+    return block or None
+
+
+def promotion_packet(spec: Any) -> dict[str, Any]:
+    """Assemble the promotion packet for one experiment.
+
+    The packet is the exact-head review bundle a human/team
+    reviewer clears -- or refuses -- before any merge decision:
+    evaluator evidence, the proof level the source evidence
+    actually earns, the exact-head measurement requirement,
+    breaker cases, the census recount, risk/rollback and a
+    reviewer checklist.
+
+    Honesty rules, all load-bearing:
+
+    * Raw ``evidence`` is re-evaluated here; a caller-claimed
+      verdict (in the spec or in a supplied ``evaluation`` whose
+      gates do not support it) is ignored and named.
+    * ``live`` proof is earned, never claimed: it needs network
+      source evidence (URL/host, ``retrieved_at``, payload
+      SHA-256 and byte count) tied to a run whose receipt
+      verifies. An injected fetcher caps proof at ``fixture``
+      however the caller labels it; a bare live claim with no
+      source evidence is downgraded to ``unknown``.
+    * Exact-head measurement means a measurement reference whose
+      measured head SHA equals the candidate head SHA; a bare
+      boolean, a stale head or a missing reference is named
+      missing evidence, and the requirement restates that any
+      head movement re-owes the measurement.
+    * The census recount must be taken on the candidate head
+      (the second-merger recount), with before/after counts and
+      an explained tool delta when one is expected.
+    * Missing evidence is named in ``missing_evidence`` and the
+      verdict is ``inconclusive``. Evidence against the
+      candidate -- negative delta, regression/breaker failures,
+      a failed breaker case, failing tests, a tampered receipt
+      -- is ``reject``. The strongest verdict is
+      ``promote_to_review`` and ``merge_authorized`` is always
+      ``False``; a caller-supplied merge authorization is
+      ignored and named. Hash receipts are tamper-evidence, not
+      signatures: the checklist still owes the reviewer
+      independent verification of the measurement run and any
+      live source.
+    """
+    packet_spec, problem = _coerce(spec, "packet", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(packet_spec, dict):
+        return _err("bad_input", "packet must be an object")
+    spec = packet_spec
+    problem = _packet_text_problem(spec)
+    if problem:
+        return _err("bad_input", problem)
+    findings: list[str] = []
+    missing: list[str] = []
+    reject_reasons: list[str] = []
+
+    def miss(code: str) -> None:
+        if code not in missing:
+            missing.append(code)
+
+    if spec.get("merge_authorized"):
+        findings.append("caller_merge_authorization_ignored")
+    if "verdict" in spec:
+        findings.append("caller_verdict_ignored")
+    gap = spec.get("gap") if isinstance(spec.get("gap"), dict) \
+        else {}
+    run = spec.get("run") if isinstance(spec.get("run"), dict) \
+        else None
+    if "run" in spec and run is None:
+        return _err("bad_input", "packet.run must be an object")
+
+    # -- evaluator evidence: recompute, never trust a claim ----
+    evidence = spec.get("evidence")
+    evaluation: dict[str, Any] | None = None
+    evaluator_basis = "missing"
+    if evidence is not None:
+        evaluated = evaluate_candidate(evidence)
+        if not evaluated.get("ok"):
+            return evaluated
+        evaluation = evaluated["evaluation"]
+        evaluator_basis = "recomputed_from_evidence"
+        if not isinstance(evidence, dict):
+            evidence = {}
+    elif isinstance(spec.get("evaluation"), dict):
+        supplied = spec["evaluation"]
+        gates = supplied.get("gates")
+        verdict = str(supplied.get("verdict") or "")
+        if verdict not in ("promote_to_review", "reject",
+                           "inconclusive") \
+                or not isinstance(gates, dict):
+            miss("evaluator_evidence")
+            findings.append("supplied_evaluation_malformed")
+        else:
+            evaluation = supplied
+            evaluator_basis = "supplied_evaluation"
+            if verdict == "promote_to_review" and not (
+                    gates and all(gates.values())):
+                miss("inconsistent_evaluation")
+                findings.append(
+                    "claimed_promote_without_all_gates_passing")
+            # A supplied evaluation is a claim, however consistent:
+            # receipts are unsigned tamper-evidence, so promotion
+            # requires raw evidence recomputed here.
+            miss("recomputed_evaluator_evidence")
+            findings.append(
+                "supplied_evaluation_alone_cannot_promote")
+        evidence = {}
+    else:
+        miss("evaluator_evidence")
+        evidence = {}
+    if evaluation is not None:
+        gates = evaluation.get("gates") or {}
+        for name, passed in gates.items():
+            if not passed:
+                miss(f"evaluator_gate:{name}")
+        if evaluation.get("verdict") == "reject":
+            reject_reasons.append("evaluator_reject")
+        elif evaluation.get("verdict") == "inconclusive" \
+                and not gates:
+            miss("evaluator_inconclusive")
+    candidate_ev = evidence.get("candidate") \
+        if isinstance(evidence.get("candidate"), dict) else {}
+    run_summary = (run or {}).get("summary") \
+        if isinstance((run or {}).get("summary"), dict) else {}
+    run_candidate = run_summary.get("candidate") \
+        if isinstance(run_summary.get("candidate"), dict) else {}
+    for label, block in (("regression", candidate_ev),
+                         ("breaker", candidate_ev),
+                         ("regression", run_candidate),
+                         ("breaker", run_candidate)):
+        if _packet_count(block.get(f"{label}_failures")) > 0:
+            reject_reasons.append(f"{label}_failures_present")
+
+    # -- receipt integrity --------------------------------------
+    receipt = spec.get("receipt")
+    receipt_status = "missing"
+    receipt_target = run if run is not None else evaluation
+    if receipt is None:
+        miss("receipt_evidence")
+    elif receipt_target is None:
+        miss("receipt_payload")
+        receipt_status = "unverifiable"
+    else:
+        checked = verify_receipt(receipt, receipt_target)
+        if checked.get("valid"):
+            receipt_status = "verified"
+        else:
+            receipt_status = "invalid"
+            reject_reasons.append("tampered_receipt")
+            findings.extend(checked.get("findings") or [])
+
+    # -- proof level: earned by source evidence, not claimed ---
+    source = None
+    for holder in (spec, run or {}, evidence):
+        if isinstance(holder.get("source"), dict):
+            source = holder["source"]
+            break
+    claimed_proof = str(
+        (evaluation or {}).get("proof_level")
+        or (run or {}).get("proof_level")
+        or (source or {}).get("proof_level")
+        or "unknown").lower()
+    if claimed_proof not in _PROOF_RANK:
+        claimed_proof = "unknown"
+        findings.append("proof_claim_unknown_refused")
+    proof_required_raw = next(
+        (value for value in (
+            spec.get("proof_required"), gap.get("proof_required"),
+            (evaluation or {}).get("proof_required"),
+            evidence.get("proof_required")) if value is not None),
+        "fixture")
+    proof_required, problem = _proof(proof_required_raw,
+                                     "packet proof_required")
+    if problem:
+        return _err("bad_input", problem)
+    assert proof_required is not None
+    proof_missing_fields: list[str] = []
+    if source is not None and source.get("fetcher") == "injected":
+        if re.fullmatch(r"[0-9a-f]{64}",
+                        str(source.get("payload_sha256") or "")):
+            effective_proof = "fixture"
+            proof_basis = "injected_fetcher_capped_at_fixture"
+        else:
+            effective_proof = "unknown"
+            proof_basis = "injected_source_without_payload_hash"
+            proof_missing_fields.append("payload_sha256")
+    elif source is not None and source.get("fetcher") == "network":
+        for field in ("url", "host", "retrieved_at"):
+            if not _packet_text(source.get(field)):
+                proof_missing_fields.append(field)
+        if not re.fullmatch(
+                r"[0-9a-f]{64}",
+                str(source.get("payload_sha256") or "")):
+            proof_missing_fields.append("payload_sha256")
+        if not _packet_count(source.get("payload_bytes")) > 0:
+            proof_missing_fields.append("payload_bytes")
+        tied = bool(
+            run is not None and receipt_status == "verified"
+            and isinstance(run.get("source"), dict)
+            and _hash(run["source"]) == _hash(source))
+        if not tied:
+            proof_missing_fields.append(
+                "verified_run_receipt_tying_source")
+        if proof_missing_fields:
+            effective_proof = "unknown"
+            proof_basis = "live_source_evidence_incomplete"
+            miss("live_source_evidence")
+        else:
+            effective_proof = "live"
+            proof_basis = "network_fetch_with_verified_receipt"
+    elif source is not None:
+        effective_proof = "unknown"
+        proof_basis = "source_fetcher_unrecognised"
+        proof_missing_fields.append("fetcher")
+        miss("live_source_evidence")
+    elif run is not None \
+            and _packet_count(run.get("trials_executed")) > 0:
+        effective_proof = claimed_proof \
+            if _PROOF_RANK[claimed_proof] <= _PROOF_RANK["local"] \
+            else "local"
+        proof_basis = "local_run_trials"
+        if claimed_proof == "live":
+            miss("live_source_evidence")
+    elif claimed_proof == "live":
+        effective_proof = "unknown"
+        proof_basis = "live_claimed_without_source_evidence"
+        miss("live_source_evidence")
+    else:
+        effective_proof = claimed_proof
+        proof_basis = "evaluator_evidence"
+    if _PROOF_RANK[claimed_proof] > _PROOF_RANK[effective_proof]:
+        findings.append("proof_claim_downgraded")
+    if _PROOF_RANK[effective_proof] \
+            < _PROOF_RANK[proof_required]:
+        miss("proof_level_below_required")
+    proof = {
+        "level": effective_proof,
+        "claimed_level": claimed_proof,
+        "required": proof_required,
+        "basis": proof_basis,
+        "missing_fields": proof_missing_fields,
+        "source": None if source is None else {
+            key: source.get(key) for key in (
+                "kind", "url", "host", "identity", "retrieved_at",
+                "payload_sha256", "payload_bytes", "fetcher")},
+        "satisfied": _PROOF_RANK[effective_proof]
+        >= _PROOF_RANK[proof_required],
+    }
+
+    # -- exact-head measurement requirement ---------------------
+    exact = spec.get("exact_head") \
+        if isinstance(spec.get("exact_head"), dict) else {}
+    candidate_sha = _sha40(
+        exact.get("candidate_head_sha") or exact.get("head_sha")
+        or spec.get("candidate_head_sha")
+        or (run or {}).get("candidate_head_sha"))
+    measured_sha = _sha40(exact.get("measured_head_sha"))
+    measurement_ref = _packet_text(
+        exact.get("measurement_ref") or exact.get("run_id")
+        or exact.get("url"))
+    if candidate_sha is None:
+        miss("candidate_head_sha")
+    if measured_sha is None:
+        miss("measured_head_sha")
+    elif candidate_sha is not None \
+            and measured_sha != candidate_sha:
+        miss("exact_head_measurement_mismatch")
+        findings.append("measurement_is_for_a_different_head")
+    if not measurement_ref:
+        miss("measurement_ref")
+    exact_head = {
+        "candidate_head_sha": candidate_sha,
+        "base_sha": _sha40(exact.get("base_sha")
+                           or spec.get("base_sha")),
+        "measured_head_sha": measured_sha,
+        "measurement_ref": measurement_ref or None,
+        "requirement": (
+            "Fresh measurement on the exact candidate head SHA, "
+            "compared against the base failing set; any head "
+            "movement (rebase, amend, new commit) re-owes the "
+            "measurement and the reviewer clear for the new "
+            "head. A boolean claim or a run on another head "
+            "does not satisfy this."),
+        "satisfied": bool(candidate_sha
+                          and measured_sha == candidate_sha
+                          and measurement_ref),
+    }
+
+    # -- census recount ------------------------------------------
+    census_raw = spec.get("census") \
+        if isinstance(spec.get("census"), dict) else {}
+    census_before = _census_block(census_raw.get("before"))
+    census_after = _census_block(census_raw.get("after"))
+    recount_sha = _sha40(census_raw.get("recount_head_sha"))
+    if census_before is None or "tools" not in census_before:
+        miss("census_before")
+    if census_after is None or "tools" not in census_after:
+        miss("census_after")
+    if recount_sha is None:
+        miss("census_recount_head_sha")
+    elif candidate_sha is not None and recount_sha != candidate_sha:
+        miss("census_recount_head_mismatch")
+    census_delta = {}
+    if census_before and census_after:
+        census_delta = {
+            key: census_after[key] - census_before[key]
+            for key in census_before.keys() & census_after.keys()}
+    expected_delta = census_raw.get("expected_tool_delta")
+    if expected_delta is not None:
+        if isinstance(expected_delta, bool) \
+                or not isinstance(expected_delta, int):
+            return _err("bad_input",
+                        "census.expected_tool_delta must be "
+                        "an integer")
+        if census_delta.get("tools") != expected_delta:
+            miss("census_delta_unexplained")
+    census = {
+        "before": census_before, "after": census_after,
+        "delta": census_delta,
+        "recount_head_sha": recount_sha,
+        "expected_tool_delta": expected_delta,
+        "method": _packet_text(census_raw.get("method")) or None,
+        "requirement": (
+            "Recount census/graph/ceiling counts on the exact "
+            "candidate head at push time (second-merger "
+            "recount): every merge moves shared counts, lint "
+            "ceilings only move down, and a recount taken on "
+            "another head does not satisfy this."),
+        "satisfied": bool(
+            census_before and census_after
+            and "tools" in census_before
+            and "tools" in census_after
+            and candidate_sha and recount_sha == candidate_sha
+            and (expected_delta is None
+                 or census_delta.get("tools") == expected_delta)),
+    }
+
+    # -- breaker cases -------------------------------------------
+    breaker_raw = spec.get("breaker_cases")
+    if breaker_raw is not None and (
+            not isinstance(breaker_raw, list)
+            or len(breaker_raw) > 100):
+        return _err("bad_input",
+                    "breaker_cases must be a list of <= 100; "
+                    "refused, not truncated")
+    breaker_cases: list[dict[str, Any]] = []
+    for item in breaker_raw or []:
+        if isinstance(item, str):
+            name, status, note = item, "not_run", ""
+        elif isinstance(item, dict):
+            name = _packet_text(item.get("name")
+                                or item.get("id"), 240)
+            status = str(item.get("status") or "not_run").lower()
+            status = {"passed": "pass", "failed": "fail"}.get(
+                status, status)
+            if status not in ("pass", "fail", "not_run"):
+                status = "not_run"
+            note = _packet_text(item.get("evidence"))
+        else:
+            return _err("bad_input",
+                        "each breaker case must be a name or an "
+                        "object with name/status")
+        if name:
+            breaker_cases.append({"name": name, "status": status,
+                                  "evidence": note or None})
+    if not breaker_cases:
+        miss("breaker_cases")
+    if any(case["status"] == "fail" for case in breaker_cases):
+        reject_reasons.append("breaker_case_failed")
+    if any(case["status"] == "not_run" for case in breaker_cases):
+        miss("breaker_cases_not_run")
+
+    # -- changed files, tests, risk/rollback ---------------------
+    changed_raw = spec.get("changed_files")
+    if changed_raw is not None and (
+            not isinstance(changed_raw, list)
+            or len(changed_raw) > 200):
+        return _err("bad_input",
+                    "changed_files must be a list of <= 200; "
+                    "refused, not truncated")
+    changed_files, problem = _strings(
+        changed_raw, "packet changed_files", cap=200) \
+        if changed_raw else ([], None)
+    if problem:
+        return _err("bad_input", problem)
+    assert changed_files is not None
+    if not changed_files:
+        miss("changed_files")
+    tests_raw = spec.get("tests") \
+        if isinstance(spec.get("tests"), dict) else {}
+    tests_passed = tests_raw.get("passed")
+    tests_failed = tests_raw.get("failed")
+    tests_ok = (
+        isinstance(tests_passed, int)
+        and not isinstance(tests_passed, bool) and tests_passed > 0
+        and isinstance(tests_failed, int)
+        and not isinstance(tests_failed, bool)
+        and tests_failed == 0)
+    if tests_passed is None or tests_failed is None:
+        miss("test_results")
+    elif isinstance(tests_failed, int) and tests_failed > 0:
+        reject_reasons.append("tests_failed")
+    elif not tests_ok:
+        miss("test_results")
+    tests = {"passed": tests_passed, "failed": tests_failed,
+             "command": _packet_text(tests_raw.get("command"))
+             or None, "satisfied": tests_ok}
+    risk_raw = spec.get("risk") \
+        if isinstance(spec.get("risk"), dict) else {}
+    surfaces_raw = risk_raw.get("surfaces")
+    if surfaces_raw is not None and (
+            not isinstance(surfaces_raw, list)
+            or len(surfaces_raw) > 50):
+        return _err("bad_input",
+                    "risk.surfaces must be a list of <= 50; "
+                    "refused, not truncated")
+    _packet_surfaces, problem = _strings(
+        surfaces_raw, "packet risk.surfaces", cap=50) \
+        if surfaces_raw else ([], None)
+    if problem:
+        return _err("bad_input", problem)
+    assert _packet_surfaces is not None
+    risk_level = str(risk_raw.get("level") or "").lower()
+    rollback = _packet_text(risk_raw.get("rollback")
+                            or spec.get("rollback"), 1000)
+    mitigation = _packet_text(risk_raw.get("mitigation"), 1000)
+    if risk_level not in _PACKET_RISK_LEVELS:
+        miss("risk_level")
+    if not _packet_text(risk_raw.get("blast_radius")):
+        miss("blast_radius")
+    if not rollback:
+        miss("rollback_plan")
+    if risk_level in ("high", "critical") and not mitigation:
+        miss("risk_mitigation")
+    risk = {
+        "level": risk_level or None,
+        "blast_radius": _packet_text(
+            risk_raw.get("blast_radius")) or None,
+        "surfaces": _packet_surfaces,
+        "rollback": rollback or None,
+        "mitigation": mitigation or None,
+        "reversibility": _packet_text(
+            risk_raw.get("reversibility")) or None,
+        "satisfied": bool(
+            risk_level in _PACKET_RISK_LEVELS
+            and _packet_text(risk_raw.get("blast_radius"))
+            and rollback
+            and (risk_level not in ("high", "critical")
+                 or mitigation)),
+    }
+
+    # -- verdict + reviewer checklist ----------------------------
+    reject_reasons = sorted(set(reject_reasons))
+    if reject_reasons:
+        verdict = "reject"
+    elif missing:
+        verdict = "inconclusive"
+    else:
+        verdict = "promote_to_review"
+
+    def check(item_id: str, label: str, satisfied: bool,
+              blocking: bool = True,
+              failed: bool = False) -> dict[str, Any]:
+        status = "fail" if failed else (
+            "pass" if satisfied else
+            "missing" if blocking else "owed")
+        return {"id": item_id, "label": label, "status": status,
+                "blocking": blocking}
+
+    checklist = [
+        check("evaluator_gates",
+              "Evaluator gates all pass on recomputed evidence",
+              bool(evaluation and (evaluation.get("gates") or {})
+                   and all((evaluation.get("gates") or {})
+                           .values())),
+              failed="evaluator_reject" in reject_reasons),
+        check("proof_level",
+              f"Proof level earns the required "
+              f"{proof_required} rung",
+              proof["satisfied"]),
+        check("exact_head_measurement",
+              "Fresh measurement on the exact candidate head",
+              exact_head["satisfied"]),
+        check("breaker_cases",
+              "Breaker cases executed and passing",
+              bool(breaker_cases) and all(
+                  case["status"] == "pass"
+                  for case in breaker_cases),
+              failed="breaker_case_failed" in reject_reasons),
+        check("census_recount",
+              "Census recount on the exact candidate head",
+              census["satisfied"]),
+        check("risk_rollback",
+              "Risk, blast radius and rollback stated",
+              risk["satisfied"]),
+        check("changed_files",
+              "Changed files and scope declared",
+              bool(changed_files)),
+        check("test_results", "Test results recorded, none "
+              "failing", tests_ok,
+              failed="tests_failed" in reject_reasons),
+        check("receipt_integrity",
+              "Run/evaluation receipt verifies against its "
+              "payload", receipt_status == "verified",
+              failed=receipt_status == "invalid"),
+        check("verify_measurement_run",
+              "Reviewer verifies the measurement run is on the "
+              "exact head and compares its failing set with the "
+              "base", False, blocking=False),
+        check("breaker_reviewer_clear",
+              "Breaker reviewer clears this exact head",
+              False, blocking=False),
+        check("seam_reviewer_clear",
+              "Seam reviewer clears this exact head",
+              False, blocking=False),
+    ]
+    if proof_required == "live" or effective_proof == "live":
+        checklist.append(check(
+            "verify_live_source",
+            "Reviewer independently verifies the live source "
+            "evidence (hash receipts are tamper-evidence, not "
+            "signatures)", False, blocking=False))
+    checklist.append(check(
+        "merge_decision",
+        "Merge decision by a human/team reviewer; this packet "
+        "never authorises merge", False, blocking=False))
+    packet = {
+        "proposal_id": _packet_text(
+            spec.get("proposal_id")
+            or (evaluation or {}).get("proposal_id")
+            or (run or {}).get("proposal_id") or "unknown", 160),
+        "experiment_id": _packet_text(
+            spec.get("experiment_id")
+            or (run or {}).get("experiment_id"), 160) or None,
+        "gap": {"kind": _packet_text(gap.get("kind"), 120)
+                or None,
+                "subject": _packet_text(gap.get("subject"), 240)
+                or None},
+        "title": _packet_text(spec.get("title"), 240) or None,
+        "scope": _packet_text(spec.get("scope"), 1000) or None,
+        "verdict": verdict,
+        "evaluator": {
+            "basis": evaluator_basis, "evaluation": evaluation},
+        "run": None if run is None else {
+            key: run.get(key) for key in (
+                "run_id", "seed", "cases", "trials_executed",
+                "stopped_reason", "summary", "trial_head_hash",
+                "proof_level", "proof_required",
+                "candidate_head_sha",
+                "candidate_exact_head_measured")},
+        "receipt_status": receipt_status,
+        "proof": proof,
+        "exact_head": exact_head,
+        "census": census,
+        "breaker_cases": breaker_cases,
+        "recommended_breaker_cases": list(_RECOMMENDED_BREAKERS),
+        "changed_files": changed_files,
+        "tests": tests,
+        "risk": risk,
+        "reviewer_checklist": checklist,
+        "missing_evidence": missing,
+        "reject_reasons": reject_reasons,
+        "findings": findings,
+        "next_steps": (
+            [f"supply missing evidence: {code}"
+             for code in missing]
+            + ["discard or fix the candidate; record the lesson"]
+            if verdict == "reject" else
+            [f"supply missing evidence: {code}"
+             for code in missing]
+            if verdict == "inconclusive" else
+            ["human/team review of the exact head; breaker and "
+             "seam clears owed on this head",
+             "merge only on reviewer clear plus green exact-"
+             "head measurement; this packet does not authorise "
+             "merge"]),
+        "gain_claimed": verdict == "promote_to_review",
+        "merge_authorized": False,
+    }
+    packet["packet_id"] = _hash(packet)[:16]
+    return {"ok": True, "action": "promotion_packet",
+            "packet": packet, "verdict": verdict,
+            "missing_evidence": missing,
+            "findings": findings,
+            "receipt": _receipt("promotion-packet", packet),
+            "provenance": dict(_PROVENANCE),
+            "merge_authorized": False,
+            "gain_claimed": packet["gain_claimed"]}
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1873,6 +2568,8 @@ _ASK_ROUTES = (
     ("recall", re.compile(
         r"\b(recall|remembered|learned|last time|"
         r"what did we learn)\b")),
+    ("promotion_packet", re.compile(
+        r"\bpromotion packet\b|\bpacket for review\b")),
     ("evaluate", re.compile(
         r"\b(evaluate|verdict|promote|did it work)\b")),
     ("live_run", re.compile(
@@ -1924,6 +2621,8 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
     if route == "run":
         return run_experiment(runner if runner is not None
                               else evidence)
+    if route == "promotion_packet":
+        return promotion_packet(evidence)
     if route == "evaluate":
         return evaluate_candidate(evidence)
     if route == "experiment":
@@ -1937,13 +2636,14 @@ def self_evolving_dev(action: str = "status", text: str = "",
                       snapshot: Any = None, gap: Any = None,
                       evidence: Any = None, memory: Any = None,
                       lesson: Any = None, receipt: Any = None,
-                      runner: Any = None,
+                      runner: Any = None, packet: Any = None,
                       limit: int = 20, *,
                       surface: str = "full") -> dict[str, Any]:
     """Plain-word self-evolving Dev surface.
 
     Actions: status|gaps|experiment|run|live_run|propose|evaluate|
-    verify|remember|recall|ask. Structured inputs accept objects
+    promotion_packet|verify|remember|recall|ask. Structured
+    inputs accept objects
     or JSON
     strings so brain, HTTP and plain-word callers share one organ.
     ``surface="get"`` (the HTTP GET route) carries only
@@ -1972,12 +2672,14 @@ def self_evolving_dev(action: str = "status", text: str = "",
         return {"ok": True, "action": "status",
                 "organ": "self_evolving_dev",
                 "actions": ["gaps", "experiment", "run", "live_run",
-                            "propose", "evaluate", "verify",
+                            "propose", "evaluate",
+                            "promotion_packet", "verify",
                             "remember", "recall", "ask"],
                 "live_sources": sorted(_LIVE_TEMPLATES),
                 "get_actions": list(_GET_ACTIONS),
                 "inputs": ["registry/graph/proof snapshot",
                            "gap", "baseline+candidate evidence",
+                           "promotion packet spec",
                            "caller-owned learned memory"],
                 "bounds": {"max_tools": _MAX_TOOLS,
                            "max_goals": _MAX_GOALS,
@@ -2008,6 +2710,9 @@ def self_evolving_dev(action: str = "status", text: str = "",
         return propose_candidate(gap)
     if action == "evaluate":
         return evaluate_candidate(evidence)
+    if action == "promotion_packet":
+        return promotion_packet(
+            packet if packet is not None else evidence)
     if action == "verify":
         receipt_value, problem = _coerce(receipt, "receipt", {})
         if problem:
@@ -2027,7 +2732,8 @@ def self_evolving_dev(action: str = "status", text: str = "",
                     receipt, limit_i, surface, runner)
     return _err("bad_input",
                 "action must be status|gaps|experiment|run|live_run|"
-                "propose|evaluate|verify|remember|recall|ask")
+                "propose|evaluate|promotion_packet|verify|"
+                "remember|recall|ask")
 
 
 def register(registry: Any) -> None:
@@ -2047,35 +2753,42 @@ def register(registry: Any) -> None:
             "baseline-vs-candidate integer trial evidence (hard "
             "minimum-trials floor, proposal-receipt and exact-head "
             "SHA binding) with regression/breaker/proof gates, "
-            "verify unsigned tamper-evidence receipts, and recall "
-            "hash-chained learned lessons. Plain words: 'what "
-            "capability gaps should we fix next', 'design an "
-            "experiment for this gap', 'run the experiment trials', "
-            "'run a live experiment on this package', 'propose a "
-            "candidate fix', 'evaluate this evidence', 'what did "
-            "we learn last time'. Proposes, runs bounded trials "
-            "and evaluates only -- never silently merges and never "
-            "claims unproven gains; strongest verdict is "
+            "assemble a promotion packet (evaluator evidence, "
+            "live/fixture proof level, exact-head measurement "
+            "requirement, breaker cases, census recount, "
+            "risk/rollback, reviewer checklist; missing evidence "
+            "named inconclusive), verify unsigned tamper-evidence "
+            "receipts, and recall hash-chained learned lessons. "
+            "Plain words: 'what capability gaps should we fix "
+            "next', 'design an experiment for this gap', 'run the "
+            "experiment trials', 'run a live experiment on this "
+            "package', 'propose a candidate fix', 'evaluate this "
+            "evidence', 'assemble the promotion packet', 'what "
+            "did we learn last time'. Proposes, runs bounded "
+            "trials and evaluates only -- never silently merges "
+            "and never claims unproven gains; strongest verdict is "
             "promote_to_review."),
         capability=Capability.AGENT_PLAN,
         action_capabilities={
             name: Capability.AGENT_PLAN for name in (
                 "status", "gaps", "experiment", "run", "live_run",
-                "propose", "evaluate", "verify", "remember",
-                "recall", "ask")
+                "propose", "evaluate", "promotion_packet",
+                "verify", "remember", "recall", "ask")
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": True},
         metadata={"graph": {
             "inputs": ["registry.snapshot", "graph.declarations",
                        "experiment.spec", "live.public-json",
-                       "proof.evidence", "memory.lessons"],
+                       "proof.evidence", "promotion.packet-spec",
+                       "memory.lessons"],
             "outputs": ["capability.gap-report",
                         "experiment.design",
                         "experiment.run-receipt",
                         "experiment.live-run-receipt",
                         "candidate.proposal",
                         "evaluation.receipt",
+                        "promotion.packet",
                         "memory.lessons"],
             "cost": ["local", "net.out"],
             "latency": ["local", "network"],
@@ -2084,7 +2797,8 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — status|gaps|experiment|run|live_run|"
-                      "propose|evaluate|verify|remember|recall|ask",
+                      "propose|evaluate|promotion_packet|verify|"
+                      "remember|recall|ask",
             "text": "str — plain-word request or recall query",
             "snapshot": "object|JSON — {tools, goals, "
                         "failed_requests} registry/graph/proof "
@@ -2112,6 +2826,19 @@ def register(registry: Any) -> None:
                       "proposal binding as run} allowlisted "
                       "templates only, never a caller URL or "
                       "caller code",
+            "packet": "object|JSON — promotion_packet spec: "
+                      "{proposal_id, gap, evidence (recomputed; "
+                      "supplied evaluation alone cannot promote), "
+                      "run, receipt, source, proof_required, "
+                      "exact_head {candidate_head_sha, base_sha, "
+                      "measured_head_sha, measurement_ref}, "
+                      "census {before, after, "
+                      "recount_head_sha, expected_tool_delta}, "
+                      "breaker_cases, changed_files, tests, "
+                      "risk {level, blast_radius, surfaces, "
+                      "rollback, mitigation}}; missing evidence "
+                      "is named inconclusive, merge is never "
+                      "authorised",
             "limit": "int — gaps/lessons returned, 1..50",
         },
         examples=[
@@ -2121,6 +2848,7 @@ def register(registry: Any) -> None:
             "run a live experiment on this package",
             "propose a candidate fix",
             "evaluate this evidence",
+            "assemble the promotion packet",
             "what did we learn last time",
         ],
     )
@@ -2131,8 +2859,10 @@ def register(registry: Any) -> None:
                                lesson: Any = None,
                                receipt: Any = None,
                                runner: Any = None,
+                               packet: Any = None,
                                limit: int = 20) -> dict[str, Any]:
         return self_evolving_dev(
             action=action, text=text, snapshot=snapshot, gap=gap,
             evidence=evidence, memory=memory, lesson=lesson,
-            receipt=receipt, runner=runner, limit=limit)
+            receipt=receipt, runner=runner, packet=packet,
+            limit=limit)
