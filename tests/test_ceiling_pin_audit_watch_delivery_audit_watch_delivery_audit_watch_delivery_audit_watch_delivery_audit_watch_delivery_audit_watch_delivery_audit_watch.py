@@ -1,4 +1,5 @@
-"""Ceiling-pin delivery audit watch stacked on PR #352.
+"""Ceiling-pin delivery audit-watch delivery audit watch
+stacked on PR #420.
 
 Proves sealed thresholds, previous receipt hash-verified
 strict, nine closed events, receipt-only delivery, verify
@@ -386,9 +387,14 @@ class RecipientBreachCountWatchTests(unittest.TestCase):
         self.assertEqual(
             snap["counts"]["recipient_breach_named"], 0)
         self.assertFalse(snap["recipient_breach_named"])
-        breached = self._reseal_audit(
-            audit, lambda a: a["counts"].update(
-                {"recipient_breach_named": 1}))
+        def breach(a):
+            a["counts"]["recipient_breach_named"] = 1
+            a["finding_codes"] = ["recipient_breach_named"]
+            a["severity_counts"] = {
+                "critical": 0, "major": 1, "info": 0}
+            a["verdict"] = "attention"
+            a["valid"] = False
+        breached = self._reseal_audit(audit, breach)
         second = observe_delivery_audit(
             spec, breached, previous_receipt=first.receipt,
             observed_at=NOW + 11)
@@ -467,6 +473,118 @@ class RecipientBreachCountWatchTests(unittest.TestCase):
         self.assertEqual(
             snap["finding_severities"]
             ["payload_counts_inconsistent"], "major")
+
+
+class PayloadCountsWatchTests(unittest.TestCase):
+    """PR #420 delta: payload counts present/unknown watched,
+    unknown info severity, breach count/code exact agreement,
+    deltas named, unknown never zero-filled."""
+
+    def _reseal(self, audit, mutate):
+        forged = copy.deepcopy(audit)
+        mutate(forged)
+        body = {k: v for k, v in forged.items()
+                if k != "audit_sha256"}
+        forged["audit_sha256"] = hashlib.sha256(
+            json.dumps(body, sort_keys=True,
+                       separators=(",", ":")).encode()
+        ).hexdigest()
+        return forged
+
+    def test_payload_counts_carried_and_delta_named(self):
+        _s, _w, _c, audit = _acked_audit()
+        spec = _watch_spec()
+        first = observe_delivery_audit(
+            spec, audit, observed_at=NOW + 10)
+        self.assertTrue(first.ok, first.blockers)
+        counts = first.receipt["snapshot"]["counts"]
+        self.assertGreaterEqual(
+            counts["payload_counts_present"], 1)
+        self.assertEqual(counts["payload_counts_unknown"], 0)
+        def unknown(a):
+            a["counts"]["payload_counts_present"] = 0
+            a["counts"]["payload_counts_unknown"] = 1
+            a["finding_codes"] = [
+                "payload_counts_unknown_named"]
+            a["severity_counts"] = {
+                "critical": 0, "major": 0, "info": 1}
+        second = observe_delivery_audit(
+            spec, self._reseal(audit, unknown),
+            previous_receipt=first.receipt,
+            observed_at=NOW + 11)
+        self.assertTrue(second.ok, second.blockers)
+        snap = second.receipt["snapshot"]
+        self.assertEqual(
+            snap["finding_severities"]
+            ["payload_counts_unknown_named"], "info")
+        below = second.receipt["below_threshold"]
+        self.assertEqual(
+            below["payload_counts_unknown_delta_named"], 1)
+        self.assertLess(
+            below["payload_counts_present_delta_named"], 0)
+        self.assertTrue(second.receipt["honesty"][
+            "payload_counts_unknown_never_zero_filled"])
+        self.assertTrue(second.receipt["honesty"][
+            "recipient_breach_never_cleared_by_ack"])
+        verdict = verify_delivery_audit_watch_receipt(
+            spec, second.receipt,
+            self._reseal(audit, unknown), first.receipt)
+        self.assertTrue(verdict.ok, verdict.blockers)
+
+    def test_unknown_count_without_code_rung_down(self):
+        _s, _w, _c, audit = _acked_audit()
+        spec = _watch_spec()
+        first = observe_delivery_audit(
+            spec, audit, observed_at=NOW + 10)
+        forged = self._reseal(
+            audit, lambda a: a["counts"].update(
+                {"payload_counts_unknown": 1}))
+        second = observe_delivery_audit(
+            spec, forged, previous_receipt=first.receipt,
+            observed_at=NOW + 11)
+        self.assertEqual(_names(second), ["rung_down"])
+        self.assertIsNotNone(
+            second.receipt["carried_snapshot"])
+
+    def test_payload_counts_over_receipts_rung_down(self):
+        _s, _w, _c, audit = _acked_audit()
+        forged = self._reseal(
+            audit, lambda a: a["counts"].update(
+                {"payload_counts_present": 99}))
+        result = observe_delivery_audit(
+            _watch_spec(), forged, observed_at=NOW + 10)
+        self.assertEqual(_names(result), ["rung_down"])
+
+    def test_breach_count_without_code_rung_down(self):
+        _s, _w, _c, audit = _acked_audit()
+        forged = self._reseal(
+            audit, lambda a: a["counts"].update(
+                {"recipient_breach_named": 1}))
+        result = observe_delivery_audit(
+            _watch_spec(), forged, observed_at=NOW + 10)
+        self.assertEqual(_names(result), ["rung_down"])
+
+    def test_forged_previous_payload_counts_refused(self):
+        _s, _w, _c, audit = _acked_audit()
+        spec = _watch_spec()
+        first = observe_delivery_audit(
+            spec, audit, observed_at=NOW + 10)
+        forged = copy.deepcopy(first.receipt)
+        forged["snapshot"]["counts"][
+            "payload_counts_unknown"] = 1
+        body = {k: v for k, v in forged.items()
+                if k != "receipt_sha256"}
+        forged["receipt_sha256"] = hashlib.sha256(
+            json.dumps(body, sort_keys=True,
+                       separators=(",", ":")).encode()
+        ).hexdigest()
+        refused = observe_delivery_audit(
+            spec, audit, previous_receipt=forged,
+            observed_at=NOW + 11)
+        self.assertFalse(refused.ok)
+        self.assertIn("prev_receipt_snapshot_invalid",
+                      refused.blockers)
+        self.assertEqual(refused.receipt, forged)
 
 
 if __name__ == "__main__":

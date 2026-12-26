@@ -1,7 +1,8 @@
-"""Ceiling-pin delivery audit watch: watch over PR #352 audit.
+"""Ceiling-pin delivery audit-watch delivery audit watch:
+watch over PR #420 audit.
 
-Stacked on PR #352 (read-only delivery audit + verify over the
-PR #348 injected-sender delivery chain). A single audit is
+Stacked on PR #420 (read-only delivery audit + verify over the
+PR #401 injected-sender delivery chain). A single audit is
 evidence after the fact; this successor notices the poll where
 a new finding appears, dead letters grow, the ack rate falls
 through a sealed floor or by a sealed drop, a fixture starts
@@ -37,12 +38,12 @@ Shape, in the audit-watch pattern the earlier organs set:
   Disabled events are still recorded with ``alert: false``;
   suppression is visible, never silent. Below-severity new
   findings are named in the receipt, never dropped.
-* **current audit supplied or derived**: a PR #352 audit
+* **current audit supplied or derived**: a PR #420 audit
   receipt/result (hash-verified strict, snapshot consistency
   re-derived, delivery-spec digest checked against the spec)
-  or delivery spec + chain (+ optional PR #325 watch receipt)
-  re-audited read-only by PR #352's own audit.
-* **partial/proof/movement counts carried**: the PR #352
+  or delivery spec + chain (+ optional PR #377 watch receipt)
+  re-audited read-only by PR #420's own audit.
+* **partial/proof/movement counts carried**: the PR #420
   count fields (`partial`, `partial_retry_pending`,
   `proof_acked`, `below_threshold_movement_named`) ride
   in every snapshot under the closed count set, and
@@ -51,7 +52,7 @@ Shape, in the audit-watch pattern the earlier organs set:
   `encoded != handed_off != received != acked` stays
   distinct in the sealed honesty block.
 * **recipient-breach count carried, never laundered**:
-  PR #352 added the ``recipient_breach_named`` count and
+  PR #420 added the ``recipient_breach_named`` count and
   the ``recipient_breach_flag_mismatch`` /
   ``payload_counts_inconsistent`` findings. The snapshot
   breach flag is re-derived from both the count and the
@@ -60,7 +61,22 @@ Shape, in the audit-watch pattern the earlier organs set:
   deltas ride in ``below_threshold`` -- a resealed audit
   or previous receipt that drops the naming refuses or
   is named as movement, never silently cleaned up.
-* **ack rate honesty**: PR #352 counts do not separate live
+* **payload counts watched, unknown never zero-filled**:
+  PR #420 added the ``payload_counts_present`` /
+  ``payload_counts_unknown`` counts, the
+  ``payload_counts_unknown_named`` info finding and the
+  ``recipient_breach_named`` finding code beside the
+  breach count. The snapshot re-derives all of it: present
+  plus unknown never exceeds the receipt count (an
+  inconsistent payload is neither), unknown above zero
+  exactly when its info code is named, breach count above
+  zero exactly when its major code is named, and present /
+  unknown deltas ride in ``below_threshold`` -- a resealed
+  audit or previous receipt that drops the naming, zero-
+  fills an unknown, or launders a breach through ack
+  refuses or is named as movement, never silently cleaned
+  up. Partial counts are never acked.
+* **ack rate honesty**: PR #420 counts do not separate live
   from fixture acked receipts, so ``ack_rate`` is
   ``acked / deliveries`` only when ``fixture_receipts`` is
   zero; with any fixture receipt present, or zero deliveries,
@@ -145,9 +161,11 @@ SPEC_VERSION = 1
 SPEC_KIND = ("ceiling_pin_audit_watch_delivery_audit_watch_"
              "delivery_audit_watch_delivery_audit_watch_"
              "delivery_audit_watch_delivery_audit_watch_"
+             "delivery_audit_watch_delivery_audit_watch_"
              "delivery_audit_watch_spec")
 RECEIPT_VERSION = 1
 RECEIPT_KIND = ("ceiling_pin_audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_watch_"
                 "delivery_audit_watch_delivery_audit_watch_"
                 "delivery_audit_watch_delivery_audit_watch_"
                 "delivery_audit_watch_receipt")
@@ -173,7 +191,8 @@ _ALERT_EVENTS = frozenset({"new_finding", "dead_letter_growth",
 _SEVERITIES = ("critical", "major", "info")
 _INFO_FINDINGS = frozenset({"chain_empty_named",
                             "failed_retry_pending_named",
-                            "partial_retry_pending_named"})
+                            "partial_retry_pending_named",
+                            "payload_counts_unknown_named"})
 _RECIPIENT_CODES = frozenset({"recipient_not_allowlisted",
                               "recipient_mask_mismatch"})
 
@@ -211,6 +230,8 @@ HONESTY = {
     "built_in_send": False, "ack_means_fixed": False,
     "fixture_never_live": True,
     "partial_never_acked": True,
+    "recipient_breach_never_cleared_by_ack": True,
+    "payload_counts_unknown_never_zero_filled": True,
     "proof_levels_distinct":
         "encoded!=handed_off!=received!=acked",
     "clock": "caller_supplied_observed_at_not_proven",
@@ -548,7 +569,7 @@ def _snapshot_error(snapshot: Any) -> str | None:
     if snapshot["ack_claimed_fixed_named"] is not (
             "ack_as_fixed" in codes):
         return "snapshot_ack_fixed_flag_inconsistent"
-    # PR #352 delta: breach naming is carried in the
+    # PR #420 delta: breach naming is carried in the
     # counts, not only in finding codes. The flag must
     # agree with both, and the per-receipt count cannot
     # exceed the receipt count it was tallied over.
@@ -558,6 +579,21 @@ def _snapshot_error(snapshot: Any) -> str | None:
             counts["recipient_breach_named"]
             or (_RECIPIENT_CODES & set(codes))):
         return "snapshot_recipient_flag_inconsistent"
+    # PR #420 delta: breach count and code agree exactly
+    # (ack never clears a named breach), and payload
+    # counts present/unknown are re-derived, not trusted:
+    # present + unknown <= receipts (an inconsistent
+    # payload is counted neither way), unknown > 0 exactly
+    # when its info code is named, never zero-filled.
+    if bool(counts["recipient_breach_named"]) is not (
+            "recipient_breach_named" in codes):
+        return "snapshot_recipient_flag_inconsistent"
+    if counts["payload_counts_present"] + counts[
+            "payload_counts_unknown"] > counts["receipts"]:
+        return "snapshot_counts_invalid"
+    if bool(counts["payload_counts_unknown"]) is not (
+            "payload_counts_unknown_named" in codes):
+        return "snapshot_payload_counts_inconsistent"
     deliveries = counts["deliveries"]
     expected_rate = None
     if deliveries and counts["fixture_receipts"] == 0:
@@ -586,7 +622,7 @@ def _snapshot_error(snapshot: Any) -> str | None:
 
 
 def _audit_snapshot(audit: Any) -> tuple[dict | None, str | None]:
-    """Hash-verified strict PR #352 audit -> snapshot or error."""
+    """Hash-verified strict PR #420 audit -> snapshot or error."""
     body = _as_body(audit)
     if body is None:
         return None, "audit_not_a_dict"
@@ -740,7 +776,9 @@ def _observe(spec: Any, current: dict[str, Any] | None,
              "chain_head_changed_named": None,
              "receipt_count_delta_named": None,
              "recipient_breach_delta_named": None,
-             "partial_retry_pending_delta_named": None}
+             "partial_retry_pending_delta_named": None,
+             "payload_counts_present_delta_named": None,
+             "payload_counts_unknown_delta_named": None}
     snapshot = None
     carried = None
     if rung_error is not None:
@@ -812,7 +850,7 @@ def _observe(spec: Any, current: dict[str, Any] | None,
             below["receipt_count_delta_named"] = (
                 current["receipt_count"]
                 - prev_snapshot["receipt_count"])
-            # PR #352 movement under threshold still named:
+            # PR #420 movement under threshold still named:
             # breach and partial-retry-pending count deltas
             # ride below_threshold so a no_change poll never
             # hides either growing under a sealed threshold.
@@ -824,6 +862,19 @@ def _observe(spec: Any, current: dict[str, Any] | None,
                 current["counts"]["partial_retry_pending"]
                 - prev_snapshot["counts"]
                 ["partial_retry_pending"])
+            # PR #420 movement under threshold still named:
+            # payload-counts present/unknown deltas ride
+            # below_threshold so a poll sliding from present
+            # counts to unknown (or back) is never hidden
+            # behind no_change or zero-filled.
+            below["payload_counts_present_delta_named"] = (
+                current["counts"]["payload_counts_present"]
+                - prev_snapshot["counts"]
+                ["payload_counts_present"])
+            below["payload_counts_unknown_delta_named"] = (
+                current["counts"]["payload_counts_unknown"]
+                - prev_snapshot["counts"]
+                ["payload_counts_unknown"])
             prev_fixture = prev_snapshot["fixture_as_live_named"]
             reasons = []
             if prev_rung_down:
@@ -921,7 +972,7 @@ def _secret_blocker(pairs: list) -> str | None:
 def observe_delivery_audit(spec: Any, audit_receipt: Any = None,
                            previous_receipt: Any = None,
                            observed_at: Any = None) -> WatchResult:
-    """One poll over a supplied PR #352 audit receipt/result."""
+    """One poll over a supplied PR #420 audit receipt/result."""
     blocker = _secret_blocker([("spec", spec),
                                ("audit_receipt", audit_receipt),
                                ("previous_receipt",
@@ -947,7 +998,7 @@ def observe_delivery_chain_audit(
         spec: Any, delivery_spec: Any, chain: Any,
         watch_receipt: Any = None, previous_receipt: Any = None,
         observed_at: Any = None, now: Any = None) -> WatchResult:
-    """One poll deriving the audit by re-running PR #352 audit."""
+    """One poll deriving the audit by re-running PR #420 audit."""
     blocker = _secret_blocker([("spec", spec),
                                ("delivery_spec", delivery_spec),
                                ("chain", chain),
@@ -1132,6 +1183,8 @@ def render_watch_result(result: WatchResult) -> str:
              f"ok={str(result.ok).lower()}",
              "sender_called=false", "ack_means_fixed=false",
              "fixture_never_live=true",
+             "recipient_breach_never_cleared_by_ack=true",
+             "payload_counts_unknown_never_zero_filled=true",
              "delivery=receipt_only_no_external_send"]
     for event in result.events:
         lines.append(
