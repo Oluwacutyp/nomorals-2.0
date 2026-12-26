@@ -5223,7 +5223,10 @@ class RuntimeReachMixin:
         from ...household.service import (
             HouseholdService, handle_household_command)
 
-        svc = HouseholdService(registry=self._family_registry())
+        try:
+            svc = HouseholdService(registry=self._family_registry())
+        except Exception:  # noqa: BLE001 - named, never echoed
+            return "household unavailable"
         try:
             return handle_household_command(tail or "", svc)
         finally:

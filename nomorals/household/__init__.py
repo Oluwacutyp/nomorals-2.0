@@ -8,6 +8,12 @@ snippets live in ``docs/HEALTH_LIFE_PEOPLE.md``.
 """
 
 from .household import ROLE_RANK, Household
+from .query import (
+    HOUSEHOLD_QUERY_ACTIONS,
+    household_is_write,
+    household_query,
+    format_household_query,
+)
 from .service import (
     HouseholdService,
     buttons_for_household,
@@ -15,4 +21,6 @@ from .service import (
 )
 
 __all__ = ["ROLE_RANK", "Household", "HouseholdService",
-           "buttons_for_household", "handle_household_command"]
+           "buttons_for_household", "handle_household_command",
+           "HOUSEHOLD_QUERY_ACTIONS", "household_is_write",
+           "household_query", "format_household_query"]

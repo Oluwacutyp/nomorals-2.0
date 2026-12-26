@@ -589,6 +589,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/decisions", "devon_decisions"),
     ("GET", "/v1/devon/commitments", "devon_commitments"),
     ("POST", "/v1/devon/commitments", "devon_commitments"),
+    ("GET", "/v1/devon/household", "devon_household"),
+    ("POST", "/v1/devon/household", "devon_household"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -794,6 +796,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/union-catalog": "Union-catalogue find/refresh/export/unmerge/add_source + reads (JSON {action, query, work_id, merged_id, source_id, label, licence, legal_basis, health_url, path, live, limit, offset}; writes/content POST-only so a title, export path or source row never rides a query string, find ingests live answers and pages with a probe row, export confined to the home, duplicate/no-legal-basis source or home escape 403, unknown work/merge 404, unwritable store 503, organ failure 502)",
     "GET /v1/devon/paper-graph": "Paper-graph status/home/actions/depths/reviews/review/latest/nodes/edges/clusters/reading/prior/derivative/diagram reads paged (?action=reviews&limit=2&offset=2 | ?action=nodes&review_id=<id> | ?action=depths; stored citation graphs only, reads create nothing and check no scholarly source, a graph over N papers is a neighbourhood not the whole field, unknown review 404, provenance named)",
     "POST /v1/devon/paper-graph": "Paper-graph map + reads (JSON {action, query, review_id, depth, limit, offset}; map POST-only so a seed title or DOI never rides a query string, map resolves the seed from OpenAlex (Semantic Scholar only to resolve) and records the graph or the miss, depth quick|deep, no paper 404, seed with no OpenAlex record 403, unwritable store 503, organ failure 502)",
+    "GET /v1/devon/household": "Household status/home/actions/commitments/calendar/assets/members/audit/visible/search reads paged (?action=commitments&limit=2&offset=2 | ?action=search&query=<text> | ?action=visible&person_id=<id>; owner-context only, a non-owner actor 403, reads create nothing, missing household reads not-ready, no such commitment 404, ambiguous prefix 403, provenance the household's own shared records, no filesystem path echoed outside home)",
+    "POST /v1/devon/household": "Household add/done/reopen/cancel + reads (JSON {action, query, kind, what, title, name, owner_person, person_id, commitment_id, due, when, actor, limit, offset}; writes POST-only so shared text never rides a query string, limit 0 refused and never widened while due/when 0 is a real instant, garbage types and fields that do not belong to the action named, unparseable due/when refused, symlinked store 403, damaged store 503, organ failure 502)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -10606,6 +10610,95 @@ class DevonEndpoints:
                                 or "commitments_failed"),
                             str(out.get("error")
                                 or "commitments failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_household(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 226: composed household query; GET reads only
+        # (status/home/actions/commitments/calendar/assets/
+        # members/audit/visible/search), add/done/reopen/cancel
+        # POST-only so shared text never rides a query string.
+        # Owner-context only. Home = NM_HOME (legacy
+        # NOMORALS_HOME honoured) or ~/.nomorals, root
+        # <home>/family (NM_HOUSEHOLD_ROOT honoured by the
+        # query). Validation before the store; reads create
+        # nothing.
+        from types import SimpleNamespace
+        from nomorals.tools.household_standalone import (
+            household_is_write, household_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "kind", "what", "title",
+                   "name", "owner_person", "person_id",
+                   "commitment_id", "due", "when", "actor",
+                   "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post:
+            for name_ in ("kind", "what", "title", "name",
+                          "owner_person", "due", "when"):
+                if name_ in src:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} is POST-only and never rides "
+                        "a query string")
+            if household_is_write(action):
+                raise HttpError(
+                    400, "bad_input",
+                    f"household {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("query", "kind", "what", "title", "name",
+                      "owner_person", "person_id",
+                      "commitment_id", "due", "when", "actor"):
+            if name_ in src:
+                fields[name_] = src.get(name_)
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = household_query(action=action, context=context,
+                              **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "household_failed"),
+                            str(out.get("error")
+                                or "household failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

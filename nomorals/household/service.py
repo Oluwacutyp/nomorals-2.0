@@ -31,6 +31,7 @@ bound list/audit rendering only when set to a positive integer;
 from __future__ import annotations
 
 import datetime as _dt
+import math
 import os
 import time
 from pathlib import Path
@@ -45,9 +46,10 @@ __all__ = [
     "HOUSEHOLD_VERBS",
 ]
 
-HOUSEHOLD_VERBS = ("status", "commitments", "calendar", "assets",
-                   "add", "done", "reopen", "cancel", "audit",
-                   "members", "visible", "help")
+HOUSEHOLD_VERBS = ("status", "home", "actions", "commitments",
+                   "calendar", "assets", "add", "done", "reopen",
+                   "cancel", "audit", "members", "visible",
+                   "search", "help")
 
 
 # Registration only (slice 33): _env_cap() already reads these knobs
@@ -59,11 +61,25 @@ register_cap("NM_HOUSEHOLD_MAX_AUDIT", 0, area="household",
 
 
 def _env_cap(name: str) -> int:
-    """Positive env cap, else 0 = unlimited (the default)."""
-    try:
-        return max(0, int(os.environ.get(name, "0") or 0))
-    except ValueError:
+    """Positive env cap, else 0 = unlimited (the default).
+
+    Garbage/negative raises by name — ``"false"`` never launders
+    into unlimited (wave 226, decisions pattern)."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
         return 0
+    if not raw.lstrip("+").isdigit():
+        raise ValueError(f"{name} must be a whole number >= 0")
+    return int(raw)
+
+
+def _check_limit(limit: Any) -> int | None:
+    if limit is None:
+        return None
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 0:
+        raise ValueError("limit must be a whole number >= 0")
+    return limit
 
 
 def _capped(rows: list, cap: int) -> tuple[list, bool]:
@@ -122,26 +138,47 @@ def buttons_for_household(view: str = "status",
 
 
 def _fmt_ts(ts: Any) -> str:
-    if not ts:
+    if ts is None:
         return "—"
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)) \
+            or not math.isfinite(float(ts)):
+        return "—"  # garbage is unknown, never echoed
     try:
-        return _dt.datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M")
-    except (TypeError, ValueError, OSError):
-        return str(ts)
+        return _dt.datetime.fromtimestamp(
+            float(ts), tz=_dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+    except (ValueError, OSError, OverflowError):
+        return "—"
 
 
-def parse_when(text: str) -> float:
-    """Epoch float or ISO date/datetime → epoch. Raises ValueError."""
-    text = (text or "").strip()
-    try:
+def parse_when(text: Any) -> float:
+    """Epoch number or ISO date/datetime → epoch. Raises ValueError.
+
+    0 is a real instant; NaN/inf/bool/garbage refuse, and the
+    caller's text is never echoed in the error."""
+    if isinstance(text, bool):
+        raise ValueError("cannot parse time — use YYYY-MM-DD[ HH:MM] "
+                         "or an epoch number")
+    if isinstance(text, (int, float)):
+        if not math.isfinite(float(text)):
+            raise ValueError("cannot parse time — use "
+                             "YYYY-MM-DD[ HH:MM] or an epoch number")
         return float(text)
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("cannot parse time — use YYYY-MM-DD[ HH:MM] "
+                         "or an epoch number")
+    text = text.strip()
+    try:
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("not finite")
+        return value
     except ValueError:
         pass
     try:
         parsed = _dt.datetime.fromisoformat(text)
     except ValueError:
         raise ValueError(
-            f"cannot parse time {text!r} — use YYYY-MM-DD[ HH:MM] "
+            "cannot parse time — use YYYY-MM-DD[ HH:MM] "
             "or an epoch number") from None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=_dt.datetime.now().astimezone().tzinfo)
@@ -164,6 +201,8 @@ class HouseholdService:
 
     # ── identity ─────────────────────────────────────────────────
     def members(self, include_revoked: bool = False) -> list[dict]:
+        if not isinstance(include_revoked, bool):
+            raise ValueError("include_revoked must be a boolean")
         try:
             return self.household.list_members(
                 actor_role="owner", include_revoked=include_revoked)
@@ -179,8 +218,10 @@ class HouseholdService:
 
     def resolve_actor(self, actor: str | None = None) -> str:
         """Explicit actor, else the owner. Honest error if no household."""
-        if actor:
-            return actor
+        if actor is not None:
+            if not isinstance(actor, str) or not actor.strip():
+                raise ValueError("actor must be a non-blank id string")
+            return actor.strip()
         owner = self.owner_actor()
         if owner is None:
             raise LookupError(
@@ -219,6 +260,10 @@ class HouseholdService:
 
     def list_kind(self, kind: str, actor: str | None = None, *,
                   limit: int | None = None) -> dict[str, Any]:
+        if kind not in ("commitments", "calendar", "assets"):
+            raise ValueError(
+                "kind must be commitments, calendar or assets")
+        limit = _check_limit(limit)
         who = self.resolve_actor(actor)
         fn = {"commitments": self.household.list_shared_commitments,
               "calendar": self.household.list_shared_calendar,
@@ -259,6 +304,7 @@ class HouseholdService:
 
     def audit(self, actor: str | None = None, *,
               limit: int | None = None) -> dict[str, Any]:
+        limit = _check_limit(limit)
         who = self.resolve_actor(actor)
         rows = self.household.audit_log(who)  # owner-only in the store
         cap = limit if limit is not None else _env_cap("NM_HOUSEHOLD_MAX_AUDIT")
@@ -309,142 +355,124 @@ def handle_household_command(tail: str, service: HouseholdService, *,
     """``/household`` handler body. Owner-gated by the dispatch layer
     (kind absent from PUBLIC_COMMANDS, like /family); speaks as the
     roster owner unless ``as <person_id>`` previews a member's view.
-    Returns designed text; buttons via :func:`buttons_for_household`.
+    Wave 226: parses the legacy plain-words tail and delegates to
+    the one composed ``household_query`` over the same service;
+    the preview rides the query's internal service seam only.
+    Garbage audit counts refuse by name; caller text is never
+    echoed in an error.  Buttons via :func:`buttons_for_household`.
     """
+    from .query import household_query
+
+    if tail is not None and not isinstance(tail, str):
+        return render_frame("usage", _USAGE,
+                            commands=["/household status"])
     parts = (tail or "").strip().split(None, 1)
     verb = parts[0].lower() if parts else "status"
     rest = parts[1] if len(parts) > 1 else ""
-    try:
-        if verb == "as":
-            head = rest.split(None, 1)
-            if len(head) < 2:
-                return render_frame("usage", _USAGE,
-                                    commands=["/household status"])
-            return handle_household_command(head[1], service, actor=head[0])
-        if verb in ("help", "usage", "?"):
-            return render_frame("verbs", _USAGE, commands=[
-                "/household status", "/household commitments",
-                "/household add commitment <what>"])
-        if verb == "status":
-            st = service.status(actor)
-            if not st["ready"]:
-                return render_frame("status", [st["hint"]],
-                                    commands=["/family add owner <your name>"])
-            return render_frame("status", [
-                f"👥 {st['members']} active member(s) · owner {st['owner']}",
-                f"📋 commitments {st['commitments_open']} open / "
-                f"{st['commitments_done']} done",
-                f"🗓 calendar {st['calendar']} · 🎒 assets {st['assets']}",
-            ], commands=["/household commitments", "/household calendar",
-                         "/household assets", "/household audit"])
-        if verb in ("commitments", "calendar", "assets"):
-            got = service.list_kind(verb, actor)
-            lines = _rows_lines(verb, got["rows"])
-            if got["truncated"]:
-                lines.append(f"… {got['total'] - len(got['rows'])} more "
-                             "(NM_HOUSEHOLD_MAX_LIST is set)")
-            cmds = [f"/household add {verb[:-1]} <…>"]
-            if verb == "commitments":
-                cmds += [f"/household done {r['id']}"
-                         for r in got["rows"] if r.get("status") == "open"]
-            return render_frame(verb, lines, commands=cmds)
-        if verb == "members":
-            rows = service.members(include_revoked=True)
-            lines = [f"  {m['person_id']} — {m['display_name']} "
-                     f"({m['role']})"
-                     + (" [revoked]" if m.get("status") == "revoked" else "")
-                     for m in rows] or ["no members yet."]
-            return render_frame("members", lines,
-                                commands=["/family list",
-                                          "/household status"])
-        if verb == "add":
-            return _handle_add(rest, service, actor)
-        if verb in ("done", "reopen", "cancel"):
-            cid = rest.strip()
-            if not cid:
-                return render_frame("usage", [f"{verb} needs a commitment id"],
-                                    commands=["/household commitments"])
-            status = {"done": "done", "reopen": "open",
-                      "cancel": "cancelled"}[verb]
-            entry = service.set_status(cid, status, actor)
-            return render_frame(verb, [
-                f"{entry['id']} — {entry['what']} is now {entry['status']}"],
+    usage = render_frame("usage", _USAGE,
+                         commands=["/household status"])
+
+    def run(action: str, **kwargs: Any) -> str:
+        out = household_query(action, service=service,
+                              preview_actor=actor, **kwargs)
+        return str(out.get("reply") or "household failed")
+
+    def cap_limit(name: str) -> int | None:
+        try:
+            cap = _env_cap(name)
+        except ValueError:
+            return None
+        return cap if cap > 0 else 1_000_000
+
+    if verb == "as":
+        head = rest.split(None, 1)
+        if len(head) < 2:
+            return usage
+        return handle_household_command(head[1], service,
+                                        actor=head[0])
+    if verb in ("help", "usage", "?", "actions"):
+        return run("actions", query=rest.strip(), limit=100)
+    if verb in ("status", "home"):
+        return run(verb) if not rest.strip() else usage
+    if verb in ("commitments", "calendar", "assets", "members"):
+        if rest.strip():
+            return usage
+        limit = cap_limit("NM_HOUSEHOLD_MAX_LIST")
+        if limit is None:
+            return ("NM_HOUSEHOLD_MAX_LIST must be a whole "
+                    "number >= 0 (0 = unlimited)")
+        return run(verb, limit=limit)
+    if verb == "search":
+        if not rest.strip():
+            return usage
+        return run("search", query=rest.strip(), limit=1_000_000)
+    if verb == "add":
+        fields = [f.strip() for f in rest.split("|")]
+        head = fields[0].split(None, 1) if fields else []
+        if len(head) < 2:
+            return usage
+        kind, text = head[0].lower(), head[1]
+        if kind == "commitment":
+            return run(
+                "add", kind=kind, what=text,
+                owner_person=fields[1] if len(fields) > 1
+                and fields[1] else None,
+                due=fields[2] if len(fields) > 2 and fields[2]
+                else None)
+        if kind == "calendar":
+            if len(fields) < 2 or not fields[1]:
+                return render_frame("usage", [
+                    "add calendar <title> | <YYYY-MM-DD[ HH:MM]> "
+                    "[| person_id]"],
+                    commands=["/household calendar"])
+            return run(
+                "add", kind=kind, title=text, when=fields[1],
+                person_id=fields[2] if len(fields) > 2
+                and fields[2] else None)
+        if kind == "asset":
+            return run(
+                "add", kind=kind, name=text,
+                owner_person=fields[1] if len(fields) > 1
+                and fields[1] else None)
+        return usage
+    if verb in ("done", "reopen", "cancel"):
+        cid = rest.strip()
+        if not cid or len(cid.split()) != 1:
+            return render_frame(
+                "usage", [f"{verb} needs a commitment id"],
                 commands=["/household commitments"])
-        if verb == "audit":
-            limit = int(rest.strip()) if rest.strip() else None
-            got = service.audit(actor, limit=limit)
-            lines = [f"  {_fmt_ts(e['ts'])} — {e['actor_id']} {e['action']} "
-                     f"{e.get('target', '')} {e.get('detail', '')}".rstrip()
-                     for e in got["rows"]] or ["audit log is empty."]
-            if got["truncated"]:
-                lines.insert(0, f"(last {len(got['rows'])} of "
-                                f"{got['total']})")
-            return render_frame("audit", lines,
-                                commands=["/household status"])
-        if verb == "visible":
-            person = rest.strip()
-            if not person:
-                return render_frame("usage", ["visible needs a person_id"],
-                                    commands=["/household members"])
-            items = service.visible(person, actor)
-            lines = [f"  {i['id']}: {i['kind']} — {i['title']} "
-                     f"({i['visibility']})" for i in items] \
-                or [f"nothing visible for {person}."]
-            return render_frame(f"visible · {person}", lines,
-                                commands=["/household members"])
-        return render_frame("usage", _USAGE,
-                            commands=["/household status"])
-    except (ValueError, KeyError, PermissionError, LookupError) as exc:
-        return render_frame("refused", [str(exc)],
-                            commands=["/household status",
-                                      "/household help"])
-
-
-def _handle_add(rest: str, service: HouseholdService,
-                actor: str | None) -> str:
-    fields = [f.strip() for f in rest.split("|")]
-    head = fields[0].split(None, 1) if fields else []
-    if len(head) < 2:
-        return render_frame("usage", _USAGE,
-                            commands=["/household add commitment <what>"])
-    kind, text = head[0].lower(), head[1]
-    if kind == "commitment":
-        due = parse_when(fields[2]) if len(fields) > 2 and fields[2] else None
-        entry = service.add_commitment(
-            text, actor,
-            owner_person=fields[1] if len(fields) > 1 and fields[1] else None,
-            due=due)
-        return render_frame("added", [
-            f"📋 {entry['id']} — {entry['what']} "
-            f"({entry['owner_person']}, due {_fmt_ts(entry.get('due'))})"],
-            commands=[f"/household done {entry['id']}",
-                      "/household commitments"])
-    if kind == "calendar":
-        if len(fields) < 2 or not fields[1]:
-            return render_frame("usage", [
-                "add calendar <title> | <YYYY-MM-DD[ HH:MM]> [| person_id]"],
-                commands=["/household calendar"])
-        entry = service.add_calendar(
-            text, parse_when(fields[1]), actor,
-            person_id=fields[2] if len(fields) > 2 and fields[2] else None)
-        return render_frame("added", [
-            f"🗓 {entry['id']} — {entry['title']} "
-            f"({_fmt_ts(entry['ts'])}, {entry['person_id']})"],
-            commands=["/household calendar"])
-    if kind == "asset":
-        entry = service.add_asset(
-            text, actor,
-            owner_person=fields[1] if len(fields) > 1 and fields[1] else None)
-        return render_frame("added", [
-            f"🎒 {entry['id']} — {entry['name']} ({entry['owner_person']})"],
-            commands=["/household assets"])
-    return render_frame("usage", _USAGE,
-                        commands=["/household add commitment <what>"])
+        return run(verb, commitment_id=cid)
+    if verb == "audit":
+        n = None
+        if rest.strip():
+            bits = rest.strip().split()
+            if len(bits) != 1 or not bits[0].lstrip("+").isdigit() \
+                    or int(bits[0]) < 1:
+                return "audit count must be a whole number >= 1"
+            n = int(bits[0])
+        limit = cap_limit("NM_HOUSEHOLD_MAX_AUDIT")
+        if limit is None:
+            return ("NM_HOUSEHOLD_MAX_AUDIT must be a whole "
+                    "number >= 0 (0 = unlimited)")
+        return run("audit", limit=min(n, limit) if n else limit)
+    if verb == "visible":
+        person = rest.strip()
+        if not person or len(person.split()) != 1:
+            return render_frame(
+                "usage", ["visible needs a person_id"],
+                commands=["/household members"])
+        return run("visible", person_id=person, limit=1_000_000)
+    return usage
 
 
 def default_service(root: Any = None) -> HouseholdService:
     """Service on env root (NM_HOUSEHOLD_ROOT) or the family default."""
-    root = root or os.environ.get("NM_HOUSEHOLD_ROOT") or None
+    if root is not None and (not isinstance(root, (str, os.PathLike))
+                             or not str(root).strip()):
+        raise ValueError("root must be a non-blank path")
+    root = root or (os.environ.get("NM_HOUSEHOLD_ROOT") or "").strip() \
+        or None
     if root:
-        return HouseholdService.at_root(Path(root))
+        return HouseholdService.at_root(
+            Path(os.path.expanduser(str(root).strip())))
     return HouseholdService()

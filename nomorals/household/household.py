@@ -30,6 +30,8 @@ or deleted, and reading it requires the owner role.
 
 from __future__ import annotations
 
+import math
+import os
 import sqlite3
 import time
 import uuid
@@ -46,13 +48,41 @@ ROLE_RANK: dict[str, int] = {"child": 1, "teen": 2, "adult": 3, "owner": 4}
 
 
 def _actor_id(actor: Any) -> str:
-    """Accept an actor id string or a dict with ``id``/``actor_id``."""
+    """Accept an actor id string or a dict with ``id``/``actor_id``.
+
+    Garbage types refuse — never ``str()``-laundered into an id."""
     if isinstance(actor, dict):
         for key in ("actor_id", "id", "person_id"):
-            if actor.get(key):
-                return str(actor[key])
+            value = actor.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
         raise ValueError("actor dict must carry an id")
-    return str(actor)
+    if not isinstance(actor, str) or not actor.strip():
+        raise ValueError("actor must be a non-blank id string")
+    return actor.strip()
+
+
+def _req_text(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} is required")
+    return value.strip()
+
+
+def _opt_person(value: Any, name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-blank id string")
+    return value.strip()
+
+
+def _opt_ts(value: Any, name: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(float(value)):
+        raise ValueError(f"{name} must be a finite number")
+    return float(value)  # 0 is a real instant
 
 
 def _new_id() -> str:
@@ -114,6 +144,9 @@ class Household:
 
     def __init__(self, registry: Any = None, root: Any = None, *,
                  port: Any = None) -> None:
+        if root is not None and (not isinstance(
+                root, (str, os.PathLike)) or not str(root).strip()):
+            raise ValueError("root must be a non-blank path")
         if registry is not None:
             self.registry = registry
         else:
@@ -127,7 +160,9 @@ class Household:
         raw_root = getattr(family_household, "root", None) if family_household is not None else None
         if root is not None and raw_root is None:
             raw_root = root
-        self.root = Path(raw_root) if raw_root is not None else Path(".")
+        if raw_root is None:
+            raise ValueError("household root is unknown")
+        self.root = Path(os.path.expanduser(str(raw_root)))
         self.root.mkdir(parents=True, exist_ok=True)
         self._port = None
         if port is not None:
@@ -159,7 +194,7 @@ class Household:
         actor_id = _actor_id(actor)
         member = self._member(actor_id)
         if member is None or member.get("status") != "active":
-            raise PermissionError(f"actor {actor_id!r} is not an active household member")
+            raise PermissionError("actor is not an active household member")
         return member
 
     def _require_owner(self, actor: Any) -> dict[str, Any]:
@@ -168,13 +203,13 @@ class Household:
         # Local role check, using the family hierarchy (owner > adult
         # > teen > child). Owner-only reads go through this.
         if ROLE_RANK.get(role, 0) < ROLE_RANK["owner"]:
-            raise PermissionError(f"role {role!r} cannot perform an owner-only action")
+            raise PermissionError("role cannot perform an owner-only action")
         return member
 
     def _role_of(self, actor_id: str) -> str:
         member = self._member(actor_id)
         if member is None:
-            raise PermissionError(f"unknown member {actor_id!r}")
+            raise PermissionError("unknown member")
         return roles_mod.validate_role(member.get("role", ""))
 
     # ── audit (append-only) ──────────────────────────────────────
@@ -239,14 +274,19 @@ class Household:
                               due: float | None = None,
                               status: str = "open") -> dict[str, Any]:
         """Add a shared commitment. Any active member may add one."""
+        what = _req_text(what, "what")
+        owner_person = _opt_person(owner_person, "owner_person")
+        due = _opt_ts(due, "due")
+        if not isinstance(status, str) or status.strip().lower() \
+                not in self.COMMITMENT_STATUSES:
+            raise ValueError("unknown commitment status")
+        status = status.strip().lower()
         member = self._require_active(actor)
         actor_id = member["person_id"]
-        if not (what or "").strip():
-            raise ValueError("what is required")
         owner_person = owner_person or actor_id
         target = self._member(owner_person)
         if target is None or target.get("status") != "active":
-            raise PermissionError(f"owner_person {owner_person!r} is not an active member")
+            raise PermissionError("owner_person is not an active member")
         entry = {"id": _new_id(), "what": what, "owner_person": owner_person,
                  "due": due, "status": status,
                  "created_by": actor_id, "created_ts": time.time()}
@@ -274,21 +314,24 @@ class Household:
         visibility inside the shared layer). Prefix ids are accepted
         when unambiguous. Every transition is audit-logged.
         """
+        commitment_id = _req_text(commitment_id, "commitment_id")
+        if not isinstance(status, str):
+            raise ValueError("unknown commitment status")
         member = self._require_active(actor)
         actor_id = member["person_id"]
-        status = (status or "").strip().lower()
+        status = status.strip().lower()
         if status not in self.COMMITMENT_STATUSES:
             raise ValueError(
-                f"unknown commitment status {status!r}; "
-                f"use one of {', '.join(self.COMMITMENT_STATUSES)}")
+                "unknown commitment status; use one of "
+                + ", ".join(self.COMMITMENT_STATUSES))
         rows = self.list_shared_commitments(actor_id)
         matches = [r for r in rows if r["id"] == commitment_id] or \
             [r for r in rows if r["id"].startswith(commitment_id or "\0")]
         if not matches:
-            raise LookupError(f"no shared commitment {commitment_id!r}")
+            raise LookupError("no shared commitment matching that id")
         if len(matches) > 1:
             raise ValueError(
-                f"commitment id {commitment_id!r} is ambiguous "
+                f"commitment id prefix is ambiguous "
                 f"({len(matches)} matches) — use the full id")
         entry = dict(matches[0])
         role = roles_mod.validate_role(member.get("role", ""))
@@ -329,14 +372,17 @@ class Household:
     def add_shared_calendar(self, actor: Any, title: str, ts: float, *,
                             person_id: str | None = None) -> dict[str, Any]:
         """Add a shared calendar entry. Any active member may add one."""
+        title = _req_text(title, "title")
+        person_id = _opt_person(person_id, "person_id")
+        ts = _opt_ts(ts, "ts")
+        if ts is None:
+            raise ValueError("ts is required")
         member = self._require_active(actor)
         actor_id = member["person_id"]
-        if not (title or "").strip():
-            raise ValueError("title is required")
         person_id = person_id or actor_id
         target = self._member(person_id)
         if target is None or target.get("status") != "active":
-            raise PermissionError(f"person_id {person_id!r} is not an active member")
+            raise PermissionError("person_id is not an active member")
         entry = {"id": _new_id(), "title": title, "ts": float(ts),
                  "person_id": person_id,
                  "created_by": actor_id, "created_ts": time.time()}
@@ -366,14 +412,14 @@ class Household:
     def add_shared_asset(self, actor: Any, name: str, *,
                          owner_person: str | None = None) -> dict[str, Any]:
         """Add a shared asset. Any active member may add one."""
+        name = _req_text(name, "name")
+        owner_person = _opt_person(owner_person, "owner_person")
         member = self._require_active(actor)
         actor_id = member["person_id"]
-        if not (name or "").strip():
-            raise ValueError("name is required")
         owner_person = owner_person or actor_id
         target = self._member(owner_person)
         if target is None or target.get("status") != "active":
-            raise PermissionError(f"owner_person {owner_person!r} is not an active member")
+            raise PermissionError("owner_person is not an active member")
         entry = {"id": _new_id(), "name": name, "owner_person": owner_person,
                  "created_by": actor_id, "created_ts": time.time()}
         if self._port is not None:
@@ -408,8 +454,9 @@ class Household:
         sees only that person's *shared* items. Revoked members see
         nothing — the family store enforces all of it.
         """
+        person_id = _req_text(person_id, "person_id")
         self._require_active(actor_id)
-        actor_role = self._role_of(actor_id)
+        actor_role = self._role_of(_actor_id(actor_id))
         return self.registry.call(
             "family_item_list", actor_id=actor_id, actor_role=actor_role,
             person_id=person_id)
