@@ -1711,3 +1711,92 @@ class SummaryDeliveryAuditDeliveryAuditDeliveryAuditDeliveryDeliveryDeliveryTest
         self.assertFalse(review.
             deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery(
                 many)["ok"])
+
+
+class SummaryDeliveryAuditDeliveryAuditDeliveryAuditDeliveryDeliveryDeliveryAuditTests(
+        unittest.TestCase):
+    def _deliveries(self):
+        base = SummaryDeliveryAuditDeliveryAuditDeliveryAuditDeliveryDeliveryDeliveryTests(
+            )._deliveries()
+        return [
+            review.\
+            deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery(
+                base),
+            review.\
+            deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery(
+                base, sender=lambda env: {"id": 1},
+                authorize=True, target="team")]
+
+    def test_audit_recount_clean(self):
+        out = review.\
+            audit_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery(
+                self._deliveries())
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["receipt"]["deliveries"], 2)
+        self.assertEqual(out["receipt"]["sent_recounted"], 1)
+        self.assertEqual(
+            out["receipt"]["plan_only_recounted"], 1)
+        self.assertEqual(out["receipt"]["critical"], 0)
+        self.assertFalse(out["receipt"]["external_send_claimed"])
+        self.assertFalse(out["receipt"]["gating_authorized"])
+        self.assertFalse(out["receipt"]["fixed_claimed"])
+
+    def test_audit_duplicate_and_forgery_critical(self):
+        one = self._deliveries()[0]
+        dup = review.\
+            audit_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery(
+                [one, one])
+        self.assertIn("duplicate_delivery_key",
+                      [f["kind"] for f in dup["findings"]])
+        forged = json.loads(json.dumps(one))
+        forged["receipt"]["gating_authorized"] = True
+        bad = review.\
+            audit_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery(
+                [forged])
+        self.assertIn("gating_claimed",
+                      [f["kind"] for f in bad["findings"]])
+
+    def test_audit_envelope_mismatch(self):
+        one = json.loads(json.dumps(self._deliveries()[0]))
+        one["envelope"]["critical"] = 99
+        out = review.\
+            audit_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery(
+                [one])
+        self.assertIn("envelope_delivery_key_mismatch",
+                      [f["kind"] for f in out["findings"]])
+
+    def test_watch_thresholds(self):
+        clean = review.\
+            watch_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery(
+                self._deliveries())
+        self.assertEqual(clean["events"][0]["kind"],
+                         "within_thresholds")
+        one = self._deliveries()[0]
+        dirty = review.\
+            watch_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery(
+                [one, one])
+        self.assertIn("duplicate_delivery_keys_over_threshold",
+                      [e["kind"] for e in dirty["events"]])
+        self.assertFalse(dirty["receipt"]["fixed_claimed"])
+        self.assertFalse(dirty["receipt"]["gating_authorized"])
+        self.assertFalse(
+            dirty["receipt"]["external_send_claimed"])
+
+    def test_plain_words_status_caps(self):
+        out = review.code_review(
+            query="audit the summary delivery audit delivery "
+                  "audit delivery delivery delivery",
+            receipts=json.dumps(self._deliveries()))
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["receipt"]["deliveries"], 2)
+        status = review.code_review(action="status")
+        self.assertIn(
+            "summary_delivery_audit_delivery_audit_delivery_"
+            "delivery_delivery_delivery_audit", status["actions"])
+        self.assertIn(
+            "summary_delivery_audit_delivery_audit_delivery_"
+            "delivery_delivery_delivery_watch", status["actions"])
+        many = [{"receipt": {}}] * (review.MAX_RECEIPTS + 1)
+        self.assertFalse(review.
+            audit_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery(
+                many)["ok"])
