@@ -17,7 +17,7 @@ shard records its executed-vs-collected counts.
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,883,203 non-blank, non-comment lines across 7,203 files (1,934,654 lines in `nomorals/` across 4,064 files)
+- **Python in repo :** 2,883,653 non-blank, non-comment lines across 7,204 files (1,934,929 lines in `nomorals/` across 4,064 files)
 - **Tool census:** 1188 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1187 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI

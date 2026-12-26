@@ -45,7 +45,8 @@ import re
 from collections import Counter
 from typing import Any
 
-__all__ = ["brain_validate_dry_run", "compile_intent",
+__all__ = ["authorized_goal_execution",
+           "brain_validate_dry_run", "compile_intent",
            "execution_handoff", "extract_entities", "plain_word",
            "register", "render_plan"]
 
@@ -956,6 +957,273 @@ def brain_validate_dry_run(
     return base
 
 
+
+def authorized_goal_execution(
+        plan: Any, specs: Any, runner: Any = None,
+        authorize: Any = False, goal: str = "", have: Any = (),
+        policy: Any = None, allow_derived: Any = False,
+        allow_widening: Any = False, store: Any = None,
+        prior_execution: Any = None, allow_replay: Any = False,
+        composition_module: Any = None,
+        execution_module: Any = None,
+        goal_module: Any = None) -> dict[str, Any]:
+    """Authorized plain-word goal execution, brain layer only.
+
+    Fixed sequence: strict authorization -> brain validate +
+    dry-run ready -> brain-supplied callable runner ->
+    composition_goal ``plan_goal`` preflight proving the exact
+    plain-word chain is the brain chain (a deterministic replan
+    is refused before the runner can be called, never silently
+    swapped) -> ``execute_goal`` with that exact chain and the
+    handoff caller inputs. The plain_word tool action and HTTP
+    endpoint supply no runner, so they can only ever return the
+    blocked/awaiting receipt; execution happens solely when the
+    brain/mission layer calls this library function with its
+    runner. Caller values and runner outputs are never echoed:
+    the receipt binds ids, chain, executed tool names, artifacts
+    and blockers only. Composition organs absent from this stack
+    are named blocked and the runner is never called.
+    """
+    if not isinstance(allow_replay, bool):
+        return _err("bad_input",
+                    "allow_replay must be a strict bool, got "
+                    f"{allow_replay!r}")
+    check = brain_validate_dry_run(
+        plan, specs, authorize=authorize, goal=goal, have=have,
+        policy=policy, allow_derived=allow_derived,
+        allow_widening=allow_widening,
+        composition_module=composition_module,
+        execution_module=execution_module)
+    if not check.get("ok"):
+        return check
+    packet = execution_handoff(plan, authorize=authorize,
+                               goal=goal, have=have)
+    receipt: dict[str, Any] = {
+        "ok": True, "action": "goal_execution",
+        "schema": "plain-word-goal-execution/1",
+        "status": check["status"],
+        "executed": False, "runner_called": False,
+        "runner_calls": [], "executed_tools": [],
+        "goal_reached": False,
+        "handoff_id": check["handoff_id"],
+        "brain_check_id": check["brain_check_id"],
+        "plan_hash": check["plan_hash"],
+        "brain_chain": check["brain_chain"],
+        "goal": check["goal"], "have": check["have"],
+        "caller_input_names": check["caller_input_names"],
+        "policy": check["policy"],
+        "allow_derived": allow_derived,
+        "allow_widening": allow_widening,
+        "allow_replay": allow_replay,
+        "authorization": {"required": True,
+                          "authorized": authorize is True,
+                          "note": "strict authorize=True plus a "
+                                  "brain-supplied runner; the "
+                                  "tool/HTTP surface never "
+                                  "executes"},
+        "composition_seams": check["composition_seams"],
+        "goal_plan_id": None, "plan_id": None,
+        "goal_execution_id": None, "execution_id": None,
+        "learned_id": None, "artifacts": list(check["have"]),
+        "findings": [], "blockers": list(check["blockers"]),
+        "honesty": "receipt binds the authorized goal execution; "
+                   "caller values and runner outputs are never "
+                   "echoed, proof is the goal_execution_id",
+    }
+    if check["status"] == "ready_for_brain_execution":
+        if not callable(runner):
+            receipt["status"] = "awaiting_brain_runner"
+            receipt["blockers"] = [{
+                "kind": "runner_required",
+                "detail": "brain validate + dry-run ready; "
+                          "execution requires the brain/mission "
+                          "layer to call "
+                          "authorized_goal_execution with its "
+                          "runner — tool/HTTP never executes"}]
+        else:
+            goal_mod = _composition_module("composition_goal",
+                                           goal_module)
+            if not callable(getattr(goal_mod, "plan_goal",
+                                    None)) or not callable(
+                    getattr(goal_mod, "execute_goal", None)):
+                receipt["status"] = "blocked"
+                receipt["blockers"] = [{
+                    "kind": "composition_goal_absent",
+                    "detail": "composition_goal absent-in-tree "
+                              "on this stack; runner never "
+                              "called, execution not simulated, "
+                              "receipt awaits PR41"}]
+            else:
+                chain = list(check["brain_chain"])
+                try:
+                    planned = goal_mod.plan_goal(
+                        list(specs), check["goal"],
+                        have=check["have"], brain_chain=chain,
+                        max_steps=max(1, len(chain)),
+                        allow_derived=allow_derived,
+                        allow_widening=allow_widening)
+                except Exception as exc:  # noqa: BLE001
+                    planned = None
+                    receipt["status"] = "blocked"
+                    receipt["blockers"] = [{
+                        "kind": "goal_plan_error",
+                        "detail": f"plan_goal raised "
+                                  f"{type(exc).__name__}; "
+                                  "runner never called"}]
+                if planned is not None:
+                    planned_chain = [
+                        step.get("tool") for step in
+                        (planned.get("plan") or {}).get("steps")
+                        or []] if isinstance(planned, dict)                         else []
+                    receipt["goal_plan_id"] = (
+                        planned.get("goal_plan_id")
+                        if isinstance(planned, dict) else None)
+                    receipt["plan_id"] = (
+                        (planned.get("plan") or {}).get("plan_id")
+                        if isinstance(planned, dict) else None)
+                    receipt["findings"] = list(
+                        planned.get("findings") or []) \
+                        if isinstance(planned, dict) else []
+                    if not isinstance(planned, dict) \
+                            or not planned.get("ok") \
+                            or planned.get("found") is not True \
+                            or planned.get("source") != "brain" \
+                            or planned_chain != chain \
+                            or receipt["findings"]:
+                        receipt["status"] = "blocked"
+                        receipt["blockers"] = [{
+                            "kind": "goal_chain_not_exact",
+                            "detail": "plan_goal did not prove "
+                                      f"the exact brain chain "
+                                      f"{chain} (source "
+                                      f"{(planned or {}).get('source')!r}, "
+                                      f"planned {planned_chain}); "
+                                      "deterministic replan "
+                                      "refused, runner never "
+                                      "called"}]
+                    else:
+                        calls: list[str] = []
+
+                        def counting_runner(tool: Any,
+                                            *args: Any,
+                                            **kw: Any) -> Any:
+                            calls.append(str(tool))
+                            return runner(tool, *args, **kw)
+
+                        caller_inputs = {
+                            step["tool"]: dict(step["parameters"])
+                            for step in packet["steps"]}
+                        try:
+                            out = goal_mod.execute_goal(
+                                list(specs), check["goal"],
+                                runner=counting_runner,
+                                have=check["have"],
+                                brain_chain=chain, store=store,
+                                caller_inputs=caller_inputs,
+                                prior_execution=prior_execution,
+                                allow_replay=allow_replay,
+                                max_steps=max(1, len(chain)),
+                                allow_derived=allow_derived,
+                                allow_widening=allow_widening,
+                                **check["policy"])
+                        except Exception as exc:  # noqa: BLE001
+                            out = None
+                            receipt["status"] = "execution_error"
+                            receipt["blockers"] = [{
+                                "kind": "execution_error",
+                                "detail": "execute_goal raised "
+                                          f"{type(exc).__name__}; "
+                                          "message withheld, it "
+                                          "may carry caller "
+                                          "values"}]
+                        receipt["runner_calls"] = calls
+                        receipt["runner_called"] = bool(calls)
+                        if out is not None:
+                            out_chain = [
+                                step.get("tool") for step in
+                                (out.get("plan") or {}).get(
+                                    "steps") or []] \
+                                if isinstance(out, dict) else []
+                            if not isinstance(out, dict) \
+                                    or not out.get("ok") \
+                                    or out.get("goal") != \
+                                    check["goal"] \
+                                    or out.get("source") != \
+                                    "brain" \
+                                    or out_chain != chain \
+                                    or not out.get(
+                                        "goal_execution_id"):
+                                receipt["status"] = \
+                                    "blocked_malformed_receipt"
+                                receipt["blockers"] = [{
+                                    "kind":
+                                        "malformed_goal_receipt",
+                                    "detail": "execute_goal "
+                                              "receipt did not "
+                                              "bind the exact "
+                                              "goal/chain; "
+                                              "runner_called "
+                                              "named honestly, "
+                                              "success not "
+                                              "claimed"}]
+                            else:
+                                receipt["status"] = str(
+                                    out.get("status") or
+                                    "unknown")
+                                receipt["goal_plan_id"] = out.get(
+                                    "goal_plan_id")
+                                receipt["plan_id"] = out.get(
+                                    "plan_id")
+                                receipt["goal_execution_id"] = \
+                                    out.get("goal_execution_id")
+                                receipt["execution_id"] = out.get(
+                                    "execution_id")
+                                receipt["learned_id"] = (
+                                    out.get("learned") or {}
+                                ).get("learned_id")
+                                receipt["executed_tools"] = [
+                                    str(t) for t in
+                                    out.get("executed") or []]
+                                receipt["executed"] = bool(
+                                    receipt["executed_tools"])
+                                receipt["goal_reached"] = \
+                                    out.get("goal_reached") is True
+                                receipt["artifacts"] = [
+                                    str(a) for a in
+                                    out.get("artifacts") or []]
+                                receipt["findings"] = list(
+                                    out.get("findings") or [])
+                                if receipt["status"] in (
+                                        "completed",
+                                        "already_have"):
+                                    receipt["blockers"] = []
+                                else:
+                                    receipt["blockers"] = [{
+                                        "kind":
+                                            "goal_not_completed",
+                                        "detail": "execute_goal "
+                                                  "status "
+                                                  f"{receipt['status']!r}; "
+                                                  "goal_reached="
+                                                  f"{receipt['goal_reached']}"}]
+    receipt["goal_receipt_id"] = _sha({
+        "schema": receipt["schema"],
+        "handoff_id": receipt["handoff_id"],
+        "brain_check_id": receipt["brain_check_id"],
+        "status": receipt["status"], "goal": receipt["goal"],
+        "brain_chain": receipt["brain_chain"],
+        "goal_plan_id": receipt["goal_plan_id"],
+        "plan_id": receipt["plan_id"],
+        "goal_execution_id": receipt["goal_execution_id"],
+        "execution_id": receipt["execution_id"],
+        "executed_tools": receipt["executed_tools"],
+        "runner_calls": receipt["runner_calls"],
+        "goal_reached": receipt["goal_reached"],
+        "artifacts": receipt["artifacts"],
+        "blockers": receipt["blockers"]})
+    return receipt
+
+
 _DEFAULT_SPECS: list[Any] | None = None
 
 
@@ -978,10 +1246,11 @@ def plain_word(action: str = "status", text: str = "",
                allow_widening: Any = False) -> dict[str, Any]:
     act = str(action or "status").strip().lower()
     if act not in {"status", "compile", "render", "parity",
-                   "handoff", "brain_check"}:
+                   "handoff", "brain_check", "goal_execution"}:
         return _err("bad_input",
                     "action must be status|compile|render|parity|"
-                    f"handoff|brain_check, got {act!r}")
+                    f"handoff|brain_check|goal_execution, "
+                    f"got {act!r}")
     if act == "status":
         return {"ok": True, "action": "status",
                 "surfaces": list(_SURFACES),
@@ -1006,6 +1275,15 @@ def plain_word(action: str = "status", text: str = "",
         return brain_validate_dry_run(
             plan, spec_list, authorize=authorize, goal=goal,
             have=have, policy=policy,
+            allow_derived=allow_derived,
+            allow_widening=allow_widening)
+    if act == "goal_execution":
+        # No runner on the tool surface, ever: this returns the
+        # awaiting/blocked receipt. The brain layer executes via
+        # authorized_goal_execution(plan, specs, runner=...).
+        return authorized_goal_execution(
+            plan, spec_list, runner=None, authorize=authorize,
+            goal=goal, have=have, policy=policy,
             allow_derived=allow_derived,
             allow_widening=allow_widening)
     if act == "render":
@@ -1059,7 +1337,9 @@ def register(registry: Any) -> None:
             "open card arena', 'render this plan for whatsapp'. "
             "Unknowns and missing parameters are named and asked, "
             "never silently defaulted. Plans + brain handoff packet only — execution "
-            "stays with the brain/mission layer."),
+            "stays with the brain/mission layer; goal_execution "
+            "returns the awaiting-runner receipt and never "
+            "executes on this surface."),
         capability=Capability.AGENT_PLAN,
         action_capabilities={
             "status": Capability.AGENT_PLAN,
@@ -1068,6 +1348,7 @@ def register(registry: Any) -> None:
             "parity": Capability.AGENT_PLAN,
             "handoff": Capability.AGENT_PLAN,
             "brain_check": Capability.AGENT_PLAN,
+            "goal_execution": Capability.AGENT_PLAN,
         },
         needs_brain=False,
         annotations={"idempotent": True, "read_only": True,
@@ -1077,14 +1358,15 @@ def register(registry: Any) -> None:
             "outputs": ["plan.receipt", "intent.candidates",
                         "intent.questions",
                         "plan.execution_handoff",
-                        "plan.brain_check"],
+                        "plan.brain_check",
+                        "plan.goal_execution_receipt"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
             "surfaces": ["brain", "http", "telegram", "whatsapp"],
         }},
         parameters={
-            "action": "str — status|compile|render|parity|handoff|brain_check",
+            "action": "str — status|compile|render|parity|handoff|brain_check|goal_execution",
             "text": "str — plain-word utterance (cap 2000 chars, "
                     "8 clauses)",
             "surface": "str — plain|telegram|whatsapp|http|brain",

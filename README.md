@@ -229,7 +229,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,883,203 non-blank, non-comment lines of Python across 7,203 files (1,934,654 lines in `nomorals/` across 4,064 files), with 61,182 test functions in 3,096 test files. Measured 2026-12-24 wave-76 working tree with
+around. 2,883,653 non-blank, non-comment lines of Python across 7,204 files (1,934,929 lines in `nomorals/` across 4,064 files), with 61,192 test functions in 3,097 test files. Measured 2026-12-24 wave-76 working tree with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).

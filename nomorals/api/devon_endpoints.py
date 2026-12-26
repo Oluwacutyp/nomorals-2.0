@@ -582,8 +582,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
-    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity/handoff (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted; brain_check POST-only)",
-    "POST /v1/devon/plain-word": "Plain-word intent compiler + brain validate/dry-run (JSON {action, text, surface, max_candidates, answers, authorize, goal, have, policy, allow_derived, allow_widening}; brain_check validates + dry-runs only, never executes)",
+    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity/handoff (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted; brain_check/goal_execution POST-only)",
+    "POST /v1/devon/plain-word": "Plain-word intent compiler + brain validate/dry-run (JSON {action, text, surface, max_candidates, answers, authorize, goal, have, policy, allow_derived, allow_widening}; brain_check validates + dry-runs only; goal_execution returns awaiting-brain-runner receipt, never executes over HTTP)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2448,11 +2448,13 @@ class DevonEndpoints:
                             "max_candidates must be an integer, got "
                             f"{raw_limit!r}") from None
         answers = params.get("answers")
-        if str(params.get("action") or "").strip() == "brain_check" \
+        if str(params.get("action") or "").strip() in (
+                "brain_check", "goal_execution") \
                 and request.handler.command != "POST":
             raise HttpError(400, "bad_input",
-                            "brain_check is POST-only; authorization "
-                            "and policy never ride a query string")
+                            "brain_check/goal_execution are "
+                            "POST-only; authorization and policy "
+                            "never ride a query string")
         out = plain_tool.plain_word(
             action=str(params.get("action") or "status").strip(),
             text=str(params.get("text") or params.get("q")
