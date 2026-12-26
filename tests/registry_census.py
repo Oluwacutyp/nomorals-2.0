@@ -755,6 +755,24 @@ GRAPH_UNKNOWN_CEILING = {
 #: ceiling never raised; unkeyed sha256 consistency not
 #: authenticity. Recount delta-derived CI-unproven;
 #: baseline 16/171 unchanged.
+#: Delivery audit-watch delivery audit-watch delivery
+#: audit-watch delivery audit successor (stacked on
+#: PR #490): the pin is still owed, so ceiling stays
+#: None, census 1187. What lands is the read-only
+#: audit over PR #490 delivery receipts: hash
+#: recomputation, completeness, dedupe/cooldown,
+#: recipient-breach flag re-derived from codes, breach
+#: count and count total together (ack never clears
+#: breach), payload counts and count totals present-
+#: or-null-unknown re-derived, below-threshold count
+#: and count-total deltas int-or-null never zero-
+#: filled, fixture-as-live/ack-as-fixed critical,
+#: closed findings, secret refusal no echo, CLI
+#: verify-only no sender, verify re-derives. Census
+#: never written, ceiling never raised; unkeyed
+#: sha256 consistency not authenticity. Recount
+#: delta-derived CI-unproven; baseline 16/171
+#: unchanged.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {
