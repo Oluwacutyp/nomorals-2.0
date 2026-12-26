@@ -50,7 +50,6 @@ from nomorals.social.pairing import (
     resolve_npm,
 )
 
-
 # ── fakes ──────────────────────────────────────────────────────────
 
 class FakeProc:
@@ -114,8 +113,7 @@ def make_sup(tmp_path, proc_factory, **kw):
 
 
 def bare_runtime(sup):
-    from nomorals.agents.partner.runtime_provision import \
-        RuntimeProvisionMixin
+    from nomorals.agents.partner.runtime_provision import RuntimeProvisionMixin
 
     rt = object.__new__(RuntimeProvisionMixin)
     rt._pair_supervisor = sup

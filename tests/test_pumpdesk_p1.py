@@ -21,14 +21,10 @@ import time
 import pytest
 
 from nomorals.agents.pumpdesk import chain, firehose, score
-from nomorals.agents.pumpdesk.calls import (CallEngine, PumpCall,
-                                            calibration)
+from nomorals.agents.pumpdesk.calls import CallEngine, PumpCall
 from nomorals.agents.pumpdesk.desk import PumpDesk
-from nomorals.agents.pumpdesk.dossier import (build_dev_profile,
-                                              trade_facts)
-from nomorals.agents.pumpdesk.firehose import (Firehose, Prefilter,
-                                               base_backoff,
-                                               frontend_candidate)
+from nomorals.agents.pumpdesk.dossier import build_dev_profile, trade_facts
+from nomorals.agents.pumpdesk.firehose import Firehose, Prefilter, base_backoff, frontend_candidate
 from nomorals.agents.pumpdesk.store import PumpStore
 from nomorals.media.source_registry import SourceRegistry
 
@@ -442,8 +438,7 @@ def test_score_due_leaves_unexpired_alone(tmp_path):
 # ── registry seeds + feed failover ────────────────────────────────────
 
 def test_registry_seeds_and_status():
-    from nomorals.agents.pumpdesk.sources import (ensure_pump_sources,
-                                                  pump_status)
+    from nomorals.agents.pumpdesk.sources import ensure_pump_sources, pump_status
     reg = SourceRegistry()
     ensure_pump_sources(reg)
     ensure_pump_sources(reg)   # idempotent

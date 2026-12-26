@@ -14,7 +14,6 @@ import unittest
 from nomorals.agents.coremind import (
     _book_intent,
     _music_intent,
-    _owner_intent,
     _play_media_intent,
     understand,
 )
@@ -220,10 +219,12 @@ class CodingGuardTests(unittest.TestCase):
     def test_true_code_goal_passes_guard(self):
         # the guard only fires on narrative/account patterns — a real
         # code goal must not be refused here (it proceeds to async build)
-        from nomorals.agents.coremind import (
-            _RE_BOOK, _RE_MUSIC,
-        )
         import re
+
+        from nomorals.agents.coremind import (
+            _RE_BOOK,
+            _RE_MUSIC,
+        )
         goal = "build a todo app in python"
         self.assertIsNone(_RE_BOOK.search(goal))
         self.assertIsNone(_RE_MUSIC.search(goal))
@@ -233,9 +234,10 @@ class CodingGuardTests(unittest.TestCase):
 
 class CodingAcceptanceTests(unittest.TestCase):
     def test_empty_file_not_substantive(self):
-        from nomorals.agents.coding import _substantive_lines
         import tempfile
         from pathlib import Path
+
+        from nomorals.agents.coding import _substantive_lines
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "main.py"
             p.write_text("")
@@ -244,9 +246,10 @@ class CodingAcceptanceTests(unittest.TestCase):
             self.assertEqual(_substantive_lines(p), 0)
 
     def test_real_script_is_substantive(self):
-        from nomorals.agents.coding import _substantive_lines
         import tempfile
         from pathlib import Path
+
+        from nomorals.agents.coding import _substantive_lines
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "main.py"
             p.write_text(

@@ -20,7 +20,6 @@ import os
 import shutil
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -29,7 +28,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from nomorals.agents.bg_tests import BackgroundTestRun, background_run_tests
-from nomorals.agents.coding import CodingAgent, _DIFF_REVIEW_FOCUS
+from nomorals.agents.coding import CodingAgent
 from nomorals.tools import repo_context as repo_context_mod
 from nomorals.tools.repo_context import (
     legacy_context,
@@ -327,8 +326,8 @@ class ParallelExploreTests(unittest.TestCase):
         self.fx = FixtureRepo()
         self.addCleanup(self.fx.cleanup)
         _devon_like_repo(self.fx)
-        from nomorals.tools.registry import ToolRegistry
         from nomorals.tools import filesystem
+        from nomorals.tools.registry import ToolRegistry
 
         self.registry = ToolRegistry(
             context=SimpleNamespace(

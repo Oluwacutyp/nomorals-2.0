@@ -13,7 +13,11 @@ import pytest
 
 from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
 from nomorals.social.chat.control import (
-    CONTROL_COMMANDS, PUBLIC_COMMANDS, caller_may_run, parse_control)
+    CONTROL_COMMANDS,
+    PUBLIC_COMMANDS,
+    caller_may_run,
+    parse_control,
+)
 
 
 def test_ping_registered_and_public():
@@ -24,7 +28,7 @@ def test_ping_registered_and_public():
     # anyone may run it — it is a liveness probe, in any chat
     assert caller_may_run("ping", is_owner=False)
     # and it has catalog presence (help groups + details)
-    from nomorals.social.chat.control import COMMAND_DETAILS, _HELP_GROUPS
+    from nomorals.social.chat.control import _HELP_GROUPS, COMMAND_DETAILS
     assert "ping" in COMMAND_DETAILS
     assert any("ping" in kinds for _name, kinds in _HELP_GROUPS)
 

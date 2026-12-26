@@ -46,8 +46,8 @@ import socketserver
 import sys
 import threading
 import time
-import uuid
 import types as _types
+import uuid
 from pathlib import Path
 
 import pytest

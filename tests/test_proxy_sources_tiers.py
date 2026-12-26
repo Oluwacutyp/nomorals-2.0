@@ -16,7 +16,7 @@ import unittest
 from nomorals.accounts.browser_login import login_with_vault
 from nomorals.accounts.vault import Credential, CredentialVault
 from nomorals.browser import BrowserService
-from nomorals.browser.botwall import ProxyRouter, RUNG_PROFILE_PROXY
+from nomorals.browser.botwall import RUNG_PROFILE_PROXY, ProxyRouter
 from nomorals.connectors.proxypool import ProxyPoolConnector, ProxyPoolError
 from nomorals.core.proxy_tiers import (
     TierDecision,

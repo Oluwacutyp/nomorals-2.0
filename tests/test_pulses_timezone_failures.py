@@ -45,11 +45,11 @@ record nothing, and the pins assert pure return behavior.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, time as _time, timezone
+from datetime import date, datetime, timezone
+from datetime import time as _time
 from unittest import mock
 
 from nomorals.pulses import timezone as tzmod
-
 
 # ── 116: zoneinfo probe — None is the honest negative ────────────
 

@@ -673,8 +673,7 @@ def test_price_sources_tool_surface(tmp_path):
 
 def test_existing_health_job_covers_price_sources(tmp_path):
     from nomorals.agents.scheduler import Scheduler
-    from nomorals.finance.price_jobs import (
-        ensure_price_source_health_jobs)
+    from nomorals.finance.price_jobs import ensure_price_source_health_jobs
 
     ctx, _registry = _sched_ctx(tmp_path)
     sched = Scheduler(ctx)

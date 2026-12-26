@@ -66,7 +66,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -91,7 +90,6 @@ from nomorals.tools.agents import (
     CodingRoleAgent,
 )
 from nomorals.tools.registry import ToolRegistry
-
 
 # ── fabricated results (pass #69 shapes) ─────────────────────────────
 

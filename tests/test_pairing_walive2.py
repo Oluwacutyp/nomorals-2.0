@@ -35,8 +35,6 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.agents.partner.runtime import PartnerRuntime
 from nomorals.social.chat.base import (
     ChatAdapter,

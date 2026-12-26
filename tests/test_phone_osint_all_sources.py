@@ -50,8 +50,7 @@ def _phonenumbers_present() -> bool:
 
 class OfflineDetailTests(unittest.TestCase):
     def test_ng_number_is_valid_mobile_mtn_lagos(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            libphonenumber_detail)
+        from nomorals.agents.phone_osint_all_sources import libphonenumber_detail
 
         rung = libphonenumber_detail(NG)
         if not _phonenumbers_present():
@@ -70,8 +69,7 @@ class OfflineDetailTests(unittest.TestCase):
         self.assertEqual(rung["provenance"], "prefix-derived")
 
     def test_fictional_us_555_number_is_invalid(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            libphonenumber_detail)
+        from nomorals.agents.phone_osint_all_sources import libphonenumber_detail
 
         rung = libphonenumber_detail(US)
         if not _phonenumbers_present():
@@ -82,8 +80,7 @@ class OfflineDetailTests(unittest.TestCase):
         self.assertFalse(rung["detail"]["valid"])
 
     def test_empty_number_is_skipped(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            libphonenumber_detail)
+        from nomorals.agents.phone_osint_all_sources import libphonenumber_detail
 
         self.assertEqual(libphonenumber_detail("")["status"], "skipped")
 
@@ -161,8 +158,7 @@ class FreeTierValidatorTests(unittest.TestCase):
                 self.assertIn("/keys set", rung["tried"], fn.__name__)
 
     def test_veriphone_found(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            veriphone_lookup)
+        from nomorals.agents.phone_osint_all_sources import veriphone_lookup
 
         payload = {"valid": True, "carrier": "MTN",
                    "line_type": "mobile", "country": "Nigeria",
@@ -174,8 +170,7 @@ class FreeTierValidatorTests(unittest.TestCase):
         self.assertEqual(rung["detail"]["carrier"], "MTN")
 
     def test_ipqs_found_with_fraud_score(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            ipqualityscore_lookup)
+        from nomorals.agents.phone_osint_all_sources import ipqualityscore_lookup
 
         payload = {"valid": True, "carrier": "MTN",
                    "line_type": "mobile", "country": "NG",
@@ -189,8 +184,7 @@ class FreeTierValidatorTests(unittest.TestCase):
         self.assertIn("fraud score 12/100", rung["tried"])
 
     def test_neutrino_found_with_pair_key(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            neutrino_lookup)
+        from nomorals.agents.phone_osint_all_sources import neutrino_lookup
 
         payload = {"valid": True, "carrier": "MTN",
                    "line_type": "mobile", "country": "Nigeria"}
@@ -200,8 +194,7 @@ class FreeTierValidatorTests(unittest.TestCase):
         self.assertEqual(rung["status"], "found")
 
     def test_invalid_number_is_not_found(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            numlookup_lookup)
+        from nomorals.agents.phone_osint_all_sources import numlookup_lookup
 
         rung = numlookup_lookup(
             NG, api_key="k",
@@ -209,8 +202,7 @@ class FreeTierValidatorTests(unittest.TestCase):
         self.assertEqual(rung["status"], "not_found")
 
     def test_401_is_blocked(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            abstract_lookup)
+        from nomorals.agents.phone_osint_all_sources import abstract_lookup
 
         rung = abstract_lookup(
             NG, api_key="bad",
@@ -258,8 +250,7 @@ class TruecallerJsTests(unittest.TestCase):
         self._env.stop()
 
     def test_no_token_skips_with_android_step(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            truecaller_js_search)
+        from nomorals.agents.phone_osint_all_sources import truecaller_js_search
 
         rung = truecaller_js_search(NG)
         self.assertEqual(rung["status"], "skipped")
@@ -268,8 +259,7 @@ class TruecallerJsTests(unittest.TestCase):
         self.assertIn("20001", rung["tried"])
 
     def test_found_name_and_email(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            truecaller_js_search)
+        from nomorals.agents.phone_osint_all_sources import truecaller_js_search
 
         payload = {"data": [
             {"name": "Ada Maybe", "altName": "Ada",
@@ -284,8 +274,7 @@ class TruecallerJsTests(unittest.TestCase):
         self.assertEqual(rung["provenance"], "crowdsourced-hint")
 
     def test_dummy_token_401_is_blocked(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            truecaller_js_search)
+        from nomorals.agents.phone_osint_all_sources import truecaller_js_search
 
         rung = truecaller_js_search(
             NG, installation_id="dummy",
@@ -294,8 +283,7 @@ class TruecallerJsTests(unittest.TestCase):
         self.assertIn("token rejected", rung["tried"])
 
     def test_play_integrity_20001_is_blocked(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            truecaller_js_search)
+        from nomorals.agents.phone_osint_all_sources import truecaller_js_search
 
         payload = {"status": 20001,
                    "message": "attestation-nonce",
@@ -311,8 +299,7 @@ class TruecallerJsTests(unittest.TestCase):
         self.assertIn("20001", rung["tried"])
 
     def test_no_name_is_not_found(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            truecaller_js_search)
+        from nomorals.agents.phone_osint_all_sources import truecaller_js_search
 
         rung = truecaller_js_search(
             NG, installation_id="tok",
@@ -320,31 +307,27 @@ class TruecallerJsTests(unittest.TestCase):
         self.assertEqual(rung["status"], "not_found")
 
     def test_check_credentials_no_token_skips(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            truecaller_check_credentials)
+        from nomorals.agents.phone_osint_all_sources import truecaller_check_credentials
 
         result = truecaller_check_credentials()
         self.assertEqual(result["status"], "skipped")
 
     def test_check_credentials_accepted(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            truecaller_check_credentials)
+        from nomorals.agents.phone_osint_all_sources import truecaller_check_credentials
 
         result = truecaller_check_credentials(
             "tok", opener=_stub_opener({"ok": True}))
         self.assertEqual(result["status"], "found")
 
     def test_check_credentials_401_blocked(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            truecaller_check_credentials)
+        from nomorals.agents.phone_osint_all_sources import truecaller_check_credentials
 
         result = truecaller_check_credentials(
             "dummy", opener=_stub_opener({}, status_error=401))
         self.assertEqual(result["status"], "blocked")
 
     def test_bulk_search(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            truecaller_js_bulk)
+        from nomorals.agents.phone_osint_all_sources import truecaller_js_bulk
 
         payload = {"data": [{"name": "Ada Maybe"},
                             {"name": "Bob Maybe"}]}
@@ -357,8 +340,7 @@ class TruecallerJsTests(unittest.TestCase):
 
 class LeakCheckPhoneTests(unittest.TestCase):
     def test_no_breach_is_not_found(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            leakcheck_phone)
+        from nomorals.agents.phone_osint_all_sources import leakcheck_phone
 
         rung = leakcheck_phone(
             NG, search_fn=lambda phone: ([], "ok"))
@@ -366,8 +348,7 @@ class LeakCheckPhoneTests(unittest.TestCase):
         self.assertIn("Pro from $9.99/mo", rung["tried"])
 
     def test_breach_found_names_sources(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            leakcheck_phone)
+        from nomorals.agents.phone_osint_all_sources import leakcheck_phone
 
         hits = [_FakeHit("Found in 2 breach(es): SourceA, SourceB")]
         rung = leakcheck_phone(
@@ -377,8 +358,7 @@ class LeakCheckPhoneTests(unittest.TestCase):
         self.assertEqual(rung["provenance"], "leak-dependent")
 
     def test_blocked_api_is_blocked_not_not_found(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            leakcheck_phone)
+        from nomorals.agents.phone_osint_all_sources import leakcheck_phone
 
         rung = leakcheck_phone(
             NG, search_fn=lambda phone: ([], "blocked"))
@@ -420,8 +400,7 @@ class NinResellerTests(unittest.TestCase):
             self.assertEqual(fn(US)["status"], "skipped", fn.__name__)
 
     def test_yusbaverifier_submit_then_poll_finds_nin(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            yusbaverifier_nin)
+        from nomorals.agents.phone_osint_all_sources import yusbaverifier_nin
 
         calls = []
 
@@ -445,8 +424,7 @@ class NinResellerTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
     def test_validesk_found_and_masked(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            validesk_nin)
+        from nomorals.agents.phone_osint_all_sources import validesk_nin
 
         payload = {"data": {"nin": "12345678901", "name": "Ada Test"}}
         rung = validesk_nin(NG, session="sess",
@@ -455,8 +433,7 @@ class NinResellerTests(unittest.TestCase):
         self.assertEqual(rung["detail"]["nin_masked"], "•••••••8901")
 
     def test_marthington_401_is_blocked(self):
-        from nomorals.agents.phone_osint_all_sources import (
-            marthington_nin)
+        from nomorals.agents.phone_osint_all_sources import marthington_nin
 
         rung = marthington_nin(
             NG, session="stale",
@@ -495,8 +472,11 @@ class PaksimTests(unittest.TestCase):
 class DeadSitesTests(unittest.TestCase):
     def test_dead_nin_slip_sites_recorded_with_evidence(self):
         from nomorals.agents.phone_osint_all_sources import (
-            DEAD_NIN_SLIP_SITES, DEAD_PAKISTAN_GUIDES,
-            DEAD_KEYLESS_APIS, dead_sites_note)
+            DEAD_KEYLESS_APIS,
+            DEAD_NIN_SLIP_SITES,
+            DEAD_PAKISTAN_GUIDES,
+            dead_sites_note,
+        )
 
         sites = " ".join(d["site"] for d in DEAD_NIN_SLIP_SITES)
         for name in ("XpressVerify", "AnyVerify", "idfinder.com.ng",
@@ -548,8 +528,7 @@ class NumverifyFreeTierTests(unittest.TestCase):
 
 class TwilioSharedCallTests(unittest.TestCase):
     def test_lookup_number_with_creds_uses_one_call(self):
-        from nomorals.connectors.twilio import (
-            lookup_number_with_creds)
+        from nomorals.connectors.twilio import lookup_number_with_creds
 
         seen = {}
 
@@ -588,8 +567,7 @@ class TwilioSharedCallTests(unittest.TestCase):
                         .startswith("Basic "))
 
     def test_lookup_number_with_creds_401_becomes_twilio_error(self):
-        from nomorals.connectors.twilio import (
-            TwilioError, lookup_number_with_creds)
+        from nomorals.connectors.twilio import TwilioError, lookup_number_with_creds
 
         class _Resp:
             status = 401
@@ -631,8 +609,7 @@ class ProvisioningTests(unittest.TestCase):
             self.assertIn(service_id, PROVISION_REGISTRY, service_id)
 
     def test_lookup_key_ordering_includes_census_gaps(self):
-        from nomorals.accounts.provisioning import (
-            LOOKUP_KEY_SERVICE_IDS, lookup_key_services)
+        from nomorals.accounts.provisioning import LOOKUP_KEY_SERVICE_IDS, lookup_key_services
 
         for service_id in ("twilio", "telesign", "veripine", "idtra",
                            "veriphone", "ipqualityscore"):
@@ -643,8 +620,7 @@ class ProvisioningTests(unittest.TestCase):
             self.assertIn(service_id, ids, service_id)
 
     def test_twilio_entry_names_both_env_keys(self):
-        from nomorals.accounts.provisioning import (
-            get_provision_service)
+        from nomorals.accounts.provisioning import get_provision_service
 
         svc = get_provision_service("twilio")
         self.assertIsNotNone(svc)

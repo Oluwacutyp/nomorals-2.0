@@ -1,6 +1,5 @@
 """Phase 10: cross-cutting integration tests."""
 
-import pytest
 
 
 class TestPulseCatchupWiring:
@@ -36,8 +35,9 @@ class TestImprovementQueueWiring:
         assert 'source="improvement"' in src
 
     def test_queue_accepts_improvement_source(self):
-        from nomorals.agents.upgrade_queue import UpgradeQueue
         # source param must accept arbitrary strings
         import inspect
+
+        from nomorals.agents.upgrade_queue import UpgradeQueue
         sig = inspect.signature(UpgradeQueue.propose)
         assert "source" in sig.parameters

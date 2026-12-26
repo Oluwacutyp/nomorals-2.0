@@ -13,11 +13,9 @@ audit record, or a log line.
 
 from __future__ import annotations
 
-import logging
 import os
 import tempfile
 import unittest
-from typing import Any
 from unittest import mock
 
 from nomorals.accounts import provisioning

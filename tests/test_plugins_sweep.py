@@ -11,19 +11,14 @@ from __future__ import annotations
 
 import json
 import tempfile
-import time
 import unittest
-import zipfile
 from pathlib import Path
 
 from nomorals.plugins import (
-    AlreadyInstalled,
     DependencyError,
     HookResults,
     IncompatibleEngine,
-    InstalledPlugin,
     LoadError,
-    LoadedPlugin,
     ManifestError,
     NotInstalled,
     PermissionDenied,
@@ -32,7 +27,6 @@ from nomorals.plugins import (
     PluginError,
     PluginHookBus,
     PluginKV,
-    PluginManifest,
     PluginRegistry,
     PluginTimeout,
     call_entry,
@@ -44,11 +38,10 @@ from nomorals.plugins import (
     render_plugin_card,
     render_plugin_table,
     satisfies_version,
-    unload_plugin,
     validate_against_schema,
     version_key,
 )
-from nomorals.plugins.wiring import _make_chatter, make_audit, make_notifier
+from nomorals.plugins.wiring import _make_chatter, make_notifier
 
 
 def _plugin_dir(base: Path, name: str = "demo", version: str = "1.0.0",

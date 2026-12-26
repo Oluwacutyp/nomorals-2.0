@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 
+from nomorals.core.errors import ValidationError
 from nomorals.core.logging_setup import (
     LogCapture,
     RedactionFilter,
@@ -33,10 +34,8 @@ from nomorals.core.tasks import (
     RetryPolicy,
     Task,
     TaskGraph,
-    TaskKind,
     TaskState,
 )
-from nomorals.core.errors import ValidationError
 
 
 class TestLogContext(unittest.TestCase):

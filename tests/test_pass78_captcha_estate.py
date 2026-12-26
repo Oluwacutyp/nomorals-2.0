@@ -652,6 +652,7 @@ def test_status_surfaces_local_availability_honestly(monkeypatch):
 
 def test_cli_status_includes_local_backend(capsys):
     from types import SimpleNamespace
+
     from nomorals.cmdline.commands.captcha import _cmd_captcha
     args = SimpleNamespace(captcha_action="status", json=True)
     ctx = SimpleNamespace(settings=None)
@@ -665,7 +666,10 @@ def test_cli_status_includes_local_backend(capsys):
 
 def _pending():
     from nomorals.accounts.creator import (
-        AccountCheckpoint, AccountCheckpointPending, CheckpointKind)
+        AccountCheckpoint,
+        AccountCheckpointPending,
+        CheckpointKind,
+    )
     return AccountCheckpointPending(AccountCheckpoint(
         id="cp-test", kind=CheckpointKind.CAPTCHA, title="captcha",
         instructions="solve it", service="testsvc"))
@@ -674,10 +678,8 @@ def _pending():
 # ── (g) signup driver seam (injected, composition-wired) ─────────────────
 
 def test_signup_driver_local_attempt_precedes_checkpoint():
-    from nomorals.accounts.creator import AccountCheckpointPending
     from nomorals.accounts.identity_bank import IdentityBank
-    from nomorals.accounts.signup_driver import (
-        SignupAttemptStore, SignupDriver)
+    from nomorals.accounts.signup_driver import SignupAttemptStore, SignupDriver
     from nomorals.storage.db import Database
 
     db = Database(":memory:")
@@ -719,8 +721,7 @@ def test_signup_driver_local_attempt_precedes_checkpoint():
 def test_signup_driver_without_local_attempt_still_checkpoints():
     from nomorals.accounts.creator import AccountCheckpointPending  # noqa: F401 - pytest.raises target
     from nomorals.accounts.identity_bank import IdentityBank
-    from nomorals.accounts.signup_driver import (
-        SignupAttemptStore, SignupDriver)
+    from nomorals.accounts.signup_driver import SignupAttemptStore, SignupDriver
     from nomorals.storage.db import Database
 
     db = Database(":memory:")

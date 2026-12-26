@@ -12,7 +12,6 @@ from nomorals.core.policy import CapabilitySet
 from nomorals.core.result import Err, Ok
 from nomorals.llm.base import Message
 
-
 # ── fakes ─────────────────────────────────────────────────────────────
 
 
@@ -526,7 +525,6 @@ from nomorals.agents.orchestration.bridge import (
     maybe_run_agentic,
 )
 from nomorals.agents.orchestration.planner_bridge import (
-    PlannerBridge,
     model_steps_to_plan,
     observation_from_result,
 )
@@ -669,7 +667,6 @@ def test_is_model_available():
 
 def test_maybe_run_agentic_returns_none_without_model(monkeypatch):
     """No model → None → rigid pipeline handles it. Exact commands bypass."""
-    import os
     monkeypatch.setenv("NM_AGENTIC_MODE", "1")
     reg = _bridge_registry()
     # llm=None must fall through, not crash

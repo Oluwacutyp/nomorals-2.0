@@ -59,13 +59,10 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.agents.scheduler import Scheduler
 from nomorals.core.policy import CapabilitySet
 from nomorals.storage.db import Database
 from nomorals.tools.registry import ToolRegistry
-
 
 # ── harness ──────────────────────────────────────────────────────────
 
@@ -315,19 +312,24 @@ def _collect_ensure_bindings(ctx, sched):
     """Execute every built-in ensure_* job registration against the
     scratch scheduler; return ({(tool, args-json): job name}, errors)."""
     from nomorals.agency.wiring import ensure_agency_shift_job
+    from nomorals.agents.afternoon_pulse import ensure_afternoon_pulse_job
+    from nomorals.agents.betdesk.jobs import ensure_betdesk_jobs
+
+    # Wave-12E second layer: variable-tool registrars that landed
+    # after the contract; executed here so their bindings are
+    # bind-checked like every other family, not waived.
+    from nomorals.agents.cognition import ensure_cognitive_loop_job
     from nomorals.agents.dayrecord import ensure_day_derivation_job
-    from nomorals.agents.delegation_manager import (
-        ensure_delegation_manager_job)
+    from nomorals.agents.delegation_manager import ensure_delegation_manager_job
+    from nomorals.agents.evening_pulse import ensure_evening_pulse_job
     from nomorals.agents.group_rhythm import ensure_group_rhythm_job
+    from nomorals.agents.improvement import ensure_braineval_job
+    from nomorals.agents.marketdesk.jobs import ensure_marketdesk_jobs
     from nomorals.agents.modes import ensure_agent_modes_tick_job
     from nomorals.agents.morning_briefing import ensure_briefing_job
-    from nomorals.agents.morning_pulse import (
-        ensure_pulse_job, ensure_pulse_jobs)
+    from nomorals.agents.morning_pulse import ensure_pulse_job, ensure_pulse_jobs
+    from nomorals.agents.motivation import ensure_motivation_jobs
     from nomorals.agents.news_jobs import ensure_news_jobs
-    from nomorals.agents.betdesk.jobs import ensure_betdesk_jobs
-    from nomorals.agents.marketdesk.jobs import ensure_marketdesk_jobs
-    from nomorals.agents.afternoon_pulse import ensure_afternoon_pulse_job
-    from nomorals.agents.evening_pulse import ensure_evening_pulse_job
     from nomorals.agents.offline_host import ensure_offline_sync_job
     from nomorals.agents.outcome_steward import ensure_outcome_steward_job
     from nomorals.agents.research_loop import ensure_research_job
@@ -341,8 +343,8 @@ def _collect_ensure_bindings(ctx, sched):
     from nomorals.autonomy.presence import ensure_heartbeat_job
     from nomorals.autonomy.unified import ensure_unified_scheduler_job
     from nomorals.backup.jobs import ensure_backup_jobs
-    from nomorals.cognition.calibration_loop import (
-        ensure_calibration_loop_job)
+    from nomorals.books.jobs import ensure_story_jobs
+    from nomorals.cognition.calibration_loop import ensure_calibration_loop_job
     from nomorals.cognition.failure_loop import ensure_failure_loop_job
     from nomorals.commerce.dunning import ensure_dunning_job
     from nomorals.community.digest import ensure_group_ritual_job
@@ -351,37 +353,27 @@ def _collect_ensure_bindings(ctx, sched):
     from nomorals.games.tournaments_seasons import ensure_season_tick_job
     from nomorals.health.drift import ensure_health_drift_job
     from nomorals.immune.wiring import ensure_immune_sampler_job
-    from nomorals.media.explore.jobs import ensure_explore_jobs
-    from nomorals.media.source_jobs import ensure_source_health_jobs
-    from nomorals.memory.cadence import ensure_consolidation_job
-    from nomorals.agents.improvement import ensure_braineval_job
-    from nomorals.agents.motivation import ensure_motivation_jobs
-    from nomorals.missions.golden import (
-        ensure_golden_job, ensure_mission_health_job)
-    from nomorals.tools.models_provision import ensure_provisioning_job
-    # Wave-12E second layer: variable-tool registrars that landed
-    # after the contract; executed here so their bindings are
-    # bind-checked like every other family, not waived.
-    from nomorals.agents.cognition import ensure_cognitive_loop_job
-    from nomorals.books.jobs import ensure_story_jobs
     from nomorals.learn.jobs import ensure_learn_due_job
     from nomorals.legacy.jobs import ensure_legacy_watch_job
     from nomorals.legal.jobs import ensure_legal_jobs
     from nomorals.marketing.jobs import ensure_marketing_jobs
-    from nomorals.power.jobs import ensure_power_tick_job
-    from nomorals.storage.health import ensure_housekeeping_job
-    from nomorals.sync.jobs import ensure_sync_job
-    from nomorals.tools.autonomy import ensure_organ_bus_drain_job
-    from nomorals.travel.watchers import (
-        ensure_schedule as ensure_price_watch_schedule)
+    from nomorals.media.explore.jobs import ensure_explore_jobs
+    from nomorals.media.source_jobs import ensure_source_health_jobs
+    from nomorals.memory.cadence import ensure_consolidation_job
+    from nomorals.missions.golden import ensure_golden_job, ensure_mission_health_job
     from nomorals.missions.render_driver import ensure_render_tick_job
+    from nomorals.power.jobs import ensure_power_tick_job
     from nomorals.shows.scheduling import ensure_show_schedule_job
     from nomorals.social.chat.group_backup import ensure_group_backup_job
-    from nomorals.social.chat.group_roster_diff import (
-        ensure_group_roster_diff_job)
+    from nomorals.social.chat.group_roster_diff import ensure_group_roster_diff_job
     from nomorals.social.chat.whatsapp_digest import ensure_group_digest_job
+    from nomorals.storage.health import ensure_housekeeping_job
     from nomorals.storage.parity import ensure_shadow_parity_job
+    from nomorals.sync.jobs import ensure_sync_job
+    from nomorals.tools.autonomy import ensure_organ_bus_drain_job
+    from nomorals.tools.models_provision import ensure_provisioning_job
     from nomorals.training.continual_driver import ensure_continual_update_job
+    from nomorals.travel.watchers import ensure_schedule as ensure_price_watch_schedule
     from nomorals.workspace.rooms import ensure_rooms_tick_job
 
     calls = [

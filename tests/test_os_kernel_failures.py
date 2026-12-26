@@ -16,8 +16,6 @@ behavior.  Probed live first (nm-tail80-verify/probes.py).
 """
 import threading
 
-import pytest
-
 from nomorals.core.events import EventBus
 from nomorals.os.kernel import OSKernel
 

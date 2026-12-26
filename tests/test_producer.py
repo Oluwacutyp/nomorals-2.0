@@ -148,6 +148,7 @@ def test_energy_score_ordering():
 
 def test_produce_from_description_never_raises(tmp_path):
     from unittest.mock import MagicMock
+
     from nomorals.media.producer import Producer
 
     ctx = MagicMock()

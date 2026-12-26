@@ -42,9 +42,9 @@ from __future__ import annotations
 import ast
 import os
 import random
-import time
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any

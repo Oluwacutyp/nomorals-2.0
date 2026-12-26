@@ -3,8 +3,7 @@ honest errors. Local computation only — no network."""
 import unittest
 from datetime import date
 
-from nomorals.tools.prayer import (PRAYER_QUERY_METHODS,
-                                   format_prayer_query, prayer_query)
+from nomorals.tools.prayer import PRAYER_QUERY_METHODS, format_prayer_query, prayer_query
 
 LAGOS = {"lat": 6.5244, "lon": 3.3792, "tz": "Africa/Lagos"}
 

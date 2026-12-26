@@ -51,8 +51,8 @@ from nomorals.browser.click_solver import (
 from nomorals.browser.cloudflare_solver import CloudflareSolver
 from nomorals.browser.kind_solvers import kind_solver_for, registered_kinds
 from nomorals.browser.ocr_solver import (
-    LocalOcrBackend,
     ImageCaptchaSolver,
+    LocalOcrBackend,
     ocr_status,
     read_captcha_text,
 )

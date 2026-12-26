@@ -309,8 +309,8 @@ def test_scan_remainder_is_exactly_exclusions():
 
 
 def test_ledger_file_clean():
-    from nomorals.tools import error_scan as es
     import nomorals.tools.registry_failures as lf
+    from nomorals.tools import error_scan as es
 
     es._noqa_suppresses = lambda line, rule: False
     try:

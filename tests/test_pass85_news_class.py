@@ -439,8 +439,8 @@ class ToolAndJobTests(unittest.TestCase):
         self.assertEqual(rows[0]["n"], 2)
 
     def test_poll_job_registers_executes_and_is_idempotent(self):
-        from nomorals.agents.scheduler import Scheduler
         from nomorals.agents.news_jobs import ensure_news_jobs
+        from nomorals.agents.scheduler import Scheduler
         from nomorals.core.http import HttpClient
 
         class _SchedNotifier:

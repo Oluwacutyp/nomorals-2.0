@@ -166,9 +166,9 @@ class FakeTelegramAdapter:
 @pytest.fixture(scope="module")
 def rig(tmp_path_factory):
     from nomorals.agents.context import build_context
-    from nomorals.social.chat import baileys_guard
     from nomorals.agents.partner_runtime import PartnerRuntime
     from nomorals.core.config import load_settings
+    from nomorals.social.chat import baileys_guard
     from nomorals.social.chat.gateway import ChatGateway
     from nomorals.social.chat.local import LocalAdapter
     from nomorals.social.pairing import AccountRecord

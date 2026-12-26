@@ -20,7 +20,7 @@ from typing import Any
 from unittest import mock
 
 from nomorals.agents.context import build_context
-from nomorals.agents.partner_runtime import PartnerBrain, PresenceOutcome, PartnerRuntime
+from nomorals.agents.partner_runtime import PartnerBrain, PartnerRuntime, PresenceOutcome
 from nomorals.core.config import load_settings
 from nomorals.llm.base import LLMResponse, Message, SamplingParams
 from nomorals.partner.mood import MoodEngine

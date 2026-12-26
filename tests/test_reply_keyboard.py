@@ -14,8 +14,6 @@
 from __future__ import annotations
 
 import unittest
-from types import SimpleNamespace
-from unittest import mock
 
 from nomorals.social.chat.base import ChatRef
 from nomorals.social.chat.gateway import ChatGateway

@@ -2,7 +2,6 @@
 
 import time
 import unittest
-from types import SimpleNamespace
 
 from nomorals.social.chat.base import ChatRef, SendResult
 from nomorals.social.chat.outbox import Outbox, parse_since

@@ -19,14 +19,13 @@ could set it.  This pass exposes it end to end:
 """
 
 import io
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 
 import pytest
 
 from nomorals.agents.scheduler import Scheduler, parse_routine_word
 from nomorals.storage.db import Database
-
 
 # ── harness (mirrors test_pass71_scheduler_truth) ────────────────────
 

@@ -10,7 +10,6 @@ import unittest
 from types import SimpleNamespace
 
 from nomorals.core.result import Err, Ok
-from nomorals.tools.registry import CapabilitySet
 from nomorals.research.pipeline import (
     COST_TABLE,
     ResearchBudget,
@@ -20,6 +19,7 @@ from nomorals.research.pipeline import (
     run_job,
 )
 from nomorals.storage.db import Database
+from nomorals.tools.registry import CapabilitySet
 
 
 class _ScriptedRegistry:

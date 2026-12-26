@@ -119,7 +119,11 @@ def test_profile_cli_and_tool(tmp_path):
 
 def test_profile_help_entries():
     from nomorals.social.chat.control import (
-        CONTROL_COMMANDS, LIST_ONELINERS, PUBLIC_COMMANDS, detailed_help)
+        CONTROL_COMMANDS,
+        LIST_ONELINERS,
+        PUBLIC_COMMANDS,
+        detailed_help,
+    )
 
     assert "profile" in CONTROL_COMMANDS
     assert "profile" in LIST_ONELINERS
@@ -249,8 +253,11 @@ def test_preferences_legacy_file_migrates(tmp_path):
 
 def test_provider_override_scoped_per_profile(tmp_path):
     from nomorals.agents.context import (
-        clear_provider_override, persist_provider_override,
-        provider_route_for_profile, read_provider_override)
+        clear_provider_override,
+        persist_provider_override,
+        provider_route_for_profile,
+        read_provider_override,
+    )
 
     db = _db(tmp_path)
     persist_provider_override(db, "groq", ["openai"], profile_id="devon")
@@ -345,8 +352,7 @@ def test_total_recall_attributes_other_chats_under_silent(tmp_path):
 
 def test_registry_denies_capabilityless_tools():
     from nomorals.core.policy import CapabilitySet
-    from nomorals.tools.registry import (
-        PUBLIC_CAPABILITYLESS_ALLOWLIST, ToolRegistry)
+    from nomorals.tools.registry import PUBLIC_CAPABILITYLESS_ALLOWLIST, ToolRegistry
 
     assert set(PUBLIC_CAPABILITYLESS_ALLOWLIST) == {"help", "tools_list"}
     reg = ToolRegistry()

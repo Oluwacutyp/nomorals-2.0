@@ -31,9 +31,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import pytest
-
-
 # ── helpers ───────────────────────────────────────────────────────────
 
 
@@ -122,8 +119,7 @@ def test_download_failure_degrades_the_source(tmp_path):
 
 
 def test_repeated_failures_sink_a_source_in_ordered_for(tmp_path):
-    from nomorals.media.source_registry import (
-        Licence, SourceDescriptor, SourceRegistry, TrustTier)
+    from nomorals.media.source_registry import Licence, SourceDescriptor, SourceRegistry, TrustTier
 
     reg = SourceRegistry()
     good = SourceDescriptor(
@@ -252,9 +248,10 @@ def test_verified_candidate_is_promoted_by_the_health_loop(tmp_path):
 
 
 def test_download_from_unknown_host_records_a_candidate(tmp_path):
+    import hashlib
+
     from nomorals.media.download_kit import ResumeReport
     from nomorals.media.downloader import MediaDownloader
-    import hashlib
 
     reg = _seeded()
     dl = MediaDownloader(_ctx(tmp_path), source_registry=reg,

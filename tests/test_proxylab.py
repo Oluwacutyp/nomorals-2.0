@@ -12,9 +12,9 @@ import types
 import unittest
 from pathlib import Path
 
+from nomorals.tools import proxy as PX
 from nomorals.tools import proxylab as PL
 from nomorals.tools import proxysources as PS
-from nomorals.tools import proxy as PX
 from nomorals.tools import ssh_socks as SS
 
 

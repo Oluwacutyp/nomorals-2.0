@@ -38,7 +38,6 @@ from nomorals.community.welcome_moderation import (
     Moderator,
 )
 
-
 # ══ strikefix boundaries ═══════════════════════════════════════
 
 class TestStrikefixBoundaries:

@@ -52,14 +52,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import nomorals.agents.coding as coding_module
-import nomorals.agents.roles as roles
 from nomorals.agents.coding import CodingAgent, CodingResult
 from nomorals.agents.orchestrator import Plan, PlanStep
 from nomorals.agents.reasoning import review_text
 from nomorals.agents.roles import MissionCodingAgent
 from nomorals.missions.runner import _serialize_plan
 from nomorals.storage.db import Database
-
 
 # ── fakes ────────────────────────────────────────────────────────────
 

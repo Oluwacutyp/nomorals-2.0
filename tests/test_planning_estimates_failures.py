@@ -42,10 +42,7 @@ handler at all: triggers use bad inputs, closed connections,
 and ``unittest.mock.patch`` instead of swallowing.
 """
 
-from pathlib import Path
 from unittest.mock import patch
-
-import pytest
 
 from nomorals.planning import estimates as E
 

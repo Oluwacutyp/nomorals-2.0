@@ -29,13 +29,11 @@ from nomorals.partner import (
     AffectScorer,
     BackgroundSelector,
     DenialLog,
-    DialogueExample,
     EmotionSpike,
     LexiconFeed,
     MoodEngine,
     PartnerContextBuilder,
     PartnerResponder,
-    Persona,
     Relationship,
     TypingPlan,
     affect_to_events,
@@ -56,7 +54,6 @@ from nomorals.partner import (
 )
 from nomorals.partner.chat_profile import _activity_label, _vibe_label
 from nomorals.partner.mood import MOOD_PAD
-
 
 # ── affect ───────────────────────────────────────────────────────────────────
 

@@ -4,9 +4,9 @@ import os
 import tempfile
 import unittest
 
+from nomorals.agents.plan_mode import CodePlan
 from nomorals.agents.plan_spec import (
     BACKEND_INCLUDED_BLOCK,
-    PlanSpec,
     SpecStore,
     diff_specs,
     inject_backend_included,
@@ -14,7 +14,6 @@ from nomorals.agents.plan_spec import (
     render_spec,
     should_backend_include,
 )
-from nomorals.agents.plan_mode import CodePlan
 
 
 def _isolate_store(test):
@@ -200,6 +199,7 @@ class PlanToSpecTests(unittest.TestCase):
 class CodingAgentSpecTests(unittest.TestCase):
     def _agent(self):
         from unittest.mock import MagicMock
+
         from nomorals.agents.coding import CodingAgent
         ctx = MagicMock()
         agent = CodingAgent(ctx, root=tempfile.mkdtemp())

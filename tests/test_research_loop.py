@@ -39,7 +39,6 @@ def _db():
 
 
 def _ctx(db=None, proactive=True):
-    from nomorals.agents.features import FeatureRegistry
 
     db = db or _db()
     partner = SimpleNamespace(proactive_enabled=proactive, quiet_start=22,
@@ -204,7 +203,6 @@ class TopicsTests(unittest.TestCase):
         self.assertEqual(picked, ["beta", "gamma", "alpha"])
 
     def test_contradicted_kg_followups(self):
-        import json
 
         from nomorals.agents.kg import KnowledgeGraph
 

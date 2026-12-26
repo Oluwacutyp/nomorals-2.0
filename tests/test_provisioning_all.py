@@ -115,7 +115,7 @@ def test_opt_in_set_contents():
 
 
 def test_role_models_mapping():
-    from nomorals.books.literary_house import LiteraryHouse, ROLE_ORDER
+    from nomorals.books.literary_house import ROLE_ORDER, LiteraryHouse
     assert set(LiteraryHouse.ROLE_MODELS) == set(ROLE_ORDER)
     small = {"copy_editor", "beta_reader", "archivist", "librarian"}
     standard = {"short_story_writer", "playwright", "screenwriter",

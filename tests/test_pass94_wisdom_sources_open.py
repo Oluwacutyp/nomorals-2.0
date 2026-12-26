@@ -79,7 +79,6 @@ from nomorals.core.http import HttpResponse
 from nomorals.wisdom import ArchiveIngestor, IngestError
 from nomorals.wisdom import ingestor as ing_mod
 
-
 # ── helpers ───────────────────────────────────────────────────────────
 
 
