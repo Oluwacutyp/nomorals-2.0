@@ -3266,5 +3266,226 @@ class BoardDeliveryRemediationTests(unittest.TestCase):
                       endpoint)
 
 
+
+class BoardDeliveryRemediationExecuteTests(unittest.TestCase):
+    def _partial(self):
+        encoded = _encode()
+        partial = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(fail_chunks=(2,)))["record"]
+        return encoded, partial
+
+    def _execute_spec(self, encoded, records, **over):
+        delivery = _delivery_spec(encoded)
+        spec = {
+            "records": records,
+            "envelopes": [encoded["envelope"]],
+            "now": "2026-12-25T20:12:00Z",
+            "authorized": True,
+            "grants": [delivery["grant"]],
+            "allowed_senders": delivery["allowed_senders"],
+            "allowed_recipients":
+                delivery["allowed_recipients"],
+            "allowed_channels": delivery["allowed_channels"],
+            "policy": delivery["policy"],
+            "chunk_size": delivery["chunk_size"]}
+        spec.update(over)
+        return spec
+
+    def test_execute_replays_partial_ack_not_fixed(self):
+        encoded, partial = self._partial()
+        plan = self_evolving_dev(
+            "board_delivery_remediation_plan",
+            transport={"records": [partial],
+                       "envelopes": [encoded["envelope"]],
+                       "now": "2026-12-25T20:12:00Z"})
+        calls = []
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=self._execute_spec(
+                encoded, [partial], remediation=plan),
+            sender=_live_sender(calls))
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"],
+                         "execution_all_attempted", out)
+        outcomes = {row["action_kind"]: row["outcome"]
+                    for row in out["outcomes"]}
+        self.assertEqual(
+            outcomes["replay_failed_chunks"],
+            "executed_handed_off_ack_pending")
+        self.assertFalse(out["fixed_claimed"])
+        self.assertFalse(out["merge_authorized"])
+        self.assertTrue(out["send_performed_by_injected_seam"])
+        self.assertFalse(
+            out["external_send_performed_by_organ"])
+        self.assertIn(out["execution_hash"],
+                      out["digest_markdown"])
+        for row in out["outcomes"]:
+            self.assertIn(row["outcome"],
+                          out["outcome_vocabulary"])
+        verify = self_evolving_dev(
+            "board_delivery_remediation_execute_verify",
+            transport={"execution": out,
+                       "records_after": out["records_after"],
+                       "envelopes": [encoded["envelope"]]})
+        self.assertTrue(verify["verified"], verify)
+        self.assertFalse(verify["fixed_claimed"])
+        plain = self_evolving_dev(
+            "ask",
+            text="verify board delivery remediation execution",
+            transport={"execution": out,
+                       "records_after": out["records_after"],
+                       "envelopes": [encoded["envelope"]]})
+        self.assertTrue(plain["verified"], plain)
+
+    def test_execute_requires_strict_authorize_and_sender(self):
+        encoded, partial = self._partial()
+        for over in ({"authorized": False},
+                     {"authorized": "true"},
+                     {"authorized": 1}):
+            out = self_evolving_dev(
+                "board_delivery_remediation_execute",
+                transport=self._execute_spec(
+                    encoded, [partial], **over),
+                sender=_live_sender())
+            self.assertFalse(out["ok"], over)
+        spec = self._execute_spec(encoded, [partial])
+        del spec["authorized"]
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=spec, sender=_live_sender())
+        self.assertFalse(out["ok"])
+        # Plain words can never authorize.
+        plain = self_evolving_dev(
+            "ask", text="execute board delivery remediation",
+            transport=self._execute_spec(
+                encoded, [partial], authorized=False))
+        self.assertFalse(plain["ok"], plain)
+        # HTTP shape: authorized but no injected sender seam
+        # skips named, record intact, nothing faked.
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=self._execute_spec(encoded, [partial]))
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"],
+                         "execution_none_attempted")
+        self.assertIn("skipped_sender_not_injected",
+                      [row["outcome"]
+                       for row in out["outcomes"]])
+        self.assertEqual(out["records_after"], [partial])
+        self.assertFalse(out["send_performed_by_injected_seam"])
+
+    def test_execute_missing_target_and_skips_named(self):
+        encoded = _encode()
+        spec = self._execute_spec(
+            encoded, [],
+            expected=[{"recipient": "Striker",
+                       "channel": "telegram",
+                       "envelope_hash":
+                           encoded["envelope"]
+                           ["envelope_hash"]}])
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=spec, sender=_live_sender())
+        self.assertTrue(out["ok"], out)
+        outcomes = {row["action_kind"]: row["outcome"]
+                    for row in out["outcomes"]}
+        self.assertEqual(
+            outcomes["deliver_missing_target"],
+            "executed_handed_off_ack_pending")
+        self.assertEqual(len(out["records_after"]), 1)
+        # No grant supplied: skipped named, nothing sent.
+        spec = self._execute_spec(
+            encoded, [], grants=[],
+            expected=[{"recipient": "Striker",
+                       "channel": "telegram",
+                       "envelope_hash":
+                           encoded["envelope"]
+                           ["envelope_hash"]}])
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=spec, sender=_live_sender())
+        self.assertIn("skipped_grant_not_supplied",
+                      [row["outcome"]
+                       for row in out["outcomes"]])
+        self.assertEqual(out["records_after"], [])
+
+    def test_execute_fixture_ack_never_live_or_fixed(self):
+        encoded, partial = self._partial()
+
+        def fixture_sender(channel, recipient, chunk, index,
+                           count, envelope_id):
+            return {"ok": True, "external_ref": f"fx-{index}"}
+
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=self._execute_spec(encoded, [partial]),
+            sender=fixture_sender)
+        self.assertTrue(out["ok"], out)
+        outcomes = {row["action_kind"]: row
+                    for row in out["outcomes"]}
+        row = outcomes["replay_failed_chunks"]
+        self.assertEqual(row["outcome"],
+                         "executed_fixture_not_live")
+        self.assertEqual(row["proof_level"], "encoded")
+        self.assertFalse(out["fixed_claimed"])
+        self.assertIn("fixture != live", out["proof_note"])
+        self.assertIn("ack != fixed", out["proof_note"])
+
+    def test_execute_supplied_plan_must_verify(self):
+        encoded, partial = self._partial()
+        plan = self_evolving_dev(
+            "board_delivery_remediation_plan",
+            transport={"records": [partial],
+                       "envelopes": [encoded["envelope"]],
+                       "now": "2026-12-25T20:12:00Z"})
+        forged = {**plan, "verdict": "remediation_none"}
+        calls = []
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=self._execute_spec(
+                encoded, [partial], remediation=forged),
+            sender=_live_sender(calls))
+        self.assertFalse(out["ok"], out)
+        self.assertEqual(calls, [])  # nothing executed
+        verify = self_evolving_dev(
+            "board_delivery_remediation_execute_verify",
+            transport={"execution": {"schema": "nope"},
+                       "records_after": []})
+        self.assertFalse(verify["ok"])
+
+    def test_execute_secret_bounds_endpoint_parity(self):
+        encoded, partial = self._partial()
+        secret = "sk-" + "A" * 40
+        leaky = copy.deepcopy(partial)
+        leaky["note"] = secret
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=self._execute_spec(encoded, [leaky]),
+            sender=_live_sender())
+        self.assertFalse(out["ok"])
+        self.assertNotIn(secret, json.dumps(out))
+        named = self._execute_spec(encoded, [partial])
+        named["sender"] = "telegram"
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=named, sender=_live_sender())
+        self.assertFalse(out["ok"])
+        status = self_evolving_dev()
+        for action in (
+                "board_delivery_remediation_execute",
+                "board_delivery_remediation_execute_verify"):
+            self.assertIn(action, status["actions"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("board_delivery_remediation_execute",
+                      endpoint)
+        self.assertIn(
+            "board_delivery_remediation_execute_verify",
+            endpoint)
+
+
 if __name__ == "__main__":
     unittest.main()

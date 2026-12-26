@@ -112,6 +112,20 @@ Hard bounds, stated in every relevant output:
   re-reconciled, and ``board_delivery_remediation_verify``
   re-derives the plan and names drift. Pure reads over POST;
   planning executes nothing and upgrades no proof.
+* Board delivery remediation execution is the execute
+  successor: ``board_delivery_remediation_execute`` runs
+  only the plan steps marked requires_strict_grant whose
+  action kind is replay/deliver-shaped, through
+  board_delivery_deliver under strict-boolean authorization,
+  a fresh grant bound to the envelope, allowlists and a
+  sender callable injected in code (plain words/HTTP have
+  no seam and can never authorize); a supplied plan must
+  hash-verify and re-derive first, every other step is
+  skipped named with its record intact, and an ack is
+  evidence never the finding fixed -- the receipt carries
+  a post-execution re-reconcile and fixed is never claimed.
+  ``board_delivery_remediation_execute_verify`` re-derives
+  the receipt and post-execution reconcile, naming drift.
 """
 
 from __future__ import annotations
@@ -140,7 +154,10 @@ __all__ = [
     "board_delivery_ack", "board_delivery_reconcile",
     "board_delivery_reconcile_verify",
     "board_delivery_remediation_plan",
-    "board_delivery_remediation_verify", "remember_lesson",
+    "board_delivery_remediation_verify",
+    "board_delivery_remediation_execute",
+    "board_delivery_remediation_execute_verify",
+    "remember_lesson",
     "run_experiment", "run_live_experiment", "self_evolving_dev",
     "verify_receipt",
     "register",
@@ -4054,13 +4071,15 @@ def board_transport_receipt(spec: Any) -> dict[str, Any]:
 # evidence_class="live") never advances proof past encoded.
 
 _DELIVERY_WRITE_ACTIONS = ("board_delivery_deliver",
-                           "board_delivery_ack")
+                           "board_delivery_ack",
+                           "board_delivery_remediation_execute")
 _DELIVERY_READ_ACTIONS = ("board_delivery_status",
                           "board_delivery_replay_plan",
                           "board_delivery_reconcile",
                           "board_delivery_reconcile_verify",
                           "board_delivery_remediation_plan",
-                          "board_delivery_remediation_verify")
+                          "board_delivery_remediation_verify",
+                          "board_delivery_remediation_execute_verify")
 _DELIVERY_STATUSES = (
     "handed_off", "pending_ack", "received", "applied",
     "partial_delivery_dead_lettered", "dead_lettered",
@@ -5800,6 +5819,453 @@ def board_delivery_remediation_verify(spec: Any,
             "merge_authorized": False, "gain_claimed": False}
 
 
+# --- Board delivery remediation execute: successor to plan. ---
+# Only plan steps marked requires_strict_grant whose action
+# kind is replay/deliver-shaped execute, and only through
+# board_delivery_deliver: strict-boolean authorization for
+# the batch, a fresh grant bound to the envelope, sender/
+# recipient/channel allowlists, and a sender callable
+# injected in code (HTTP/plain words have no seam and can
+# never authorize). A supplied plan must hash-verify and
+# re-derive against current records before anything moves;
+# execution runs the re-derived plan, never supplied steps.
+# Every other step is skipped named with its record intact,
+# never faked. An ack arriving during execution is ack
+# evidence, never the finding fixed: the receipt carries a
+# post-execution re-reconcile and fixed is never claimed.
+# Verify re-derives the receipt hash and the post-execution
+# reconcile from the records supplied again, naming drift.
+
+_BOARD_REMEDIATION_EXECUTE_SCHEMA = \
+    "experiment-board-delivery-remediation-execution/1"
+_MAX_BOARD_REMEDIATION_EXECUTE_ATTEMPTS = 32
+_BOARD_EXECUTABLE_ACTION_KINDS = (
+    "replay_failed_chunks", "resend_missing_chunks",
+    "await_or_replay_ack", "deliver_missing_target")
+_BOARD_EXECUTE_OUTCOMES = (
+    "executed_ack_verified_applied",
+    "executed_ack_verified_received",
+    "executed_fixture_not_live",
+    "executed_handed_off_ack_pending",
+    "executed_still_dead_lettered",
+    "executed_status_named",
+    "covered_by_prior_step",
+    "skipped_not_executable_named",
+    "skipped_record_not_found",
+    "skipped_envelope_not_supplied",
+    "skipped_grant_not_supplied",
+    "skipped_sender_not_injected",
+    "skipped_not_replayable_named",
+    "skipped_attempt_cap",
+    "failed_named")
+
+
+def _board_execute_outcome(record: dict[str, Any]) -> str:
+    status = record.get("status")
+    proof = record.get("proof_level")
+    if status == "applied" and proof == "applied":
+        return "executed_ack_verified_applied"
+    if status == "received" and proof == "received":
+        return "executed_ack_verified_received"
+    if str(status or "").startswith("fixture_"):
+        return "executed_fixture_not_live"
+    if status in ("handed_off", "pending_ack",
+                  "ack_timeout_pending_retry"):
+        return "executed_handed_off_ack_pending"
+    if status in ("partial_delivery_dead_lettered",
+                  "dead_lettered", "rejected_dead_lettered",
+                  "ack_timeout_dead_lettered"):
+        return "executed_still_dead_lettered"
+    return "executed_status_named"
+
+
+def _board_grant_for(spec: dict[str, Any],
+                     envelope_hash: Any) -> dict[str, Any] | None:
+    grants = spec.get("grants")
+    if isinstance(grants, dict):
+        grant = grants.get(envelope_hash)
+        return grant if isinstance(grant, dict) else None
+    if isinstance(grants, list):
+        for grant in grants:
+            if isinstance(grant, dict) and grant.get(
+                    "envelope_hash") == envelope_hash:
+                return grant
+        return None
+    grant = spec.get("grant")
+    if isinstance(grant, dict) and grant.get(
+            "envelope_hash") == envelope_hash:
+        return grant
+    return None
+
+
+def board_delivery_remediation_execute(
+        spec: Any, sender: Any = None,
+        clock: Any = None) -> dict[str, Any]:
+    """Execute authorized replay/deliver remediation steps.
+
+    Strict-boolean ``authorized`` plus, per envelope, a
+    fresh board_delivery grant and allowlists, all checked
+    again inside board_delivery_deliver before any chunk
+    moves; the sender is a callable injected in code only.
+    Skipped steps keep their records; ack != fixed.
+    """
+    coerced, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(coerced, dict):
+        return _err("bad_input", "transport must be an object")
+    spec = coerced
+    if "sender" in spec or "sender_seam" in spec:
+        return _err("bad_input",
+                    "sender seam must be injected in code as "
+                    "a callable, never named in JSON data")
+    secret = _secret_value_scan(spec)
+    if secret:
+        return _err("bad_input", secret)
+    if spec.get("authorized") is not True:
+        return _err(
+            "refused",
+            "remediation execution requires strict-boolean "
+            "authorized=true; plain words and HTTP callers "
+            "can never authorize a send")
+    supplied = spec.get("remediation") or spec.get("plan")
+    if supplied is not None:
+        check = board_delivery_remediation_verify(
+            {"remediation": supplied,
+             "records": spec.get("records"),
+             "record": spec.get("record"),
+             "envelopes": spec.get("envelopes"),
+             "envelope": spec.get("envelope")}, clock)
+        if not check.get("ok"):
+            return check
+        if not check.get("verified"):
+            return _err(
+                "refused",
+                "supplied remediation plan does not verify "
+                "against current records ("
+                + ",".join(check.get("mismatches") or [])
+                + "); nothing was executed")
+    parsed, max_steps, problem = _board_remediation_inputs(
+        spec, clock)
+    if problem:
+        return _err("bad_input", problem)
+    assert parsed is not None and max_steps is not None
+    # Execute the re-derived plan, never supplied step fields.
+    plan = _board_remediation_core(parsed, max_steps)
+    plan_hash = _hash(plan)
+    if supplied is not None and supplied.get(
+            "plan_hash") != plan_hash:
+        return _err(
+            "refused",
+            "supplied remediation plan does not match the "
+            "plan re-derived at execution time; nothing "
+            "was executed")
+    now = parsed["now"]
+    records_after = list(parsed["records"])
+    record_by_hash = {
+        record.get("record_hash"): record
+        for record in records_after
+        if isinstance(record.get("record_hash"), str)}
+    envelope_by_hash = {
+        envelope.get("envelope_hash"): envelope
+        for envelope in parsed["envelopes"]
+        if isinstance(envelope.get("envelope_hash"), str)}
+    outcomes: list[dict[str, Any]] = []
+    executed_keys: dict[Any, dict[str, Any]] = {}
+    attempts = 0
+    for step in plan["steps"]:
+        row: dict[str, Any] = {
+            "step_id": step["step_id"],
+            "finding_kind": step["finding_kind"],
+            "action_kind": step["action_kind"],
+            "record_hash": step["record_hash"],
+            "envelope_hash": step["envelope_hash"],
+            "recipient": step["recipient"],
+            "channel": step["channel"],
+            "outcome": None, "status": None,
+            "proof_level": None, "evidence_class": None,
+            "new_record_hash": None, "error_kind": None}
+        key = (step["record_hash"], step["envelope_hash"],
+               step["recipient"], step["channel"])
+        if not step["requires_strict_grant"] or \
+                step["action_kind"] not in \
+                _BOARD_EXECUTABLE_ACTION_KINDS:
+            row["outcome"] = "skipped_not_executable_named"
+        elif key in executed_keys:
+            row["outcome"] = "covered_by_prior_step"
+            row.update(executed_keys[key])
+        elif attempts >= \
+                _MAX_BOARD_REMEDIATION_EXECUTE_ATTEMPTS:
+            row["outcome"] = "skipped_attempt_cap"
+        else:
+            record = record_by_hash.get(step["record_hash"]) \
+                if step["record_hash"] else None
+            envelope = envelope_by_hash.get(
+                step["envelope_hash"])
+            if envelope is None and step["action_kind"] == \
+                    "deliver_missing_target":
+                for candidate in parsed["envelopes"]:
+                    recipient = _identity(
+                        candidate.get("recipient"))
+                    if recipient and recipient["name"].lower(
+                    ) == str(step["recipient"] or "").lower():
+                        envelope = candidate
+                        break
+            seam = sender.get(step["channel"]) \
+                if isinstance(sender, dict) else sender
+            # Preflight record/envelope/grant/seam/replayable
+            # so a step that cannot run is skipped named with
+            # its original record intact, never half-sent.
+            if step["action_kind"] != \
+                    "deliver_missing_target" and record is None:
+                row["outcome"] = "skipped_record_not_found"
+            elif envelope is None:
+                row["outcome"] = \
+                    "skipped_envelope_not_supplied"
+            elif _board_grant_for(
+                    spec, envelope.get("envelope_hash")
+                    ) is None:
+                row["outcome"] = "skipped_grant_not_supplied"
+            elif not callable(seam):
+                row["outcome"] = "skipped_sender_not_injected"
+            elif record is not None and not _replay_plan(
+                    record, now, envelope)["replayable"]:
+                row["outcome"] = \
+                    "skipped_not_replayable_named"
+            else:
+                attempts += 1
+                deliver_spec = {
+                    "envelope": envelope,
+                    "channel": step["channel"],
+                    "grant": _board_grant_for(
+                        spec, envelope.get("envelope_hash")),
+                    "allowed_senders":
+                        spec.get("allowed_senders"),
+                    "allowed_recipients":
+                        spec.get("allowed_recipients"),
+                    "allowed_channels":
+                        spec.get("allowed_channels"),
+                    "policy": spec.get("policy"),
+                    "chunk_size": spec.get("chunk_size"),
+                    "now": _iso(now)}
+                if record is not None:
+                    deliver_spec["replay_of"] = record
+                delivered = board_delivery_deliver(
+                    deliver_spec, sender, clock)
+                if not delivered.get("ok"):
+                    row["outcome"] = "failed_named"
+                    row["error_kind"] = (
+                        delivered.get("error") or {}).get(
+                        "kind") or "refused"
+                else:
+                    new_record = delivered["record"]
+                    row["outcome"] = _board_execute_outcome(
+                        new_record)
+                    row["status"] = new_record.get("status")
+                    row["proof_level"] = new_record.get(
+                        "proof_level")
+                    row["evidence_class"] = new_record.get(
+                        "evidence_class")
+                    row["new_record_hash"] = new_record.get(
+                        "record_hash")
+                    if record is not None:
+                        records_after = [
+                            new_record if item is record
+                            else item
+                            for item in records_after]
+                    else:
+                        records_after.append(new_record)
+                    record_by_hash[
+                        new_record.get("record_hash")
+                    ] = new_record
+                executed_keys[key] = {
+                    "status": row["status"],
+                    "proof_level": row["proof_level"],
+                    "evidence_class": row["evidence_class"],
+                    "new_record_hash": row["new_record_hash"],
+                    "error_kind": row["error_kind"]}
+        outcomes.append(row)
+    post = _board_delivery_reconcile_core({
+        **parsed, "records": records_after})
+    counts: dict[str, int] = {}
+    for row in outcomes:
+        counts[row["outcome"]] = \
+            counts.get(row["outcome"], 0) + 1
+    executed = sum(1 for row in outcomes
+                   if row["outcome"].startswith("executed_"))
+    skipped = sum(1 for row in outcomes
+                  if row["outcome"].startswith("skipped_"))
+    if not outcomes:
+        verdict = "execution_none"
+    elif executed and not skipped and not counts.get(
+            "failed_named"):
+        verdict = "execution_all_attempted"
+    elif executed:
+        verdict = "execution_partial"
+    else:
+        verdict = "execution_none_attempted"
+    core = {
+        "schema": _BOARD_REMEDIATION_EXECUTE_SCHEMA,
+        "executed_at": _iso(now),
+        "plan_hash": plan_hash,
+        "plan_verdict": plan["verdict"],
+        "reconcile_hash_before": plan["reconcile_hash"],
+        "params": {"reconcile_params":
+                   plan["params"]["reconcile_params"],
+                   "max_steps": max_steps},
+        "summary": {
+            "steps": len(outcomes), "attempts": attempts,
+            "executed": executed, "skipped": skipped,
+            "failed": counts.get("failed_named", 0),
+            "outcome_counts": counts,
+            "post_reconcile_verdict": post["verdict"],
+            "post_reconcile_findings":
+                len(post["findings"])},
+        "outcomes": outcomes, "verdict": verdict,
+        "post_reconcile_hash": _hash(post),
+        "fixed_claimed": False}
+    execution_hash = _hash(core)
+    lines = ["# Board delivery remediation execution", "",
+             f"- verdict: `{verdict}`",
+             f"- executed: {executed}  skipped: {skipped}  "
+             f"failed: {counts.get('failed_named', 0)}",
+             f"- post_reconcile_verdict: `{post['verdict']}` "
+             f"({len(post['findings'])} finding(s))",
+             f"- execution_hash: `{execution_hash}`", ""]
+    for row in outcomes[:50]:
+        lines.append(
+            f"- {row['step_id']} {row['action_kind']} "
+            f"{_reconcile_escape(row['recipient'] or '-')}/"
+            f"{_reconcile_escape(row['channel'] or '-')}: "
+            f"{row['outcome']}")
+    if len(outcomes) > 50:
+        lines.append(f"- ... {len(outcomes) - 50} more "
+                     "outcomes in JSON")
+    lines.append("")
+    lines.append("Skipped steps were not faked and keep "
+                 "their records; an ack is evidence, not "
+                 "the finding fixed -- re-reconcile before "
+                 "claiming remediation. Merge is not "
+                 "authorised.")
+    return {"ok": True,
+            "action": "board_delivery_remediation_execute",
+            **core, "execution_hash": execution_hash,
+            "records_after": records_after,
+            "digest_markdown": "\n".join(lines),
+            "outcome_vocabulary": list(
+                _BOARD_EXECUTE_OUTCOMES),
+            "external_send_performed_by_organ": False,
+            "send_performed_by_injected_seam": bool(executed),
+            "summary_text": (
+                f"Board delivery remediation {verdict}: "
+                f"{executed} executed, {skipped} skipped "
+                "named. Merge is not authorised."),
+            "proof_note": "execution proof follows the "
+                          "delivery ladder; fixture != live, "
+                          "handed_off != delivered, ack != "
+                          "fixed, fixed requires a clean "
+                          "re-reconcile",
+            "merge_authorized": False, "gain_claimed": False}
+
+
+def board_delivery_remediation_execute_verify(
+        spec: Any, clock: Any = None) -> dict[str, Any]:
+    """Pure read: re-derive an execution receipt, name drift.
+
+    The caller supplies the execution receipt and the
+    records_after ledger again; verify recomputes the
+    receipt hash and the post-execution reconcile at the
+    recorded time/params. Executes and sends nothing.
+    """
+    coerced, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(coerced, dict):
+        return _err("bad_input", "transport must be an object")
+    secret = _secret_value_scan(coerced)
+    if secret:
+        return _err("bad_input", secret)
+    supplied = coerced.get("execution")
+    if not isinstance(supplied, dict) or supplied.get(
+            "schema") != _BOARD_REMEDIATION_EXECUTE_SCHEMA:
+        return _err(
+            "bad_input",
+            f"execution must be a "
+            f"{_BOARD_REMEDIATION_EXECUTE_SCHEMA} object from "
+            "board_delivery_remediation_execute")
+    core_fields = ("schema", "executed_at", "plan_hash",
+                   "plan_verdict", "reconcile_hash_before",
+                   "params", "summary", "outcomes",
+                   "verdict", "post_reconcile_hash",
+                   "fixed_claimed")
+    supplied_core = {field: supplied.get(field)
+                     for field in core_fields}
+    mismatches = []
+    try:
+        self_hash_ok = supplied.get("execution_hash") == \
+            _hash(supplied_core)
+    except (TypeError, ValueError):
+        self_hash_ok = False
+    if not self_hash_ok:
+        mismatches.append("execution_hash_mismatch")
+    outcomes = supplied.get("outcomes")
+    if not isinstance(outcomes, list) or any(
+            not isinstance(row, dict)
+            or row.get("outcome") not in
+            _BOARD_EXECUTE_OUTCOMES for row in outcomes):
+        mismatches.append("outcome_vocabulary_mismatch")
+        outcomes = outcomes if isinstance(outcomes, list) \
+            else []
+    if supplied.get("fixed_claimed") is not False:
+        mismatches.append("fixed_claimed_mismatch")
+    recorded = supplied.get("params") or {}
+    reconcile_params = recorded.get("reconcile_params") or {}
+    if not isinstance(recorded, dict) \
+            or not isinstance(reconcile_params, dict) \
+            or _parse_iso(supplied.get("executed_at")) is None:
+        return _err("bad_input",
+                    "execution params/executed_at malformed")
+    replay_spec = {
+        "records": coerced.get("records_after")
+        or coerced.get("records"),
+        "envelopes": coerced.get("envelopes"),
+        "envelope": coerced.get("envelope"),
+        "expected": reconcile_params.get("expected") or [],
+        "stale_after_seconds": reconcile_params.get(
+            "stale_after_seconds", 3600),
+        "now": supplied["executed_at"]}
+    parsed, problem = _reconcile_inputs(replay_spec, clock)
+    if problem:
+        return _err("bad_input", problem)
+    assert parsed is not None
+    current = _board_delivery_reconcile_core(parsed)
+    current_hash = _hash(current)
+    if current_hash != supplied.get("post_reconcile_hash"):
+        mismatches.append("reconcile_changed_since_execution")
+    return {"ok": True,
+            "action":
+                "board_delivery_remediation_execute_verify",
+            "verified": not mismatches,
+            "mismatches": mismatches,
+            "execution_hash": supplied.get("execution_hash"),
+            "verdict": supplied.get("verdict"),
+            "post_reconcile_hash":
+                supplied.get("post_reconcile_hash"),
+            "current_reconcile_hash": current_hash,
+            "current_reconcile_verdict": current["verdict"],
+            "current_reconcile_findings":
+                len(current["findings"]),
+            "fixed_claimed": False,
+            "external_send_performed": False,
+            "summary": ("Remediation execution verifies "
+                        "against the supplied records"
+                        if not mismatches else
+                        "Remediation execution does NOT "
+                        "verify: " + ",".join(mismatches))
+            + ". Merge is not authorised.",
+            "merge_authorized": False, "gain_claimed": False}
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -6015,6 +6481,14 @@ _ASK_ROUTES = (
     ("recall", re.compile(
         r"\b(recall|remembered|learned|last time|"
         r"what did we learn)\b")),
+    ("board_delivery_remediation_execute_verify", re.compile(
+        r"\b(verify (the )?board delivery remediation "
+        r"execution|verify (the )?delivery remediation "
+        r"execution)\b")),
+    ("board_delivery_remediation_execute", re.compile(
+        r"\b(execute (the )?board delivery remediation|"
+        r"execute (the )?delivery remediation|"
+        r"run (the )?board delivery remediation)\b")),
     ("board_delivery_remediation_verify", re.compile(
         r"\b(verify (the )?board delivery remediation|"
         r"verify (the )?delivery remediation)\b")),
@@ -6122,7 +6596,9 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
                  "board_delivery_reconcile",
                  "board_delivery_reconcile_verify",
                  "board_delivery_remediation_plan",
-                 "board_delivery_remediation_verify"):
+                 "board_delivery_remediation_verify",
+                 "board_delivery_remediation_execute",
+                 "board_delivery_remediation_execute_verify"):
         payload = transport if transport is not None \
             else evidence
         if route == "board_delivery_deliver":
@@ -6141,6 +6617,13 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
                 payload, clock)
         if route == "board_delivery_remediation_verify":
             return board_delivery_remediation_verify(
+                payload, clock)
+        if route == "board_delivery_remediation_execute":
+            return board_delivery_remediation_execute(
+                payload, sender, clock)
+        if route == \
+                "board_delivery_remediation_execute_verify":
+            return board_delivery_remediation_execute_verify(
                 payload, clock)
         return board_delivery_status(payload, clock)
     if route in ("board_transport_encode",
@@ -6186,7 +6669,7 @@ def self_evolving_dev(action: str = "status", text: str = "",
     board_transport_receipt|board_delivery_deliver|
     board_delivery_status|board_delivery_replay_plan|
     board_delivery_ack|board_delivery_reconcile|
-    board_delivery_reconcile_verify|board_delivery_remediation_plan|board_delivery_remediation_verify|verify|remember|recall|
+    board_delivery_reconcile_verify|board_delivery_remediation_plan|board_delivery_remediation_verify|board_delivery_remediation_execute|board_delivery_remediation_execute_verify|verify|remember|recall|
     ask.
     ``sender``/``clock`` are code-injected seams for board
     delivery only; they are never accepted from JSON data.
@@ -6234,6 +6717,8 @@ def self_evolving_dev(action: str = "status", text: str = "",
                             "board_delivery_reconcile_verify",
                             "board_delivery_remediation_plan",
                             "board_delivery_remediation_verify",
+                            "board_delivery_remediation_execute",
+                            "board_delivery_remediation_execute_verify",
                             "verify",
                             "remember", "recall", "ask"],
                 "live_sources": sorted(_LIVE_TEMPLATES),
@@ -6326,6 +6811,14 @@ def self_evolving_dev(action: str = "status", text: str = "",
         return board_delivery_remediation_verify(
             transport if transport is not None else evidence,
             clock)
+    if action == "board_delivery_remediation_execute":
+        return board_delivery_remediation_execute(
+            transport if transport is not None else evidence,
+            sender, clock)
+    if action == "board_delivery_remediation_execute_verify":
+        return board_delivery_remediation_execute_verify(
+            transport if transport is not None else evidence,
+            clock)
     if action == "verify":
         receipt_value, problem = _coerce(receipt, "receipt", {})
         if problem:
@@ -6357,6 +6850,8 @@ def self_evolving_dev(action: str = "status", text: str = "",
                 "board_delivery_reconcile_verify|"
                 "board_delivery_remediation_plan|"
                 "board_delivery_remediation_verify|"
+                "board_delivery_remediation_execute|"
+                "board_delivery_remediation_execute_verify|"
                 "verify|remember|recall|ask")
 
 
@@ -6415,7 +6910,7 @@ def register(registry: Any) -> None:
             "a verified ack, dead-letter pairing, stale "
             "pending acks and expected-target gaps named in "
             "a closed vocabulary; verify re-derives and "
-            "names drift; observation upgrades no proof), plan remediation for reconcile findings as a pure read (ordered owned steps in a closed vocabulary; resend/replay steps still require strict authorization and a sender injected in code; an ack is not the finding fixed until re-reconciled; verify re-derives and names drift), "
+            "names drift; observation upgrades no proof), plan remediation for reconcile findings as a pure read (ordered owned steps in a closed vocabulary; resend/replay steps still require strict authorization and a sender injected in code; an ack is not the finding fixed until re-reconciled; verify re-derives and names drift), execute only the authorized replay/deliver remediation steps through the injected sender under strict-boolean authorization plus a fresh grant/allowlists (supplied plan hash-verified and re-derived first, other steps skipped named with records intact, plain words/HTTP cannot authorize or send, ack is evidence never the finding fixed, post-execution re-reconcile in the receipt), "
             "verify unsigned tamper-evidence receipts, and "
             "recall hash-chained "
             "learned lessons. Plain words: 'what capability gaps "
@@ -6449,6 +6944,8 @@ def register(registry: Any) -> None:
                 "board_delivery_reconcile_verify",
                 "board_delivery_remediation_plan",
                 "board_delivery_remediation_verify",
+                "board_delivery_remediation_execute",
+                "board_delivery_remediation_execute_verify",
                 "verify", "remember", "recall", "ask")
         },
         needs_brain=False,
@@ -6482,6 +6979,7 @@ def register(registry: Any) -> None:
                         "review.board-dead-letter",
                         "review.board-delivery-reconcile",
                         "review.board-delivery-remediation",
+                        "review.board-delivery-remediation-execution",
                         "memory.lessons"],
             "cost": ["local", "net.out"],
             "latency": ["local", "network"],
@@ -6503,6 +7001,8 @@ def register(registry: Any) -> None:
                       "board_delivery_reconcile_verify|"
                       "board_delivery_remediation_plan|"
                       "board_delivery_remediation_verify|"
+                      "board_delivery_remediation_execute|"
+                      "board_delivery_remediation_execute_verify|"
                       "verify|"
                       "remember|recall|ask",
             "text": "str — plain-word request or recall query",
@@ -6614,7 +7114,7 @@ def register(registry: Any) -> None:
                          "digest; "
                          "board_delivery_reconcile_verify: "
                          "{reconcile, records, envelopes?} "
-                         "re-derives and names drift; board_delivery_remediation_plan: {records [<=256], envelopes?, expected?, stale_after_seconds?, max_steps? 1..512, now?} pure read over POST, closed-vocabulary steps, hash receipt + escaped digest, executes nothing; board_delivery_remediation_verify: {remediation, records, envelopes?} re-derives and names drift; merge "
+                         "re-derives and names drift; board_delivery_remediation_plan: {records [<=256], envelopes?, expected?, stale_after_seconds?, max_steps? 1..512, now?} pure read over POST, closed-vocabulary steps, hash receipt + escaped digest, executes nothing; board_delivery_remediation_verify: {remediation, records, envelopes?} re-derives and names drift; board_delivery_remediation_execute: {records, envelopes, expected?, remediation?, authorized=true (strict boolean), grants, allowed_senders/recipients/channels, policy?, chunk_size?, now?} POST-only write, sender injected in code only, hash receipt + records_after; board_delivery_remediation_execute_verify: {execution, records_after, envelopes?} pure read re-deriving receipt + post-execution reconcile; merge "
                          "never authorised",
             "limit": "int — gaps/lessons returned, 1..50",
         },
@@ -6636,6 +7136,8 @@ def register(registry: Any) -> None:
             "verify board delivery reconcile",
             "board delivery remediation plan",
             "verify board delivery remediation plan",
+            "execute board delivery remediation",
+            "verify board delivery remediation execution",
             "what did we learn last time",
         ],
     )
