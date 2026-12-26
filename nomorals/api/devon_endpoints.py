@@ -511,6 +511,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/watch-offers", "devon_watch_offers"),
     ("GET", "/v1/devon/price-history", "devon_price_history"),
     ("POST", "/v1/devon/price-history", "devon_price_history"),
+    ("GET", "/v1/devon/soundtrack", "devon_soundtrack"),
+    ("POST", "/v1/devon/soundtrack", "devon_soundtrack"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -694,6 +696,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/watch-offers": "Watch-offers where/watch/unwatch/reconcile/changes + reads (JSON {action, title, territory, refresh, query, limit, offset}; writes POST-only — where may check archive.org/TMDB catalogues and store offers, changes consumes the alerts it returns; TMDB key is server-side input only, never echoed; no-offer is 404, already-watched 403, every catalogue down 503)",
     "GET /v1/devon/price-history": "Price-history status/home/actions/marketplaces/list/show/history reads paged (?action=list&limit=2&offset=2 | ?action=history&product_ref=iPhone+15&days=0; stored watches + journal only, reads create nothing and build no fetcher, history starts the day watching began, provenance named)",
     "POST /v1/devon/price-history": "Price-history parse/watch/unwatch/check/check_all/chart + reads (JSON {action, product_ref, watch_id, marketplace, series, target_minor, target_text, threshold_pct, currency, cooldown_hours, text, query, days, workers, check_now, include_inactive, limit, offset}; writes POST-only so plain-words text never rides a query string, chart PNG written under the home, exact duplicate/ambiguous is 403, unknown watch 404, no price source 503, nothing observed 502)",
+    "GET /v1/devon/soundtrack": "Soundtrack status/home/actions/catalogue/works/placements/lookup/song reads paged (?action=lookup&query=Stranger+Things+S4E4 | ?action=song&track=Misirlou | ?action=placements&limit=2&offset=2; seed catalogue answers on a fresh home and reads create nothing, every placement carries provenance + confidence, unknown work/song is 404 never invented)",
+    "POST /v1/devon/soundtrack": "Soundtrack clip/add/vote + reads (JSON {action, query, track, artist, path, work, kind, season, episode, scene, confirm, limit, offset}; clip/add/vote POST-only so a clip path never rides a query string, clip identifies through Devon's fingerprint memory then answers from the catalogue, vote on a non-community placement is 403, no identifier/store is 503, identification failure is 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -7048,6 +7052,97 @@ class DevonEndpoints:
                                 or "explain_failed"),
                             str(out.get("error")
                                 or "explain failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_soundtrack(
+            self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 187: composed soundtrack query; GET reads only
+        # (status/home/actions/catalogue/works/placements/lookup/
+        # song — seed catalogue on a fresh home, nothing created),
+        # clip/add/vote POST-only so a clip path never rides a
+        # query string. Home is NM_HOME (the same store the brain
+        # tool and /soundtrack chat command drive); clip uses the
+        # production fingerprint leg.
+        from nomorals.tools.soundtrack import (
+            soundtrack_is_write, soundtrack_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and soundtrack_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"soundtrack {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        for name_ in ("season", "episode"):
+            raw = src.get(name_)
+            if raw in (None, ""):
+                fields[name_] = None
+            elif isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            else:
+                try:
+                    fields[name_] = int(raw)
+                except (TypeError, ValueError):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} must be an integer") from None
+        raw_confirm = src.get("confirm")
+        if raw_confirm in (None, ""):
+            fields["confirm"] = True
+        elif isinstance(raw_confirm, bool):
+            fields["confirm"] = raw_confirm
+        elif isinstance(raw_confirm, str) \
+                and raw_confirm.strip().lower() in ("true", "false"):
+            fields["confirm"] = \
+                raw_confirm.strip().lower() == "true"
+        else:
+            raise HttpError(400, "bad_input",
+                            "confirm must be true or false")
+        for name_ in ("query", "track", "artist", "work", "kind",
+                      "scene"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        # A clip path is POST-body only, never a query string.
+        raw_path = src.get("path") if is_post else None
+        if raw_path is not None and not isinstance(raw_path, str):
+            raise HttpError(400, "bad_input",
+                            "path must be a string")
+        fields["path"] = raw_path or ""
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = soundtrack_query(action=action, home=home, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "soundtrack_failed"),
+                            str(out.get("error")
+                                or "soundtrack failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_codecard(self, request: Request) -> tuple[int, str, bytes]:
