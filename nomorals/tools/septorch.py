@@ -75,6 +75,23 @@ WAR_STRIKE_COOLDOWN_S = 3600
 WAR_TARGET_IMMUNITY_S = 3600
 WAR_MAX_STRIKES_PER_PLAYER = 10
 WAR_BASIC_STRIKE_NGN = 10_000
+ALLIANCE_CREATE_NGN = 250_000
+ALLIANCE_MAX_CLANS = 10
+ALLIANCE_INVITE_WINDOW_S = 24 * 3600
+EX_ALLY_WAR_COOLDOWN_S = 24 * 3600
+TOURNEY_SIZES = (4, 8, 16)
+TOURNEY_MIN_ENTRY_NGN = 50_000
+TOURNEY_MAX_ENTRY_NGN = 5_000_000
+TOURNEY_MATCH_HOURS = 24
+RANKED_MIN_STAKE_NGN = 10_000
+RANKED_MAX_STAKE_NGN = 2_000_000
+RANKED_START = 1200
+RANKED_K = 32
+RANKED_PAIR_COOLDOWN_S = 24 * 3600
+RANKED_QUEUE_WINDOW_S = 3600
+_TIERS = ((2400, "God"), (2100, "Grandmaster"), (1900, "Master"),
+          (1700, "Diamond"), (1550, "Platinum"), (1400, "Gold"),
+          (1250, "Silver"), (0, "Bronze"))
 _WAR_ITEM_POWER = {"missile": 25, "emp": 20, "jammer": 15,
     "spy-satellite": 15, "mercenary": 30, "tank": 35,
     "fighter-jet": 45, "warship": 50, "drone-strike": 20,
@@ -83,7 +100,9 @@ _SEASON_POINTS = {"buy": 10, "sell": 10, "long": 15, "short": 15,
     "close": 15, "quick_buy": 5, "ticket_buy": 5, "land_buy": 25,
     "land_sell": 10, "rent": 5, "nuke": 50, "bunker": 10,
     "insurance": 5, "icu": 5, "transfer": 2,
-    "clan_deposit": 5, "war_accept": 10, "war_strike": 10}
+    "clan_deposit": 5, "war_accept": 10, "war_strike": 10,
+    "alliance_deposit": 5, "tourney_join": 10,
+    "tourney_strike": 10, "ranked_strike": 10}
 
 #: V4 catalog hundreds: admission is quote-rung truth at trade
 #: time (delisted/down named rung_down, never invented price).
@@ -204,6 +223,16 @@ SEPTORCH_ACTIONS = (
     "clan_disband", "wars", "war", "war_board",
     "war_declare", "war_accept", "war_decline", "war_cancel",
     "war_strike", "war_surrender", "war_settle",
+    "alliances", "alliance", "alliance_board",
+    "alliance_create", "alliance_invite", "alliance_accept",
+    "alliance_decline", "alliance_leave", "alliance_kick",
+    "alliance_deposit", "alliance_withdraw", "alliance_disband",
+    "tournaments", "tournament", "tourney_create", "tourney_join",
+    "tourney_start", "tourney_strike", "tourney_settle",
+    "tourney_cancel", "ranked_board", "ranked", "duels",
+    "ranked_challenge", "ranked_accept", "ranked_decline",
+    "ranked_strike", "ranked_surrender", "ranked_settle",
+    "ranked_queue", "ranked_queue_leave",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -214,6 +243,14 @@ _WRITE_ACTIONS = frozenset({
     "clan_transfer", "clan_deposit", "clan_withdraw",
     "clan_disband", "war_declare", "war_accept", "war_decline",
     "war_cancel", "war_strike", "war_surrender", "war_settle",
+    "alliance_create", "alliance_invite", "alliance_accept",
+    "alliance_decline", "alliance_leave", "alliance_kick",
+    "alliance_deposit", "alliance_withdraw", "alliance_disband",
+    "tourney_create", "tourney_join", "tourney_start",
+    "tourney_strike", "tourney_settle", "tourney_cancel",
+    "ranked_challenge", "ranked_accept", "ranked_decline",
+    "ranked_strike", "ranked_surrender", "ranked_settle",
+    "ranked_queue", "ranked_queue_leave",
 })
 
 _SECRET = re.compile(
@@ -294,6 +331,9 @@ def _empty() -> dict[str, Any]:
             "inflation_index": 1.0, "shop_sales": 0,
             "land_owners": {}, "land_counter": {},
             "clans": {}, "wars": {}, "war_counter": 0,
+            "alliances": {}, "tournaments": {},
+            "tourney_counter": 0, "duels": {}, "duel_counter": 0,
+            "ranked_queue": {}, "ranked_last_pair": {},
             "season_id": None, "season_archive": [],
             "last_hash": "genesis"}
 
@@ -326,7 +366,9 @@ def _new_player(name: str) -> dict[str, Any]:
             "insurance_until": 0.0, "icu": False, "hp": 100,
             "positions": [], "holdings": {}, "land": [],
             "inventory": {}, "last_nuke_at": 0.0,
-            "clan": "", "season_points": 0,
+            "clan": "", "season_points": 0, "rating": RANKED_START,
+            "ranked_wins": 0, "ranked_losses": 0,
+            "ranked_draws": 0,
             "season_claimed": -1,
             "joined_at": _iso(_now())}
 
@@ -346,6 +388,25 @@ def _receipt(state: dict[str, Any], player: str, action: str,
     return {"receipt_hash": digest, "ledger_len": len(state["ledger"])}
 
 
+def _tier(rating: Any) -> str:
+    try:
+        r = float(rating)
+    except (TypeError, ValueError):
+        r = RANKED_START
+    for floor, name in _TIERS:
+        if r >= floor:
+            return name
+    return "Bronze"
+
+
+def _elo(ra: float, rb: float, score_a: float):
+    """Elo deltas (K=32); score_a 1 win / 0.5 draw / 0 loss."""
+    ea = 1 / (1 + 10 ** ((rb - ra) / 400))
+    da = round(RANKED_K * (score_a - ea))
+    db = round(RANKED_K * ((1 - score_a) - (1 - ea)))
+    return da, db
+
+
 def _public(p: dict[str, Any]) -> dict[str, Any]:
     return {
         "player": p["name"],
@@ -363,6 +424,11 @@ def _public(p: dict[str, Any]) -> dict[str, Any]:
         "open_positions": len(p["positions"]),
         "clan": p.get("clan", ""),
         "season_points": p.get("season_points", 0),
+        "rating": p.get("rating", RANKED_START),
+        "tier": _tier(p.get("rating", RANKED_START)),
+        "ranked_record": {"wins": p.get("ranked_wins", 0),
+            "losses": p.get("ranked_losses", 0),
+            "draws": p.get("ranked_draws", 0)},
         "real_money": False,
     }
 
@@ -400,6 +466,11 @@ def _roll_season(state: dict[str, Any]) -> None:
     state.setdefault("season_archive", []).append(body)
     for p in state["players"].values():
         p["season_points"] = 0
+        r = p.get("rating", RANKED_START)
+        p["rating"] = RANKED_START + (r - RANKED_START) // 2
+    for c in state.get("clans", {}).values():
+        r = c.get("rating", RANKED_START)
+        c["rating"] = RANKED_START + (r - RANKED_START) // 2
     state["season_id"] = sid
 
 
@@ -420,6 +491,10 @@ def _clan_public(state: dict[str, Any], clan: dict[str, Any],
                 "wins": clan.get("war_wins", 0),
                 "losses": clan.get("war_losses", 0),
                 "draws": clan.get("war_draws", 0)},
+            "alliance": clan.get("alliance", ""),
+            "rating": clan.get("rating", RANKED_START),
+            "tier": _tier(clan.get("rating", RANKED_START)),
+            "tourney_wins": clan.get("tourney_wins", 0),
             "created_at": clan["created_at"],
             "real_money": False}
 
@@ -501,6 +576,14 @@ def _settle_war(state: dict[str, Any], war: dict[str, Any],
                     clans[k].get("war_draws", 0) + 1
         war["payout_ngn"] = _ngn(stake)
         war["burn_ngn"] = 0.0
+    if atk in clans and dfn in clans:
+        ra = clans[atk].get("rating", RANKED_START)
+        rb = clans[dfn].get("rating", RANKED_START)
+        score = 0.5 if not winner else (1 if winner == atk else 0)
+        da, db = _elo(ra, rb, score)
+        clans[atk]["rating"] = ra + da
+        clans[dfn]["rating"] = rb + db
+        war["rating_delta"] = {atk: da, dfn: db}
     war["status"] = "settled"
     war["winner"] = winner
     war["settled_how"] = how
@@ -531,6 +614,316 @@ def _lazy_wars(state: dict[str, Any]) -> bool:
             _settle_war(state, war, "time_score")
             changed = True
     return changed
+
+
+
+# ------------------------------------------------- alliances/tourney/ranked
+def _alliance_public(state, al):
+    clans = state.get("clans", {})
+    members = [k for k in al["clans"] if k in clans]
+    points = sum(sum(state["players"][m].get("season_points", 0)
+                     for m in clans[k]["members"]
+                     if m in state["players"]) for k in members)
+    rating = (round(sum(clans[k].get("rating", RANKED_START)
+                        for k in members) / len(members))
+              if members else RANKED_START)
+    return {"alliance": al["name"],
+            "founder_clan": clans[al["founder"]]["name"]
+            if al["founder"] in clans else al["founder"],
+            "clans": [clans[k]["name"] for k in members],
+            "clan_count": len(members),
+            "members": sum(len(clans[k]["members"])
+                           for k in members),
+            "vault_ngn": _ngn(al.get("vault_kobo", 0)),
+            "season_points": points, "rating": rating,
+            "tier": _tier(rating),
+            "war_record": {
+                "wins": sum(clans[k].get("war_wins", 0)
+                            for k in members),
+                "losses": sum(clans[k].get("war_losses", 0)
+                              for k in members)},
+            "invites_pending": len(al.get("invites", {})),
+            "created_at": al["created_at"], "real_money": False}
+
+
+def _lazy_alliances(state):
+    now, changed = _now(), False
+    for al in state.get("alliances", {}).values():
+        inv = al.get("invites", {})
+        for k in [k for k, dl in inv.items() if now > dl]:
+            del inv[k]; changed = True
+    return changed
+
+
+def _ex_ally_mark(state, clan_keys):
+    until = _now() + EX_ALLY_WAR_COOLDOWN_S
+    clans = state.get("clans", {})
+    for a in clan_keys:
+        if a in clans:
+            ex = clans[a].setdefault("ex_allies", {})
+            for b in clan_keys:
+                if b != a:
+                    ex[b] = until
+
+
+def _tourney_public(state, t):
+    clans = state.get("clans", {})
+    def cn(k):
+        return clans[k]["name"] if k in clans else k
+    return {"tourney_id": t["id"], "name": t["name"],
+            "status": t["status"], "size": t["size"],
+            "entry_ngn_each": _ngn(t["entry_kobo"]),
+            "pot_ngn": _ngn(t["entry_kobo"]
+                            * len(t["entrants"])),
+            "burn_pct": WAR_BURN_PCT,
+            "entrants": [cn(k) for k in t["entrants"]],
+            "seeds": [cn(k) for k in t.get("seeds", [])],
+            "round": t.get("round", 0),
+            "matches": [{"a": cn(m["a"]), "b": cn(m["b"]),
+                         "scores": {cn(m["a"]):
+                                    m["scores"].get(m["a"], 0),
+                                    cn(m["b"]):
+                                    m["scores"].get(m["b"], 0)},
+                         "status": m["status"],
+                         "winner": cn(m["winner"])
+                         if m.get("winner") else None,
+                         "ends_at": _iso(m["ends_at"])
+                         if m.get("ends_at") else None}
+                        for m in t.get("matches", [])],
+            "reg_deadline": _iso(t["reg_deadline"]),
+            "winner": cn(t["winner"]) if t.get("winner") else None,
+            "payout_ngn": t.get("payout_ngn"),
+            "hash": t.get("hash"), "real_money": False}
+
+
+def _open_tourney_clan(state, clan_key):
+    for t in state.get("tournaments", {}).values():
+        if t["status"] in ("registering", "running") and                 clan_key in t["entrants"]:
+            return t
+    return None
+
+
+def _seed_order(keys):
+    """Standard bracket seeding: 1vN, 2vN-1 ... interleaved."""
+    if len(keys) <= 2:
+        return list(keys)
+    half = _seed_order(keys[::2]) + _seed_order(keys[1::2])
+    return half
+
+
+def _start_tourney(state, t):
+    clans = state.get("clans", {})
+    ranked = sorted(t["entrants"], key=lambda k: (
+        -(clans[k].get("rating", RANKED_START)
+          if k in clans else RANKED_START), k))
+    t["seeds"] = ranked
+    order = []
+    lo, hi = 0, len(ranked) - 1
+    while lo < hi:
+        order += [ranked[lo], ranked[hi]]; lo += 1; hi -= 1
+    if lo == hi:
+        order.append(ranked[lo])
+    t["status"] = "running"; t["round"] = 1
+    t["matches"] = [_new_match(order[i], order[i + 1])
+                    for i in range(0, len(order) - 1, 2)]
+
+
+def _new_match(a, b):
+    return {"a": a, "b": b, "scores": {a: 0, b: 0},
+            "strikes_by": {}, "status": "active", "winner": None,
+            "ends_at": _now() + TOURNEY_MATCH_HOURS * 3600}
+
+
+def _finish_tourney(state, t, winner, runner):
+    clans = state.get("clans", {})
+    pot = t["entry_kobo"] * len(t["entrants"])
+    payout = pot * (100 - WAR_BURN_PCT) // 100
+    if winner in clans:
+        clans[winner]["treasury_kobo"] += payout
+        clans[winner]["tourney_wins"] =             clans[winner].get("tourney_wins", 0) + 1
+        for m in clans[winner]["members"]:
+            if m in state["players"]:
+                state["players"][m]["season_points"] =                     state["players"][m].get("season_points", 0) + 50
+    if winner in clans and runner in clans and runner != winner:
+        ra = clans[winner].get("rating", RANKED_START)
+        rb = clans[runner].get("rating", RANKED_START)
+        da, db = _elo(ra, rb, 1)
+        clans[winner]["rating"] = ra + da
+        clans[runner]["rating"] = rb + db
+    t["status"] = "settled"; t["winner"] = winner
+    t["payout_ngn"] = _ngn(payout)
+    t["burn_ngn"] = _ngn(pot - payout)
+    body = {"id": t["id"], "entrants": t["entrants"],
+            "winner": winner, "payout": payout}
+    t["hash"] = hashlib.sha256(json.dumps(
+        body, sort_keys=True).encode()).hexdigest()
+
+
+def _advance_tourney(state, t):
+    """Settle expired matches; build next round; crown winner.
+    Tie on score: higher seed advances (named, bracket must move)."""
+    if t["status"] != "running":
+        return False
+    changed, now = False, _now()
+    seeds = t.get("seeds", [])
+    for m in t["matches"]:
+        if m["status"] == "active" and now > m["ends_at"]:
+            sa, sb = m["scores"].get(m["a"], 0),                 m["scores"].get(m["b"], 0)
+            if sa == sb:
+                m["winner"] = (m["a"] if seeds.index(m["a"])
+                               <= seeds.index(m["b"]) else m["b"])                     if m["a"] in seeds and m["b"] in seeds else m["a"]
+                m["settled_how"] = "tie_higher_seed_advances"
+            else:
+                m["winner"] = m["a"] if sa > sb else m["b"]
+                m["settled_how"] = "time_score"
+            m["status"] = "settled"; changed = True
+    if t["matches"] and all(m["status"] == "settled"
+                            for m in t["matches"]):
+        winners = [m["winner"] for m in t["matches"]]
+        if len(winners) == 1:
+            final = t["matches"][0]
+            runner = final["b"] if final["winner"] == final["a"]                 else final["a"]
+            _finish_tourney(state, t, winners[0], runner)
+        else:
+            t["round"] += 1
+            t["matches"] = [_new_match(winners[i], winners[i + 1])
+                            for i in range(0, len(winners) - 1, 2)]
+        changed = True
+    return changed
+
+
+def _lazy_tourneys(state):
+    now, changed = _now(), False
+    clans = state.get("clans", {})
+    for t in state.get("tournaments", {}).values():
+        if t["status"] == "registering" and now > t["reg_deadline"]:
+            n = len(t["entrants"])
+            if n >= 4:
+                keep = 16 if n >= 16 else 8 if n >= 8 else 4
+                ranked = sorted(t["entrants"], key=lambda k: (
+                    -(clans[k].get("rating", RANKED_START)
+                      if k in clans else RANKED_START), k))
+                for k in ranked[keep:]:  # trimmed: entry refunded
+                    if k in clans:
+                        clans[k]["treasury_kobo"] += t["entry_kobo"]
+                t["entrants"] = ranked[:keep]
+                _start_tourney(state, t)
+            else:
+                for k in t["entrants"]:
+                    if k in clans:
+                        clans[k]["treasury_kobo"] += t["entry_kobo"]
+                t["status"] = "cancelled"
+                t["settled_how"] = "reg_expired_refund_all"
+            changed = True
+        elif _advance_tourney(state, t):
+            changed = True
+    return changed
+
+
+def _duel_public(state, d):
+    players = state["players"]
+    def pn(k):
+        return players[k]["name"] if k in players else k
+    return {"duel_id": d["id"], "status": d["status"],
+            "challenger": pn(d["challenger"]),
+            "opponent": pn(d["opponent"]),
+            "stake_ngn_each": _ngn(d["stake_kobo"]),
+            "pot_ngn": _ngn(d["stake_kobo"] * 2),
+            "burn_pct": WAR_BURN_PCT,
+            "scores": {pn(d["challenger"]):
+                       d["scores"].get(d["challenger"], 0),
+                       pn(d["opponent"]):
+                       d["scores"].get(d["opponent"], 0)},
+            "ratings": {pn(d["challenger"]):
+                        d.get("ratings", {}).get(d["challenger"]),
+                        pn(d["opponent"]):
+                        d.get("ratings", {}).get(d["opponent"])},
+            "winner": pn(d["winner"]) if d.get("winner") else None,
+            "rating_delta": d.get("rating_delta"),
+            "ends_at": _iso(d["ends_at"]) if d.get("ends_at")
+            else None, "hash": d.get("hash"),
+            "real_money": False}
+
+
+def _open_duel(state, player_key):
+    for d in state.get("duels", {}).values():
+        if d["status"] in ("challenged", "active") and                 player_key in (d["challenger"], d["opponent"]):
+            return d
+    return None
+
+
+def _settle_duel(state, d, how):
+    if d["status"] != "active":
+        return
+    players = state["players"]
+    a, b = d["challenger"], d["opponent"]
+    if how == "surrender":
+        winner = d["surrender_winner"]
+    elif how == "ko":
+        winner = d["ko_winner"]
+    else:
+        sa, sb = d["scores"].get(a, 0), d["scores"].get(b, 0)
+        winner = "" if sa == sb else (a if sa > sb else b)
+    stake = d["stake_kobo"]
+    if winner:
+        payout = stake * 2 * (100 - WAR_BURN_PCT) // 100
+        if winner in players:
+            players[winner]["wallet_kobo"] += payout
+            players[winner]["ranked_wins"] =                 players[winner].get("ranked_wins", 0) + 1
+            players[winner]["season_points"] =                 players[winner].get("season_points", 0) + 20
+        loser = b if winner == a else a
+        if loser in players:
+            players[loser]["ranked_losses"] =                 players[loser].get("ranked_losses", 0) + 1
+        d["payout_ngn"] = _ngn(payout)
+        d["burn_ngn"] = _ngn(stake * 2 - payout)
+    else:
+        for k in (a, b):
+            if k in players:
+                players[k]["wallet_kobo"] += stake
+                players[k]["ranked_draws"] =                     players[k].get("ranked_draws", 0) + 1
+        d["payout_ngn"] = _ngn(stake); d["burn_ngn"] = 0.0
+    if a in players and b in players:
+        ra = players[a].get("rating", RANKED_START)
+        rb = players[b].get("rating", RANKED_START)
+        score = 0.5 if not winner else (1 if winner == a else 0)
+        da, db = _elo(ra, rb, score)
+        players[a]["rating"] = ra + da
+        players[b]["rating"] = rb + db
+        d["rating_delta"] = {a: da, b: db}
+    pair = "|".join(sorted((a, b)))
+    state.setdefault("ranked_last_pair", {})[pair] = _now()
+    d["status"] = "settled"; d["winner"] = winner
+    d["settled_how"] = how
+    body = {"id": d["id"], "a": a, "b": b, "winner": winner,
+            "how": how}
+    d["hash"] = hashlib.sha256(json.dumps(
+        body, sort_keys=True).encode()).hexdigest()
+
+
+def _lazy_duels(state):
+    now, changed = _now(), False
+    players = state["players"]
+    queue = state.setdefault("ranked_queue", {})
+    for k in [k for k, q in queue.items()
+              if now - q.get("at", now) > RANKED_QUEUE_WINDOW_S]:
+        if k in players:
+            players[k]["wallet_kobo"] += queue[k]["stake_kobo"]
+        del queue[k]; changed = True
+    for d in state.get("duels", {}).values():
+        if d["status"] == "challenged" and                 now > d["accept_deadline"]:
+            if d["challenger"] in players:
+                players[d["challenger"]]["wallet_kobo"] +=                     d["stake_kobo"]
+            d["status"] = "expired"
+            d["settled_how"] = "accept_window_expired_refund"
+            changed = True
+        elif d["status"] == "active" and d.get("ends_at") and                 now > d["ends_at"]:
+            _settle_duel(state, d, "time_score"); changed = True
+    return changed
+
+
+def _lazy_all(state):
+    return (_lazy_wars(state) | _lazy_alliances(state)
+            | _lazy_tourneys(state) | _lazy_duels(state))
 
 
 # ---------------------------------------------------------------- rungs
@@ -882,15 +1275,127 @@ def septorch(action: str = "status", *, player: str = "",
                         "toward 1.0; CPI is annual macro context"}
 
     if action in ("season", "season_board", "clans", "clan",
-                  "clan_board", "wars", "war", "war_board"):
+                  "clan_board", "wars", "war", "war_board",
+                  "alliances", "alliance", "alliance_board",
+                  "tournaments", "tournament", "ranked_board",
+                  "ranked", "duels"):
         with _LOCK:
             state = _load(_store_path(store_path))
             if state.get("_corrupt"):
                 return _err("store_corrupt",
                             "septorch store corrupt — named")
             _roll_season(state)
-            if _lazy_wars(state):
+            if _lazy_all(state):
                 _save(_store_path(store_path), state)
+            if action in ("alliances", "alliance",
+                          "alliance_board"):
+                als = state.get("alliances", {})
+                if action == "alliance":
+                    akey = _canon(str(clan or query or ""))
+                    if akey not in als:
+                        # clan name resolves to its alliance
+                        ck = _canon(str(clan or query or ""))
+                        akey = state.get("clans", {}).get(
+                            ck, {}).get("alliance", "")
+                    if akey not in als:
+                        return _err("not_found", "no such "
+                                    "alliance — action=alliances")
+                    return {"ok": True, "action": action,
+                            **_alliance_public(state, als[akey])}
+                rows = [_alliance_public(state, a)
+                        for a in als.values()]
+                rows.sort(key=lambda r: (-r["season_points"],
+                                         -r["rating"],
+                                         r["alliance"]))
+                rows, meta = _page(rows, query, page, limit)
+                return {"ok": True, "action": action,
+                        "rows": rows, **meta,
+                        "rules": "allied clans cannot war each "
+                        "other; vault withdraw capped at own "
+                        "net deposits; ex-ally war cooldown 24h",
+                        "real_money": False}
+            if action in ("tournaments", "tournament"):
+                ts = state.get("tournaments", {})
+                if action == "tournament":
+                    tid = str(item or query or "").strip()
+                    t = ts.get(tid)
+                    if t is None:
+                        return _err("not_found", "no such "
+                                    "tournament — "
+                                    "action=tournaments")
+                    return {"ok": True, "action": action,
+                            **_tourney_public(state, t)}
+                rows = [_tourney_public(state, t) for t in
+                        reversed(list(ts.values()))]
+                if kind:
+                    rows = [r for r in rows
+                            if r["status"] == kind.lower()]
+                rows, meta = _page(rows, query, page, limit)
+                return {"ok": True, "action": action,
+                        "rows": rows, **meta,
+                        "rules": "entry escrowed from treasury, "
+                        "seeded single-elim 4/8/16, winner pot "
+                        "minus 5% burn, tie higher seed advances",
+                        "real_money": False}
+            if action in ("ranked_board", "ranked", "duels"):
+                if action == "duels":
+                    rows = [_duel_public(state, d) for d in
+                            reversed(list(
+                                state.get("duels", {}).values()))]
+                    if kind:
+                        rows = [r for r in rows
+                                if r["status"] == kind.lower()]
+                    rows, meta = _page(rows, query, page, limit)
+                    return {"ok": True, "action": action,
+                            "rows": rows, **meta,
+                            "real_money": False}
+                rows = sorted(
+                    ({"player": x["name"],
+                      "rating": x.get("rating", RANKED_START),
+                      "tier": _tier(x.get("rating",
+                                          RANKED_START)),
+                      "wins": x.get("ranked_wins", 0),
+                      "losses": x.get("ranked_losses", 0),
+                      "draws": x.get("ranked_draws", 0),
+                      "clan": x.get("clan", "")}
+                     for x in state["players"].values()),
+                    key=lambda r: (-r["rating"], r["player"]))
+                if action == "ranked" and player:
+                    pk = _canon(str(player))
+                    me = state["players"].get(pk)
+                    if me is None:
+                        return _err("not_joined",
+                                    "not joined — join first")
+                    rank = next(i + 1 for i, r in enumerate(rows)
+                                if _canon(r["player"]) == pk)
+                    duel = _open_duel(state, pk)
+                    return {"ok": True, "action": action,
+                            "player": me["name"], "rank": rank,
+                            "rating": me.get("rating",
+                                             RANKED_START),
+                            "tier": _tier(me.get(
+                                "rating", RANKED_START)),
+                            "tiers": [n for _, n in _TIERS],
+                            "open_duel": _duel_public(state, duel)
+                            if duel else None,
+                            "queued": pk in state.get(
+                                "ranked_queue", {}),
+                            "real_money": False}
+                rows, meta = _page(rows, query, page, limit)
+                clan_rows = sorted(
+                    ({"clan": c["name"],
+                      "rating": c.get("rating", RANKED_START),
+                      "tier": _tier(c.get("rating",
+                                          RANKED_START)),
+                      "tourney_wins": c.get("tourney_wins", 0)}
+                     for c in state.get("clans", {}).values()),
+                    key=lambda r: (-r["rating"], r["clan"]))
+                return {"ok": True, "action": action,
+                        "rows": rows, "clan_rows": clan_rows,
+                        **meta, "k_factor": RANKED_K,
+                        "soft_reset": "season roll halves "
+                        "distance from 1200",
+                        "real_money": False}
             if action in ("wars", "war", "war_board"):
                 wars = state.get("wars", {})
                 if action == "war":
@@ -1019,7 +1524,7 @@ def septorch(action: str = "status", *, player: str = "",
             return _err("store_corrupt",
                         "septorch store corrupt — named, not reset")
         _roll_season(state)
-        _lazy_wars(state)
+        _lazy_all(state)
         scoped = f"{key}|{action}|{op_id}"
         if op_id and scoped in state["ops"]:
             return {"ok": True, "action": action, "deduped": True,
@@ -1435,6 +1940,14 @@ def septorch(action: str = "status", *, player: str = "",
                 p["clan"] = ""
                 return finish({"clan": c["name"]})
             if action == "clan_disband":
+                al_key = c.get("alliance", "")
+                if al_key and state.get("alliances", {}).get(
+                        al_key, {}).get("founder") == mine:
+                    return _err("refused", "founding clan — "
+                                "alliance_disband first")
+                if _open_tourney_clan(state, mine):
+                    return _err("refused", "clan in open "
+                                "tournament — escrow locked")
                 if _open_war(state, mine):
                     return _err("refused", "clan has an open "
                                 "war — settle it first, escrow "
@@ -1449,6 +1962,13 @@ def septorch(action: str = "status", *, player: str = "",
                         players[m]["clan"] = ""
                 p["wallet_kobo"] += rest
                 name_ = c["name"]
+                if al_key and al_key in state.get(
+                        "alliances", {}):
+                    al = state["alliances"][al_key]
+                    if mine in al["clans"]:
+                        al["clans"].remove(mine)
+                    al.get("deposits", {}).pop(mine, None)
+                    _ex_ally_mark(state, al["clans"] + [mine])
                 del clans[mine]
                 return finish({"clan": name_,
                                "treasury_split_ngn": _ngn(share),
@@ -1517,6 +2037,628 @@ def septorch(action: str = "status", *, player: str = "",
                                "amount_ngn": _ngn(kobo),
                                "treasury_ngn":
                                _ngn(c["treasury_kobo"])})
+
+        if action.startswith("alliance_"):
+            clans = state.setdefault("clans", {})
+            als = state.setdefault("alliances", {})
+            mine = p.get("clan", "")
+            if not mine or mine not in clans:
+                return _err("not_found", "not in a clan — "
+                            "alliances are clan federations")
+            c = clans[mine]
+            is_leader = c["leader"] == key
+            is_officer = key in c.get("officers", [])
+            if action == "alliance_create":
+                if not is_leader:
+                    return _err("refused", "clan leader only")
+                if c.get("alliance"):
+                    return _err("refused", "clan already in an "
+                                "alliance — alliance_leave first")
+                aname = " ".join(str(clan or item or "").split())
+                akey = _canon(aname)
+                if not 2 <= len(aname) <= 40:
+                    return _err("bad_input",
+                                "alliance name 2-40 chars")
+                if akey in als:
+                    return _err("refused", "alliance name taken")
+                if c["treasury_kobo"] < ALLIANCE_CREATE_NGN * 100:
+                    return _err("insufficient", "treasury cannot "
+                                f"cover {ALLIANCE_CREATE_NGN:,} "
+                                "founding cost")
+                c["treasury_kobo"] -= ALLIANCE_CREATE_NGN * 100
+                als[akey] = {"name": aname, "founder": mine,
+                    "clans": [mine], "vault_kobo": 0,
+                    "deposits": {}, "invites": {},
+                    "created_at": _iso(_now())}
+                c["alliance"] = akey
+                return finish({"alliance": aname,
+                               "cost_ngn": ALLIANCE_CREATE_NGN},
+                    {"alliance_state":
+                     _alliance_public(state, als[akey])})
+            # invite accept/decline target an alliance by name
+            if action in ("alliance_accept", "alliance_decline"):
+                if not is_leader:
+                    return _err("refused", "clan leader only")
+                akey = _canon(str(clan or item or ""))
+                al = als.get(akey)
+                if al is None or mine not in al.get("invites", {}):
+                    return _err("not_found", "no pending invite "
+                                "from that alliance")
+                if action == "alliance_accept":
+                    if c.get("alliance"):
+                        return _err("refused", "clan already "
+                                    "in an alliance — invite "
+                                    "kept")
+                    if len(al["clans"]) >= ALLIANCE_MAX_CLANS:
+                        return _err("refused", "alliance full "
+                                    f"({ALLIANCE_MAX_CLANS} "
+                                    "clans) — invite kept")
+                del al["invites"][mine]
+                if action == "alliance_decline":
+                    return finish({"alliance": al["name"],
+                                   "declined": True})
+                al["clans"].append(mine); c["alliance"] = akey
+                return finish({"alliance": al["name"]},
+                    {"alliance_state":
+                     _alliance_public(state, al)})
+            akey = c.get("alliance", "")
+            if not akey or akey not in als:
+                return _err("not_found", "clan not in an "
+                            "alliance — alliance_create first")
+            al = als[akey]
+            founder = al["founder"] == mine
+            if action == "alliance_invite":
+                if not (founder and is_leader):
+                    return _err("refused", "founding clan "
+                                "leader only")
+                tname = " ".join(str(clan or item or "").split())
+                tkey = _canon(tname)
+                if tkey not in clans:
+                    return _err("not_found", "no such clan")
+                if clans[tkey].get("alliance"):
+                    return _err("refused", "that clan already "
+                                "in an alliance")
+                if len(al["clans"]) >= ALLIANCE_MAX_CLANS:
+                    return _err("refused", "alliance full")
+                al.setdefault("invites", {})[tkey] = \
+                    _now() + ALLIANCE_INVITE_WINDOW_S
+                return finish({"alliance": al["name"],
+                               "invited_clan": tkey})
+            if action == "alliance_leave":
+                if not is_leader:
+                    return _err("refused", "clan leader only")
+                if founder:
+                    return _err("refused", "founding clan — "
+                                "alliance_disband instead")
+                al["clans"].remove(mine); c["alliance"] = ""
+                al.get("deposits", {}).pop(mine, None)
+                _ex_ally_mark(state, al["clans"] + [mine])
+                return finish({"alliance": al["name"],
+                               "left": True,
+                               "vault_share": "forfeited to "
+                               "vault — leaving is not a payout"})
+            if action == "alliance_kick":
+                if not (founder and is_leader):
+                    return _err("refused", "founding clan "
+                                "leader only")
+                tkey = _canon(str(clan or item or ""))
+                if tkey == mine or tkey not in al["clans"]:
+                    return _err("not_found", "clan not in "
+                                "alliance (or is founder)")
+                al["clans"].remove(tkey)
+                if tkey in clans:
+                    clans[tkey]["alliance"] = ""
+                al.get("deposits", {}).pop(tkey, None)
+                _ex_ally_mark(state, al["clans"] + [tkey])
+                return finish({"alliance": al["name"],
+                               "kicked_clan": tkey})
+            if action == "alliance_deposit":
+                if not (is_leader or is_officer):
+                    return _err("refused", "leader/officer only")
+                if kobo <= 0 or kobo > MAX_ORDER_NGN * 100:
+                    return _err("refused", "amount cap refused")
+                if c["treasury_kobo"] < kobo:
+                    return _err("insufficient", "treasury short")
+                c["treasury_kobo"] -= kobo
+                al["vault_kobo"] = al.get("vault_kobo", 0) + kobo
+                dep = al.setdefault("deposits", {})
+                dep[mine] = dep.get(mine, 0) + kobo
+                return finish({"alliance": al["name"],
+                               "amount_ngn": _ngn(kobo),
+                               "vault_ngn":
+                               _ngn(al["vault_kobo"])})
+            if action == "alliance_withdraw":
+                if not is_leader:
+                    return _err("refused", "clan leader only")
+                net = al.get("deposits", {}).get(mine, 0)
+                if kobo <= 0 or kobo > net:
+                    return _err("refused", "withdraw capped at "
+                                "own net deposits "
+                                f"({_ngn(net):,.2f} NGN) — vault "
+                                "is not lootable")
+                if al.get("vault_kobo", 0) < kobo:
+                    return _err("insufficient", "vault short")
+                al["vault_kobo"] -= kobo
+                al["deposits"][mine] = net - kobo
+                c["treasury_kobo"] += kobo
+                return finish({"alliance": al["name"],
+                               "amount_ngn": _ngn(kobo),
+                               "vault_ngn":
+                               _ngn(al["vault_kobo"])})
+            if action == "alliance_disband":
+                if not (founder and is_leader):
+                    return _err("refused", "founding clan "
+                                "leader only")
+                members = [k for k in al["clans"] if k in clans]
+                vault = al.get("vault_kobo", 0)
+                share = vault // len(members) if members else 0
+                rest = vault - share * len(members)
+                for k in members:
+                    clans[k]["treasury_kobo"] += share
+                    clans[k]["alliance"] = ""
+                c["treasury_kobo"] += rest
+                _ex_ally_mark(state, members)
+                name_ = al["name"]; del als[akey]
+                return finish({"alliance": name_,
+                               "vault_split_ngn": _ngn(share),
+                               "clans": len(members)})
+        if action.startswith("tourney_"):
+            clans = state.setdefault("clans", {})
+            ts = state.setdefault("tournaments", {})
+            mine = p.get("clan", "")
+            if not mine or mine not in clans:
+                return _err("not_found", "not in a clan — "
+                            "tournaments are clan brackets")
+            c = clans[mine]
+            is_leader = c["leader"] == key
+            is_officer = key in c.get("officers", [])
+            if action == "tourney_create":
+                if not (is_leader or is_officer):
+                    return _err("refused", "leader/officer only")
+                if _open_tourney_clan(state, mine):
+                    return _err("refused", "clan already in an "
+                                "open tournament — one bracket")
+                try:
+                    size = int(float(qty or 4))
+                except (TypeError, ValueError):
+                    return _err("bad_input", "qty=size 4|8|16")
+                if size not in TOURNEY_SIZES:
+                    return _err("refused", "size 4/8/16 — "
+                                "refused, not clamped")
+                if kobo < TOURNEY_MIN_ENTRY_NGN * 100 or \
+                        kobo > TOURNEY_MAX_ENTRY_NGN * 100:
+                    return _err("refused", f"entry "
+                        f"{TOURNEY_MIN_ENTRY_NGN:,}-"
+                        f"{TOURNEY_MAX_ENTRY_NGN:,} NGN play")
+                try:
+                    hrs = float(hours)
+                except (TypeError, ValueError):
+                    return _err("bad_input", "hours numeric")
+                if not math.isfinite(hrs) or not 1 <= hrs <= 72:
+                    return _err("refused", "registration "
+                                "1-72h — refused")
+                if c["treasury_kobo"] < kobo:
+                    return _err("insufficient", "treasury "
+                                "cannot cover entry escrow")
+                c["treasury_kobo"] -= kobo
+                state["tourney_counter"] = \
+                    state.get("tourney_counter", 0) + 1
+                tid = f"tourney-{state['tourney_counter']}"
+                tname = " ".join(str(item or query or
+                                     "Septorch Cup").split())[:40]
+                ts[tid] = {"id": tid, "name": tname,
+                    "host": mine, "size": size,
+                    "entry_kobo": kobo, "entrants": [mine],
+                    "status": "registering", "round": 0,
+                    "matches": [], "seeds": [], "winner": None,
+                    "reg_deadline": _now() + hrs * 3600,
+                    "created_at": _iso(_now())}
+                return finish({"tourney_id": tid, "size": size,
+                               "entry_ngn": _ngn(kobo)},
+                    {"tourney_id": tid, "tournament": _tourney_public(state, ts[tid])})
+            tid = str(query or "").strip()
+            t = ts.get(tid) or _open_tourney_clan(state, mine)
+            if action == "tourney_join":
+                t = ts.get(str(item or query or "").strip())
+                if t is None:
+                    return _err("not_found", "no registering "
+                                "tournament — tourney_create")
+                if not (is_leader or is_officer):
+                    return _err("refused", "leader/officer only")
+                if t["status"] != "registering":
+                    return _err("refused", "registration closed")
+                if mine in t["entrants"]:
+                    return _err("refused", "clan already entered")
+                if _open_tourney_clan(state, mine):
+                    return _err("refused", "clan in another "
+                                "open tournament")
+                if len(t["entrants"]) >= t["size"]:
+                    return _err("refused", "tournament full")
+                if c["treasury_kobo"] < t["entry_kobo"]:
+                    return _err("insufficient", "treasury "
+                                "cannot cover entry escrow")
+                c["treasury_kobo"] -= t["entry_kobo"]
+                t["entrants"].append(mine)
+                if len(t["entrants"]) >= t["size"]:
+                    _start_tourney(state, t)
+                return finish({"tourney_id": t["id"],
+                               "entrants": len(t["entrants"])},
+                    {"tournament": _tourney_public(state, t)})
+            if t is None:
+                return _err("not_found", "no open tournament "
+                            "for your clan")
+            if action == "tourney_cancel":
+                if t["host"] != mine or not is_leader:
+                    return _err("refused", "host clan leader only")
+                if t["status"] != "registering":
+                    return _err("refused", "running bracket "
+                                "cannot cancel — escrow locked")
+                for k in t["entrants"]:
+                    if k in clans:
+                        clans[k]["treasury_kobo"] += t["entry_kobo"]
+                t["status"] = "cancelled"
+                t["settled_how"] = "host_cancel_refund_all"
+                return finish({"tourney_id": t["id"],
+                               "cancelled": True},
+                    {"tournament": _tourney_public(state, t)})
+            if action == "tourney_start":
+                if t["host"] != mine or not is_leader:
+                    return _err("refused", "host clan leader only")
+                if t["status"] != "registering":
+                    return _err("refused", f"tournament is "
+                                f"{t['status']}")
+                n = len(t["entrants"])
+                if n not in TOURNEY_SIZES:
+                    return _err("refused", f"start needs "
+                                f"4/8/16 entrants, have {n} — "
+                                "or wait for reg deadline "
+                                "auto-start/trim")
+                _start_tourney(state, t)
+                return finish({"tourney_id": t["id"],
+                               "started": True},
+                    {"tournament": _tourney_public(state, t)})
+            if action == "tourney_settle":
+                if t["status"] == "settled":
+                    return {"ok": True, "action": action,
+                            "already_settled": True,
+                            "tournament":
+                            _tourney_public(state, t),
+                            **_public(p)}
+                if not _advance_tourney(state, t):
+                    return _err("refused", "no match expired "
+                                "yet — bracket still running")
+                return finish({"tourney_id": t["id"],
+                               "status": t["status"]},
+                    {"tournament": _tourney_public(state, t)})
+            if action == "tourney_strike":
+                if t["status"] != "running":
+                    return _err("refused", f"tournament is "
+                                f"{t['status']}, not running")
+                match = next((m for m in t["matches"]
+                              if m["status"] == "active" and
+                              mine in (m["a"], m["b"])), None)
+                if match is None:
+                    return _err("refused", "your clan has no "
+                                "active match this round")
+                enemy = match["b"] if mine == match["a"] \
+                    else match["a"]
+                tname = _player(target)
+                if isinstance(tname, dict):
+                    return tname
+                tkey = _canon(tname)
+                if tkey == key:
+                    return _err("bad_input",
+                                "cannot strike yourself")
+                if enemy not in clans or tkey not in \
+                        clans[enemy]["members"]:
+                    return _err("refused", "target not in "
+                                "opposing clan")
+                tp = players.get(tkey)
+                if tp is None:
+                    return _err("not_joined", "target not joined")
+                if tp["icu"]:
+                    return _err("refused", "target in ICU — "
+                                "no corpse farming")
+                now = _now()
+                if now - p.get("last_tourney_strike_at", 0) < \
+                        WAR_STRIKE_COOLDOWN_S:
+                    return _err("refused", "strike cooldown 1h")
+                if now - tp.get("last_struck_at", 0) < \
+                        WAR_TARGET_IMMUNITY_S:
+                    return _err("refused", "target immunity 1h")
+                used = match["strikes_by"].get(key, 0)
+                if used >= WAR_MAX_STRIKES_PER_PLAYER:
+                    return _err("refused", "strike cap per "
+                                "player per match")
+                slug = str(item or "").strip().lower()
+                if slug and slug not in _WAR_ITEM_POWER:
+                    return _err("bad_input", "war item must "
+                                "be one of " + ", ".join(
+                                    sorted(_WAR_ITEM_POWER)))
+                if slug:
+                    if p["inventory"].get(slug, 0) <= 0:
+                        return _err("insufficient",
+                                    f"no {slug} in inventory")
+                    p["inventory"][slug] -= 1
+                    power, cost_ngn = _WAR_ITEM_POWER[slug], 0
+                else:
+                    bad = spend("wallet_kobo",
+                                WAR_BASIC_STRIKE_NGN * 100)
+                    if bad:
+                        return bad
+                    power, cost_ngn = 10, WAR_BASIC_STRIKE_NGN
+                p["last_tourney_strike_at"] = now
+                tp["last_struck_at"] = now
+                match["strikes_by"][key] = used + 1
+                if tp["shield_until"] > now or \
+                        tp["bunker_level"] >= 2:
+                    outcome = {"blocked": True, "points": 0,
+                               "item": slug or "basic",
+                               "cost_ngn": cost_ngn}
+                    return finish({"tourney_id": t["id"],
+                                   "target": tkey, **outcome},
+                        {"outcome": outcome, "tournament":
+                         _tourney_public(state, t)})
+                points = power // 2 if tp["bunker_level"] == 1 \
+                    else power
+                match["scores"][mine] = \
+                    match["scores"].get(mine, 0) + points
+                tp["hp"] = max(0, tp["hp"] - points)
+                if tp["hp"] <= 0:
+                    tp["icu"], tp["hp"] = True, 10
+                outcome = {"blocked": False, "points": points,
+                           "item": slug or "basic",
+                           "cost_ngn": cost_ngn,
+                           "target_hp": tp["hp"]}
+                return finish({"tourney_id": t["id"],
+                               "target": tkey, **outcome},
+                    {"outcome": outcome, "tournament":
+                     _tourney_public(state, t)})
+        if action.startswith("ranked_"):
+            duels = state.setdefault("duels", {})
+            queue = state.setdefault("ranked_queue", {})
+            if action == "ranked_queue_leave":
+                q = queue.pop(key, None)
+                if q is None:
+                    return _err("not_found", "not in ranked queue")
+                p["wallet_kobo"] += q["stake_kobo"]
+                return finish({"left_queue": True,
+                               "refunded_ngn":
+                               _ngn(q["stake_kobo"])})
+            if action == "ranked_queue":
+                if _open_duel(state, key):
+                    return _err("refused", "already in an "
+                                "open duel")
+                if key in queue:
+                    return _err("refused", "already queued — "
+                                "ranked_queue_leave first")
+                if kobo < RANKED_MIN_STAKE_NGN * 100 or \
+                        kobo > RANKED_MAX_STAKE_NGN * 100:
+                    return _err("refused", f"stake "
+                        f"{RANKED_MIN_STAKE_NGN:,}-"
+                        f"{RANKED_MAX_STAKE_NGN:,} NGN play")
+                my_r = p.get("rating", RANKED_START)
+                opp_key = next(
+                    (k for k, q in queue.items()
+                     if k != key and q["stake_kobo"] == kobo
+                     and abs(q.get("rating", RANKED_START)
+                             - my_r) <= 300
+                     and _now() - state.get(
+                         "ranked_last_pair", {}).get(
+                             "|".join(sorted((k, key))), 0)
+                     >= RANKED_PAIR_COOLDOWN_S), None)
+                bad = spend("wallet_kobo", kobo)
+                if bad:
+                    return bad
+                if opp_key is None:
+                    queue[key] = {"stake_kobo": kobo,
+                                  "rating": my_r, "at": _now()}
+                    return finish({"queued": True,
+                                   "stake_ngn": _ngn(kobo),
+                                   "rating": my_r,
+                                   "tier": _tier(my_r),
+                                   "match_rule": "same stake, "
+                                   "rating within 300, pair "
+                                   "cooldown respected"},
+                                  {"queued": True})
+                del queue[opp_key]
+                state["duel_counter"] = \
+                    state.get("duel_counter", 0) + 1
+                did = f"duel-{state['duel_counter']}"
+                duels[did] = {"id": did, "challenger": opp_key,
+                    "opponent": key, "stake_kobo": kobo,
+                    "status": "active", "duration_s": 24 * 3600,
+                    "ends_at": _now() + 24 * 3600,
+                    "accept_deadline": _now(),
+                    "scores": {opp_key: 0, key: 0},
+                    "strikes_by": {}, "winner": None,
+                    "ratings": {opp_key: players[opp_key].get(
+                        "rating", RANKED_START), key: my_r}}
+                return finish({"matched": True, "duel_id": did},
+                    {"duel_id": did, "duel": _duel_public(state, duels[did])})
+            if action == "ranked_challenge":
+                tname = _player(target)
+                if isinstance(tname, dict):
+                    return tname
+                tkey = _canon(tname)
+                if tkey == key:
+                    return _err("bad_input",
+                                "cannot duel yourself")
+                if tkey not in players:
+                    return _err("not_joined", "target not joined")
+                if _open_duel(state, key) or \
+                        _open_duel(state, tkey):
+                    return _err("refused", "one open duel "
+                                "per player")
+                if key in queue or tkey in queue:
+                    return _err("refused", "queued players "
+                                "leave queue first")
+                pair = "|".join(sorted((key, tkey)))
+                if _now() - state.get("ranked_last_pair", {}) \
+                        .get(pair, 0) < RANKED_PAIR_COOLDOWN_S:
+                    return _err("refused", "pair cooldown 24h "
+                                "— no Elo wash-farming rematch")
+                if kobo < RANKED_MIN_STAKE_NGN * 100 or \
+                        kobo > RANKED_MAX_STAKE_NGN * 100:
+                    return _err("refused", f"stake "
+                        f"{RANKED_MIN_STAKE_NGN:,}-"
+                        f"{RANKED_MAX_STAKE_NGN:,} NGN play")
+                try:
+                    hrs = float(hours)
+                except (TypeError, ValueError):
+                    return _err("bad_input", "hours numeric")
+                if not math.isfinite(hrs) or not 1 <= hrs <= 72:
+                    return _err("refused", "duel duration "
+                                "1-72h — refused")
+                bad = spend("wallet_kobo", kobo)
+                if bad:
+                    return bad
+                state["duel_counter"] = \
+                    state.get("duel_counter", 0) + 1
+                did = f"duel-{state['duel_counter']}"
+                duels[did] = {"id": did, "challenger": key,
+                    "opponent": tkey, "stake_kobo": kobo,
+                    "status": "challenged",
+                    "duration_s": hrs * 3600, "ends_at": None,
+                    "accept_deadline":
+                    _now() + WAR_ACCEPT_WINDOW_S,
+                    "scores": {key: 0, tkey: 0},
+                    "strikes_by": {}, "winner": None,
+                    "ratings": {key: p.get("rating",
+                                           RANKED_START),
+                                tkey: players[tkey].get(
+                                    "rating", RANKED_START)}}
+                return finish({"duel_id": did,
+                               "stake_ngn": _ngn(kobo)},
+                    {"duel_id": did, "duel": _duel_public(state, duels[did])})
+            did = str(item or query or "").strip()
+            d = duels.get(did) or _open_duel(state, key)
+            if d is None:
+                return _err("not_found", "no open duel — "
+                            "ranked_challenge or ranked_queue")
+            if key not in (d["challenger"], d["opponent"]):
+                return _err("refused", "not your duel")
+            enemy = d["opponent"] if key == d["challenger"] \
+                else d["challenger"]
+            if action in ("ranked_accept", "ranked_decline"):
+                if key != d["opponent"]:
+                    return _err("refused", "opponent only")
+                if d["status"] != "challenged":
+                    return _err("refused", f"duel is "
+                                f"{d['status']}")
+                if action == "ranked_decline":
+                    players[d["challenger"]]["wallet_kobo"] += \
+                        d["stake_kobo"]
+                    d["status"] = "declined"
+                    d["settled_how"] = "declined_refund"
+                    return finish({"duel_id": d["id"],
+                                   "declined": True},
+                        {"duel": _duel_public(state, d)})
+                bad = spend("wallet_kobo", d["stake_kobo"])
+                if bad:
+                    return bad
+                d["status"] = "active"
+                d["ends_at"] = _now() + d["duration_s"]
+                return finish({"duel_id": d["id"],
+                               "matched_ngn":
+                               _ngn(d["stake_kobo"])},
+                    {"duel": _duel_public(state, d)})
+            if action == "ranked_surrender":
+                if d["status"] != "active":
+                    return _err("refused", f"duel is "
+                                f"{d['status']}")
+                d["surrender_winner"] = enemy
+                _settle_duel(state, d, "surrender")
+                return finish({"duel_id": d["id"],
+                               "winner": enemy},
+                    {"duel": _duel_public(state, d)})
+            if action == "ranked_settle":
+                if d["status"] == "settled":
+                    return {"ok": True, "action": action,
+                            "already_settled": True,
+                            "duel": _duel_public(state, d),
+                            **_public(p)}
+                if d["status"] != "active":
+                    return _err("refused", f"duel is "
+                                f"{d['status']}")
+                if _now() <= d["ends_at"]:
+                    return _err("refused", "duel still "
+                                "running until "
+                                f"{_iso(d['ends_at'])}")
+                _settle_duel(state, d, "time_score")
+                return finish({"duel_id": d["id"],
+                               "winner": d["winner"]},
+                    {"duel": _duel_public(state, d)})
+            if action == "ranked_strike":
+                if d["status"] != "active":
+                    return _err("refused", f"duel is "
+                                f"{d['status']}, not active")
+                tp = players.get(enemy)
+                if tp is None:
+                    return _err("not_joined", "opponent gone")
+                if tp["icu"]:
+                    return _err("refused", "opponent in ICU")
+                if p["icu"]:
+                    return _err("refused", "you are in ICU — "
+                                "icu heal first")
+                now = _now()
+                if now - p.get("last_duel_strike_at", 0) < \
+                        WAR_STRIKE_COOLDOWN_S:
+                    return _err("refused", "strike cooldown 1h")
+                if now - tp.get("last_struck_at", 0) < \
+                        WAR_TARGET_IMMUNITY_S:
+                    return _err("refused", "target immunity 1h")
+                used = d["strikes_by"].get(key, 0)
+                if used >= WAR_MAX_STRIKES_PER_PLAYER:
+                    return _err("refused", "strike cap per duel")
+                slug = str(item or "").strip().lower()
+                # item may carry duel id; only war slugs are items
+                if slug == d["id"]:
+                    slug = ""
+                if slug and slug not in _WAR_ITEM_POWER:
+                    return _err("bad_input", "war item must "
+                                "be one of " + ", ".join(
+                                    sorted(_WAR_ITEM_POWER)))
+                if slug:
+                    if p["inventory"].get(slug, 0) <= 0:
+                        return _err("insufficient",
+                                    f"no {slug} in inventory")
+                    p["inventory"][slug] -= 1
+                    power, cost_ngn = _WAR_ITEM_POWER[slug], 0
+                else:
+                    bad = spend("wallet_kobo",
+                                WAR_BASIC_STRIKE_NGN * 100)
+                    if bad:
+                        return bad
+                    power, cost_ngn = 10, WAR_BASIC_STRIKE_NGN
+                p["last_duel_strike_at"] = now
+                tp["last_struck_at"] = now
+                d["strikes_by"][key] = used + 1
+                if tp["shield_until"] > now or \
+                        tp["bunker_level"] >= 2:
+                    outcome = {"blocked": True, "points": 0,
+                               "item": slug or "basic",
+                               "cost_ngn": cost_ngn}
+                    return finish({"duel_id": d["id"],
+                                   **outcome},
+                        {"outcome": outcome,
+                         "duel": _duel_public(state, d)})
+                points = power // 2 if tp["bunker_level"] == 1 \
+                    else power
+                d["scores"][key] = d["scores"].get(key, 0) + points
+                tp["hp"] = max(0, tp["hp"] - points)
+                ko = tp["hp"] <= 0
+                if ko:
+                    tp["icu"], tp["hp"] = True, 10
+                    d["ko_winner"] = key
+                    _settle_duel(state, d, "ko")
+                outcome = {"blocked": False, "points": points,
+                           "item": slug or "basic",
+                           "cost_ngn": cost_ngn,
+                           "opponent_hp": tp["hp"], "ko": ko}
+                return finish({"duel_id": d["id"], **outcome},
+                    {"outcome": outcome,
+                     "duel": _duel_public(state, d)})
         if action.startswith("war_"):
             clans = state.setdefault("clans", {})
             wars = state.setdefault("wars", {})
@@ -1538,6 +2680,14 @@ def septorch(action: str = "status", *, player: str = "",
                 if dkey not in clans:
                     return _err("not_found", "no such clan — "
                                 "action=clans lists them")
+                if c.get("alliance") and c["alliance"] ==                         clans[dkey].get("alliance"):
+                    return _err("refused", "allied clans cannot "
+                                "war each other — alliance_leave "
+                                "first, then 24h ex-ally cooldown")
+                if c.get("ex_allies", {}).get(dkey, 0) > _now():
+                    return _err("refused", "ex-ally war "
+                                "cooldown 24h — no instant "
+                                "betrayal strike")
                 if _open_war(state, mine):
                     return _err("refused", "your clan already "
                                 "has an open war — one front")
@@ -1900,6 +3050,55 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"₦{w['pot_ngn']:,.0f}"
                 + (f", winner {w['winner']}"
                    if w.get("winner") else ""))
+    if action in ("alliances", "alliance_board"):
+        return "\n".join(["🤝 Alliances"] + [
+            f"• {r['alliance']}: {r['clan_count']} clans, "
+            f"{r['members']} members, vault "
+            f"₦{r['vault_ngn']:,.0f}, {r['tier']} "
+            f"{r['rating']}" for r in out["rows"]])
+    if action == "alliance" or out.get("alliance_state"):
+        a = out.get("alliance_state") or out
+        return (f"🤝 {a['alliance']} — {a['clan_count']} "
+                f"clans ({', '.join(a['clans'])}), vault "
+                f"₦{a['vault_ngn']:,.0f}, {a['tier']} "
+                f"{a['rating']}")
+    if action == "tournaments":
+        return "\n".join(["🏆 Tournaments"] + [
+            f"• {r['tourney_id']} {r['name']}: {r['status']} "
+            f"{len(r['entrants'])}/{r['size']} pot "
+            f"₦{r['pot_ngn']:,.0f}" for r in out["rows"]])
+    if action == "tournament" or out.get("tournament"):
+        t = out.get("tournament") or out
+        lines = [f"🏆 {t['name']} ({t['tourney_id']}) — "
+                 f"{t['status']}, pot ₦{t['pot_ngn']:,.0f}"]
+        lines += [f"• {m['a']} vs {m['b']}: {m['scores']}"
+                  + (f" → {m['winner']}" if m["winner"]
+                     else "") for m in t["matches"]]
+        if t.get("winner"):
+            lines.append(f"👑 Winner: {t['winner']} "
+                         f"₦{t.get('payout_ngn') or 0:,.0f}")
+        return "\n".join(lines)
+    if action in ("ranked_board", "ranked"):
+        if out.get("rows") is not None:
+            return "\n".join(["🎖 Ranked"] + [
+                f"• {r['player']}: {r['tier']} {r['rating']} "
+                f"({r['wins']}W/{r['losses']}L/{r['draws']}D)"
+                for r in out["rows"]])
+        return (f"🎖 {out['player']}: {out['tier']} "
+                f"{out['rating']} rank #{out['rank']}")
+    if action == "duels" or out.get("duel"):
+        if out.get("duel"):
+            d = out["duel"]
+            return (f"⚔️ Duel {d['challenger']} vs "
+                    f"{d['opponent']} — {d['status']}, "
+                    f"scores {d['scores']}, pot "
+                    f"₦{d['pot_ngn']:,.0f}"
+                    + (f", winner {d['winner']}"
+                       if d.get("winner") else ""))
+        return "\n".join(["⚔️ Duels"] + [
+            f"• {r['challenger']} vs {r['opponent']}: "
+            f"{r['status']} {r['scores']}"
+            for r in out["rows"]])
     if action in ("quote", "positions", "history", "portfolio"):
         return f"Septorch {action}: {out}"
     if out.get("receipt_hash"):
@@ -1929,7 +3128,11 @@ def register(registry: Any) -> None:
             "quotes one fetch per provider group, 30-day seasons "
             "with points/archive/claim, clans with treasury and "
             "roles, clan wars escrowed matched-stake strikes vs "
-            "shield/bunker winner pot minus burn. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
+            "shield/bunker winner pot minus burn, alliances of clans "
+            "with vault and no friendly war, seeded clan "
+            "tournaments 4/8/16 escrowed entry, ranked Elo "
+            "duels + queue with tiers Bronze..God and clan "
+            "rating from wars/tournaments. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
         capability=Capability.SOCIAL_PLAY,
         action_capabilities={
             "market": Capability.NET_OUT, "quote": Capability.NET_OUT,
@@ -1942,6 +3145,14 @@ def register(registry: Any) -> None:
             "wars": Capability.DB_READ,
             "war": Capability.DB_READ,
             "war_board": Capability.DB_READ,
+            "alliances": Capability.DB_READ,
+            "alliance": Capability.DB_READ,
+            "alliance_board": Capability.DB_READ,
+            "tournaments": Capability.DB_READ,
+            "tournament": Capability.DB_READ,
+            "ranked_board": Capability.DB_READ,
+            "ranked": Capability.DB_READ,
+            "duels": Capability.DB_READ,
             "cbn": Capability.NET_OUT, "inflation": Capability.NET_OUT,
             "state": Capability.DB_READ, "balance": Capability.DB_READ,
             "leaderboard": Capability.DB_READ,
@@ -1978,9 +3189,10 @@ def register(registry: Any) -> None:
             "kind": "str — crypto|forex|stock|ngx|shop|land",
             "symbols": "str — bulk quotes BTC,ETH,USDNGN,DANGCEM "
                        "(cap 50, refused not truncated)",
-            "clan": "str — clan name for clan_*/war_declare",
-            "hours": "number — war duration 1..72, refused "
-                     "outside",
+            "clan": "str — clan/alliance name for clan_*/war_*/"
+                       "alliance_*",
+            "hours": "number — war/duel duration or tourney reg "
+                     "1..72, refused outside",
         },
         examples=["my septorch balance", "quick buy bunker",
                   "long btc 50000 5x", "buy land in ghana"],

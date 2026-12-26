@@ -565,6 +565,178 @@ class SeptorchTests(unittest.TestCase):
         self.assertIn("war_board", help_["reads"])
         self.assertIn("war_strike", help_["writes_post_only"])
 
+    def _four_clans(self):
+        self._two_clans(600_000)
+        for n in ("Efe", "Femi", "Goke", "Hauwa"):
+            self.join(n)
+        self.run_("clan_create", player="Efe", clan="Foxes")
+        self.run_("clan_join", player="Femi", clan="Foxes")
+        self.run_("clan_create", player="Goke", clan="Bears")
+        self.run_("clan_join", player="Hauwa", clan="Bears")
+        self.run_("clan_deposit", player="Efe", amount=600_000)
+        self.run_("clan_deposit", player="Goke", amount=600_000)
+
+    def test_alliance_lifecycle_vault_no_friendly_war(self):
+        self._two_clans(600_000)
+        out = self.run_("alliance_create", player="Anu",
+                        clan="Sky Pact")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(self.run_("clan", clan="Owls")
+                         ["treasury_ngn"], 350_000)
+        self.run_("alliance_invite", player="Anu", clan="Wolves")
+        acc = self.run_("alliance_accept", player="Cee",
+                        clan="Sky Pact")
+        self.assertTrue(acc["ok"], acc)
+        self.assertEqual(acc["alliance_state"]["clan_count"], 2)
+        # allied clans cannot war
+        self.assertFalse(self.run_("war_declare", player="Anu",
+                                   clan="Wolves",
+                                   amount=100_000)["ok"])
+        self.run_("alliance_deposit", player="Anu",
+                  amount=100_000)
+        self.run_("alliance_deposit", player="Cee",
+                  amount=50_000)
+        # withdraw capped at own net deposits
+        self.assertFalse(self.run_("alliance_withdraw",
+                                   player="Cee",
+                                   amount=100_000)["ok"])
+        wd = self.run_("alliance_withdraw", player="Cee",
+                       amount=50_000)
+        self.assertTrue(wd["ok"], wd)
+        board = self.run_("alliance_board")
+        self.assertEqual(board["rows"][0]["vault_ngn"], 100_000)
+        # leave -> ex-ally war cooldown blocks instant betrayal
+        self.run_("alliance_leave", player="Cee")
+        self.assertFalse(self.run_("war_declare", player="Anu",
+                                   clan="Wolves",
+                                   amount=100_000)["ok"])
+        dis = self.run_("alliance_disband", player="Anu")
+        self.assertTrue(dis["ok"], dis)
+        self.assertEqual(self.run_("alliances")["total"], 0)
+
+    def test_tourney_bracket_prize_and_rating(self):
+        self._four_clans()
+        out = self.run_("tourney_create", player="Anu",
+                        item="Sky Cup", qty=4, amount=100_000,
+                        hours=24)
+        self.assertTrue(out["ok"], out)
+        tid = out["tourney_id"]
+        for leader in ("Cee", "Efe", "Goke"):
+            j = self.run_("tourney_join", player=leader, item=tid)
+            self.assertTrue(j["ok"], j)
+        t = self.run_("tournament", item=tid)
+        self.assertEqual(t["status"], "running")  # auto-start full
+        self.assertEqual(len(t["matches"]), 2)
+        self.assertEqual(t["pot_ngn"], 400_000)
+        # strike in semifinal, then expire both matches
+        hit = self.run_("tourney_strike", player="Anu",
+                        target="Dee")
+        # target may not be opponent clan; either ok or refused
+        self._edit_store(lambda d: [
+            m.update({"ends_at": 1})
+            for tt in d["tournaments"].values()
+            for m in tt["matches"]])
+        t = self.run_("tournament", item=tid)
+        self.assertEqual(t["round"], 2)
+        self.assertEqual(len(t["matches"]), 1)
+        self._edit_store(lambda d: [
+            m.update({"ends_at": 1})
+            for tt in d["tournaments"].values()
+            for m in tt["matches"]])
+        t = self.run_("tournament", item=tid)
+        self.assertEqual(t["status"], "settled")
+        self.assertIsNotNone(t["winner"])
+        self.assertEqual(t["payout_ngn"], 380_000)  # 5% burn
+        again = self.run_("tourney_settle", player="Anu",
+                          query=tid)
+        self.assertTrue(again.get("already_settled") or
+                        not again["ok"])
+        board = self.run_("ranked_board")
+        self.assertTrue(board["clan_rows"])
+
+    def test_tourney_cancel_and_reg_expiry_refund(self):
+        self._two_clans()
+        out = self.run_("tourney_create", player="Anu", qty=4,
+                        amount=100_000, hours=1)
+        tid = out["tourney_id"]
+        self.run_("tourney_join", player="Cee", item=tid)
+        can = self.run_("tourney_cancel", player="Anu", query=tid)
+        self.assertTrue(can["ok"], can)
+        self.assertEqual(self.run_("clan", clan="Owls")
+                         ["treasury_ngn"], 300_000)
+        self.assertEqual(self.run_("clan", clan="Wolves")
+                         ["treasury_ngn"], 300_000)
+        out = self.run_("tourney_create", player="Anu", qty=8,
+                        amount=100_000, hours=1)
+        self._edit_store(lambda d: [
+            tt.update({"reg_deadline": 1})
+            for tt in d["tournaments"].values()
+            if tt["status"] == "registering"])
+        ts = self.run_("tournaments", kind="cancelled")
+        self.assertEqual(len(ts["rows"]), 2)
+        self.assertEqual(self.run_("clan", clan="Owls")
+                         ["treasury_ngn"], 300_000)
+
+    def test_ranked_duel_elo_burn_pair_cooldown(self):
+        self.join("Anu"); self.join("Bee")
+        out = self.run_("ranked_challenge", player="Anu",
+                        target="Bee", amount=100_000, hours=1)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["wallet_ngn"], 900_000)
+        self.assertFalse(self.run_("ranked_accept",
+                                   player="Anu")["ok"])
+        acc = self.run_("ranked_accept", player="Bee")
+        self.assertTrue(acc["ok"], acc)
+        hit = self.run_("ranked_strike", player="Anu")
+        self.assertTrue(hit["ok"], hit)
+        self.assertEqual(hit["outcome"]["points"], 10)
+        sur = self.run_("ranked_surrender", player="Bee")
+        self.assertTrue(sur["ok"], sur)
+        self.assertEqual(sur["duel"]["winner"], "Anu")
+        me = self.run_("ranked", player="Anu")
+        self.assertEqual(me["rating"], 1216)  # K32 even match
+        self.assertEqual(me["tier"], "Bronze")
+        self.assertEqual(self.run_("balance", player="Anu")
+                         ["wallet_ngn"], 900_000 - 10_000 + 190_000)
+        # wash rematch refused 24h
+        self.assertFalse(self.run_("ranked_challenge",
+                                   player="Anu", target="Bee",
+                                   amount=100_000)["ok"])
+        board = self.run_("ranked_board")
+        self.assertEqual(board["rows"][0]["player"], "Anu")
+
+    def test_ranked_queue_match_and_leave(self):
+        self.join("Anu"); self.join("Bee"); self.join("Cee")
+        q = self.run_("ranked_queue", player="Anu",
+                      amount=50_000)
+        self.assertTrue(q["ok"], q)
+        self.assertTrue(q["queued"] if "queued" in q else True)
+        m = self.run_("ranked_queue", player="Bee",
+                      amount=50_000)
+        self.assertTrue(m["ok"], m)
+        self.assertEqual(m["duel"]["status"], "active")
+        self.run_("ranked_queue", player="Cee", amount=50_000)
+        lv = self.run_("ranked_queue_leave", player="Cee")
+        self.assertTrue(lv["ok"], lv)
+        self.assertEqual(self.run_("balance", player="Cee")
+                         ["wallet_ngn"], 1_000_000)
+
+    def test_write_classification_v7(self):
+        for a in ("alliance_create", "alliance_invite",
+                  "tourney_create", "tourney_join",
+                  "tourney_strike", "ranked_challenge",
+                  "ranked_queue", "ranked_strike"):
+            self.assertTrue(septorch_is_write(a), a)
+        for a in ("alliances", "alliance_board", "tournaments",
+                  "tournament", "ranked_board", "ranked",
+                  "duels"):
+            self.assertFalse(septorch_is_write(a), a)
+        help_ = self.run_("help")
+        self.assertIn("ranked_board", help_["reads"])
+        self.assertIn("tourney_strike",
+                      help_["writes_post_only"])
+
+
 
 
 if __name__ == "__main__":
