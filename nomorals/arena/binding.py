@@ -1395,6 +1395,25 @@ def _hub_session_claims(session, raw: str) -> bool:
         action_id = resolve_wire_action_id(bare)
     elif bare.startswith("arena:"):
         action_id = bare.split(":", 1)[1].strip()
+    # paginated hub session (schema v1): claim nav ids and
+    # current-page digits/labels only — a digit printed on
+    # another page is not this menu's reply.  Unknown schema
+    # claims nothing here; the hub refuses it by name.
+    pagination = session.get("pagination")
+    if isinstance(pagination, dict):
+        try:
+            from .menu_pagination import session_from_dict
+            page_session = session_from_dict(pagination)
+        except Exception:  # noqa: BLE001 - peek never raises
+            return bool(action_id.startswith("menuPage"))
+        if page_session.paginated.paginated:
+            if action_id:
+                if page_session.paginated.nav_target(
+                        action_id) is not None:
+                    return True
+                return any(a.get("id") == action_id
+                           for a in actions)
+            return page_session.parse_reply(bare) is not None
     if action_id:
         return any(a.get("id") == action_id for a in actions)
     if bare.isdigit():

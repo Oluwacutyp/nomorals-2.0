@@ -78,6 +78,9 @@ from .life_sim import LIFE_SIM_INTENTS, LifeSim
 from .land import (LAND_COMMANDS, LandOffice, dispatch_land,
                    dispatch_land_action)
 from .markets import MarketEngine
+from .menu_pagination import (PaginatedMenuSession,
+                              paginate_menu, session_from_dict,
+                              session_to_dict)
 from .menus import Menu, MenuAction, render_numbered, \
     render_telegram, render_whatsapp
 from .clock import local_date
@@ -2003,31 +2006,146 @@ class DepartmentHub:
                         "command": cmd, "args": preset,
                         "handler": "command"}
                        for aid, label, cmd, preset in spec]
+        actions = [dict(a) for a in actions]
         menu = Menu(id=menu_id, title=title or menu_id, body=body,
                     actions=[MenuAction(a["id"], a["label"],
                                         a["command"])
-                             for a in actions[:10]])
+                             for a in actions])
+        paginated = paginate_menu(menu)
+        session = PaginatedMenuSession(
+            paginated=paginated, tenant=str(tenant),
+            room=str(tenant), member=str(member),
+            opened_at=float(now),
+            expires_at=float(now) + _MENU_TTL_S,
+            actions=tuple(actions))
+        stored = {
+            "menu_id": menu_id, "title": menu.title,
+            "actions": actions,
+            "opened_at": float(now),
+            "expires_at": float(now) + _MENU_TTL_S,
+            "pagination": session_to_dict(session)}
+        if not paginated.paginated:
+            # <=10: legacy shape byte-identical (no nav, no
+            # pagination meta in the result)
+            try:
+                whatsapp = render_whatsapp(menu)
+                telegram = render_telegram(menu)
+            except Exception:  # noqa: BLE001 - WA body cap
+                menu = Menu(id=menu_id,
+                            title=title or menu_id,
+                            body=body[:700].rstrip() + "…",
+                            actions=menu.actions)
+                whatsapp = render_whatsapp(menu)
+                telegram = render_telegram(menu)
+                stored["pagination"] = session_to_dict(
+                    PaginatedMenuSession(
+                        paginated=paginate_menu(menu),
+                        tenant=str(tenant), room=str(tenant),
+                        member=str(member),
+                        opened_at=float(now),
+                        expires_at=float(now) + _MENU_TTL_S,
+                        actions=tuple(actions)))
+            self._sessions[f"{tenant}|{member}"] = stored
+            self._save_sessions()
+            return {"menu": menu_id, "menu_actions": actions,
+                    "numbered": render_numbered(menu),
+                    "whatsapp": whatsapp,
+                    "telegram": telegram}
+        # >10: page 1 renders; menu_actions is the PAGE (items
+        # + nav) so downstream binding registers exactly the
+        # tappable page, never a truncated full list.  The
+        # full action list rides the persisted session and
+        # pagination meta names every id.
         try:
-            whatsapp = render_whatsapp(menu)
-            telegram = render_telegram(menu)
+            whatsapp = paginated.render_page(
+                1, platform="whatsapp")
+            telegram = paginated.render_page(
+                1, platform="telegram")
         except Exception:  # noqa: BLE001 - WA body cap (1024)
-            # a long department body must never sink the reply:
-            # the button menu carries a capped body, the full
-            # text rides the chat reply beside it
             menu = Menu(id=menu_id, title=title or menu_id,
                         body=body[:700].rstrip() + "…",
                         actions=menu.actions)
-            whatsapp = render_whatsapp(menu)
-            telegram = render_telegram(menu)
-        self._sessions[f"{tenant}|{member}"] = {
-            "menu_id": menu_id, "title": menu.title,
-            "actions": actions[:10],
-            "opened_at": float(now),
-            "expires_at": float(now) + _MENU_TTL_S}
+            paginated = paginate_menu(menu)
+            session.paginated = paginated
+            stored["pagination"] = session_to_dict(session)
+            whatsapp = paginated.render_page(
+                1, platform="whatsapp")
+            telegram = paginated.render_page(
+                1, platform="telegram")
+        self._sessions[f"{tenant}|{member}"] = stored
         self._save_sessions()
-        return {"menu": menu_id, "menu_actions": actions[:10],
-                "numbered": render_numbered(menu),
-                "whatsapp": whatsapp, "telegram": telegram}
+        return {"menu": menu_id,
+                "menu_actions": self._page_actions(
+                    paginated, 1, actions),
+                "numbered": paginated.render_text(1),
+                "whatsapp": whatsapp, "telegram": telegram,
+                "pagination": whatsapp["pagination"]}
+
+    @staticmethod
+    def _page_actions(paginated, page_index, actions):
+        """Page action dicts (stored leaf dicts + nav rows)
+        in rendered order — what downstream binding mints."""
+        by_id = {a["id"]: a for a in actions}
+        page = paginated.page(page_index)
+        rows = []
+        for action in page.menu.actions:
+            if action.id in page.nav:
+                rows.append({
+                    "id": action.id, "label": action.label,
+                    "command": action.command,
+                    "args": str(page.nav[action.id]),
+                    "handler": "menu_page"})
+            else:
+                rows.append(dict(by_id[action.id]))
+        return rows
+
+    def _pagination_session(self, tenant, member):
+        """(session, refusal) for the stored pagination dict.
+        Legacy sessions (no pagination key) -> (None, None);
+        unknown schema/drift -> (None, named refusal) so a
+        foreign session shape never reaches leaf dispatch."""
+        stored = self._sessions.get(f"{tenant}|{member}")
+        if not isinstance(stored, dict) \
+                or "pagination" not in stored:
+            return None, None
+        try:
+            return session_from_dict(stored["pagination"]), None
+        except (ValueError, IndexError, TypeError) as exc:
+            return None, {
+                "ok": False, "command": None,
+                "result": {"ok": False,
+                           "reason": "unknown_session_schema",
+                           "detail": str(exc)[:200]},
+                "reply": "That menu session isn't in a shape "
+                         "I can trust anymore — open "
+                         "/arena_home for a fresh menu.",
+                "notify": []}
+
+    def _nav_result(self, tenant, member, session, target,
+                    now):
+        """Render nav target page, persist current_page
+        (fixed expiry — nav never extends authority)."""
+        session.current_page = int(target)
+        paginated = session.paginated
+        actions = [dict(a) for a in session.actions]
+        whatsapp = paginated.render_page(
+            target, platform="whatsapp")
+        telegram = paginated.render_page(
+            target, platform="telegram")
+        stored = self._sessions.get(f"{tenant}|{member}")
+        if isinstance(stored, dict):
+            stored["pagination"] = session_to_dict(session)
+            self._save_sessions()
+        opened = {
+            "menu": paginated.source.id,
+            "menu_actions": self._page_actions(
+                paginated, target, actions),
+            "numbered": paginated.render_text(target),
+            "whatsapp": whatsapp, "telegram": telegram,
+            "pagination": whatsapp["pagination"]}
+        return {"ok": True, "command": None,
+                "result": {"ok": True, **opened},
+                "reply": opened["numbered"], "notify": []}
 
     def menu_session(self, tenant, member, *, now=None):
         session = self._sessions.get(f"{tenant}|{member}")
@@ -2228,7 +2346,7 @@ class DepartmentHub:
             "id": "dept_home", "label": "⬅ Arena home",
             "command": "arena_home", "args": "",
             "handler": "command"})
-        return actions[:10]
+        return actions
 
     def open_quest_menu(self, tenant, member, body, now,
                         progress=None):
@@ -3290,7 +3408,7 @@ class DepartmentHub:
             "command": str(a.get("command") or name),
             "args": str(a.get("id") or ""),
             "handler": "tournament_action"}
-            for a in dynamic if a.get("id")][:10]
+            for a in dynamic if a.get("id")]
         cup = result.get("tournament") or {}
         title = (f"🏆 {cup['name']}" if cup.get("name")
                  else "🏆 Championship")
@@ -3396,7 +3514,7 @@ class DepartmentHub:
             "command": str(a.get("command") or name),
             "args": str(a.get("id") or ""),
             "handler": handler}
-            for a in dynamic if a.get("id")][:9]
+            for a in dynamic if a.get("id")]
         # wave 55: dynamic carnival/guild menus carried no
         # way back home (static fallback had dept_home, live
         # actions dropped it) — append the door, WA cap 10
@@ -3962,7 +4080,7 @@ class DepartmentHub:
             if action["id"] not in seen:
                 seen.add(action["id"])
                 out.append(action)
-        return out[:9]
+        return out
 
     def _post_seasonal_legs(self, tenant, member, result):
         """Post join/random reward legs through the canonical
@@ -4968,7 +5086,7 @@ class DepartmentHub:
             actions = [{"id": a["id"], "label": a["label"],
                         "command": a.get("command") or name,
                         "args": "", "handler": "land_action"}
-                       for a in menu["actions"]][:9]
+                       for a in menu["actions"]]
             # wave 55: land menu had no way back home
             if not any(a["id"] == "dept_home"
                        for a in actions):
@@ -6227,6 +6345,26 @@ class DepartmentHub:
         elif raw.startswith("land:"):
             action_id = raw.split(":", 1)[1].strip()
         session = self.menu_session(tenant, member, now=now)
+        # pagination nav intercept: before session leaf,
+        # DEPARTMENT_ACTIONS and the stale branch — menu_page
+        # is navigation, never a leaf command.  Absolute
+        # target page, so a redelivered tap re-renders the
+        # same page (menu_op receipt stands duplicates down
+        # before this in handle_menu_text).
+        page_session, refusal = self._pagination_session(
+            tenant, member)
+        if refusal is not None and (
+                action_id.startswith("menuPage")
+                or (session and session.get("pagination"))):
+            return refusal
+        if page_session is not None and action_id:
+            target = page_session.paginated.nav_target(
+                action_id)
+            if target is not None:
+                if not page_session.live(now):
+                    return _stale(action_id)
+                return self._nav_result(
+                    tenant, member, page_session, target, now)
         if action_id:
             if session:
                 for action in session.get("actions") or []:
@@ -6308,7 +6446,25 @@ class DepartmentHub:
         if session:
             actions = session.get("actions") or []
             picked = None
-            if raw.isdigit():
+            if page_session is not None and \
+                    page_session.paginated.paginated:
+                # page-scoped: digits are the global numbers
+                # printed on the current page; a digit/label
+                # from another page is not this menu's reply
+                resolved = page_session.parse_reply(raw)
+                if resolved is not None:
+                    target = page_session.paginated \
+                        .nav_target(resolved)
+                    if target is not None:
+                        if not page_session.live(now):
+                            return _stale(resolved)
+                        return self._nav_result(
+                            tenant, member, page_session,
+                            target, now)
+                    picked = next(
+                        (a for a in actions
+                         if a["id"] == resolved), None)
+            elif raw.isdigit():
                 idx = int(raw) - 1
                 if 0 <= idx < len(actions):
                     picked = actions[idx]
@@ -6420,7 +6576,7 @@ class DepartmentHub:
             actions = [{"id": a["id"], "label": a["label"],
                         "command": a.get("command") or "",
                         "args": "", "handler": "land_action"}
-                       for a in menu["actions"]][:9]
+                       for a in menu["actions"]]
             if not any(a["id"] == "dept_home"
                        for a in actions):
                 actions.append({
