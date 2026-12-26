@@ -416,7 +416,7 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('family', ('fam',), 'private household members/items (CLI parity for /family)'),
     ('iddocs', (), 'identity documents: list, add, expiring, overdue, renew, show, search, update, delete, status, remind, actions (vault refs only)'),
     ('life', (), 'life archive: list, add, show, search, status (append-only)'),
-    ('people', (), 'people spine: list, show, add, note, search, closeness, status'),
+    ('people', (), 'people spine: list, show, add, note, search, closeness, status, reconnect, duplicates, actions'),
     ('prefs', (), 'learned cross-domain taste (same store as chat /prefs)'),
     ('profile', (), 'switchable per-person profile (same service as chat /profile)'),
     ('decisions', (), 'decision journal: list, add, resolve, review, calibration, whatif, rfc'),
@@ -3933,10 +3933,16 @@ def _build_cmd_life_90(sub: Any, _shared: dict[str, Any]) -> None:
 def _build_cmd_people_91(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: people."""
     people_p = sub.add_parser("people", aliases=CLI_ALIASES["people"],
-        help="people spine: list, show, add, note, search, closeness, status")
+        help="people spine: list, show, add, note, search, closeness, status, reconnect, duplicates, actions")
     people_p.add_argument("people_action", nargs="?", default="list",
                           choices=["list", "show", "add", "note",
-                                   "search", "closeness", "status"],
+                                   "search", "closeness", "status",
+                                   "home", "actions",
+                                   "distribution", "reconnect",
+                                   "graph", "duplicates", "config",
+                                   "capabilities", "doctor",
+                                   "health", "metrics", "learning",
+                                   "lanes", "department", "qa"],
                           help="Action to perform")
     people_p.add_argument("people_rest", nargs="*", default=[], help="action arguments")
     people_p.add_argument("--json", action="store_true", help="Output as JSON")

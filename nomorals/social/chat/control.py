@@ -1107,7 +1107,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "webnav": (0, None),     # /webnav <url> [steps...] — one DomDriver session: observe | extract [kind] | find [role] <name> | click <target> | fill <target> = <value> | submit | wait ... | eval <js> | back|forward|reload | box <ref> (owner-only)
     "takeover": (0, None),   # /takeover [url|<session>] — top-level alias of /browser takeover (owner-only; 2026-12-02: /takeover itself did not exist, so the owner typing it got silence)
     "paper": (0, None),      # /paper start|status|stop|list — simulated trading, never real money
-    "people": (0, None),     # /people list|show|add|note — the people spine
+    "people": (0, None),     # /people list [n]|show <name>|add <name>|note <name> <text>|search <words>|status|closeness [name]|reconnect|duplicates|actions|migrate — the people spine (wave-232 people_query parity TG/WA)
     "commitments": (0, None),  # /commitments status|list|add|kept|broken|cancel|overdue|due|remind [hours]|reliability|verify|household|extract|audit
     "decisions": (0, None),  # /decisions status|list|add <decision> [| chosen | prediction | conf%]|resolve <id> [good|bad] <outcome>|show|review|calibration|whatif|rfc
     "iddocs": (0, None),     # /iddocs list|add <type> <expiry YYYY-MM-DD> <vault:ref> [country]|expiring [days]|overdue|renew <id>|show <id>|search <words>|status|update <id> expiry=..|delete <id>|remind [days]|actions (owner-only, wave-231 identity_query parity TG/WA)
@@ -9487,7 +9487,7 @@ LIST_ONELINERS: dict[str, str] = {
     "pollvote": "mass vote: /pollvote <poll link> | <option> [| count] [| live] — vote in a poll from every connected Telegram account (MTProto; bots can't vote); arm-gated, first run dry-runs (owner only)",
     "chfollow": "channel follow: /chfollow <channel link> [| live] — every connected account in your pool follows the channel; idempotent; arm-gated, first run dry-runs (owner only)",
     "paper": "paper trading: /paper start <symbol> [market] [capital] | status | stop | list (simulated, never real)",
-    "people": "the people spine: /people list | show <name> | add <name> | note <name> <text>",
+    "people": "the people spine: /people list [n] | show <name> | add <name> | note <name> <text> | search <words> | status | closeness [name] | reconnect | duplicates | actions | migrate",
     "commitments": "the obligation layer: /commitments status | list | add <what> [by <deadline>] | kept|broken|cancel <id> | overdue | due | reliability | verify | household | extract <text> | audit",
     "decisions": "the decision journal — calibrate your own calls: /decisions status | add <decision> [| chosen | prediction | conf%] | resolve <id> [good|bad] <outcome> | list | show <id> | review [weekly|monthly] | calibration | whatif <id>",
     "iddocs": "identity document expiry tracker (owner-only): /iddocs list | add <type> <expiry YYYY-MM-DD> <vault:ref> [country] | expiring [days] | overdue | renew <id> | show <id> | search <words> | status | update <id> expiry=YYYY-MM-DD | delete <id> | remind [days] | actions — vault references only, never document numbers",

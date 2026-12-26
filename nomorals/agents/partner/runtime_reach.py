@@ -4627,102 +4627,153 @@ class RuntimeReachMixin:
         return slug or ""
 
     def _control_people(self, tail: str, *, chat_key: str = "") -> str:
-        """The people spine: /people list | show <name> | add <name> | note <name> <text> | migrate."""
+        """The people spine: /people list | show <name> | add
+        <name> | note <name> <text> | migrate + parity verbs.
+
+        Wave 232: every verb delegates to the one composed
+        ``people_query``; legacy text shapes are rebuilt here,
+        and plain-words parity verbs (search/status/closeness/
+        reconnect/duplicates/actions/home/config/capabilities/
+        doctor/health/metrics/learning/lanes/department/qa/
+        distribution/graph) speak the same query on Telegram
+        and WhatsApp.  ``migrate`` stays the runtime sync from
+        the JSON tracker into the spine.
+        """
+        from ...people.query import people_query
+
+        usage = ("usage: /people list [n] · /people show <name>\n"
+                 "       /people add <name> · /people note <name> <text>\n"
+                 "       /people search <words> · /people status · "
+                 "/people closeness [name]\n"
+                 "       /people reconnect · /people duplicates · "
+                 "/people actions\n"
+                 "       /people migrate — copy the old tracker "
+                 "into the spine")
+        if tail is not None and not isinstance(tail, str):
+            return usage
         parts = (tail or "").strip().split(None, 1)
-        verb = parts[0].lower() if parts else "list"
+        verb = parts[0].lower().replace("-", "_") if parts else "list"
         rest = parts[1] if len(parts) > 1 else ""
+
+        def run(qaction: str, **fields: Any) -> dict[str, Any]:
+            return people_query(qaction, context=self.context,
+                                limit=1_000_000, **fields)
+
+        def failed(out: dict[str, Any], name: str = "") -> str:
+            if out.get("ambiguous") and name:
+                lines = [f"{out.get('matches')} matches for "
+                         f"{name!r} — be more specific:"]
+                for cand in out.get("candidates", [])[:10]:
+                    lines.append(
+                        f"  {cand.get('display_name')} "
+                        f"(id {cand.get('person_id')})")
+                return "\n".join(lines)
+            if out.get("error_kind") == "not_found" and name:
+                return (f"no one matching {name!r} — "
+                        f"/people add {name} first.")
+            return str(out.get("error") or "people failed")
+
         try:
-            with self._people_store() as store:
-                if verb == "list":
-                    try:
-                        limit = int(rest) if rest.strip() else 10
-                    except ValueError:
-                        return "usage: /people list [n]"
-                    rows = store.top_contacts(limit=max(1, min(limit, 50)))
-                    if not rows:
-                        return "no people recorded yet — /people add <name> starts the spine."
-                    lines = ["people (closest first):"]
-                    for r in rows:
-                        lines.append(
-                            f"  {r.get('display_name') or r.get('person_id')} "
-                            f"[closeness {float(r.get('closeness') or 0):.2f}, "
-                            f"in {r.get('inbound_count', 0)}/out {r.get('outbound_count', 0)}]")
-                    return "\n".join(lines)
-                if verb == "add":
-                    name = rest.strip()
-                    if not name:
-                        return "usage: /people add <name>"
-                    slug = self._slug(name)
-                    if not slug:
+            if verb == "list":
+                try:
+                    limit = int(rest) if rest.strip() else 10
+                except ValueError:
+                    return "usage: /people list [n]"
+                out = people_query(
+                    "list", context=self.context,
+                    limit=max(1, min(limit, 50)))
+                if not out.get("ok"):
+                    return failed(out)
+                rows = out.get("people", [])
+                if not rows:
+                    return ("no people recorded yet — /people add "
+                            "<name> starts the spine.")
+                lines = ["people (closest first):"]
+                for r in rows:
+                    lines.append(
+                        f"  {r.get('display_name') or r.get('person_id')} "
+                        f"[closeness {float(r.get('closeness') or 0):.2f}, "
+                        f"in {r.get('inbound_count', 0)}/out "
+                        f"{r.get('outbound_count', 0)}]")
+                return "\n".join(lines)
+            if verb == "add":
+                name = rest.strip()
+                if not name:
+                    return "usage: /people add <name>"
+                out = run("add", name=name)
+                if not out.get("ok"):
+                    if "letters" in str(out.get("error")):
                         return "give a name with letters in it."
-                    # Same-name people are distinct records: a slug
-                    # already held by a *different* person gets a
-                    # suffix (-2, -3, ...) instead of merging.
-                    from ...people.service import unique_person_id
-                    person = store.ensure(
-                        unique_person_id(store, slug, name), name)
-                    return (f"added {person.get('display_name')} "
-                            f"(id {person.get('person_id')}). "
-                            "/people note <name> <text> attaches a note.")
-                if verb in ("show", "get"):
-                    name = rest.strip()
-                    if not name:
-                        return "usage: /people show <name>"
-                    found = store.search(name)
-                    exact = [r for r in found
-                             if (r.get("display_name") or "").lower() == name.lower()]
-                    if len(exact) == 1:
-                        found = exact
-                    if not found:
-                        return f"no one matching {name!r} — /people add {name} first."
-                    if len(found) > 1:
-                        lines = [f"{len(found)} matches for {name!r} — be more specific:"]
-                        for r in found[:10]:
-                            lines.append(f"  {r.get('display_name')} (id {r.get('person_id')})")
-                        return "\n".join(lines)
-                    person = store.get(found[0]["person_id"])
-                    if person is None:
-                        return f"no one matching {name!r}."
-                    notes = person.get("notes") or []
-                    lines = [
-                        f"{person.get('display_name')} (id {person.get('person_id')})",
-                        f"closeness {float(person.get('closeness') or 0):.2f} · "
-                        f"inbound {person.get('inbound_count', 0)} · "
-                        f"outbound {person.get('outbound_count', 0)}",
-                    ]
-                    if notes:
-                        lines.append("notes:")
-                        lines.extend(f"  - {n}" for n in notes[-10:])
-                    return "\n".join(lines)
-                if verb == "note":
-                    bits = rest.strip().split(None, 1)
-                    if len(bits) < 2:
-                        return "usage: /people note <name> <text>"
-                    name, text = bits
-                    found = store.search(name)
-                    exact = [r for r in found
-                             if (r.get("display_name") or "").lower() == name.lower()]
-                    if len(exact) == 1:
-                        found = exact
-                    if len(found) != 1:
-                        if not found:
-                            return f"no one matching {name!r} — /people add {name} first."
-                        return f"{len(found)} matches for {name!r} — be more specific."
-                    store.add_note(found[0]["person_id"], text)
-                    return f"noted on {found[0].get('display_name')}: {text[:120]}"
-                if verb == "migrate":
-                    count = self._sync_people_from_tracker(store)
-                    if count == 0:
-                        return ("nothing new to migrate — the spine is "
-                                "already caught up with the tracker.")
-                    noun = "person" if count == 1 else "people"
-                    return (f"migrated {count} {noun} from the old "
-                            "tracker — /people list shows them now.")
-                return ("usage: /people list [n] · /people show <name>\n"
-                        "       /people add <name> · /people note <name> <text>\n"
-                        "       /people migrate — copy the old tracker into the spine")
-        except Exception as exc:  # noqa: BLE001 - sqlite errors surface honestly
-            return f"people failed: {exc}"[:500]
+                    return failed(out)
+                person = out["person"]
+                return (f"added {person.get('display_name')} "
+                        f"(id {person.get('person_id')}). "
+                        "/people note <name> <text> attaches a note.")
+            if verb in ("show", "get"):
+                name = rest.strip()
+                if not name:
+                    return "usage: /people show <name>"
+                out = run("show", ref=name)
+                if not out.get("ok"):
+                    return failed(out, name)
+                person = out["person"]
+                notes = person.get("notes") or []
+                lines = [
+                    f"{person.get('display_name')} "
+                    f"(id {person.get('person_id')})",
+                    f"closeness "
+                    f"{float(person.get('closeness') or 0):.2f} · "
+                    f"inbound {person.get('inbound_count', 0)} · "
+                    f"outbound {person.get('outbound_count', 0)}",
+                ]
+                if notes:
+                    lines.append("notes:")
+                    lines.extend(f"  - {n}" for n in notes[-10:])
+                return "\n".join(lines)
+            if verb == "note":
+                bits = rest.strip().split(None, 1)
+                if len(bits) < 2:
+                    return "usage: /people note <name> <text>"
+                name, text = bits
+                out = run("note", ref=name, text=text)
+                if not out.get("ok"):
+                    return failed(out, name)
+                person = out.get("person") or {}
+                return (f"noted on {person.get('display_name')}: "
+                        f"{text[:120]}")
+            if verb == "migrate":
+                count = self._sync_people_from_tracker()
+                if count == 0:
+                    return ("nothing new to migrate — the spine is "
+                            "already caught up with the tracker.")
+                noun = "person" if count == 1 else "people"
+                return (f"migrated {count} {noun} from the old "
+                        "tracker — /people list shows them now.")
+            if verb == "search":
+                if not rest.strip():
+                    return "usage: /people search <words>"
+                out = run("search", query=rest.strip())
+                return str(out.get("reply") or "") \
+                    if out.get("ok") else failed(out)
+            if verb == "closeness":
+                out = run("closeness", ref=rest.strip() or None)
+                if not out.get("ok"):
+                    return failed(out, rest.strip())
+                return str(out.get("reply") or "")
+            if verb in ("status", "home", "actions", "config",
+                        "capabilities", "doctor", "health",
+                        "metrics", "learning", "lanes",
+                        "department", "qa", "distribution",
+                        "reconnect", "graph", "duplicates"):
+                if rest.strip():
+                    return usage
+                out = run(verb)
+                return str(out.get("reply") or "") \
+                    if out.get("ok") else failed(out)
+            return usage
+        except Exception as exc:  # noqa: BLE001 - named, never echoed
+            return f"people failed: {type(exc).__name__}"[:500]
+
 
     # ── commitment ledger: /commitments ────────────────────────────────
     def _control_commitments(self, tail: str, *, chat_key: str = "") -> str:

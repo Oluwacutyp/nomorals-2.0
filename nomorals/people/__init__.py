@@ -23,3 +23,20 @@ __all__ = ["PeopleService", "PersonStore", "migrate_from_relationships",
            "closeness_distribution", "duplicate_candidates",
            "fresh_closeness", "neighbours", "path_between",
            "reconnect_plan", "relationship_graph"]
+
+# -- wave-232 composed query (lazy: query.py reaches the service
+# and department lazily, so importing the package stays cheap) --
+_QUERY_NAMES = (
+    "PEOPLE_QUERY_ACTIONS", "people_is_write",
+    "people_query", "format_people_query",
+)
+__all__ += list(_QUERY_NAMES)
+
+
+def __getattr__(name: str):
+    """Lazy query surface (PEP 562)."""
+    if name in _QUERY_NAMES:
+        from . import query as _query
+
+        return getattr(_query, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

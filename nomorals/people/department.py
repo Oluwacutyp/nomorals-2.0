@@ -81,6 +81,8 @@ SPECIALISTS: dict[str, dict[str, str]] = {
               "responsibility": "closeness distribution, reconnect plan, relationship graph, duplicate candidates"},
     "tools": {"module": "nomorals.people.tools",
               "responsibility": "registry tool + CLI surface: spine verbs, true-label learning"},
+    "query": {"module": "nomorals.people.query",
+              "responsibility": "composed parity query: paged reads, POST-only writes, validation before touch, ambiguous refs named"},
     "pipeline_lanes": {"module": "nomorals.people.department",
                        "responsibility": "parallel batch lanes, "
                                          "per-key ordering, error "
@@ -186,6 +188,13 @@ def resolve_workers(workers: int | None = None, *,
     work itself.  Capability is invariant: every profile runs the
     same domain pipeline; only width adapts.
     """
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise ValueError("workers must be an integer")
+    if items is not None and (isinstance(items, bool)
+                              or not isinstance(items, int)
+                              or items < 0):
+        raise ValueError("items must be a non-negative integer")
     chosen: int | None = workers
     if chosen is None:
         raw = (os.environ.get("NM_PEOPLE_WORKERS") or "").strip()
@@ -338,7 +347,12 @@ def health() -> dict[str, Any]:
         "specialists": SPECIALISTS,
         "state": 'the durable person store plus the shared department-learning journal',
         "surface": ["python -m nomorals.people "
-                    "[demo|doctor|health|json]"],
+                    "[demo|doctor|health|json]",
+                    "GET/POST /v1/devon/people",
+                    "/people list|show|add|note|search|status|"
+                    "actions (Telegram + WhatsApp)",
+                    "nm people list|show|add|note|search|"
+                    "closeness|status|actions"],
         "metrics": metrics(),
         "learning": learning_stats().get("shared", {}),
         "lanes": {**lane_stats(),

@@ -26,7 +26,19 @@ the same `person_id`. History is never deleted; corrections append.
 - `migrate.py` — duck-typed migration from the JSON relationship
   tracker, idempotent, with `migration_preview`.
 - `tools.py` — registry tool + CLI surface (`people`,
-  `people_department`; coordinator wires `register`).
+  `people_department`; coordinator wires `register`),
+  delegating to the composed query with legacy shapes rebuilt.
+- `query.py` — composed parity query (wave 232): `people_query`,
+  31 actions (status/home/actions/list/search/show/closeness/
+  distribution/reconnect/graph/neighbours/path/duplicates/
+  config/capabilities/doctor/health/metrics/learning/lanes/
+  department/qa reads paged, creating nothing; add/note/link/
+  gift/obligation/obligation_status/merge/import/export
+  POST-only) behind `GET/POST /v1/devon/people`, with the brain
+  `people` tool, `nm people` CLI and `/people` chat board
+  (Telegram + WhatsApp) delegating. Validation before the
+  store; ambiguous refs named; corrupt store quarantined by
+  name; owner-context scoping fail-closed.
 - `department.py` — corporation organ: specialists registry,
   PriorityLaneExecutor lanes (per-key FIFO, reserved owner lane,
   aging, backpressure; `NM_PEOPLE_WORKERS`, `0` = unlimited),
@@ -37,4 +49,7 @@ the same `person_id`. History is never deleted; corrections append.
 ```sh
 python -m nomorals.people demo
 python -m nomorals.people.tools status --db-path /tmp/people.sqlite
+/people list            # chat (Telegram + WhatsApp)
+/people status
+nm people list          # CLI twin
 ```

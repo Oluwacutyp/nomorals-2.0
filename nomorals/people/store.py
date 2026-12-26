@@ -197,7 +197,17 @@ class PersonStore:
 
     def __init__(self, path: str | Path | None = ":memory:", *,
                  port: Any = None) -> None:
+        if path is not None and (not isinstance(path, (str, Path))
+                                 or not str(path).strip()
+                                 or "\x00" in str(path)):
+            raise ValueError("people store path must be non-blank")
         self.path = ":memory:" if path is None else str(path)
+        if self.path != ":memory:":
+            store_path = Path(self.path).expanduser()
+            if store_path.is_symlink() \
+                    or store_path.parent.is_symlink():
+                raise PermissionError(
+                    "people store is a symlink — refused")
         #: One lock per store: parallel lanes recording inbound/
         #: outbound/notes at once must lose nothing and never trip
         #: sqlite's same-thread guard.  Per-store, never global —
@@ -361,6 +371,11 @@ class PersonStore:
         """Get-or-create a person. Never overwrites an existing name with
         blank, and never overwrites a set name — names are only filled
         when empty, mirroring the tracker."""
+        if not isinstance(person_id, str) or not person_id.strip():
+            raise ValueError("person_id must be non-blank")
+        if not isinstance(display_name, str):
+            raise ValueError("display_name must be a string")
+        person_id = person_id.strip()
         now = time.time() if at is None else at
         row = self._row(person_id)
         if row is None:
@@ -400,7 +415,40 @@ class PersonStore:
         instead of re-deriving them from replayed events. Returns
         ``True`` when a new person row was inserted.
         """
-        person_id = record["person_id"]
+        if not isinstance(record, dict):
+            raise ValueError("import record must be a mapping")
+        person_id = record.get("person_id")
+        if not isinstance(person_id, str) or not person_id.strip():
+            raise ValueError("import record needs a person_id")
+        person_id = person_id.strip()
+        notes_in = record.get("notes")
+        if notes_in is not None and (
+                isinstance(notes_in, str)
+                or not isinstance(notes_in, (list, tuple))
+                or any(not isinstance(n, str) for n in notes_in)):
+            raise ValueError(
+                "record notes must be a list of strings, not a "
+                "bare string")
+        for fname in ("closeness", "warmth", "first_seen",
+                      "last_inbound", "last_outbound"):
+            value = record.get(fname)
+            if value is not None and (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)):
+                raise ValueError(f"record {fname} must be a number")
+        for fname in ("inbound_count", "outbound_count",
+                      "owner_initiated_count"):
+            value = record.get(fname)
+            if value is not None and (
+                    isinstance(value, bool)
+                    or not isinstance(value, int) or value < 0):
+                raise ValueError(
+                    f"record {fname} must be a non-negative integer")
+        for fname in ("display_name", "last_topic"):
+            value = record.get(fname)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"record {fname} must be a string")
         now = time.time()
         existing = self._row(person_id)
         if existing is None:
@@ -438,7 +486,7 @@ class PersonStore:
             created = True
         else:
             created = False
-        for note in record.get("notes") or []:
+        for note in notes_in or []:
             self._append_note(person_id, note, now)
         if self._port is None:
             self._conn.commit()
@@ -457,6 +505,10 @@ class PersonStore:
         at: float | None = None,
     ) -> dict[str, Any]:
         """They messaged. Bumps closeness by recency-weighted frequency."""
+        if warm is not None and not isinstance(warm, bool):
+            raise ValueError("warm must be a boolean")
+        if not isinstance(topic, str):
+            raise ValueError("topic must be a string")
         now = time.time() if at is None else at
         self.ensure(person_id, display_name, at=now)
         row = self._row(person_id)
@@ -504,6 +556,8 @@ class PersonStore:
     ) -> dict[str, Any]:
         """We messaged them. Owner-initiated weighs heaviest — the
         owner's own behavior is the ground truth of who matters."""
+        if not isinstance(owner_initiated, bool):
+            raise ValueError("owner_initiated must be a boolean")
         now = time.time() if at is None else at
         self.ensure(person_id, display_name, at=now)
         row = self._row(person_id)
@@ -540,7 +594,9 @@ class PersonStore:
     # ── notes (append-only) ──────────────────────────────────────────
 
     def _append_note(self, person_id: str, note: str, now: float) -> int | None:
-        note = (note or "").strip()
+        if not isinstance(note, str):
+            raise ValueError("note must be a string")
+        note = note.strip()
         if not note:
             return None
         if self._port is not None:
@@ -585,6 +641,9 @@ class PersonStore:
         """Link two people (``kind`` free-form). Both endpoints are
         ensured. Re-adding the identical triple returns the existing
         row id instead of duplicating history."""
+        if not isinstance(kind, str):
+            raise ValueError("link kind must be a string")
+        kind = kind.strip()
         self.ensure(from_person)
         self.ensure(to_person)
         if self._port is not None:
@@ -650,9 +709,19 @@ class PersonStore:
         """Record a gift given to / received from this person, keyed off
         the same ``person_id`` as everything else."""
         if direction not in ("given", "received"):
+            # The caller value is never echoed back.
             raise ValueError(
-                f"direction must be 'given' or 'received', got {direction!r}"
-            )
+                "direction must be 'given' or 'received'")
+        for fname, value in (("description", description),
+                             ("currency", currency),
+                             ("date", date)):
+            if not isinstance(value, str):
+                raise ValueError(f"{fname} must be a string")
+        if value_minor is not None and (
+                isinstance(value_minor, bool)
+                or not isinstance(value_minor, int)
+                or value_minor < 0):
+            raise ValueError("value_minor must be >= 0")
         self.ensure(person_id)
         if self._port is not None:
             gift_id = self._port.next_id("gifts")
@@ -710,6 +779,17 @@ class PersonStore:
         ``commitment_id`` for the same person returns the existing row
         id (idempotent); a ``None`` commitment id always appends a new
         standalone obligation row."""
+        if commitment_id is not None and (
+                not isinstance(commitment_id, str)
+                or not commitment_id.strip()):
+            raise ValueError("commitment_id must be non-blank")
+        for fname, value in (("what", what),
+                             ("deadline", deadline),
+                             ("status", status)):
+            if not isinstance(value, str):
+                raise ValueError(f"{fname} must be a string")
+        if not status.strip():
+            raise ValueError("an obligation status needs a name")
         self.ensure(person_id)
         if self._port is not None:
             if commitment_id is not None:
@@ -760,6 +840,11 @@ class PersonStore:
 
     @_locked
     def top_contacts(self, limit: int = 10) -> list[dict[str, Any]]:
+        # LIMIT -1/0 in sqlite means "all" — a falsy limit must
+        # never silently widen to the whole spine.
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1:
+            raise ValueError("limit must be a positive integer")
         if self._port is not None:
             rows = self._port.tables["persons"].all()
             rows.sort(key=lambda r: (-r["closeness"], r["person_id"]))
@@ -778,6 +863,10 @@ class PersonStore:
         """Close contacts gone quiet — candidates for proactive outreach.
         Same rule as the tracker: closeness >= 0.4 and no inbound or
         outbound traffic in the last ``days``."""
+        if isinstance(days, bool) or not isinstance(
+                days, (int, float)) or not math.isfinite(days) \
+                or days < 0:
+            raise ValueError("days must be a number >= 0")
         now = time.time() if now is None else now
         cutoff = now - days * 86400
         if self._port is not None:
@@ -801,6 +890,14 @@ class PersonStore:
                ) -> list[dict[str, Any]]:
         """Case-insensitive substring match over id, display name, last
         topic, and notes. Closest contacts first."""
+        if not isinstance(query, str):
+            raise ValueError("query must be a string")
+        if limit is not None and (isinstance(limit, bool)
+                                  or not isinstance(limit, int)
+                                  or limit < 0):
+            raise ValueError(
+                "limit must be a non-negative integer "
+                "(0 = unlimited)")
         if self._port is not None:
             # The native LIKE escapes make %/_ literal, so the seam
             # twin is a plain substring match, not LIKE emulation:
@@ -857,9 +954,12 @@ class PersonStore:
         status is a lifecycle, not a fact: without this verb a
         fulfilled commitment stayed ``open`` forever.
         """
-        status = str(status or "").strip()
-        if not status:
+        if isinstance(obligation_id, bool) or not isinstance(
+                obligation_id, int) or obligation_id < 1:
+            raise ValueError("obligation_id must be >= 1")
+        if not isinstance(status, str) or not status.strip():
             raise ValueError("an obligation status needs a name")
+        status = status.strip()
         if self._port is not None:
             for doc in self._port.find_raw("obligations"):
                 if int(doc["_id"]) == int(obligation_id):
@@ -911,14 +1011,27 @@ class PersonStore:
         exact-duplicate suppression, so export→import is idempotent
         and a restore never duplicates history.
         """
+        if isinstance(rows, str) or not isinstance(
+                rows, (list, tuple)):
+            raise ValueError(
+                "import rows must be a list, not a bare string")
         before = {p["person_id"] for p in self.all_people()}
         errors: list[dict[str, Any]] = []
         for i, row in enumerate(rows or []):
             try:
-                if not isinstance(row, dict) or not row.get("person_id"):
+                if not isinstance(row, dict) or not isinstance(
+                        row.get("person_id"), str) \
+                        or not row["person_id"].strip():
                     raise ValueError("row needs a person_id")
-                pid = str(row["person_id"])
+                pid = row["person_id"].strip()
                 self.import_record(row)
+                for child in ("links", "gifts", "obligations"):
+                    value = row.get(child)
+                    if value is not None and (
+                            isinstance(value, str)
+                            or not isinstance(value, (list, tuple))):
+                        raise ValueError(
+                            f"row {child} must be a list")
                 for link in row.get("links") or []:
                     if isinstance(link, dict):
                         self.add_link(str(link.get("from_person") or pid),
@@ -947,8 +1060,10 @@ class PersonStore:
                             deadline=str(obligation.get("deadline") or ""),
                             status=str(obligation.get("status") or "open"))
             except Exception as exc:  # noqa: BLE001 — isolate row
+                # Row errors name the failure, never echo row
+                # content back.
                 errors.append({"index": i,
-                               "error": f"{type(exc).__name__}: {exc}"})
+                               "error": str(exc)[:200]})
         after = {p["person_id"] for p in self.all_people()}
         return {"ok": not errors,
                 "inserted": len(after - before),
@@ -968,10 +1083,8 @@ class PersonStore:
             raise ValueError("cannot merge a person into themselves")
         keep = self.get(keep_id)
         other = self.get(merge_id)
-        if keep is None:
-            raise KeyError(f"no person {keep_id!r}")
-        if other is None:
-            raise KeyError(f"no person {merge_id!r}")
+        if keep is None or other is None:
+            raise KeyError("no single person matches")
         now = time.time()
         for note in other.get("notes") or []:
             self._append_note(keep_id, note, now)

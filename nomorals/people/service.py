@@ -30,6 +30,7 @@ Stdlib + sibling imports only (people is layer L2), plus the leaf
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import re
 import time
@@ -58,9 +59,10 @@ def _env_int(name: str, default: int) -> int:
     if raw is None or not str(raw).strip():
         return default
     try:
-        return int(float(raw))
+        value = float(raw)
     except (TypeError, ValueError):
         return default
+    return int(value) if math.isfinite(value) else default
 
 
 def _env_float(name: str, default: float) -> float:
@@ -68,9 +70,11 @@ def _env_float(name: str, default: float) -> float:
     if raw is None or not str(raw).strip():
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except (TypeError, ValueError):
         return default
+    # "nan"/"inf" env values are garbage, never a threshold.
+    return value if math.isfinite(value) else default
 
 
 # Registration only (slice 33): people_config() already reads these
@@ -86,42 +90,62 @@ def people_config() -> dict[str, Any]:
     return {
         "max_results": max(0, _env_int("NM_PEOPLE_MAX_RESULTS", 0)),
         "max_notes": max(0, _env_int("NM_PEOPLE_MAX_NOTES", 0)),
-        "reconnect_days": _env_float("NM_PEOPLE_RECONNECT_DAYS", 30.0),
-        "reconnect_min_closeness": _env_float(
-            "NM_PEOPLE_RECONNECT_MIN_CLOSENESS", 0.4),
+        "reconnect_days": max(
+            0.0, _env_float("NM_PEOPLE_RECONNECT_DAYS", 30.0)),
+        "reconnect_min_closeness": max(
+            0.0, _env_float(
+                "NM_PEOPLE_RECONNECT_MIN_CLOSENESS", 0.4)),
     }
 
 
 def _effective_limit(limit: int | None) -> int:
+    # Legacy contract kept exactly: explicit 0 = unlimited (the
+    # documented knob). Garbage/bool/negative refuses by name
+    # instead of laundering into unlimited.
     if limit is not None:
-        return _UNBOUNDED if int(limit) <= 0 else int(limit)
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 0:
+            raise ValueError(
+                "limit must be a non-negative integer "
+                "(0 = unlimited)")
+        return _UNBOUNDED if limit == 0 else limit
     cap = people_config()["max_results"]
     return _UNBOUNDED if cap <= 0 else cap
 
 
 def _home_of(context: Any = None, home: Any = None) -> Path | None:
-    if home:
-        return Path(os.path.expanduser(str(home)))
-    settings = getattr(context, "settings", None) if context is not None else None
-    for attr in ("home_path", "home", "workspace_dir"):
-        value = getattr(settings, attr, None)
-        if value:
-            return Path(os.path.expanduser(str(value)))
-    env_home = os.environ.get("NM_HOME")
-    if env_home:
-        return Path(os.path.expanduser(env_home))
+    """NM_HOME seam: explicit home, context home, NM_HOME,
+    legacy NOMORALS_HOME — blank/garbage never falls through
+    to the current working directory."""
+    candidates: list[Any] = [home]
+    settings = getattr(context, "settings", None) \
+        if context is not None else None
+    if settings is not None:
+        candidates += [getattr(settings, attr, None) for attr in
+                       ("home_path", "home", "workspace_dir")]
+    if context is not None:
+        candidates.append(getattr(context, "home", None))
+    candidates += [os.environ.get("NM_HOME"),
+                   os.environ.get("NOMORALS_HOME")]
+    for value in candidates:
+        if isinstance(value, (str, Path)) and str(value).strip() \
+                and "\x00" not in str(value):
+            return Path(os.path.expanduser(str(value).strip()))
     return None
 
 
 def default_db_path(context: Any = None, home: Any = None) -> Path:
     """``<home>/data/people.sqlite`` — the spine file."""
-    base = _home_of(context, home) or Path.cwd()
+    base = _home_of(context, home) or Path(
+        os.path.expanduser("~/.nomorals"))
     return base / "data" / "people.sqlite"
 
 
 def slugify(name: str) -> str:
     """The same person_id slug chat ``/people add`` derives."""
-    return re.sub(r"[^a-z0-9]+", "_", (name or "").strip().lower()).strip("_")
+    if not isinstance(name, str):
+        return ""
+    return re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
 
 
 def unique_person_id(store: Any, base_slug: str, name: str) -> str:
@@ -136,10 +160,12 @@ def unique_person_id(store: Any, base_slug: str, name: str) -> str:
     keys) is never disambiguated: it is used verbatim, so a known
     platform identity always wins over a name slug.
     """
-    slug = (base_slug or "").strip()
+    if not isinstance(base_slug, str) or not isinstance(name, str):
+        raise ValueError("give a name with letters in it")
+    slug = base_slug.strip()
     if not slug:
         raise ValueError("give a name with letters in it")
-    wanted = (name or "").strip().lower()
+    wanted = name.strip().lower()
     existing = store.get(slug)
     if existing is None:
         return slug
@@ -195,9 +221,9 @@ class PeopleService:
         Ambiguous refs return None; callers that need the candidate
         list use :meth:`search` (chat lists matches the same way).
         """
-        ref = (ref or "").strip()
-        if not ref:
+        if not isinstance(ref, str) or not ref.strip():
             return None
+        ref = ref.strip()
         hit = self.store.get(ref)
         if hit is not None:
             return hit
@@ -217,7 +243,9 @@ class PeopleService:
 
     def search(self, query: str, *,
                limit: int | None = None) -> list[dict[str, Any]]:
-        rows = self.store.search(query or "")
+        if not isinstance(query, str):
+            raise ValueError("query must be a string")
+        rows = self.store.search(query)
         cap = _effective_limit(limit)
         return rows if cap == _UNBOUNDED else rows[:cap]
 
@@ -245,8 +273,13 @@ class PeopleService:
         disambiguated (``-2``, ``-3``, …) when a *different* person
         already holds it, so two same-name people never merge.
         """
-        name = (name or "").strip()
-        pid = (person_id or "").strip()
+        if not isinstance(name, str) or not isinstance(
+                person_id, str):
+            raise ValueError("name and person_id must be strings")
+        name = name.strip()
+        pid = person_id.strip()
+        if not name:
+            raise ValueError("add needs a name")
         if pid:
             return self.store.ensure(pid, name)
         slug = slugify(name)
@@ -257,22 +290,28 @@ class PeopleService:
 
     def note(self, ref: str, text: str) -> dict[str, Any] | None:
         """Append a note to a resolved person; None when unresolved."""
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("note needs text")
         person = self.resolve(ref)
         if person is None:
             return None
         note_id = self.store.add_note(person["person_id"], text)
         return {"person": self.store.get(person["person_id"]),
-                "note_id": note_id, "note": (text or "").strip()}
+                "note_id": note_id, "note": text.strip()}
 
     def closeness(self, ref: str = "", *, limit: int | None = None,
                   now: float | None = None) -> dict[str, Any]:
         """One person's closeness detail, or the whole ranking plus
         reconnect candidates (close contacts gone quiet)."""
         now = time.time() if now is None else float(now)
+        if ref is not None and not isinstance(ref, str):
+            raise ValueError("ref must be a string")
         if (ref or "").strip():
             person = self.resolve(ref)
             if person is None:
-                return {"ok": False, "error": f"no one matching {ref!r}"}
+                # The caller ref is never echoed back.
+                return {"ok": False,
+                        "error": "no single person matches"}
             return {"ok": True, "person": _closeness_row(person, now)}
         cfg = people_config()
         everyone = self.store.top_contacts(limit=_UNBOUNDED)

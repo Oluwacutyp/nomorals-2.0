@@ -1,11 +1,20 @@
 """Brain tool ``people`` — the people identity spine.
 
-The brain front door over ``nomorals.people.service.PeopleService``
-(the same service chat ``/people``'s store and ``nm people`` use).
-Closeness is derived by the store from interaction counters, never
-assigned; notes are append-only.
+The brain front door over the one composed ``people_query``
+(wave 232; the same query chat ``/people``, ``nm people``,
+the department tool and ``GET/POST /v1/devon/people``
+delegate to).  Closeness is derived by the store from
+interaction counters, never assigned; notes are append-only.
+Owner-context only: an ``actor`` naming anyone else (or
+blank) is refused fail-closed.
 
-Actions: list | show | add | note | search | closeness | status.
+Actions: status | home | actions | list | search | show |
+closeness | distribution | reconnect | graph | neighbours |
+path | duplicates | config | capabilities | doctor | health |
+metrics | learning | lanes | department | qa | add | note |
+link | gift | obligation | obligation_status | merge |
+import | export.  Legacy result shapes for list/search/show/
+add/note/closeness/status are rebuilt here.
 """
 
 from __future__ import annotations
@@ -14,7 +23,6 @@ from typing import Any
 
 from ..core.policy import Capability
 from ..people.service import (
-    PeopleService,
     person_buttons,
     render_people,
     render_people_status,
@@ -23,113 +31,197 @@ from ..people.service import (
 
 __all__ = ["handle_people", "register"]
 
-_ACTIONS = ("list", "show", "add", "note", "search", "closeness",
-            "status")
+_ACTIONS = (
+    "status", "home", "actions", "list", "search", "show",
+    "closeness", "distribution", "reconnect", "graph",
+    "neighbours", "path", "duplicates", "config",
+    "capabilities", "doctor", "health", "metrics", "learning",
+    "lanes", "department", "qa", "add", "note", "link", "gift",
+    "obligation", "obligation_status", "merge", "import",
+    "export")
+_FIELDS = {
+    "action", "actor", "query", "q", "ref", "name", "person_id",
+    "text", "note", "other_ref", "kind", "description",
+    "direction", "value_minor", "currency", "date", "what",
+    "deadline", "commitment_id", "obligation_id", "status",
+    "keep_id", "merge_id", "confirm", "rows", "people",
+    "depth", "days", "min_closeness", "limit", "offset",
+}
+_LIST_ACTIONS = ("list", "search", "closeness", "reconnect",
+                 "graph", "neighbours", "duplicates", "actions",
+                 "capabilities", "department", "export",
+                 "import")
 
 
-def _int_or_none(value: Any) -> int | None:
+def _parse_limit(value: Any) -> int | None:
+    """Legacy limit: absent/0 = unlimited (the documented
+    knob); garbage (``"false"``, bool, negative) refuses
+    instead of laundering into unlimited."""
     if value is None or value == "":
         return None
-    try:
-        return int(float(value))
-    except (TypeError, ValueError):
-        return None
+    if isinstance(value, bool):
+        raise ValueError("limit must be an integer (0 = unlimited)")
+    if isinstance(value, str):
+        text = value.strip()
+        if not text.lstrip("+").isdigit():
+            raise ValueError(
+                "limit must be an integer (0 = unlimited)")
+        value = int(text)
+    if not isinstance(value, int) or value < 0:
+        raise ValueError("limit must be an integer (0 = unlimited)")
+    return value or None
 
 
 def handle_people(context: Any = None, *, service: Any = None,
                   **kwargs: Any) -> dict[str, Any]:
     """One ``people`` tool call. Never raises."""
-    action = str(kwargs.get("action", "list") or "list").strip().lower()
-    own = service is None
-    if own:
-        service = PeopleService.from_context(context)
-    try:
-        limit = _int_or_none(kwargs.get("limit"))
-        ref = str(kwargs.get("name") or kwargs.get("ref")
-                  or kwargs.get("person_id") or "")
-        if action == "list":
-            people = service.list(limit=limit)
-            return {"ok": True, "people": people, "count": len(people),
-                    "buttons": person_buttons(people),
-                    "reply": render_people(people)}
-        if action == "search":
-            query = str(kwargs.get("query") or kwargs.get("q") or ref)
-            if not query.strip():
-                return {"ok": False, "error": "search needs query=<text>"}
-            people = service.search(query, limit=limit)
-            return {"ok": True, "people": people, "count": len(people),
-                    "buttons": person_buttons(people),
-                    "reply": render_people(
-                        people, title=f"matches for {query!r}")}
-        if action == "show":
-            if not ref:
-                return {"ok": False, "error": "show needs name=<person>"}
-            person = service.show(ref)
-            if person is None:
-                matches = service.search(ref)
-                if len(matches) > 1:
-                    return {"ok": False,
-                            "error": f"{len(matches)} matches for "
-                                     f"{ref!r} — be more specific",
-                            "people": matches,
-                            "buttons": person_buttons(matches),
-                            "reply": render_people(
-                                matches,
-                                title=f"matches for {ref!r}")}
-                return {"ok": False,
-                        "error": f"no one matching {ref!r} — "
-                                 f"/people add {ref} first"}
-            return {"ok": True, "person": person,
-                    "buttons": person_buttons([person]),
-                    "reply": render_person(person)}
-        if action == "add":
-            name = str(kwargs.get("name") or "").strip()
-            if not name:
-                return {"ok": False, "error": "add needs name=<person>"}
-            person = service.add(
-                name, person_id=str(kwargs.get("person_id") or ""))
-            return {"ok": True, "person": person,
-                    "buttons": person_buttons([person]),
-                    "reply": render_person(person)}
-        if action == "note":
-            text = str(kwargs.get("text") or kwargs.get("note") or "")
-            if not ref or not text.strip():
-                return {"ok": False,
-                        "error": "note needs name=<person> text=<note>"}
-            result = service.note(ref, text)
-            if result is None:
-                return {"ok": False,
-                        "error": f"no one matching {ref!r} — "
-                                 f"/people add {ref} first"}
-            person = result["person"]
-            return {"ok": True, **result,
-                    "buttons": person_buttons([person]),
-                    "reply": render_person(service.show(
-                        person["person_id"]) or person)}
-        if action == "closeness":
-            result = service.closeness(ref, limit=limit)
-            if not result.get("ok"):
-                return result
-            if "person" in result:
-                row = result["person"]
-                reply = render_people(
-                    [row], title=f"closeness — {row['display_name']}")
-                return {**result, "buttons": person_buttons([row]),
-                        "reply": reply}
-            ranking = result["ranking"]
-            return {**result, "buttons": person_buttons(ranking),
-                    "reply": render_people(
-                        ranking, title="closeness ranking")}
-        if action == "status":
-            status = service.status()
-            return {**status, "reply": render_people_status(status)}
+    from ..people.query import people_query
+    from ..people.service import people_config
+
+    raw_action = kwargs.get("action", "list")
+    if raw_action is not None and not isinstance(raw_action, str):
+        return {"ok": False, "error": "action must be a string"}
+    action = str(raw_action or "list").strip().lower() \
+        .replace("-", "_")
+    if action == "neighbors":
+        action = "neighbours"
+    unknown = sorted(set(kwargs) - _FIELDS)
+    if unknown:
+        return {"ok": False,
+                "error": "unknown field(s): " + ", ".join(unknown)}
+    if action not in _ACTIONS:
         return {"ok": False,
                 "error": "unknown action — " + " | ".join(_ACTIONS)}
-    except (ValueError, TypeError, PermissionError, KeyError) as exc:
+    try:
+        limit = _parse_limit(kwargs.get("limit"))
+    except ValueError as exc:
         return {"ok": False, "error": str(exc)}
-    finally:
-        if own:
-            service.close()
+    ref = kwargs.get("ref", kwargs.get("name",
+                                       kwargs.get("person_id")))
+    fields: dict[str, Any] = {}
+    if "actor" in kwargs:
+        fields["actor"] = kwargs["actor"]
+    for name in ("kind", "description", "direction",
+                 "value_minor", "currency", "date", "what",
+                 "deadline", "commitment_id", "obligation_id",
+                 "status", "keep_id", "merge_id", "confirm",
+                 "depth", "days", "min_closeness", "offset",
+                 "other_ref"):
+        if name in kwargs:
+            fields[name] = kwargs[name]
+    if action in ("show", "note", "closeness", "link", "gift",
+                  "obligation", "neighbours", "path"):
+        if ref is not None:
+            fields["ref"] = ref
+    if action == "add":
+        if kwargs.get("name") is not None:
+            fields["name"] = kwargs["name"]
+        if kwargs.get("person_id") is not None:
+            fields["person_id"] = kwargs["person_id"]
+    if action == "note":
+        text = kwargs.get("text", kwargs.get("note"))
+        if text is not None:
+            fields["text"] = text
+    query = kwargs.get("query", kwargs.get("q"))
+    if action == "search" and query is None:
+        query = ref
+    if query is not None and action in ("search", "list",
+                                        "actions",
+                                        "capabilities",
+                                        "department"):
+        fields["query"] = query
+    if action == "import":
+        fields["rows"] = kwargs.get("rows", kwargs.get("people"))
+    if action == "merge" and "confirm" not in fields:
+        fields["confirm"] = True
+    if action in _LIST_ACTIONS:
+        # Legacy list/search/closeness honoured the env result
+        # cap; an explicit limit wins, 0/absent = unlimited.
+        cap = people_config()["max_results"]
+        effective = limit if limit is not None else (
+            cap if cap > 0 and action in (
+                "list", "search", "closeness") else None)
+        fields["limit"] = effective or 1_000_000
+    elif limit is not None:
+        fields["limit"] = limit
+    try:
+        out = people_query(action, context=context,
+                           service=service, **fields)
+    except Exception as exc:  # noqa: BLE001 — never raises
+        return {"ok": False,
+                "error": f"people failed ({type(exc).__name__})"}
+    if not out.get("ok"):
+        result = {"ok": False, "error": out.get("error"),
+                  "error_kind": out.get("error_kind")}
+        if out.get("ambiguous"):
+            candidates = out.get("candidates", [])
+            result["ambiguous"] = True
+            result["candidates"] = candidates
+            if action in ("show", "note") and isinstance(ref, str):
+                # Legacy brain shape names the owner's own ref.
+                result["error"] = (
+                    f"{out.get('matches')} matches for {ref!r} "
+                    "— be more specific")
+                result["people"] = candidates
+                result["buttons"] = person_buttons(candidates)
+                result["reply"] = render_people(
+                    candidates, title=f"matches for {ref!r}")
+        elif out.get("error_kind") == "not_found" \
+                and action in ("show", "note") \
+                and isinstance(ref, str) and ref.strip():
+            result["error"] = (
+                f"no one matching {ref!r} — "
+                f"/people add {ref} first")
+        return result
+    # Legacy shapes rebuilt at this surface.
+    if action in ("list", "search"):
+        people = out.get("people", [])
+        title = "people (closest first)"
+        if action == "search" and isinstance(query, str):
+            title = f"matches for {query!r}"
+        return {"ok": True, "people": people,
+                "count": len(people), "total": out.get("total"),
+                "buttons": person_buttons(people),
+                "reply": render_people(people, title=title)}
+    if action in ("show", "add"):
+        person = out.get("person")
+        return {"ok": True, "person": person,
+                "buttons": person_buttons([person]),
+                "reply": render_person(person)}
+    if action == "note":
+        person = out.get("person")
+        shown = people_query("show", context=context,
+                             service=service,
+                             ref=person["person_id"],
+                             limit=1_000_000)
+        detail = shown.get("person") or person
+        return {"ok": True, "person": person,
+                "note_id": out.get("note_id"),
+                "note": out.get("note"),
+                "buttons": person_buttons([person]),
+                "reply": render_person(detail)}
+    if action == "closeness":
+        if out.get("person"):
+            row = out["person"]
+            return {"ok": True, "person": row,
+                    "buttons": person_buttons([row]),
+                    "reply": render_people(
+                        [row],
+                        title=f"closeness — {row['display_name']}")}
+        ranking = out.get("ranking", [])
+        return {"ok": True, "ranking": ranking,
+                "needs_reconnect": out.get("needs_reconnect", []),
+                "reconnect_days": out.get("reconnect_days"),
+                "reconnect_min_closeness": out.get(
+                    "reconnect_min_closeness"),
+                "buttons": person_buttons(ranking),
+                "reply": render_people(
+                    ranking, title="closeness ranking")}
+    if action == "status":
+        status = {"ok": True, "store": "people.sqlite",
+                  **(out.get("status") or {})}
+        return {**status, "reply": render_people_status(status)}
+    return out
 
 
 def register(registry: Any) -> None:
@@ -141,23 +233,48 @@ def register(registry: Any) -> None:
         description=(
             "The people identity spine — one durable record per "
             "person, closeness derived from interaction counters: "
-            "action=list|show|add|note|search|closeness|status. "
-            "show/note/closeness take name (id, exact name, or "
-            "unique match); note also takes text; add takes name "
+            "action=status|home|actions|list|search|show|"
+            "closeness|distribution|reconnect|graph|neighbours|"
+            "path|duplicates|config|capabilities|doctor|health|"
+            "metrics|learning|lanes|department|qa|add|note|link|"
+            "gift|obligation|obligation_status|merge|import|"
+            "export. show/note/closeness/link/gift/obligation/"
+            "neighbours take name (id, exact name, or unique "
+            "match); note also takes text; add takes name "
             "(optional person_id); search takes query; closeness "
             "with no name returns the ranking plus reconnect "
-            "candidates (close contacts gone quiet)."
+            "candidates; merge takes keep_id/merge_id with "
+            "confirm=true."
         ),
         capability=Capability.DB_WRITE,
         result_protocol="dict_ok",
         parameters={
-            "action": "str — list | show | add | note | search | "
-                      "closeness | status",
-            "name": "str — person name or id (show/add/note/closeness)",
-            "person_id": "str — explicit id (add; default: name slug)",
+            "action": "str — status | home | actions | list | "
+                      "search | show | closeness | distribution "
+                      "| reconnect | graph | neighbours | path | "
+                      "duplicates | config | capabilities | "
+                      "doctor | health | metrics | learning | "
+                      "lanes | department | qa | add | note | "
+                      "link | gift | obligation | "
+                      "obligation_status | merge | import | "
+                      "export",
+            "name": "str — person name or id (show/add/note/"
+                    "closeness)",
+            "person_id": "str — explicit id (add; default: name "
+                         "slug)",
             "text": "str — note text (note)",
             "query": "str — search text (search)",
+            "other_ref": "str — second person (link/path)",
+            "kind": "str — link kind (link)",
+            "description": "str — gift description (gift)",
+            "direction": "str — given | received (gift)",
+            "what": "str — obligation text (obligation)",
+            "keep_id": "str — merge keeper (merge)",
+            "merge_id": "str — record folded in (merge)",
+            "confirm": "bool — merge confirmation",
+            "rows": "list — person mappings (import)",
             "limit": "int — max results; 0 = unlimited (default)",
+            "offset": "int — page offset",
         },
     )
     def _people_tool(**kwargs: Any) -> dict[str, Any]:

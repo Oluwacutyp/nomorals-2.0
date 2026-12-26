@@ -1,5 +1,5 @@
 {
   "library": true,
-  "reason": "SQLite identity spine promoted from social/relationships.py. Wired: chat /people (runtime_reach, incl. migrate importer), service layer people/service.py, brain tool tools/people_standalone.py, CLI cmdline/commands/people.py over <home>/data/people.sqlite. Marker kept for package-data/reachability tests; the package is reachable, not import-only.",
+  "reason": "SQLite identity spine promoted from social/relationships.py. Wired: composed people_query (people/query.py, wave 232) behind GET/POST /v1/devon/people, chat /people (runtime_reach, incl. migrate importer), service layer people/service.py, brain tool tools/people_standalone.py, department tool people/tools.py, CLI cmdline/commands/people.py over <home>/data/people.sqlite \u2014 all delegating to the one query. Marker kept for package-data/reachability tests; the package is reachable, not import-only.",
   "owner_decision_needed": "Migrating commitments/gifts/groups/family callers onto the spine remains a follow-up; wiring applied census #15."
 }

@@ -126,8 +126,14 @@ def reconnect_plan(people: Iterable[dict[str, Any]], *,
                          if person.get("last_topic") else ""),
         })
     plan.sort(key=lambda r: (-r["score"], str(r["person_id"])))
-    if limit is not None and limit > 0:
-        plan = plan[:limit]
+    if limit is not None:
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 0:
+            raise ValueError(
+                "limit must be a non-negative integer "
+                "(0 = unlimited)")
+        if limit > 0:
+            plan = plan[:limit]
     return plan
 
 
@@ -184,12 +190,15 @@ def neighbours(store: Any, person_id: str, *,
         adjacency.setdefault(edge["from"], set()).add(edge["to"])
         adjacency.setdefault(edge["to"], set()).add(edge["from"])
     if person_id not in adjacency and store.get(person_id) is None:
-        raise KeyError(f"no person {person_id!r}")
+        raise KeyError("no single person matches")
+    if isinstance(depth, bool) or not isinstance(depth, int) \
+            or depth < 0:
+        raise ValueError("depth must be a non-negative integer")
     distance = {person_id: 0}
     queue = deque([person_id])
     while queue:
         node = queue.popleft()
-        if distance[node] >= max(0, int(depth)):
+        if distance[node] >= depth:
             continue
         for nxt in sorted(adjacency.get(node, ())):
             if nxt not in distance:
