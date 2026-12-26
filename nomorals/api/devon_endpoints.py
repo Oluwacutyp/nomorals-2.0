@@ -519,6 +519,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/verification", "devon_verification"),
     ("GET", "/v1/devon/datatools", "devon_datatools"),
     ("POST", "/v1/devon/datatools", "devon_datatools"),
+    ("GET", "/v1/devon/parsers", "devon_parsers"),
+    ("POST", "/v1/devon/parsers", "devon_parsers"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -710,6 +712,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/verification": "Verification record/compact/import/diff + reads (JSON {action, query, domain, name, status, result, evidence, recorded_by, when, format, stale_only, include_stale, replace, bundle, before, after, limit, offset}; writes POST-only so evidence text and ledger bundles never ride a query string, verified marks require a passed result plus evidence, ambiguous row or broken ledger is 403, unknown domain/row 404, ledger write failure 503)",
     "GET /v1/devon/datatools": "Datatools status/home/actions/formats/format/conversions/diagnostics reads paged (?action=formats&limit=2&offset=2 | ?action=format&name=json | ?action=conversions&query=hex; pure local organ, nothing stored, yaml/prettier rung availability named, unknown format name is 404 never invented)",
     "POST /v1/devon/datatools": "Datatools detect/validate/beautify/minify/fix/convert + reads (JSON {action, text, format, from_format, to_format, name, query, limit, offset}; text-bearing actions POST-only so pasted text never rides a query string, validate answers valid=false with located diagnostics, unsupported conversion pair is 403, undetectable/unknown format 404, missing yaml/prettier rung 503, prettier timeout 502)",
+    "GET /v1/devon/parsers": "Parsers status/home/actions/formats/kinds/detect/parse/lines/meta/head reads paged (?action=formats&limit=2&offset=2 | ?action=detect&path=doc.pdf | ?action=lines&path=notes.txt&limit=20&offset=20; stdlib local parsers offline, kind by magic bytes first, path confined to the workspace, max_chars caps text with 0 = unlimited and truncation named)",
+    "POST /v1/devon/parsers": "Parsers reads with a JSON body (JSON {action, path, query, max_chars, limit, offset}; every action is a read so nothing is POST-only, path confined to the workspace, missing file 404, escape 403, unparseable document 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -7337,6 +7341,72 @@ class DevonEndpoints:
                                 or "verification_failed"),
                             str(out.get("error")
                                 or "verification failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_parsers(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 191: composed parsers query; every action is a
+        # read (status/home/actions/formats/kinds/detect/parse/
+        # lines/meta/head), so path-bearing reads ride GET like
+        # the documents read and codecard plan — the path is
+        # confined to <NM_HOME>/workspace, the same tree the
+        # brain parse_file/file_kind tools read. POST takes the
+        # same fields as a JSON body.
+        from types import SimpleNamespace
+
+        from nomorals.tools.parsers import (parsers_is_write,
+                                            parsers_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and parsers_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"parsers {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("max_chars", None)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        for name_ in ("path", "query"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(
+            workspace=os.path.join(home, "workspace"),
+            settings=SimpleNamespace(
+                home=home,
+                workspace_dir=os.path.join(home, "workspace")))
+        out = parsers_query(action=action, home=home,
+                            context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "parsers_failed"),
+                            str(out.get("error")
+                                or "parsers failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_datatools(
