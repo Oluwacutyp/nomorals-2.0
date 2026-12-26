@@ -133,7 +133,7 @@ from __future__ import annotations
 #: 1191 after Verification fabric (+ verify_fabric tool, declared
 #: needs_brain=False, graph author-declared; drain rebase
 #: onto main c117bb64 tools 1190).
-TOOL_CENSUS = 1191
+TOOL_CENSUS = 1192
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -188,7 +188,7 @@ NEEDS_BRAIN_CENSUS = 83
 NEEDS_BRAIN_DECLARED_TRUE = 8
 #: Verification fabric: +1 declared-False (15 -> 16), undeclared
 #: ceiling unchanged (1191 - 8 - 16 = 1167).
-NEEDS_BRAIN_DECLARED_FALSE = 16
+NEEDS_BRAIN_DECLARED_FALSE = 17
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -257,12 +257,12 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: dimension, each declared count +1 (idempotency 17 -> 18),
 #: unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 5,
-    "outputs": 5,
-    "cost": 5,
-    "latency": 5,
-    "idempotency": 18,
-    "surfaces": 5,
+    "inputs": 6,
+    "outputs": 6,
+    "cost": 6,
+    "latency": 6,
+    "idempotency": 19,
+    "surfaces": 6,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,

@@ -4015,6 +4015,7 @@ class ToolRegistry:
             "sports",  # football/cricket live scores, fixtures, tables (Wave-1 parity)
             "card_arena",  # native anime card game: packs/collection/trades/profile (Wave-1 shoob parity)
             "federated_search",  # federated search + retrieval spine brain tools
+            "plain_word",  # universal plain-word intent compiler over registry/graph, surface parity
             "search_everything",  # federated search Devon plain-word surface, provenance per hit
             "septorch",  # Septorch WhatsApp economy game: NGN wallet/bank/safe, markets 5x, nuke/insurance/bunker/ICU, land
             "verification_fabric",  # contract/property/fuzz/mutation proof harness over registry tools

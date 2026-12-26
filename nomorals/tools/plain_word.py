@@ -1,0 +1,806 @@
+"""Universal plain-word surface: intent compiler over the registry.
+
+One deterministic tool, ``plain_word``. It compiles a plain-word
+utterance — the same words on Telegram, WhatsApp, HTTP or the brain
+surface — into a multi-tool plan receipt over the live registry and
+its graph declarations. It never executes: execution stays with the
+brain/mission layer (PR35/PR41), artifact-goal chaining stays with
+composition (PR19), and federated retrieval stays with
+search_everything (PR47). This organ owns the missing front door:
+words -> intent -> entities/parameters -> candidate tools ->
+ambiguity questions -> hash-chained plan receipt -> identical
+rendering on every surface.
+
+Honesty rules, enforced in code:
+
+* Unknowns are named, never silently defaulted. A clause no tool
+  matches, a required parameter no entity fills, a graph dimension
+  the census calls unknown, and a near-tie between candidates all
+  surface as ``unknowns`` / ``questions`` with
+  ``status="needs_clarification"`` — the compiler never guesses a
+  tool, a value, or a surface default.
+* Every candidate score is explainable: matched name/description/
+  example/action/graph tokens are listed per candidate.
+* Secret-shaped values are redacted before they can enter a
+  receipt, and the redaction is named: label variants with or
+  without "is"/":"/"=" ("password is: ...", "Bearer: ...",
+  "token ...", "otp ...", "authorization ...", "my password
+  ...", filler words like "otp code ..."), and caller answers
+  scrubbed recursively through nested dicts/lists/tuples/sets
+  (secret-shaped keys at any depth, secret-shaped strings).
+* Caps refuse by name, never clamp: utterance length, clause
+  count, candidate count.
+* Surface parity is measured, not asserted: ``parity`` compiles
+  the same words independently for plain/telegram/whatsapp/http/
+  brain and compares canonical plan hashes (steps, parameters,
+  entities, questions, unknowns, redactions, edges). Telegram/
+  WhatsApp are render formats here; no chat handler wiring is
+  claimed until a handler lane proves it, so declared graph
+  surfaces are brain/http only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from collections import Counter
+from typing import Any
+
+__all__ = ["compile_intent", "extract_entities", "plain_word",
+           "register", "render_plan"]
+
+_MAX_TEXT_CHARS = 2000
+_MAX_CLAUSES = 8
+_MAX_CANDIDATES = 10
+_AMBIGUITY_MARGIN = 0.15
+_MIN_SCORE = 0.5
+_SURFACES = ("plain", "telegram", "whatsapp", "http", "brain")
+
+_TOKEN = re.compile(r"[a-z0-9]+")
+_STOP = frozenset(
+    "a an and are as at be by for from in into is it me my of on or "
+    "please the to with you your i we can could would do does what "
+    "when where which who how this that then than so if".split())
+
+_URL = re.compile(r"https?://[^\s<>\"]+")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+_ARTIFACT = re.compile(r"\b[a-z][a-z0-9_]*\.[a-z][a-z0-9_-]+\b")
+_QUOTED = re.compile(r"[\"'“]([^\"'”]{1,200})[\"'”]")
+_HANDLE = re.compile(r"(?<![\w@])@([A-Za-z0-9_]{2,32})\b")
+_TAG = re.compile(r"(?<![\w#])#([A-Za-z0-9_]{2,48})\b")
+_MONEY = re.compile(
+    r"(?P<cur>[$€£¥])\s?(?P<amt>\d+(?:[.,]\d{1,2})?)"
+    r"|\b(?P<amt2>\d+(?:[.,]\d{1,2})?)\s?"
+    r"(?P<code>USD|EUR|GBP|NGN|JPY|INR|KES|GHS|ZAR)\b")
+_NUMBER = re.compile(
+    r"\b(?P<num>\d+(?:\.\d+)?)\s?"
+    r"(?P<unit>km|mi|kg|g|mb|gb|tb|ms|s|sec|secs|min|mins|h|hr|hrs|"
+    r"days?|weeks?|%|px|words?|items?|results?)?\b")
+_DATE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}\b|\b(?:today|tomorrow|yesterday|tonight|"
+    r"next week|last week)\b", re.I)
+_TIME = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\s?(?:am|pm)?\b", re.I)
+_KV = re.compile(r"\b([a-z][a-z0-9_]{1,40})\s*=\s*([^\s,;]+)")
+_SECRET_LABEL = (r"api[_ -]?key|access[_ -]?token|refresh[_ -]?token|"
+                 r"private[_ -]?key|client[_ -]?secret|password|"
+                 r"passwd|pwd|token|secret|otp|pin|authorization|"
+                 r"credentials?")
+# A secret value: quoted phrase or one whitespace-free token.
+_SECRET_VALUE = r"(?:\"[^\"]+\"|'[^']+'|[^\s,;\"']+)"
+# Explicit separator: "is", "is:", ": is", "=", ":" in any combo.
+_SECRET_SEP = r"(?:\s*(?:is\b\s*[:=]?|[:=]\s*(?:is\b\s*)?)\s*|\s+-\s+)"
+# Bare-label guard: ordinary words after a label ("password reset",
+# "token count", "secret recipe") are prose, not a leaked value;
+# an explicit separator overrides this guard.
+_SECRET_PROSE = (r"reset|recovery|manager|policy|expired|change|"
+                 r"forgot|login|authentication|count|limit|usage|"
+                 r"economics|recipe|board|flow|required|field|"
+                 r"protection|protected|is|the|a|an|for|to|and|or")
+_SECRET_PATTERNS = (
+    # Bearer first, so "authorization: Bearer <v>" loses <v> here
+    # before the authorization pattern can consume only "Bearer".
+    re.compile(r"\b(bearer)\s*[:=]?\s*" + _SECRET_VALUE, re.I),
+    re.compile(r"\b(" + _SECRET_LABEL + r"|auth)" + _SECRET_SEP
+               + _SECRET_VALUE, re.I),
+    # Bare label, optional filler ("otp code 123456", "token value
+    # <v>", "my password <v>"); filler may carry its own separator
+    # ("otp code is 123456"). Backtracking keeps a lone trailing
+    # filler word itself redactable ("password value" at end).
+    re.compile(r"\b(" + _SECRET_LABEL + r")"
+               r"(?:\s+(?:code|value|number|header)"
+               r"(?:\s*(?:is\b\s*[:=]?|[:=]))?)?"
+               r"\s+(?!(?:" + _SECRET_PROSE + r")\b)"
+               + _SECRET_VALUE, re.I),
+)
+_SECRET_KEYS = frozenset({
+    "password", "passwd", "pwd", "token", "api_key", "apikey",
+    "api-key", "secret", "otp", "pin", "authorization", "bearer",
+    "auth", "credential", "credentials", "private_key",
+    "client_secret", "access_token", "refresh_token"})
+_SECRET_KEY_PARTS = ("password", "passwd", "apikey", "token",
+                     "secret", "otp", "authorization", "credential",
+                     "privatekey", "bearer")
+_CLAUSE_SPLIT = re.compile(
+    r"\s*(?:;|\bthen\b|\band then\b|\bafter that\b|\bfollowed by\b)\s*",
+    re.I)
+
+
+def _err(kind: str, message: str) -> dict[str, Any]:
+    return {"ok": False, "error_kind": kind, "error": message}
+
+
+def _tokens(text: str) -> list[str]:
+    return [t for t in _TOKEN.findall(str(text).lower())
+            if t not in _STOP and len(t) > 1]
+
+
+def _sha(payload: Any) -> str:
+    canonical = json.dumps(payload, sort_keys=True,
+                           separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def extract_entities(text: str) -> dict[str, Any]:
+    """Typed entities with spans; secrets redacted and named."""
+    clean, redactions = _redact_string(str(text))
+    entities: list[dict[str, Any]] = []
+
+    def add(kind: str, value: str, span: tuple[int, int],
+            extra: dict[str, Any] | None = None) -> None:
+        row: dict[str, Any] = {"kind": kind, "value": value,
+                               "span": list(span)}
+        if extra:
+            row.update(extra)
+        entities.append(row)
+
+    claimed: list[tuple[int, int]] = []
+
+    def free(span: tuple[int, int]) -> bool:
+        return not any(span[0] < end and start < span[1]
+                       for start, end in claimed)
+
+    for kind, pattern in (("url", _URL), ("email", _EMAIL),
+                          ("artifact", _ARTIFACT), ("quoted", _QUOTED),
+                          ("handle", _HANDLE), ("tag", _TAG),
+                          ("date", _DATE), ("time", _TIME)):
+        for match in pattern.finditer(clean):
+            if not free(match.span()):
+                continue
+            value = match.group(1) if match.groups() else match.group(0)
+            add(kind, value, match.span())
+            claimed.append(match.span())
+    for match in _MONEY.finditer(clean):
+        if not free(match.span()):
+            continue
+        amount = match.group("amt") or match.group("amt2")
+        currency = match.group("cur") or match.group("code")
+        add("money", amount, match.span(), {"currency": currency})
+        claimed.append(match.span())
+    for match in _KV.finditer(clean):
+        if _is_secret_key(match.group(1)) \
+                or match.group(2) == "[redacted]":
+            continue
+        add("key_value", match.group(2), match.span(),
+            {"key": match.group(1).lower()})
+    for match in _NUMBER.finditer(clean):
+        if not free(match.span()):
+            continue
+        add("number", match.group("num"), match.span(),
+            {"unit": match.group("unit") or None})
+    entities.sort(key=lambda row: row["span"][0])
+    return {"text": clean, "entities": entities,
+            "redactions": sorted(set(redactions))}
+
+
+def _is_secret_key(key: Any) -> bool:
+    """Secret-shaped answer key at any depth (user_password, ...)."""
+    norm = re.sub(r"[^a-z0-9]", "", str(key).lower())
+    return norm in {re.sub(r"[^a-z0-9]", "", k)
+                    for k in _SECRET_KEYS} or any(
+        part in norm for part in _SECRET_KEY_PARTS)
+
+
+def _redact_string(value: str) -> tuple[str, list[str]]:
+    clean = value
+    labels: list[str] = []
+    for pattern in _SECRET_PATTERNS:
+        def _sub(match: re.Match[str]) -> str:
+            labels.append(re.sub(r"[ _-]+", "_",
+                                 match.group(1).lower()))
+            return f"{match.group(1)}=[redacted]"
+        clean = pattern.sub(_sub, clean)
+    return clean, labels
+
+
+def _redact_value(key: str, value: Any,
+                  depth: int = 0) -> tuple[Any, list[str]]:
+    """Secret-shaped caller answers never enter a receipt raw.
+
+    Recursive: nested dicts (secret keys at any depth, secret-
+    shaped key strings), lists/tuples/sets, and secret-shaped
+    strings inside any of them are scrubbed; every redaction is
+    named by label. Depth-capped so a cyclic/deep answer cannot
+    hang the compiler; beyond the cap the value is withheld.
+    """
+    if _is_secret_key(key):
+        label = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
+        return "[redacted]", [label or "secret"]
+    if depth > 8:
+        return "[redacted:depth]", ["depth"]
+    if isinstance(value, str):
+        return _redact_string(value)
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        labels: list[str] = []
+        for sub_key, sub_value in value.items():
+            clean_key, key_labels = _redact_string(str(sub_key)) \
+                if isinstance(sub_key, str) else (sub_key, [])
+            labels.extend(key_labels)
+            clean_value, value_labels = _redact_value(
+                str(sub_key), sub_value, depth + 1)
+            labels.extend(value_labels)
+            out[clean_key] = clean_value
+        return out, labels
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = []
+        labels = []
+        for item in value:
+            clean_item, item_labels = _redact_value(
+                "", item, depth + 1)
+            labels.extend(item_labels)
+            items.append(clean_item)
+        return items, labels
+    return value, []
+
+
+def _spec_field(spec: Any, name: str, default: Any = None) -> Any:
+    if isinstance(spec, dict):
+        return spec.get(name, default)
+    return getattr(spec, name, default)
+
+
+def _graph(spec: Any) -> dict[str, Any]:
+    try:
+        return _graph_inner(spec)
+    except Exception as exc:  # graph failure named, never hidden
+        return {"_error": f"{type(exc).__name__}: {exc}"[:200]}
+
+
+def _graph_inner(spec: Any) -> dict[str, Any]:
+    if isinstance(spec, dict):
+        declared = (spec.get("metadata") or {}).get("graph") or {}
+        out: dict[str, Any] = {}
+        for dim in ("inputs", "outputs", "cost", "latency",
+                    "idempotency", "surfaces"):
+            if dim in declared:
+                value = declared[dim]
+                values = [value] if isinstance(value, str) \
+                    else list(value)
+                out[dim] = {"status": "declared", "value": values,
+                            "rule": "declared:metadata-graph"}
+            else:
+                out[dim] = {"status": "unknown", "value": [],
+                            "rule": "dict-spec-no-declaration"}
+        return out
+    from .graph_declarations import graph_declarations_for
+    return {dim: {"status": decl.status,
+                  "value": list(decl.value), "rule": decl.rule}
+            for dim, decl in graph_declarations_for(spec).items()}
+
+
+def _candidate_index(specs: list[Any]) -> tuple[list[dict[str, Any]],
+                                                Counter]:
+    rows: list[dict[str, Any]] = []
+    doc_freq: Counter = Counter()
+    for spec in specs:
+        name = str(_spec_field(spec, "name", "") or "")
+        if not name or name.startswith("__"):
+            continue
+        description = str(_spec_field(spec, "description", "") or "")
+        examples = _spec_field(spec, "examples", []) or []
+        actions = list((_spec_field(spec, "action_capabilities", {})
+                        or {}).keys())
+        params = _spec_field(spec, "parameters", {}) or {}
+        param_names = list(params.keys()) if isinstance(params, dict) \
+            else []
+        graph = _graph(spec)
+        graph_tokens: list[str] = []
+        for dim in ("inputs", "outputs"):
+            entry = graph.get(dim) or {}
+            for value in entry.get("value", []):
+                graph_tokens.extend(_tokens(str(value).replace(".", " ")))
+        fields = {
+            "name": _tokens(name.replace("_", " ")),
+            "description": _tokens(description),
+            "examples": _tokens(" ".join(str(e) for e in examples)),
+            "actions": _tokens(" ".join(actions)),
+            "parameters": _tokens(" ".join(param_names)),
+            "graph": graph_tokens,
+        }
+        seen: set[str] = set()
+        for tokens in fields.values():
+            seen.update(tokens)
+        doc_freq.update(seen)
+        rows.append({"name": name, "description": description[:240],
+                     "capability": str(_spec_field(
+                         spec, "capability", "") or ""),
+                     "needs_brain": _spec_field(spec, "needs_brain"),
+                     "parameters": param_names, "graph": graph,
+                     "fields": fields})
+    return rows, doc_freq
+
+
+_WEIGHTS = {"name": 3.0, "examples": 2.0, "actions": 1.5,
+            "description": 1.0, "parameters": 0.75, "graph": 1.25}
+
+
+def _score_clause(clause_tokens: list[str], rows: list[dict[str, Any]],
+                  doc_freq: Counter, limit: int) -> list[dict[str, Any]]:
+    total = max(len(rows), 1)
+    wanted = Counter(clause_tokens)
+    scored: list[dict[str, Any]] = []
+    for row in rows:
+        score = 0.0
+        matched: dict[str, list[str]] = {}
+        for field, tokens in row["fields"].items():
+            hits = sorted(set(tokens) & set(wanted))
+            if not hits:
+                continue
+            matched[field] = hits
+            for hit in hits:
+                idf = math.log(1 + total / (1 + doc_freq[hit]))
+                score += _WEIGHTS[field] * idf * min(wanted[hit], 2)
+        if score <= 0:
+            continue
+        # Exact tool-name mention is decisive evidence, named as such.
+        if row["name"].replace("_", " ") in " ".join(clause_tokens):
+            score += 10.0
+            matched["exact_name"] = [row["name"]]
+        scored.append({"tool": row["name"],
+                       "score": round(score, 4),
+                       "matched": matched,
+                       "capability": row["capability"],
+                       "needs_brain": row["needs_brain"],
+                       "parameters": row["parameters"],
+                       "graph": row["graph"],
+                       "description": row["description"]})
+    scored.sort(key=lambda row: (-row["score"], row["tool"]))
+    return scored[:limit]
+
+
+def _fill_parameters(candidate: dict[str, Any], clause: str,
+                     entities: list[dict[str, Any]],
+                     answers: dict[str, Any]) -> dict[str, Any]:
+    filled: dict[str, Any] = {}
+    provenance: dict[str, str] = {}
+    answer_redactions: list[str] = []
+    by_kind: dict[str, list[dict[str, Any]]] = {}
+    for entity in entities:
+        by_kind.setdefault(entity["kind"], []).append(entity)
+    kv = {str(e.get("key")): e["value"]
+          for e in by_kind.get("key_value", [])}
+    for param in candidate["parameters"]:
+        key = str(param).lower()
+        if key in answers:
+            value, redacted = _redact_value(key, answers[key])
+            filled[param] = value
+            provenance[param] = ("caller-answer (redacted before "
+                                 "receipt)" if redacted
+                                 else "caller-answer")
+            answer_redactions.extend(redacted)
+        elif key in kv:
+            filled[param] = kv[key]
+            provenance[param] = "key=value entity"
+        elif key in {"url", "link", "site"} and by_kind.get("url"):
+            filled[param] = by_kind["url"][0]["value"]
+            provenance[param] = "url entity"
+        elif key in {"email", "address"} and by_kind.get("email"):
+            filled[param] = by_kind["email"][0]["value"]
+            provenance[param] = "email entity"
+        elif key in {"query", "q", "text", "prompt", "goal", "topic",
+                     "subject", "name", "title"}:
+            quoted = by_kind.get("quoted")
+            filled[param] = quoted[0]["value"] if quoted else clause
+            provenance[param] = ("quoted entity" if quoted
+                                 else "whole clause (named, not trimmed "
+                                      "by guesswork)")
+        elif key in {"limit", "count", "n", "amount", "number"} \
+                and by_kind.get("number"):
+            raw = by_kind["number"][0]["value"]
+            filled[param] = int(float(raw)) if float(raw).is_integer() \
+                else float(raw)
+            provenance[param] = "number entity"
+        elif key in {"date", "day", "when"} and by_kind.get("date"):
+            filled[param] = by_kind["date"][0]["value"]
+            provenance[param] = "date entity"
+        elif key in {"handle", "username", "user"} \
+                and by_kind.get("handle"):
+            filled[param] = by_kind["handle"][0]["value"]
+            provenance[param] = "handle entity"
+    missing = [p for p in candidate["parameters"] if p not in filled]
+    return {"filled": filled, "provenance": provenance,
+            "unfilled_parameters": missing,
+            "redactions": sorted(set(answer_redactions))}
+
+
+def compile_intent(text: str, specs: list[Any],
+                   surface: str = "plain",
+                   max_candidates: int = 5,
+                   answers: dict[str, Any] | None = None
+                   ) -> dict[str, Any]:
+    """Compile words to a plan receipt; ambiguity asks, never guesses."""
+    if surface not in _SURFACES:
+        return _err("bad_input",
+                    f"surface must be one of {list(_SURFACES)}, "
+                    f"got {surface!r} — no surface is defaulted")
+    if not isinstance(max_candidates, int) \
+            or isinstance(max_candidates, bool) \
+            or not 1 <= max_candidates <= _MAX_CANDIDATES:
+        return _err("bad_input",
+                    f"max_candidates must be 1..{_MAX_CANDIDATES}, "
+                    f"got {max_candidates!r} — caps refuse, never clamp")
+    raw = str(text or "").strip()
+    if not raw:
+        return _err("bad_input", "text is empty; nothing to compile")
+    if len(raw) > _MAX_TEXT_CHARS:
+        return _err("bad_input",
+                    f"text is {len(raw)} chars, cap "
+                    f"{_MAX_TEXT_CHARS} — refused, never truncated")
+    extracted = extract_entities(raw)
+    clean = extracted["text"]
+    clause_spans: list[tuple[str, int, int]] = []
+    cursor = 0
+    for sep in _CLAUSE_SPLIT.finditer(clean):
+        clause_spans.append((clean[cursor:sep.start()], cursor,
+                             sep.start()))
+        cursor = sep.end()
+    clause_spans.append((clean[cursor:], cursor, len(clean)))
+    clause_spans = [(c.strip(" ."), start, end)
+                    for c, start, end in clause_spans
+                    if c.strip(" .")]
+    clauses = [c for c, _s, _e in clause_spans]
+    if not clauses:
+        return _err("bad_input", "no clause survived parsing")
+    if len(clauses) > _MAX_CLAUSES:
+        return _err("bad_input",
+                    f"{len(clauses)} clauses, cap {_MAX_CLAUSES} — "
+                    "refused, never truncated")
+    rows, doc_freq = _candidate_index(specs)
+    if not rows:
+        return _err("no_registry",
+                    "registry supplied zero candidate tools; named, "
+                    "not compiled against an invented catalog")
+    answers = {str(k).lower(): v for k, v in (answers or {}).items()}
+    steps: list[dict[str, Any]] = []
+    questions: list[dict[str, Any]] = []
+    unknowns: list[dict[str, Any]] = []
+    previous_hash = "genesis"
+    answer_redactions: list[str] = []
+    for index, (clause, span_start, span_end) in enumerate(
+            clause_spans):
+        # Span-scoped: an entity fills only its own clause (F1).
+        clause_entities = [e for e in extracted["entities"]
+                           if span_start <= e["span"][0]
+                           and e["span"][1] <= span_end]
+        candidates = _score_clause(_tokens(clause), rows, doc_freq,
+                                   max_candidates)
+        strong = [c for c in candidates if c["score"] >= _MIN_SCORE]
+        step: dict[str, Any] = {"index": index, "clause": clause,
+                                "candidates": candidates}
+        if not strong:
+            step["status"] = "unknown"
+            step["tool"] = None
+            unknowns.append({
+                "clause_index": index, "kind": "no_candidate",
+                "detail": "no registry tool matched this clause "
+                          "above the evidence floor; no tool guessed"})
+            questions.append({
+                "clause_index": index,
+                "question": f"What should Devon do for: {clause!r}? "
+                            "No registered tool matched those words."})
+        else:
+            best = strong[0]
+            runner = strong[1] if len(strong) > 1 else None
+            margin = None if runner is None else round(
+                (best["score"] - runner["score"]) / best["score"], 4)
+            step["margin_over_runner_up"] = margin
+            ambiguous = margin is not None \
+                and margin < _AMBIGUITY_MARGIN
+            if ambiguous:
+                # Unresolved: no tool/parameters/edge asserted (F3).
+                step["tool"] = None
+                step["status"] = "ambiguous"
+                step["parameters"] = {"filled": {}, "provenance": {},
+                                      "unfilled_parameters": [],
+                                      "redactions": []}
+                # Graph failure on either unresolved option is
+                # named in unknowns, not buried in candidates (F5
+                # residual): ambiguity must not hide a broken graph.
+                amb_graph_unknown: list[str] = []
+                for option in (best, runner):
+                    if "_error" in option["graph"]:
+                        amb_graph_unknown.append("_error")
+                        unknowns.append({
+                            "clause_index": index,
+                            "kind": "graph_error",
+                            "tool": option["tool"],
+                            "detail": "graph declarations failed "
+                                      "for ambiguous candidate: "
+                                      + str(option["graph"]["_error"])
+                                      + "; named, never hidden (F5)"})
+                step["graph_unknown_dimensions"] = sorted(
+                    set(amb_graph_unknown))
+                questions.append({
+                    "clause_index": index,
+                    "question": f"Did you mean {best['tool']} or "
+                                f"{runner['tool']} for {clause!r}? "
+                                f"Scores {best['score']} vs "
+                                f"{runner['score']} are too close to "
+                                "choose silently.",
+                    "options": [best["tool"], runner["tool"]]})
+            else:
+                step["tool"] = best["tool"]
+                fill = _fill_parameters(best, clause, clause_entities,
+                                        answers)
+                step["parameters"] = fill
+                answer_redactions.extend(fill["redactions"])
+                graph = best["graph"]
+                graph_unknown = [
+                    dim for dim, entry in graph.items()
+                    if isinstance(entry, dict)
+                    and entry.get("status") == "unknown"]
+                if "_error" in graph:
+                    graph_unknown.append("_error")
+                    unknowns.append({
+                        "clause_index": index, "kind": "graph_error",
+                        "tool": best["tool"],
+                        "detail": "graph declarations failed: "
+                                  + str(graph["_error"])
+                                  + "; named, never hidden (F5)"})
+                step["graph_unknown_dimensions"] = graph_unknown
+                if graph_unknown:
+                    unknowns.append({
+                        "clause_index": index, "kind": "graph_unknown",
+                        "tool": best["tool"],
+                        "dimensions": graph_unknown,
+                        "detail": "census-unknown dimensions are "
+                                  "named; the plan does not chain "
+                                  "on them"})
+                if fill["unfilled_parameters"]:
+                    step["status"] = "needs_parameters"
+                    for param in fill["unfilled_parameters"]:
+                        questions.append({
+                            "clause_index": index, "parameter": param,
+                            "question": f"What {param} should "
+                                        f"{best['tool']} use? It was "
+                                        "not in your words and is not "
+                                        "defaulted."})
+                else:
+                    step["status"] = "ready"
+        step["receipt_hash"] = _sha(
+            {"previous": previous_hash, "index": index,
+             "clause": clause, "tool": step.get("tool"),
+             "status": step["status"],
+             "parameters": step.get("parameters", {}).get("filled", {})})
+        previous_hash = step["receipt_hash"]
+        steps.append(step)
+    # Declared graph edges between consecutive chosen tools.
+    edges: list[dict[str, Any]] = []
+    for left, right in zip(steps, steps[1:]):
+        if not left.get("tool") or not right.get("tool"):
+            edges.append({"from": left.get("tool"),
+                          "to": right.get("tool"),
+                          "status": "unknown",
+                          "detail": "an endpoint tool is unresolved; "
+                                    "edge not invented"})
+            continue
+        left_cand = next((c for c in left["candidates"]
+                          if c["tool"] == left["tool"]), None)
+        right_cand = next((c for c in right["candidates"]
+                           if c["tool"] == right["tool"]), None)
+        if left_cand is None or right_cand is None:
+            edges.append({"from": left["tool"], "to": right["tool"],
+                          "status": "unknown",
+                          "detail": "chosen tool not in candidates; "
+                                    "edge not invented"})
+            continue
+        left_out = set((left_cand["graph"].get("outputs")
+                        or {}).get("value", []))
+        right_in = set((right_cand["graph"].get("inputs")
+                        or {}).get("value", []))
+        shared = sorted(left_out & right_in)
+        edges.append({"from": left["tool"], "to": right["tool"],
+                      "status": "declared" if shared else "unproven",
+                      "shared_artifacts": shared,
+                      "detail": ("declared output feeds declared input"
+                                 if shared else
+                                 "no declared artifact edge; order is "
+                                 "the caller's words, not a proven "
+                                 "data dependency")})
+    ready = all(step["status"] == "ready" for step in steps)
+    plan = {
+        "ok": True, "action": "compile", "surface": surface,
+        "status": "ready" if ready else "needs_clarification",
+        "executed": False,
+        "execution_note": "plan receipt only; execution stays with "
+                          "the brain/mission layer",
+        "registry_tools_considered": len(rows),
+        "entities": extracted["entities"],
+        "redactions": sorted(set(extracted["redactions"])
+                             | set(answer_redactions)),
+        "steps": steps, "edges": edges,
+        "questions": questions, "unknowns": unknowns,
+    }
+    plan["plan_hash"] = _sha(
+        {"steps": [{k: s.get(k) for k in
+                    ("index", "clause", "tool", "status",
+                     "receipt_hash", "parameters",
+                     "graph_unknown_dimensions")} for s in steps],
+         "edges": edges, "entities": plan["entities"],
+         "questions": questions, "unknowns": unknowns,
+         "redactions": plan["redactions"]})
+    plan["rendered"] = render_plan(plan, surface)
+    return plan
+
+
+def render_plan(plan: dict[str, Any], surface: str) -> str:
+    """One plan, every surface; formatting differs, content does not."""
+    if surface not in _SURFACES:
+        return f"unknown surface {surface!r}; not rendered"
+    lines: list[str] = []
+    title = f"Plan {plan.get('plan_hash', '')[:12]} — {plan.get('status')}"
+    if surface == "telegram":
+        lines.append(f"*{title}*")
+    elif surface == "whatsapp":
+        lines.append(f"*{title}*")
+    else:
+        lines.append(title)
+    for step in plan.get("steps", []):
+        tool = step.get("tool") or "unknown tool"
+        lines.append(f"{step['index'] + 1}. {tool} "
+                     f"[{step['status']}] — {step['clause']}")
+        filled = step.get("parameters", {}).get("filled", {})
+        if filled:
+            lines.append("   " + ", ".join(
+                f"{k}={v}" for k, v in sorted(filled.items())))
+    for question in plan.get("questions", []):
+        lines.append(f"? {question['question']}")
+    if plan.get("redactions"):
+        lines.append("Redacted before receipt: "
+                     + ", ".join(plan["redactions"]))
+    lines.append("Not executed — plan receipt only.")
+    return "\n".join(lines)
+
+
+_DEFAULT_SPECS: list[Any] | None = None
+
+
+def _default_specs() -> list[Any]:
+    global _DEFAULT_SPECS
+    if _DEFAULT_SPECS is None:
+        from .registry import ToolRegistry
+        registry = ToolRegistry()
+        registry.register_builtins()
+        _DEFAULT_SPECS = list(registry._tools.values())
+    return _DEFAULT_SPECS
+
+
+def plain_word(action: str = "status", text: str = "",
+               surface: str = "plain", max_candidates: int = 5,
+               answers: dict[str, Any] | None = None,
+               specs: Any = None) -> dict[str, Any]:
+    act = str(action or "status").strip().lower()
+    if act not in {"status", "compile", "render", "parity"}:
+        return _err("bad_input",
+                    "action must be status|compile|render|parity, "
+                    f"got {act!r}")
+    if act == "status":
+        return {"ok": True, "action": "status",
+                "surfaces": list(_SURFACES),
+                "caps": {"text_chars": _MAX_TEXT_CHARS,
+                         "clauses": _MAX_CLAUSES,
+                         "candidates": _MAX_CANDIDATES},
+                "ambiguity_margin": _AMBIGUITY_MARGIN,
+                "executed": False,
+                "note": "words -> intent -> entities -> candidate "
+                        "tools -> questions -> plan receipt; "
+                        "unknowns named, never defaulted"}
+    spec_list = list(specs) if specs is not None else _default_specs()
+    plan = compile_intent(text, spec_list, surface=surface,
+                          max_candidates=max_candidates,
+                          answers=answers)
+    if not plan.get("ok") or act == "compile":
+        return plan
+    if act == "render":
+        return {"ok": True, "action": "render", "surface": surface,
+                "plan_hash": plan["plan_hash"],
+                "rendered": render_plan(plan, surface)}
+    # Independent compilation per surface (F4), not one plan
+    # rendered five ways.
+    per_surface = {}
+    for name in _SURFACES:
+        compiled = compile_intent(text, spec_list, surface=name,
+                                  max_candidates=max_candidates,
+                                  answers=answers)
+        if not compiled.get("ok"):
+            return compiled
+        per_surface[name] = compiled
+    hashes = {name: p["plan_hash"]
+              for name, p in per_surface.items()}
+    return {"ok": True, "action": "parity",
+            "plan_hash": plan["plan_hash"],
+            "status": plan["status"],
+            "renders": {name: p["rendered"]
+                        for name, p in per_surface.items()},
+            "surface_plan_hashes": hashes,
+            "parity_identical": len(set(hashes.values())) == 1,
+            "parity": "same words compiled independently per "
+                      "surface; canonical plan hashes compared "
+                      "(steps/parameters/entities/questions/"
+                      "unknowns/redactions/edges). Telegram/"
+                      "WhatsApp are render formats; chat handler "
+                      "wiring is not claimed by this organ.",
+            "handler_wiring": "brain/http declared; telegram/"
+                              "whatsapp handler wiring unproven, "
+                              "named not claimed",
+            "questions": plan["questions"],
+            "unknowns": plan["unknowns"]}
+
+
+def register(registry: Any) -> None:
+    from ..core.policy import Capability
+
+    @registry.register(
+        "plain_word",
+        description=(
+            "Universal plain-word surface: intent compiler over the "
+            "registry and graph declarations. Compiles the same "
+            "words rendered for Telegram/WhatsApp/HTTP/brain into "
+            "parameters, candidate tools with explained scores, "
+            "ambiguity questions and a hash-chained multi-tool plan "
+            "receipt. Plain words: 'compile: search memory for tide "
+            "charts then summarise', 'what would you do if I say "
+            "open card arena', 'render this plan for whatsapp'. "
+            "Unknowns and missing parameters are named and asked, "
+            "never silently defaulted. Plans only — execution "
+            "stays with the brain/mission layer."),
+        capability=Capability.AGENT_PLAN,
+        action_capabilities={
+            "status": Capability.AGENT_PLAN,
+            "compile": Capability.AGENT_PLAN,
+            "render": Capability.AGENT_PLAN,
+            "parity": Capability.AGENT_PLAN,
+        },
+        needs_brain=False,
+        annotations={"idempotent": True, "read_only": True,
+                     "open_world": False},
+        metadata={"graph": {
+            "inputs": ["text.query", "text.utterance"],
+            "outputs": ["plan.receipt", "intent.candidates",
+                        "intent.questions"],
+            "cost": ["local"],
+            "latency": ["local"],
+            "idempotency": "true",
+            "surfaces": ["brain", "http"],
+        }},
+        parameters={
+            "action": "str — status|compile|render|parity",
+            "text": "str — plain-word utterance (cap 2000 chars, "
+                    "8 clauses)",
+            "surface": "str — plain|telegram|whatsapp|http|brain",
+            "max_candidates": "int — candidates per clause 1..10",
+        },
+        examples=["compile: search memory for tide charts then "
+                  "summarise the results",
+                  "what would you do if I say open the card arena",
+                  "render this plan for whatsapp"],
+    )
+    def plain_word_tool(action: str = "status", text: str = "",
+                        surface: str = "plain",
+                        max_candidates: int = 5) -> dict[str, Any]:
+        specs = list(registry._tools.values()) \
+            if hasattr(registry, "_tools") else None
+        return plain_word(action=action, text=text, surface=surface,
+                          max_candidates=max_candidates, specs=specs)
