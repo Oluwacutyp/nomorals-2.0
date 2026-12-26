@@ -149,15 +149,25 @@ class PresenceAndAppsTests(unittest.TestCase):
         self.assertEqual(out["error_kind"], "not_found")
 
     def test_fdroid_search_parses_package_links(self):
-        html = ('<a href="/en/packages/org.example.app/">x</a>'
-                '<a href="/en/packages/org.other.app/">y</a>'
-                '<a href="/en/packages/org.example.app/">dup</a>')
-        fetch = _fetcher({"f-droid.org/en/packages/": (200, html)})
+        # Live search-host shape: absolute links, no trailing slash.
+        html = ('<a href="https://f-droid.org/en/packages/'
+                'org.example.app">x</a>'
+                '<a href="https://f-droid.org/en/packages/'
+                'org.other.app">y</a>'
+                '<a href="https://f-droid.org/en/packages/'
+                'org.example.app">dup</a>')
+        seen = {}
+
+        def fetch(url, timeout):
+            seen["url"] = url
+            return 200, {}, html.encode()
         out = parity_missing(action="fdroid", query="example",
                              fetcher=fetch)
         self.assertEqual(
             [p["package"] for p in out["data"]["packages"]],
             ["org.example.app", "org.other.app"])
+        # Regression: the generic listing page ignores ?q= live.
+        self.assertIn("search.f-droid.org/?q=example", seen["url"])
 
     def test_fdroid_package_query_delegates(self):
         fetch = _fetcher({"f-droid.org/api/v1/packages/": (200, {
