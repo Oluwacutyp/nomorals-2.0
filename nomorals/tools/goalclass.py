@@ -10,6 +10,13 @@ under a class, list the board by class, read one goal's progress
 complete one, list/define/remove classes, and see which classes are
 due a check-in under their own cadence.
 
+Wave 228: every verb delegates to the one composed
+``goals_query`` over the same tracker the chat ``/goals`` board
+and the ``nm goals`` CLI use; legacy result shapes are rebuilt
+at this surface.  Garbage types refuse by name (a non-string
+action, a non-numeric limit/progress) instead of crashing or
+silently defaulting.
+
 This is the USER goal store — not the finance savings goals behind
 ``/goal``, and not the agent ``goal`` tool's multi-step objectives
 (``agents/goals.py`` keeps its own ``agent_goals`` table).  Rows live
@@ -45,22 +52,38 @@ def _no_db() -> dict[str, Any]:
             "error": "no database attached — goals live in the database"}
 
 
-def _split_list(value: Any) -> list[str]:
-    """A tool argument as a string list: list passthrough, else comma-split."""
+def _split_list(value: Any) -> list[str] | None:
+    """A tool argument as a string list: list passthrough (items
+    must be strings), comma-split string; anything else is None
+    (refused by name at the surface, never str()-coerced)."""
     if value is None:
         return []
     if isinstance(value, (list, tuple)):
-        return [str(v).strip() for v in value if str(v).strip()]
-    return [part.strip() for part in str(value).split(",") if part.strip()]
+        if any(not isinstance(v, str) for v in value):
+            return None
+        return [v.strip() for v in value if v.strip()]
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(",")
+                if part.strip()]
+    return None
 
 
-def _to_float(value: Any) -> float | None:
-    if value is None or str(value).strip() == "":
-        return None
-    try:
-        return float(str(value).strip().rstrip("%"))
-    except ValueError:
-        return None
+def _unknown_text(ref: Any, out: dict[str, Any]) -> str:
+    """Legacy unknown-goal text, rebuilt from the query's
+    candidate rows (the brain surface may echo the owner's own
+    ref; the query error itself never does)."""
+    candidates = out.get("candidates") or []
+    lines = [f"no single goal matches {ref!r}."]
+    if candidates:
+        lines.append("active goals:")
+        for goal in candidates[:10]:
+            lines.append(
+                f"  • {goal.get('title')} "
+                f"({goal.get('goal_class')}) — "
+                f"{goal.get('goal_id')}")
+    else:
+        lines.append("no active goals yet — /goals add one first.")
+    return "\n".join(lines)
 
 
 def register(registry: Any) -> None:
@@ -89,20 +112,27 @@ def register(registry: Any) -> None:
             "action=checkins lists classes whose check-in cadence has "
             "lapsed. action=milestones lists one goal's milestones. "
             "action=complete completes a goal. action=class re-files a "
-            "goal under another class."
+            "goal under another class. Wave 228 parity verbs: "
+            "status|actions|search|show|briefing|review|focus|due|"
+            "history|audit|health reads and update|set_status|delete "
+            "(delete needs confirm) writes — the same goals_query "
+            "behind /goals, nm goals and /v1/devon/goals."
         ),
         capability="mem.write",
         parameters={
-            "action": "str — create|list|board|classes|define_class|remove_class|progress|checkin|checkins|milestones|complete|class",
-            "title": "str — goal title (create) or class title (define_class)",
-            "goal_class": "str — class id to file under (create/class)",
-            "ref": "str — goal id, #n, or title part (progress/checkin/milestones/complete/class)",
+            "action": "str — create|list|board|classes|define_class|remove_class|progress|checkin|checkins|milestones|complete|class|status|actions|search|show|briefing|review|focus|due|history|audit|health|update|set_status|delete",
+            "title": "str — goal title (create/update) or class title (define_class)",
+            "goal_class": "str — class id to file under (create/class/list)",
+            "ref": "str — goal id, #n, or title part (progress/checkin/milestones/complete/class/show/history/update/set_status/delete)",
             "progress": "str — progress percent 0-100 (checkin)",
             "note": "str — check-in note (checkin)",
             "class_id": "str — class slug (define_class/remove_class)",
-            "description": "str — class description (define_class)",
+            "description": "str — class description (define_class) or goal description (create/update)",
             "milestone_templates": "str — comma-separated starter milestones (define_class)",
             "limit": "int — max goals listed (list, default 20)",
+            "query": "str — search words (search/actions)",
+            "status": "str — status filter (list) or new status (set_status)",
+            "confirm": "bool — required true for delete",
         },
     )
     def goal_class(
@@ -117,137 +147,256 @@ def register(registry: Any) -> None:
         description: str = "",
         milestone_templates: str = "",
         limit: str = "20",
+        query: str = "",
+        status: str = "",
+        confirm: Any = None,
     ) -> dict[str, Any]:
-        from ..goals import surface
-        from ..goals.classes import GoalClassError
+        from ..goals.query import goals_query
 
         tracker = _tracker(context)
         if tracker is None:
             return _no_db()
-        user = surface.OWNER_USER_ID
-        verb = (action or "board").strip().lower()
+        if action is not None and not isinstance(action, str):
+            return {"ok": False, "error": "action must be a string"}
+        verb = (action or "board").strip().lower().replace("-", "_")
+        if isinstance(limit, bool):
+            return {"ok": False, "error": "limit must be an integer"}
         try:
-            n = int(limit or 20)
-        except ValueError:
-            n = 20
+            n = int(limit) if limit not in (None, "") else 20
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "limit must be an integer"}
+        if isinstance(limit, str) and limit.strip() \
+                and str(n) != limit.strip().lstrip("+"):
+            return {"ok": False, "error": "limit must be an integer"}
 
-        if verb == "create":
+        def run(qaction: str, **fields: Any) -> dict[str, Any]:
+            return goals_query(qaction, tracker=tracker,
+                               limit=1_000_000, **fields)
+
+        def failed(out: dict[str, Any]) -> dict[str, Any]:
+            return {"ok": False,
+                    "error": str(out.get("error") or "goals failed")}
+
+        if verb in ("create", "add"):
+            if title is not None and not isinstance(title, str):
+                return {"ok": False, "error": "title must be a string"}
             if not (title or "").strip():
                 return {"ok": False, "error": "create needs a title"}
-            try:
-                goal, filed, suggested = surface.create_goal_filed(
-                    tracker, user, title, goal_class or None)
-            except GoalClassError as exc:
-                return {"ok": False, "error": str(exc)}
-            milestones = surface.run_sync(
-                tracker.list_milestones(goal.goal_id))
+            out = run("add", title=title,
+                      goal_class=goal_class or None,
+                      description=description or None)
+            if not out.get("ok"):
+                return failed(out)
             return {"ok": True, "action": "create",
-                    "goal": goal.to_dict(), "goal_class": filed,
-                    "suggested": suggested,
-                    "milestones": [m.title for m in milestones]}
+                    "goal": out["goal"],
+                    "goal_class": out["goal_class"],
+                    "suggested": out["suggested"],
+                    "milestones": out["milestones"]}
 
         if verb in ("list", "board"):
-            board = surface.render_class_board(tracker, user)
-            stats = surface.run_sync(tracker.stats(user))
-            goals = surface.run_sync(
-                tracker.list_goals(user, status="active", limit=max(1, n)))
-            return {"ok": True, "action": "board", "board": board,
-                    "stats": stats,
-                    "goals": [g.to_dict() for g in goals]}
+            out = goals_query("board", tracker=tracker,
+                              limit=max(1, n),
+                              goal_class=goal_class or None)
+            if not out.get("ok"):
+                return failed(out)
+            return {"ok": True, "action": "board",
+                    "board": out["text"], "stats": out["stats"],
+                    "goals": out["goals"]}
 
         if verb == "classes":
+            out = run("classes")
+            if not out.get("ok"):
+                return failed(out)
             return {"ok": True, "action": "classes",
-                    "classes": [c.to_dict()
-                                for c in tracker.list_all_classes()]}
+                    "classes": out["classes"]}
 
         if verb == "define_class":
+            if class_id is not None \
+                    and not isinstance(class_id, str):
+                return {"ok": False,
+                        "error": "class_id must be a string"}
             if not (class_id or "").strip():
-                return {"ok": False, "error": "define_class needs a class_id slug"}
+                return {"ok": False,
+                        "error": "define_class needs a class_id slug"}
+            if title is not None and not isinstance(title, str):
+                return {"ok": False, "error": "title must be a string"}
             if not (title or "").strip():
-                return {"ok": False, "error": "define_class needs a title"}
-            try:
-                descriptor = tracker.define_class(
-                    class_id, title, description,
-                    milestone_templates=_split_list(milestone_templates))
-            except GoalClassError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False,
+                        "error": "define_class needs a title"}
+            templates = _split_list(milestone_templates)
+            if templates is None:
+                return {"ok": False, "error":
+                        "milestone_templates must be a "
+                        "comma-separated string or a list of strings"}
+            out = run("define_class", class_id=class_id,
+                      title=title,
+                      description=description or None,
+                      milestone_templates=templates)
+            if not out.get("ok"):
+                return failed(out)
             return {"ok": True, "action": "define_class",
-                    "class": descriptor.to_dict()}
+                    "class": out["class"]}
 
         if verb == "remove_class":
+            if class_id is not None \
+                    and not isinstance(class_id, str):
+                return {"ok": False,
+                        "error": "class_id must be a string"}
             if not (class_id or "").strip():
-                return {"ok": False, "error": "remove_class needs a class_id"}
-            try:
-                tracker.remove_class(class_id)
-            except GoalClassError as exc:
-                return {"ok": False, "error": str(exc)}
-            return {"ok": True, "action": "remove_class", "class_id": class_id}
-
-        if verb == "progress":
-            if not (ref or "").strip():
-                return {"ok": False, "error": "progress needs a goal ref"}
-            goal, _candidates = surface.resolve_goal(tracker, user, ref)
-            if goal is None:
                 return {"ok": False,
-                        "error": surface.render_goal_progress(tracker, user, ref)}
-            reading = surface.run_sync(
-                tracker.measured_progress(goal.goal_id))
-            return {"ok": True, "action": "progress",
-                    "goal": goal.to_dict(),
-                    "reading": reading.to_dict(),
-                    "text": surface.render_goal_progress(tracker, user, ref)}
+                        "error": "remove_class needs a class_id"}
+            out = run("remove_class", class_id=class_id)
+            if not out.get("ok"):
+                return failed(out)
+            return {"ok": True, "action": "remove_class",
+                    "class_id": class_id}
 
-        if verb == "checkin":
+        if verb in ("progress", "checkin", "milestones",
+                    "complete", "class", "show", "history",
+                    "update", "set_status", "delete"):
+            if ref is not None and not isinstance(ref, str):
+                return {"ok": False, "error": "ref must be a string"}
             if not (ref or "").strip():
-                return {"ok": False, "error": "checkin needs a goal ref"}
-            goal, _candidates = surface.resolve_goal(tracker, user, ref)
-            if goal is None:
                 return {"ok": False,
-                        "error": surface.check_in_goal(tracker, user, ref)}
-            return {"ok": True, "action": "checkin",
-                    "text": surface.check_in_goal(
-                        tracker, user, ref,
-                        progress=_to_float(progress), note=note)}
+                        "error": f"{verb} needs a goal ref"}
+            if verb == "progress":
+                out = run("progress", ref=ref)
+                if not out.get("ok"):
+                    return {"ok": False,
+                            "error": _unknown_text(ref, out)
+                            if out.get("error_kind") in (
+                                "not_found", "refused")
+                            else str(out.get("error"))}
+                return {"ok": True, "action": "progress",
+                        "goal": out["goal"],
+                        "reading": out["reading"],
+                        "text": out["text"]}
+            if verb == "checkin":
+                value: float | None = None
+                if progress is not None and not (
+                        isinstance(progress, str)
+                        and not progress.strip()):
+                    if isinstance(progress, bool):
+                        return {"ok": False, "error":
+                                "progress must be a number 0-100"}
+                    try:
+                        value = float(
+                            str(progress).strip().rstrip("%"))
+                    except ValueError:
+                        return {"ok": False, "error":
+                                "progress must be a number 0-100"}
+                    # Legacy brain shape: out-of-range clamps at
+                    # this surface; the query itself refuses.
+                    value = max(0.0, min(100.0, value))
+                out = run("checkin", ref=ref, progress=value,
+                          note=note or None)
+                if not out.get("ok"):
+                    return {"ok": False,
+                            "error": _unknown_text(ref, out)
+                            if out.get("error_kind") in (
+                                "not_found", "refused")
+                            else str(out.get("error"))}
+                return {"ok": True, "action": "checkin",
+                        "text": out["text"]}
+            if verb == "milestones":
+                out = run("milestones", ref=ref)
+                if not out.get("ok"):
+                    return {"ok": False,
+                            "error": _unknown_text(ref, out)
+                            if out.get("error_kind") in (
+                                "not_found", "refused")
+                            else str(out.get("error"))}
+                return {"ok": True, "action": "milestones",
+                        "goal": out["goal"],
+                        "milestones": out["milestones"],
+                        "text": out["text"]}
+            if verb == "complete":
+                out = run("complete", ref=ref)
+                if not out.get("ok"):
+                    if out.get("error_kind") in (
+                            "not_found", "refused"):
+                        return {"ok": False, "error":
+                                f"no single goal matches {ref!r}"}
+                    return failed(out)
+                return {"ok": True, "action": "complete",
+                        "goal": out["goal"]}
+            if verb == "class":
+                if goal_class is not None and not isinstance(
+                        goal_class, str):
+                    return {"ok": False, "error":
+                            "goal_class must be a string"}
+                if not (goal_class or "").strip():
+                    return {"ok": False, "error":
+                            "class needs a goal ref and a goal_class"}
+                out = run("class", ref=ref, goal_class=goal_class)
+                if not out.get("ok"):
+                    if out.get("error_kind") in (
+                            "not_found",) and out.get("candidates") \
+                            is not None:
+                        return {"ok": False,
+                                "error": _unknown_text(ref, out)}
+                    return failed(out)
+                return {"ok": True, "action": "class",
+                        "text": out["text"]}
+            if verb == "show":
+                out = run("show", ref=ref)
+                if not out.get("ok"):
+                    return failed(out)
+                return {"ok": True, "action": "show",
+                        "goal": out["goal"],
+                        "reading": out["reading"],
+                        "reply": out["reply"]}
+            if verb == "history":
+                out = run("history", ref=ref)
+                if not out.get("ok"):
+                    return failed(out)
+                return {"ok": True, "action": "history",
+                        "goal": out["goal"],
+                        "history": out["history"],
+                        "reply": out["reply"]}
+            if verb == "update":
+                out = run("update", ref=ref,
+                          title=title or None,
+                          description=description or None)
+                if not out.get("ok"):
+                    return failed(out)
+                return {"ok": True, "action": "update",
+                        "goal": out["goal"], "reply": out["reply"]}
+            if verb == "set_status":
+                out = run("set_status", ref=ref,
+                          status=status or None)
+                if not out.get("ok"):
+                    return failed(out)
+                return {"ok": True, "action": "set_status",
+                        "goal": out["goal"], "reply": out["reply"]}
+            out = run("delete", ref=ref, confirm=confirm)
+            if not out.get("ok"):
+                return failed(out)
+            return {"ok": True, "action": "delete",
+                    "deleted": out["deleted"],
+                    "reply": out["reply"]}
 
         if verb == "checkins":
-            due = surface.run_sync(tracker.class_checkins_due(user))
-            return {"ok": True, "action": "checkins", "due": due,
-                    "text": surface.render_checkins_due(tracker, user)}
+            out = run("checkins")
+            if not out.get("ok"):
+                return failed(out)
+            return {"ok": True, "action": "checkins",
+                    "due": out["due"], "text": out["text"]}
 
-        if verb == "milestones":
-            if not (ref or "").strip():
-                return {"ok": False, "error": "milestones needs a goal ref"}
-            goal, _candidates = surface.resolve_goal(tracker, user, ref)
-            if goal is None:
-                return {"ok": False,
-                        "error": surface.render_milestones(tracker, user, ref)}
-            rows = surface.run_sync(tracker.list_milestones(goal.goal_id))
-            return {"ok": True, "action": "milestones",
-                    "goal": goal.to_dict(),
-                    "milestones": [m.to_dict() for m in rows],
-                    "text": surface.render_milestones(tracker, user, ref)}
+        if verb in ("status", "actions", "search", "briefing",
+                    "review", "focus", "due", "audit", "health"):
+            fields: dict[str, Any] = {}
+            if verb in ("search", "actions"):
+                fields["query"] = query
+            out = run(verb, **fields)
+            if not out.get("ok"):
+                return failed(out)
+            return {"ok": True, "action": verb,
+                    **{k: out[k] for k in (
+                        "stats", "catalogue", "goals", "text",
+                        "focus", "due", "audit", "health",
+                        "reply", "count", "total", "has_more")
+                       if k in out}}
 
-        if verb == "complete":
-            if not (ref or "").strip():
-                return {"ok": False, "error": "complete needs a goal ref"}
-            goal, _candidates = surface.resolve_goal(tracker, user, ref)
-            if goal is None:
-                return {"ok": False,
-                        "error": f"no single goal matches {ref!r}"}
-            surface.run_sync(tracker.complete(goal.goal_id))
-            done = surface.run_sync(tracker.get(goal.goal_id))
-            return {"ok": True, "action": "complete",
-                    "goal": (done.to_dict() if done is not None
-                             else goal.to_dict())}
-
-        if verb == "class":
-            if not (ref or "").strip() or not (goal_class or "").strip():
-                return {"ok": False,
-                        "error": "class needs a goal ref and a goal_class"}
-            try:
-                text = surface.refile_goal(tracker, user, ref, goal_class)
-            except GoalClassError as exc:
-                return {"ok": False, "error": str(exc)}
-            return {"ok": True, "action": "class", "text": text}
-
-        return {"ok": False, "error": f"unknown goal_class action {verb!r}"}
+        return {"ok": False,
+                "error": f"unknown goal_class action {verb!r}"}

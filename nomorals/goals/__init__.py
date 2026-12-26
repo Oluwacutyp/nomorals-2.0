@@ -119,6 +119,11 @@ __all__ = [
     "integrity_audit",
     "repair_goals_store",
     "stale_sweep",
+    # Wave 228 parity composition (goals/query.py).
+    "GOALS_QUERY_ACTIONS",
+    "format_goals_query",
+    "goals_is_write",
+    "goals_query",
 ]
 
 # Corporation symbols load lazily (PEP 562): importing the package
@@ -184,10 +189,48 @@ def _finite(name: str, value: Any) -> float:
     missing progress/date and poisons every rollup; refuse at the
     door instead.
     """
+    # Wave 228: bool is not a number here (float(True) laundered
+    # to 1.0) and a string is not a number either ("50" / "false"
+    # refuse by name, never coerced); the value is never echoed.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
     number = float(value)
     if not math.isfinite(number):
-        raise ValueError(f"{name} must be finite (got {value!r})")
+        raise ValueError(f"{name} must be finite")
     return number
+
+
+def _clean_str(name: str, value: Any, *, blank_ok: bool = True) -> str:
+    """A real string or a named refusal — garbage types never
+    crash on .strip() and never coerce through str()."""
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    if not blank_ok and not value.strip():
+        raise ValueError(f"{name} must not be blank")
+    return value
+
+
+def _clean_tags(name: str, value: Any) -> list[str]:
+    """A list of strings — a bare string refuses by name instead
+    of char-splitting into one-letter tags."""
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        raise ValueError(f"{name} must be a list of strings")
+    if any(not isinstance(v, str) for v in value):
+        raise ValueError(f"{name} must be a list of strings")
+    return list(value)
+
+
+def _clean_priority(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("priority must be an integer")
+    return value
+
+
+def _clean_limit(name: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or value < 1:
+        raise ValueError(f"{name} must be an integer >= 1")
+    return value
 
 
 def _fill_template(text: str, *, subject: str, count: str) -> str:
@@ -883,9 +926,16 @@ class GoalTracker:
         default ``general`` class.  An unknown class id is refused
         with :class:`GoalClassError` (a ValueError).
         """
-        title = (title or "").strip()
+        _clean_str("user_id", user_id, blank_ok=False)
+        title = _clean_str("title", title).strip()
         if not title:
             raise ValueError("goal title must not be empty")
+        _clean_str("description", description)
+        _clean_str("notes", notes)
+        _clean_str("workspace", workspace)
+        priority = _clean_priority(priority)
+        if not isinstance(kind, str):
+            raise ValueError("kind must be a string")
         if kind not in GOAL_KINDS:
             raise ValueError(f"unknown goal kind {kind!r} (expected one of {GOAL_KINDS})")
         resolved_class = validate_class_id_for(self.db, goal_class)
@@ -893,7 +943,7 @@ class GoalTracker:
             target_date = _finite("target_date", target_date)
         goal_id = new_id("goal")
         now = time.time()
-        tags = list(tags or [])
+        tags = _clean_tags("tags", tags) if tags is not None else []
 
         with self.db.transaction():
             self.db.execute("""
@@ -1010,19 +1060,39 @@ class GoalTracker:
         ``goal_class`` re-files the goal under another class; an
         unknown class id is refused with :class:`GoalClassError`.
         """
+        # Wave 228: validate before the row is even read —
+        # "false" never clears a date, a bare-string tags value
+        # never char-splits, garbage types refuse by name.
+        if not isinstance(clear_target_date, bool):
+            raise ValueError("clear_target_date must be a boolean")
+        if title is not None:
+            title = _clean_str("title", title).strip()
+            if not title:
+                raise ValueError("goal title must not be empty")
+        if description is not None:
+            _clean_str("description", description)
+        if priority is not None:
+            priority = _clean_priority(priority)
+        if tags is not None:
+            tags = _clean_tags("tags", tags)
+        if target_date is not None:
+            target_date = _finite("target_date", target_date)
+        if notes is not None:
+            _clean_str("notes", notes)
+        if workspace is not None:
+            _clean_str("workspace", workspace)
+        if kind is not None:
+            _clean_str("kind", kind)
         await self._require(goal_id)
         updates: dict[str, Any] = {}
         if title is not None:
-            title = title.strip()
-            if not title:
-                raise ValueError("goal title must not be empty")
             updates["title"] = title
         if description is not None:
             updates["description"] = description
         if priority is not None:
-            updates["priority"] = int(priority)
+            updates["priority"] = priority
         if tags is not None:
-            updates["tags"] = json.dumps(list(tags))
+            updates["tags"] = json.dumps(tags)
         if clear_target_date:
             updates["target_date"] = None
         elif target_date is not None:
@@ -1048,6 +1118,7 @@ class GoalTracker:
 
     async def set_status(self, goal_id: str, status: str) -> Goal:
         """Set the goal status. Raises KeyError / ValueError on bad input."""
+        _clean_str("status", status)
         if status not in GOAL_STATUSES:
             raise ValueError(f"unknown status {status!r} (expected one of {GOAL_STATUSES})")
         goal = await self._require(goal_id)
@@ -1202,8 +1273,9 @@ class GoalTracker:
 
         Raises KeyError when the goal does not exist.
         """
-        await self._require(goal_id)
+        _clean_str("note", note)
         progress = max(0.0, min(100.0, _finite("progress", progress)))
+        await self._require(goal_id)
         with self.db.transaction():
             self.db.execute("""
                 UPDATE goals SET progress = ?, updated_at = ? WHERE goal_id = ?
@@ -1237,10 +1309,11 @@ class GoalTracker:
 
     async def progress_history(self, goal_id: str, *, limit: int = 50) -> list[ProgressEntry]:
         """Progress events for a goal, newest first."""
+        limit = _clean_limit("limit", limit)
         rows = self.db.query("""
             SELECT * FROM goal_progress_history WHERE goal_id = ?
             ORDER BY recorded_at DESC LIMIT ?
-        """, (goal_id, max(1, limit)))
+        """, (goal_id, limit))
         return [
             ProgressEntry(
                 history_id=r["history_id"],
@@ -1297,6 +1370,19 @@ class GoalTracker:
         ``goal_class`` filters to one domain class (validated against
         the registry — an unknown class is refused, not an empty list).
         """
+        _clean_str("user_id", user_id, blank_ok=False)
+        if status is not None:
+            _clean_str("status", status)
+            if status not in GOAL_STATUSES:
+                raise ValueError(
+                    f"unknown status {status!r} "
+                    f"(expected one of {GOAL_STATUSES})")
+        if workspace is not None:
+            _clean_str("workspace", workspace)
+        if tags is not None:
+            tags = _clean_tags("tags", tags)
+        if limit is not None:
+            limit = _clean_limit("limit", limit)
         query = "SELECT * FROM goals WHERE user_id = ?"
         params: list[Any] = [user_id]
 
@@ -1323,7 +1409,7 @@ class GoalTracker:
         # early rows didn't carry the tag.
         if limit is not None and not tags:
             query += " LIMIT ?"
-            params.append(max(1, limit))
+            params.append(limit)
 
         rows = self.db.query(query, params)
         goals = self._attach_subgoals(rows)
@@ -1332,7 +1418,7 @@ class GoalTracker:
             wanted = {t.lower() for t in tags}
             goals = [g for g in goals if wanted & {t.lower() for t in g.tags}]
             if limit is not None:
-                goals = goals[:max(1, limit)]
+                goals = goals[:limit]
 
         return goals
 
@@ -2333,6 +2419,9 @@ class GoalTracker:
         Beeminder "enter a 0" for do-less goals). With ``progress`` it also
         updates the goal.
         """
+        _clean_str("note", note)
+        if progress is not None:
+            _finite("progress", progress)
         goal = await self._require(goal_id)
         value = goal.progress if progress is None else max(
             0.0, min(100.0, _finite("progress", progress)))
@@ -2530,7 +2619,11 @@ class GoalTracker:
         include_archived: bool = False,
     ) -> list[Goal]:
         """Text search over goal titles, descriptions and notes."""
-        query = (query or "").strip()
+        _clean_str("user_id", user_id, blank_ok=False)
+        query = _clean_str("query", query).strip()
+        limit = _clean_limit("limit", limit)
+        if not isinstance(include_archived, bool):
+            raise ValueError("include_archived must be a boolean")
         if not query:
             return []
         like = f"%{_like_escape(query)}%"
@@ -2541,7 +2634,7 @@ class GoalTracker:
               AND (title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\'
                    OR notes LIKE ? ESCAPE '\\')
             ORDER BY updated_at DESC LIMIT ?
-        """, (user_id, like, like, like, max(1, limit)))
+        """, (user_id, like, like, like, limit))
         return self._attach_subgoals(rows)
 
     # ── custom templates ────────────────────────────────────────────────
@@ -3118,3 +3211,12 @@ class IdeaTracker:
 from . import providers as _providers  # noqa: E402
 
 _providers.register_providers()
+
+# Wave 228: the composed goals query (bottom import — query.py
+# reaches surface/tracker lazily, so no cycle).
+from .query import (  # noqa: E402
+    GOALS_QUERY_ACTIONS,
+    format_goals_query,
+    goals_is_write,
+    goals_query,
+)

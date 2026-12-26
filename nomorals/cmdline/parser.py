@@ -1856,7 +1856,11 @@ def _build_cmd_goals_53(sub: Any, _shared: dict[str, Any]) -> None:
                        choices=["list", "board", "briefing", "review",
                                 "focus", "progress", "add", "class",
                                 "classes", "checkin", "checkins",
-                                "milestones"],
+                                "milestones", "status", "actions",
+                                "search", "show", "complete",
+                                "health", "audit", "due", "history",
+                                "pause", "resume", "archive",
+                                "unarchive", "abandon", "delete"],
                        help="Action to perform")
     goals.add_argument("arg", nargs="?", default="",
                        help="class (list), goal ref (progress/class/checkin/milestones), "
@@ -1871,6 +1875,14 @@ def _build_cmd_goals_53(sub: Any, _shared: dict[str, Any]) -> None:
     goals.add_argument("--note", default="", help="Check-in note (checkin)")
     goals.add_argument("--user", default="owner",
                        help="user id for goal storage")
+    goals.add_argument("--query", default="",
+                       help="Search words (search/actions)")
+    goals.add_argument("--limit", default="",
+                       help="Max rows per page (paged verbs)")
+    goals.add_argument("--offset", default="",
+                       help="Page offset (paged verbs)")
+    goals.add_argument("--confirm", action="store_true",
+                       help="Required for delete")
     goals.add_argument("--json", action="store_true", help="Output as JSON")
 
 

@@ -270,9 +270,13 @@ def get_class(class_id: str | None) -> GoalClass:
     Raises :class:`GoalClassError` for an id that is not registered —
     an unknown class is refused in words, never silently coerced.
     """
-    if class_id is None or not str(class_id).strip():
+    if class_id is None:
         return GOAL_CLASSES[DEFAULT_CLASS_ID]
-    key = str(class_id).strip().lower()
+    if not isinstance(class_id, str):
+        raise GoalClassError("goal class id must be a string")
+    if not class_id.strip():
+        return GOAL_CLASSES[DEFAULT_CLASS_ID]
+    key = class_id.strip().lower()
     descriptor = GOAL_CLASSES.get(key)
     if descriptor is None:
         known = ", ".join(sorted(GOAL_CLASSES))
@@ -291,7 +295,9 @@ def validate_class_id(class_id: str | None) -> str:
 
 def require_class(class_id: str) -> GoalClass:
     """Strict lookup for a stored/explicit id (no defaulting)."""
-    if class_id is None or not str(class_id).strip():
+    if class_id is not None and not isinstance(class_id, str):
+        raise GoalClassError("goal class id must be a string")
+    if class_id is None or not class_id.strip():
         raise GoalClassError(
             "a goal class id is required (known classes: "
             f"{', '.join(sorted(GOAL_CLASSES))})")
@@ -447,9 +453,13 @@ def get_class_for(db: Any, class_id: str | None) -> GoalClass:
     ``None``/empty → ``general``.  Raises :class:`GoalClassError`
     for an id in neither registry, listing the known classes.
     """
-    if class_id is None or not str(class_id).strip():
+    if class_id is None:
         return GOAL_CLASSES[DEFAULT_CLASS_ID]
-    key = str(class_id).strip().lower()
+    if not isinstance(class_id, str):
+        raise GoalClassError("goal class id must be a string")
+    if not class_id.strip():
+        return GOAL_CLASSES[DEFAULT_CLASS_ID]
+    key = class_id.strip().lower()
     descriptor = GOAL_CLASSES.get(key)
     if descriptor is not None:
         return descriptor
@@ -483,7 +493,21 @@ def define_custom_class(
     and an empty title.  Re-defining an existing custom id replaces
     its descriptor — a class is data, and data can be corrected.
     """
-    key = (class_id or "").strip().lower()
+    # Wave 228: garbage types refuse by name; bare-string
+    # hint/template lists never char-split into one-letter rows.
+    if not isinstance(class_id, str):
+        raise GoalClassError("goal class id must be a string")
+    if not isinstance(title, str):
+        raise GoalClassError("goal class title must be a string")
+    if not isinstance(description, str):
+        raise GoalClassError("goal class description must be a string")
+    for _name, _value in (("tool_hints", tool_hints),
+                          ("milestone_templates", milestone_templates)):
+        if isinstance(_value, str) or not isinstance(
+                _value, (list, tuple)) or any(
+                not isinstance(v, str) for v in _value):
+            raise GoalClassError(f"{_name} must be a list of strings")
+    key = class_id.strip().lower()
     if not _CUSTOM_ID_RE.match(key):
         raise GoalClassError(
             f"invalid goal class id {class_id!r} — use a lowercase slug "
@@ -492,7 +516,7 @@ def define_custom_class(
         raise GoalClassError(
             f"goal class {key!r} is built in — custom classes cannot "
             "shadow a built-in id")
-    title = (title or "").strip()
+    title = title.strip()
     if not title:
         raise GoalClassError("a goal class needs a title")
     ensure_goal_classes_table(db)
@@ -529,7 +553,9 @@ def remove_custom_class(db: Any, class_id: str) -> int:
     their filing.  The goals table may not exist on a bare db — then
     the class is trivially unused.
     """
-    key = (class_id or "").strip().lower()
+    if not isinstance(class_id, str):
+        raise GoalClassError("goal class id must be a string")
+    key = class_id.strip().lower()
     if key in GOAL_CLASSES:
         raise GoalClassError(
             f"goal class {key!r} is built in — it cannot be removed")

@@ -593,6 +593,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/household", "devon_household"),
     ("GET", "/v1/devon/museum", "devon_museum"),
     ("POST", "/v1/devon/museum", "devon_museum"),
+    ("GET", "/v1/devon/goals", "devon_goals"),
+    ("POST", "/v1/devon/goals", "devon_goals"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -802,6 +804,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/household": "Household add/done/reopen/cancel + reads (JSON {action, query, kind, what, title, name, owner_person, person_id, commitment_id, due, when, actor, limit, offset}; writes POST-only so shared text never rides a query string, limit 0 refused and never widened while due/when 0 is a real instant, garbage types and fields that do not belong to the action named, unparseable due/when refused, symlinked store 403, damaged store 503, organ failure 502)",
     "GET /v1/devon/museum": "Museum status/home/actions/shelves/census/shelf/search/show/companions/cite/health reads paged (?action=census&limit=2&offset=2 | ?action=search&query=<words> | ?action=show&ref=<id-or-unique-prefix> | ?action=shelf&shelf=<name>; owner-context census over the home shelves, reads create nothing, unknown shelf/card 404, ambiguous prefix 403, corrupt companions quarantined and named, provenance each card's shelf/exhibitor, no filesystem path echoed outside home)",
     "POST /v1/devon/museum": "Museum zip/unzip/attach/detach + reads (JSON {action, query, shelf, kind, date, ref, slug, note, dest_name, limit, offset}; writes POST-only so a companion note never rides a query string, limit 0 refused and never widened, garbage types and fields that do not belong to the action named, symlinked store 403, damaged store 503, organ failure 502)",
+    "GET /v1/devon/goals": "Goals status/home/actions/list/board/search/show/progress/classes/briefing/review/focus/checkins/milestones/due/history/audit/health reads paged (?action=list&limit=2&offset=2 | ?action=search&query=<words> | ?action=show&ref=<id-or-unique-prefix-or-title-part> | ?action=list&goal_class=finance&status=active; owner-context, user_id scopes the rows, reads create nothing, missing store reads empty not-ready, no such goal 404, ambiguous ref 403, progress always labelled measured or self-reported, provenance the goals organ, no filesystem path echoed outside home)",
+    "POST /v1/devon/goals": "Goals add/update/complete/checkin/class/define_class/remove_class/set_status/delete + reads (JSON {action, query, ref, title, description, goal_class, class_id, status, kind, tags, priority, progress, note, notes, target_date, clear_target_date, milestone_templates, include_archived, within_days, confirm, user_id, limit, offset}; writes POST-only so a title or note never rides a query string, delete needs confirm=true, limit 0 refused and never widened while progress/target_date 0 is real, garbage types, bare-string tags and fields that do not belong to the action named, symlinked database 403, corrupt database 503 left untouched, organ failure 502)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -10792,6 +10796,142 @@ class DevonEndpoints:
             _museum_public(out))
 
 
+    def h_devon_goals(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 228: composed goals query; GET reads only
+        # (status/home/actions/list/board/search/show/progress/
+        # classes/briefing/review/focus/checkins/milestones/due/
+        # history/audit/health), add/update/complete/checkin/
+        # class/define_class/remove_class/set_status/delete
+        # POST-only so a title or note never rides a query
+        # string. Owner-context; home = NM_HOME (legacy
+        # NOMORALS_HOME honoured, blank never cwd) or
+        # ~/.nomorals, store <home>/nomorals.db. Validation
+        # before the store; reads create nothing; filesystem
+        # paths and user ids never leave the endpoint.
+        from types import SimpleNamespace
+        from nomorals.goals.query import (
+            goals_is_write, goals_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "ref", "title",
+                   "description", "goal_class", "class_id",
+                   "status", "kind", "tags", "priority",
+                   "progress", "note", "notes", "target_date",
+                   "clear_target_date", "milestone_templates",
+                   "include_archived", "within_days", "confirm",
+                   "user_id", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post:
+            for name_ in ("title", "description", "note",
+                          "notes", "tags", "priority",
+                          "progress", "target_date",
+                          "clear_target_date",
+                          "milestone_templates", "confirm"):
+                if name_ in src:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} is POST-only and never rides "
+                        "a query string")
+            if goals_is_write(action):
+                raise HttpError(
+                    400, "bad_input",
+                    f"goals {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("priority", None),
+                               ("within_days", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None:
+                    fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("progress", "target_date"):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                fields[name_] = float(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be a number") from None
+            if isinstance(raw, str) and raw.strip().lower() \
+                    not in (str(fields[name_]),
+                            str(int(fields[name_]))
+                            if fields[name_].is_integer()
+                            else ""):
+                # "false"/"nan"/"1e999" never launder to a number.
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+        for name_ in ("clear_target_date", "include_archived",
+                      "confirm"):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool):
+                fields[name_] = raw
+            elif not is_post and isinstance(raw, str) \
+                    and raw.strip().lower() in ("true", "false"):
+                fields[name_] = raw.strip().lower() == "true"
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a boolean")
+        for name_ in ("query", "ref", "title", "description",
+                      "goal_class", "class_id", "status",
+                      "kind", "note", "notes", "tags",
+                      "milestone_templates", "user_id"):
+            if name_ in src:
+                fields[name_] = src.get(name_)
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = goals_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "goals_failed"),
+                            str(out.get("error")
+                                or "goals failed")[:400])
+        return 200, "application/json", _json_bytes(
+            _goals_public(out))
+
+
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 193: composed hashcrack query; GET reads only
         # (status/home/actions/algorithms/modes/corpus — the
@@ -11352,6 +11492,27 @@ from nomorals.tools.units import convert_units  # noqa: E402,F401
 # ---------------------------------------------------------------------------
 # HTTP plumbing + entry point
 # ---------------------------------------------------------------------------
+
+
+def _goals_public(value: Any) -> Any:
+    """Endpoint view of a goals answer: user ids and filesystem
+    paths stay on the owner's surfaces; goal content travels."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key == "user_id":
+                continue
+            if key in ("reply", "text") and isinstance(item, str):
+                out[key] = re.sub(
+                    r"/(?:[\w.\-]+/){2,}[\w.\-]*",
+                    lambda m: m.group(0).rsplit("/", 1)[-1],
+                    item)
+            else:
+                out[key] = _goals_public(item)
+        return out
+    if isinstance(value, list):
+        return [_goals_public(item) for item in value]
+    return value
 
 
 def _museum_public(value: Any) -> Any:

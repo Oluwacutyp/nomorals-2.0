@@ -435,7 +435,9 @@ def resolve_goal(
     reference is ambiguous or matches nothing (candidates = the
     near matches, or every active goal when nothing matched).
     """
-    ref = (ref or "").strip()
+    if not isinstance(ref, str):
+        raise ValueError("goal ref must be a string")
+    ref = ref.strip()
     active = run_sync(tracker.list_goals(user_id, status="active"))
     if not ref:
         return None, active

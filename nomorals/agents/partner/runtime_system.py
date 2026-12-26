@@ -2752,6 +2752,11 @@ class RuntimeSystemMixin:
         /goals checkins              — classes whose check-in cadence
                                        has lapsed
         /goals milestones <goal>     — one goal's milestones
+        /goals status|actions|search <words>|show <goal>|due|
+               history <goal>|health|audit
+                                     — wave-228 parity reads
+        /goals complete|pause|resume|archive|abandon <goal>
+        /goals delete <goal> confirm — remove for good
 
         <goal> is a goal id (or unique prefix), #n from the board,
         or a unique part of its title.  Owner-only (the handle_control
@@ -2762,32 +2767,56 @@ class RuntimeSystemMixin:
         The board also returns a class-picker keyboard (grid-packed);
         surfaces that cannot take buttons get the numbered fallback
         from _send_control_reply, and the text alone always works.
+        Wave 228: every verb delegates to the one composed
+        ``goals_query``; legacy text shapes are rebuilt here.
         """
         import re
 
-        from ...goals import surface
-        from ...goals.classes import GoalClassError
+        from ...goals.query import goals_query
 
         tracker = self._goal_tracker()
         if tracker is None:
             return ("goals unavailable: no database is attached to this "
                     "chat context — goals live in the database.")
-        user = surface.OWNER_USER_ID
         parts = (tail or "").split(None, 1)
         verb = parts[0].lower() if parts else "list"
         rest = parts[1].strip() if len(parts) > 1 else ""
 
+        def run(qaction: str, **fields: Any) -> dict[str, Any]:
+            return goals_query(qaction, tracker=tracker,
+                               limit=1_000_000, **fields)
+
+        def unknown(ref: str, out: dict[str, Any]) -> str:
+            candidates = out.get("candidates") or []
+            lines = [f"no single goal matches {ref!r}."]
+            if candidates:
+                lines.append("active goals:")
+                for goal in candidates[:10]:
+                    lines.append(
+                        f"  • {goal.get('title')} "
+                        f"({goal.get('goal_class')}) — "
+                        f"{goal.get('goal_id')}")
+            else:
+                lines.append(
+                    "no active goals yet — /goals add one first.")
+            return "\n".join(lines)
+
         if verb in ("list", "board", ""):
-            only = None
-            if rest:
-                try:
-                    from ...goals.classes import get_class_for
-                    only = get_class_for(tracker.db, rest.split()[0]).id
-                except GoalClassError as exc:
-                    return str(exc)
-            text = surface.render_class_board(tracker, user, only_class=only)
+            only = rest.split()[0] if rest else None
+            out = run("board", goal_class=only)
+            if not out.get("ok"):
+                if only and "unknown goal class" in str(
+                        out.get("error")):
+                    known = str(out["error"]).split(
+                        "known classes:", 1)[-1].strip()
+                    return (f"unknown goal class {only.lower()!r} "
+                            f"(known classes: {known})"
+                            if known and "lists them" not in known
+                            else str(out["error"]))
+                return str(out.get("error") or "goals failed")
+            text = out["text"]
             if only is not None:
-                if only == "careers":
+                if out.get("goal_class") == "careers":
                     # The class board carries the measured reading;
                     # the pipeline board below it is the drill-down
                     # (the careers organ's own surface).
@@ -2801,43 +2830,61 @@ class RuntimeSystemMixin:
             buttons += [("Briefing", "/goals briefing"),
                         ("Review", "/goals review")]
             return actionable(text, grid_layout([buttons]))
-        if verb == "briefing":
-            return surface.render_briefing(tracker, user)
-        if verb == "review":
-            return surface.render_review(tracker, user)
-        if verb == "focus":
-            return surface.render_focus(tracker, user)
-        if verb == "progress":
+        if verb in ("briefing", "review", "focus", "checkins"):
+            out = run(verb)
+            return out["text"] if out.get("ok") else str(
+                out.get("error") or "goals failed")
+        if verb in ("status", "actions", "help", "health",
+                    "audit", "due"):
+            out = run("actions" if verb == "help" else verb,
+                      query=rest if verb in ("actions", "help")
+                      else None)
+            return out["reply"] if out.get("ok") else str(
+                out.get("error") or "goals failed")
+        if verb == "search":
             if not rest:
-                return "usage: /goals progress <goal id|#n|title part>"
-            return surface.render_goal_progress(tracker, user, rest)
+                return "usage: /goals search <words>"
+            out = run("search", query=rest)
+            return out["reply"] if out.get("ok") else str(
+                out.get("error") or "goals failed")
+        if verb in ("progress", "show", "history", "milestones"):
+            if not rest:
+                return (f"usage: /goals {verb} "
+                        "<goal id|#n|title part>")
+            out = run(verb, ref=rest)
+            if not out.get("ok"):
+                if out.get("candidates") is not None:
+                    return unknown(rest, out)
+                return str(out.get("error") or "goals failed")
+            return out.get("text") or out["reply"]
         if verb == "classes":
             words = rest.split(None, 2)
             if words and words[0] == "add":
                 if len(words) < 3:
                     return ("usage: /goals classes add <id> <title> "
                             "(id: lowercase slug, e.g. gardening)")
-                try:
-                    descriptor = tracker.define_class(
-                        words[1], words[2].strip())
-                except GoalClassError as exc:
-                    return str(exc)
-                return (f"defined goal class **{descriptor.title}** "
-                        f"(`{descriptor.id}`) — file a goal there with "
-                        f"/goals add <title> in {descriptor.id}")
+                out = run("define_class", class_id=words[1],
+                          title=words[2].strip())
+                if not out.get("ok"):
+                    return str(out.get("error") or "goals failed")
+                descriptor = out["class"]
+                return (f"defined goal class **{descriptor['title']}** "
+                        f"(`{descriptor['id']}`) — file a goal there with "
+                        f"/goals add <title> in {descriptor['id']}")
             if words and words[0] == "remove":
                 if len(words) < 2:
                     return "usage: /goals classes remove <id>"
-                try:
-                    tracker.remove_class(words[1])
-                except GoalClassError as exc:
-                    return str(exc)
+                out = run("remove_class", class_id=words[1])
+                if not out.get("ok"):
+                    return str(out.get("error") or "goals failed")
                 return f"removed goal class `{words[1]}`."
-            return surface.render_classes(tracker)
+            out = run("classes")
+            return out["text"] if out.get("ok") else str(
+                out.get("error") or "goals failed")
         if verb == "checkin":
             if not rest:
-                return ("usage: /goals checkin <goal id|#n|title part> "
-                        "[progress] [note]")
+                return ("usage: /goals checkin "
+                        "<goal id|#n|title part> [progress] [note]")
             # <ref> [progress] [note]: the first token that parses as a
             # 0–100 number (optional trailing %) is the progress; tokens
             # before it are the goal ref, after it the note.  A number
@@ -2858,14 +2905,13 @@ class RuntimeSystemMixin:
             if not ref:
                 return ("usage: /goals checkin "
                         "<goal id|#n|title part> [progress] [note]")
-            return surface.check_in_goal(
-                tracker, user, ref, progress=progress, note=note)
-        if verb == "checkins":
-            return surface.render_checkins_due(tracker, user)
-        if verb == "milestones":
-            if not rest:
-                return "usage: /goals milestones <goal id|#n|title part>"
-            return surface.render_milestones(tracker, user, rest)
+            out = run("checkin", ref=ref, progress=progress,
+                      note=note or None)
+            if not out.get("ok"):
+                if out.get("candidates") is not None:
+                    return unknown(ref, out)
+                return str(out.get("error") or "goals failed")
+            return out["text"]
         if verb == "add":
             if not rest:
                 return ("usage: /goals add <title> [in <class>] | "
@@ -2881,38 +2927,81 @@ class RuntimeSystemMixin:
                     title = rest[:m.start()].strip()
             if not title:
                 return "a goal needs a title — /goals add <title> [in <class>]"
-            try:
-                goal, class_id, suggested = surface.create_goal_filed(
-                    tracker, user, title, class_arg)
-            except GoalClassError as exc:
-                return str(exc)
-            except ValueError as exc:
-                return f"couldn't create that goal: {exc}"
-            from ...goals.classes import get_class_for
-            descriptor = get_class_for(tracker.db, class_id)
-            note = (f" — filed under {descriptor.title} from the title; "
-                    f"/goals class {goal.goal_id} <class> moves it"
-                    if suggested else "")
-            if class_id == "interests":
-                watch = surface.interest_watch_note(tracker, goal)
-                if watch:
-                    note += f"\n  {watch}"
-            return (f"filed **{goal.title}** under {descriptor.title} "
-                    f"(`{class_id}`){note}\n  goal id: {goal.goal_id}")
+            out = run("add", title=title, goal_class=class_arg)
+            if not out.get("ok"):
+                if "unknown goal class" in str(out.get("error")):
+                    known = str(out["error"]).split(
+                        "known classes:", 1)[-1].strip()
+                    return (f"unknown goal class "
+                            f"{(class_arg or '').lower()!r} "
+                            f"(known classes: {known})"
+                            if known and "lists them" not in known
+                            else str(out["error"]))
+                return (f"couldn't create that goal: "
+                        f"{out.get('error')}")
+            goal = out["goal"]
+            note = (f" — filed under {out['class_title']} from the title; "
+                    f"/goals class {goal['goal_id']} <class> moves it"
+                    if out["suggested"] else "")
+            if out["goal_class"] == "interests" \
+                    and out["interest_note"]:
+                note += f"\n  {out['interest_note']}"
+            return (f"filed **{goal['title']}** under "
+                    f"{out['class_title']} "
+                    f"(`{out['goal_class']}`){note}\n"
+                    f"  goal id: {goal['goal_id']}")
         if verb == "class":
             words = rest.rsplit(None, 1)
             if len(words) != 2:
                 return "usage: /goals class <goal id|#n|title part> <class>"
             ref, class_arg = words
-            try:
-                return surface.refile_goal(tracker, user, ref, class_arg)
-            except GoalClassError as exc:
-                return str(exc)
+            out = run("class", ref=ref, goal_class=class_arg)
+            if not out.get("ok"):
+                if out.get("candidates") is not None:
+                    return unknown(ref, out)
+                if "unknown goal class" in str(out.get("error")):
+                    known = str(out["error"]).split(
+                        "known classes:", 1)[-1].strip()
+                    return (f"unknown goal class "
+                            f"{class_arg.lower()!r} "
+                            f"(known classes: {known})"
+                            if known and "lists them" not in known
+                            else str(out["error"]))
+                return str(out.get("error") or "goals failed")
+            return out["text"]
+        if verb in ("complete", "done", "pause", "resume",
+                    "archive", "unarchive", "abandon", "delete"):
+            if not rest:
+                return (f"usage: /goals {verb} "
+                        "<goal id|#n|title part>"
+                        + (" confirm" if verb == "delete" else ""))
+            if verb in ("complete", "done"):
+                out = run("complete", ref=rest)
+            elif verb == "delete":
+                ref, _, tail_word = rest.rpartition(" ")
+                confirm = tail_word.strip().lower() == "confirm" \
+                    and bool(ref.strip())
+                out = run("delete",
+                          ref=ref.strip() if confirm else rest,
+                          confirm=confirm)
+            else:
+                out = run("set_status", ref=rest, status={
+                    "pause": "paused", "resume": "active",
+                    "archive": "archived",
+                    "unarchive": "active",
+                    "abandon": "abandoned"}[verb])
+            if not out.get("ok"):
+                if out.get("candidates") is not None:
+                    return unknown(rest, out)
+                return str(out.get("error") or "goals failed")
+            return out["reply"]
         return ("usage: /goals [list [class]] | briefing | review | focus | "
                 "progress <goal> | add <title> [in <class>] | "
                 "class <goal> <class> | classes [add <id> <title> | "
                 "remove <id>] | checkin <goal> [progress] [note] | "
-                "checkins | milestones <goal>")
+                "checkins | milestones <goal> | status | search <words> | "
+                "show <goal> | complete <goal>")
+
 
     # ── careers: /careers ─────────────────────────────────────────────
     def _careers_store(self) -> Any:

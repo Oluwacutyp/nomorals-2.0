@@ -6569,7 +6569,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                  "example": "/artifact send latest-report as pdf",
                  "related": "/db /file"},
     "goals": {"what": "the goal-class board: your goals grouped by domain class (careers, productivity, finance, interests, health, learning, build, relationships, trading, general), each class with its rollup and each goal's progress shown with its basis — measured by the class's organ or self-reported, never indistinguishable. Also the goal tracker's briefing, weekly review and focus ranking, creating goals filed under a class, and re-filing goals between classes. (Different surface from /goal, which stays the finance savings goals.)",
-              "usage": "/goals [list [class]] | briefing | review | focus | progress <goal> | add <title> [in <class>] | class <goal> <class> | classes",
+              "usage": "/goals [list [class]] | briefing | review | focus | progress <goal> | add <title> [in <class>] | class <goal> <class> | classes | checkin <goal> [progress] [note] | checkins | milestones <goal> | status | search <words> | show <goal> | complete <goal>",
               "example": "/goals add save for a house in finance",
               "related": "/goal /skills"},
     "careers": {"what": "your career pipeline: job applications tracked by stage (saved → applied → screen → interview → offer → accepted/rejected/withdrawn) with an append-only stage history, notes, and a next action with a due date for each — overdue actions and stale applications are called out on the board, never listed silently. Careers-class goals on /goals are measured from this pipeline. A CV you send with an application is recorded as an artifact reference (the artifact store keeps the versions).",
