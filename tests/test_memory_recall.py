@@ -530,3 +530,135 @@ class MemoryRecallLedgerWatchDeliveryTests(unittest.TestCase):
         self.assertTrue(out["delivery"]["needed"], out)
         self.assertIn("deliver_ledger_watch_delivery",
                       memory_recall()["actions"])
+
+
+class MemoryRecallLedgerWatchDeliveryAuditWatchTests(unittest.TestCase):
+    def _alerting(self):
+        base = MemoryRecallLedgerWatchDeliveryTests()
+        return base._alerting()
+    def _receipt(self, attempt=1, sender=None, **delivery):
+        from nomorals.tools.memory_recall import (
+            deliver_ledger_watch_alert)
+        delivery.setdefault("target", "ops")
+        delivery["attempt"] = attempt
+        return deliver_ledger_watch_alert(
+            self._alerting(), delivery, sender=sender)["delivery"]
+    def _audit(self, receipts):
+        return call(
+            action="deliver_ledger_watch_delivery_audit",
+            ledger=json.dumps(receipts))
+    def _watch(self, previous, current, watch=None):
+        return call(
+            action="deliver_ledger_watch_delivery_watch",
+            ledger=json.dumps({"previous": previous,
+                               "current": current,
+                               "watch": watch or {"threshold": 1}}))
+    def _rehashed(self, receipt, **over):
+        import hashlib
+        r = dict(receipt); r.update(over)
+        body = {k: v for k, v in r.items()
+                if k != "delivery_sha256"}
+        r["delivery_sha256"] = hashlib.sha256(json.dumps(
+            body, sort_keys=True, default=str).encode()).hexdigest()
+        return r
+    def test_audit_clean_receipt_only_and_sent(self):
+        out = self._audit([self._receipt(1)])
+        self.assertEqual(out["verdict"], "pass", out)
+        self.assertEqual(out["next_action"], "retry_attempt_2")
+        self.assertFalse(out["external_send"])
+        self.assertFalse(out["gating_authorized"])
+        self.assertFalse(out["live_proven"])
+        self.assertTrue(out["fixture_is_not_live"])
+        sent = self._receipt(1, sender=lambda r: None)
+        out = self._audit([sent])
+        self.assertEqual(out["verdict"], "pass", out)
+        self.assertEqual(out["sent_count"], 1)
+        self.assertEqual(out["next_action"], "none_already_sent")
+    def test_audit_forged_claims_refused_rehashed(self):
+        d = self._receipt(1, acknowledged=True)
+        cases = [
+            ({"sent": True, "external_send": True},
+             "sent_without_injected_sender"),
+            ({"fixed": True}, "ack_claimed_fixed"),
+            ({"fixture": True, "live_proven": True},
+             "fixture_claimed_live"),
+            ({"gating_authorized": True}, "gating_claimed"),
+            ({"needed": False}, "needed_not_alert_undeduplicated"),
+            ({"next_action": "none_already_sent"},
+             "next_action_mismatch"),
+            ({"kind": "other"}, "kind_mismatch"),
+            ({"finding_kinds": []},
+             "verdict_findings_mismatch"),
+            ({"target": "ops"}, "inline_payload_not_hash_only"),
+            ({"sender_error": "RuntimeError"},
+             "sender_error_without_send"),
+        ]
+        for over, needle in cases:
+            out = self._audit([self._rehashed(d, **over)])
+            self.assertEqual(out["verdict"], "fail", (over, out))
+            self.assertTrue(any(needle in f
+                                for f in out["findings"]),
+                            (over, out))
+            self.assertFalse(out["gating_authorized"])
+    def test_audit_duplicate_sequence_attempt_after_sent(self):
+        d = self._receipt(1)
+        out = self._audit([d, d, self._receipt(3)])
+        self.assertEqual(out["verdict"], "fail")
+        self.assertTrue(any("duplicate_receipt" in f
+                            for f in out["findings"]))
+        self.assertTrue(any("attempt_sequence_broken" in f
+                            for f in out["findings"]))
+        sent = self._receipt(1, sender=lambda r: None)
+        out = self._audit([sent, self._receipt(2)])
+        self.assertTrue(any("attempt_after_sent" in f
+                            for f in out["findings"]), out)
+    def test_watch_removed_sent_and_streak_ack_not_fixed(self):
+        sent = self._receipt(1, sender=lambda r: None)
+        out = self._watch([sent], [],
+                          {"threshold": 1, "acknowledged": True})
+        self.assertEqual(out["verdict"], "fail", out)
+        self.assertIn("sent_delivery_receipt_removed",
+                      out["findings"])
+        self.assertTrue(out["alert"])
+        self.assertTrue(out["ack_is_not_fixed"])
+        self.assertFalse(out["fixed"])
+        self.assertFalse(out["external_send"])
+        again = self._watch(
+            [sent], [],
+            {"threshold": 1, "consecutive_failures": 1,
+             "last_subject_sha256": out["subject_sha256"],
+             "acknowledged": True})
+        self.assertTrue(again["deduped"])
+        self.assertFalse(again["alert"])
+        self.assertEqual(
+            again["watch_state"]["consecutive_failures"], 1)
+    def test_watch_pass_resets_caps_secret_refused(self):
+        out = self._watch([], [self._receipt(1)],
+                          {"threshold": 1,
+                           "consecutive_failures": 2})
+        self.assertEqual(out["verdict"], "pass", out)
+        self.assertEqual(
+            out["watch_state"]["consecutive_failures"], 0)
+        big = self._audit([self._receipt(1)] * 101)
+        self.assertFalse(big["ok"])
+        self.assertEqual(big["error_kind"], "cap_exceeded")
+        token = "api_" + "key"
+        secret = call(
+            action="deliver_ledger_watch_delivery_audit",
+            ledger=json.dumps([{token: "supersecretvalue123"}]))
+        self.assertFalse(secret["ok"])
+        self.assertEqual(secret["error_kind"], "secret_refused")
+        self.assertNotIn("supersecretvalue123", json.dumps(secret))
+    def test_plain_words_and_status(self):
+        d = self._receipt(1)
+        out = call(query="audit ledger watch delivery",
+                   ledger=json.dumps([d]))
+        self.assertEqual(out["verdict"], "pass", out)
+        out = call(query="watch ledger watch delivery",
+                   ledger=json.dumps(
+                       {"previous": [], "current": [d],
+                        "watch": {"threshold": 1}}))
+        self.assertEqual(out["verdict"], "pass", out)
+        actions = memory_recall()["actions"]
+        self.assertIn("deliver_ledger_watch_delivery_audit", actions)
+        self.assertIn("deliver_ledger_watch_delivery_watch", actions)

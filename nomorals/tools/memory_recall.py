@@ -37,7 +37,9 @@ __all__ = ["register", "memory_recall", "build_graph", "recall_entries",
            "run_canary", "measure_precision_recall", "audit_recall",
            "watch_recall", "deliver_audit", "verify_delivery",
            "audit_delivery_ledger", "watch_delivery_ledger",
-           "deliver_ledger_watch_alert"]
+           "deliver_ledger_watch_alert",
+           "audit_ledger_watch_delivery",
+           "watch_ledger_watch_delivery"]
 
 MAX_ENTRIES = 500
 MAX_ENTRY_CHARS = 20_000
@@ -837,6 +839,265 @@ def deliver_ledger_watch_alert(payload, delivery=None, sender=None):
             "gating_authorized": False}
 
 
+_LEDGER_WATCH_FINDINGS = ("previous_ledger_invalid",
+                          "current_ledger_invalid", "receipt_removed",
+                          "sent_receipt_removed", "ledger_shrunk",
+                          "attempt_regressed")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def audit_ledger_watch_delivery(receipts):
+    """Audit ledger-watch delivery receipts; sends nothing.
+
+    Distinct from audit_delivery_ledger (any delivery receipt):
+    every entry must be a memory_ledger_watch_alert receipt whose
+    audit_sha256 re-derives from kind+ledger+verdict+findings,
+    whose verdict agrees with its finding_kinds (closed watch
+    vocabulary), and whose alert/needed/deduped/retryable/
+    next_action/sent state re-derives exactly. Forged claims are
+    findings even when rehashed: sent without an injected sender,
+    sent while not needed, sender_error without a failed injected
+    send, ack-as-fixed, fixture-as-live, live/gating claims, and
+    inline target/message payloads (target is hash-only). Cross-
+    receipt: duplicate receipts/sends, attempt after sent, and
+    attempt sequence breaks per audit+target. Ack is not fixed,
+    fixture is not live, gating stays False, and the unkeyed hash
+    is consistency, not authenticity.
+    """
+    if isinstance(receipts, dict):
+        receipts = receipts.get("receipts")
+    if not isinstance(receipts, list):
+        return _err("bad_input",
+                    "ledger-watch delivery audit needs a receipt list")
+    if len(receipts) > MAX_LEDGER_ENTRIES:
+        return _err("cap_exceeded",
+                    f"ledger entries cap {MAX_LEDGER_ENTRIES}, "
+                    "refused not truncated")
+    if _SECRET_CLAIMED.search(json.dumps(receipts, default=str)):
+        return _err("secret_refused",
+                    "ledger-watch delivery secret-shaped; refused")
+    findings = []
+    seen_hashes, sent_keys, last_attempt = set(), set(), {}
+    sent_count = needed_count = 0
+    ledgers, targets = set(), set()
+    exhausted = retry_attempt = None
+    for i, r in enumerate(receipts):
+        if not isinstance(r, dict) or not r:
+            findings.append(f"entry_{i}_not_receipt")
+            continue
+        for f in verify_delivery(r)["findings"]:
+            findings.append(f"entry_{i}_{f}")
+        if r.get("kind") != "memory_ledger_watch_alert":
+            findings.append(f"entry_{i}_kind_mismatch")
+        kinds = r.get("finding_kinds")
+        if not isinstance(kinds, list) or any(
+                k not in _LEDGER_WATCH_FINDINGS for k in kinds):
+            findings.append(f"entry_{i}_finding_kinds_not_closed")
+            kinds = kinds if isinstance(kinds, list) else []
+        verdict = r.get("verdict")
+        if verdict not in ("pass", "fail") or                 (verdict == "pass") != (not kinds):
+            findings.append(f"entry_{i}_verdict_findings_mismatch")
+        for field in ("audit_sha256", "ledger_sha256",
+                      "target_sha256", "delivery_sha256"):
+            if not isinstance(r.get(field), str) or                     not _HEX64.match(r[field]):
+                findings.append(f"entry_{i}_{field}_malformed")
+        if r.get("audit_sha256") != _sha(
+                {"kind": "memory_ledger_watch_alert",
+                 "ledger_sha256": r.get("ledger_sha256"),
+                 "verdict": verdict, "findings": kinds}):
+            findings.append(f"entry_{i}_audit_binding_mismatch")
+        bools = ("alert", "needed", "deduped", "acknowledged",
+                 "sent", "external_send", "sender_injected",
+                 "retryable")
+        if any(not isinstance(r.get(b), bool) for b in bools):
+            findings.append(f"entry_{i}_non_strict_bool")
+        if r.get("needed") is not (bool(r.get("alert")) and
+                                   not r.get("deduped")):
+            findings.append(f"entry_{i}_needed_not_alert_undeduplicated")
+        if r.get("alert") and verdict != "fail":
+            findings.append(f"entry_{i}_alert_without_failing_watch")
+        if r.get("ack_is_not_fixed") is not True or                 r.get("fixed") is not False:
+            findings.append(f"entry_{i}_ack_claimed_fixed")
+        if r.get("live_proven") is not False or                 r.get("fixture") is not False or                 r.get("fixture_is_not_live") is not True:
+            findings.append(f"entry_{i}_fixture_claimed_live")
+        if r.get("gating_authorized") is not False:
+            findings.append(f"entry_{i}_gating_claimed")
+        if any(k in r for k in ("target", "recipient", "message",
+                                "sender", "payload")):
+            findings.append(f"entry_{i}_inline_payload_not_hash_only")
+        attempt = r.get("attempt")
+        if isinstance(attempt, bool) or not isinstance(attempt, int)                 or not 1 <= attempt <= MAX_DELIVERY_ATTEMPTS:
+            findings.append(f"entry_{i}_attempt_out_of_range")
+            attempt = None
+        sent = r.get("sent") is True
+        if sent and not r.get("needed"):
+            findings.append(f"entry_{i}_sent_not_needed")
+        if sent and r.get("sender_error") is not None:
+            findings.append(f"entry_{i}_sent_with_sender_error")
+        if r.get("sender_error") is not None and not (
+                r.get("sender_injected") and r.get("needed")
+                and not sent):
+            findings.append(f"entry_{i}_sender_error_without_send")
+        if attempt is not None and r.get("retryable") is not bool(
+                r.get("needed") and not sent
+                and attempt < MAX_DELIVERY_ATTEMPTS):
+            findings.append(f"entry_{i}_retryable_mismatch")
+        if attempt is not None:
+            if sent:
+                want = "none_already_sent"
+            elif r.get("needed") and attempt >= MAX_DELIVERY_ATTEMPTS:
+                want = "exhausted_escalate_host"
+            elif r.get("needed"):
+                want = f"retry_attempt_{attempt + 1}"
+            else:
+                want = "no_delivery_needed"
+            if r.get("next_action") != want:
+                findings.append(f"entry_{i}_next_action_mismatch")
+        h = r.get("delivery_sha256")
+        if h in seen_hashes:
+            findings.append(f"entry_{i}_duplicate_receipt")
+        seen_hashes.add(h)
+        key = (r.get("audit_sha256"), r.get("target_sha256"))
+        ledgers.add(r.get("ledger_sha256"))
+        targets.add(r.get("target_sha256"))
+        if key in sent_keys:
+            findings.append(f"entry_{i}_attempt_after_sent")
+        if attempt is not None and key in last_attempt and                 attempt != last_attempt[key] + 1:
+            findings.append(f"entry_{i}_attempt_sequence_broken")
+        if attempt is not None:
+            last_attempt[key] = attempt
+        if r.get("needed"):
+            needed_count += 1
+        if sent:
+            sent_count += 1
+            if key in sent_keys:
+                findings.append(f"entry_{i}_duplicate_sent")
+            sent_keys.add(key)
+        elif r.get("needed") and attempt is not None:
+            if attempt >= MAX_DELIVERY_ATTEMPTS:
+                exhausted = key
+            else:
+                retry_attempt = attempt + 1
+    if findings:
+        next_action = "ledger_watch_delivery_invalid_fix_records"
+    elif sent_count:
+        next_action = "none_already_sent"
+    elif exhausted is not None:
+        next_action = "exhausted_escalate_host"
+    elif retry_attempt is not None:
+        next_action = f"retry_attempt_{retry_attempt}"
+    else:
+        next_action = "no_delivery_needed"
+    return {"ok": True, "verdict": "pass" if not findings else "fail",
+            "findings": findings, "entries": len(receipts),
+            "sent_count": sent_count, "needed_count": needed_count,
+            "distinct_ledgers": len(ledgers - {None}),
+            "distinct_targets": len(targets - {None}),
+            "next_action": next_action, "external_send": False,
+            "ack_is_not_fixed": True, "fixed": False,
+            "live_proven": False, "fixture_is_not_live": True,
+            "gating_authorized": False,
+            "hash_is_consistency_not_authenticity": True,
+            "subject_sha256": _sha(sorted(str(h) for h in seen_hashes))}
+
+
+def watch_ledger_watch_delivery(payload):
+    """Watch ledger-watch delivery receipts across snapshots.
+
+    Both snapshots are re-audited with the strict kind-bound
+    audit; history rewrites a single audit cannot see — receipts
+    or sent receipts vanishing, the set shrinking, attempts
+    regressing per audit+target — are findings. Streak semantics
+    mirror the other watches: identical failing current set is
+    deduped, ack never resets the streak and is not a fix, only
+    a passing watch does. Sends nothing; alert is a host flag;
+    fixture is not live and gating stays False.
+    """
+    if not isinstance(payload, dict):
+        return _err("bad_input", "ledger-watch delivery watch needs "
+                    "{previous, current, watch}")
+    previous, current = payload.get("previous"), payload.get("current")
+    watch = payload.get("watch") or {}
+    if not isinstance(watch, dict):
+        return _err("bad_input", "watch must be an object")
+    threshold = watch.get("threshold", 3)
+    streak = watch.get("consecutive_failures", 0)
+    if isinstance(threshold, bool) or not isinstance(threshold, int)             or not 1 <= threshold <= MAX_WATCH_THRESHOLD:
+        return _err("cap_exceeded",
+                    f"threshold must be 1..{MAX_WATCH_THRESHOLD}")
+    if isinstance(streak, bool) or not isinstance(streak, int)             or streak < 0:
+        return _err("bad_input", "consecutive_failures must be >= 0")
+    prev_audit = audit_ledger_watch_delivery(previous)
+    if not prev_audit.get("ok"):
+        return prev_audit
+    cur_audit = audit_ledger_watch_delivery(current)
+    if not cur_audit.get("ok"):
+        return cur_audit
+    def hashes(rows):
+        return {r.get("delivery_sha256") for r in rows
+                if isinstance(r, dict)} - {None}
+    def max_attempt(rows):
+        best = {}
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            a = r.get("attempt")
+            if isinstance(a, bool) or not isinstance(a, int):
+                continue
+            key = (r.get("audit_sha256"), r.get("target_sha256"))
+            best[key] = max(best.get(key, 0), a)
+        return best
+    findings = []
+    if prev_audit["verdict"] == "fail":
+        findings.append("previous_delivery_audit_invalid")
+    if cur_audit["verdict"] == "fail":
+        findings.append("current_delivery_audit_invalid")
+    removed = hashes(previous) - hashes(current)
+    if removed:
+        findings.append("delivery_receipt_removed")
+    prev_sent = {r.get("delivery_sha256") for r in previous
+                 if isinstance(r, dict) and r.get("sent")}
+    if prev_sent & removed:
+        findings.append("sent_delivery_receipt_removed")
+    if len(current) < len(previous):
+        findings.append("delivery_set_shrunk")
+    prev_best, cur_best = max_attempt(previous), max_attempt(current)
+    regressed = [k for k, a in prev_best.items()
+                 if k in cur_best and cur_best[k] < a]
+    if regressed:
+        findings.append("attempt_regressed")
+    verdict = "pass" if not findings else "fail"
+    deduped = verdict == "fail" and         watch.get("last_subject_sha256") == cur_audit["subject_sha256"]
+    if verdict == "pass":
+        streak = 0
+    elif not deduped:
+        streak += 1
+    alert = verdict == "fail" and streak >= threshold and not deduped
+    if verdict == "pass":
+        next_action = cur_audit["next_action"]
+    elif alert:
+        next_action = "escalate_host_ledger_watch_delivery_watch"
+    else:
+        next_action = "ledger_watch_delivery_invalid_fix_records"
+    state = {"consecutive_failures": streak, "threshold": threshold,
+             "last_subject_sha256": cur_audit["subject_sha256"],
+             "acknowledged": bool(watch.get("acknowledged"))}
+    return {"ok": True, "verdict": verdict, "findings": findings,
+            "previous_entries": len(previous),
+            "current_entries": len(current),
+            "removed_count": len(removed),
+            "new_entries": len(hashes(current) - hashes(previous)),
+            "regressed_keys": len(regressed),
+            "current_next_action": cur_audit["next_action"],
+            "next_action": next_action, "watch_state": state,
+            "alert": alert, "deduped": deduped,
+            "external_send": False, "ack_is_not_fixed": True,
+            "fixed": False, "live_proven": False,
+            "fixture_is_not_live": True, "gating_authorized": False,
+            "hash_is_consistency_not_authenticity": True,
+            "subject_sha256": cur_audit["subject_sha256"]}
+
+
 def memory_recall(action: str = "status", query: str = "",
                   entries: Any = "", audience: Any = "",
                   entry_id: str = "", limit: int = 10,
@@ -846,7 +1107,13 @@ def memory_recall(action: str = "status", query: str = "",
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        if "ledger" in q and ("watch delivery" in q
+        if "audit ledger watch delivery" in q or \
+                "ledger watch delivery audit" in q:
+            action = "deliver_ledger_watch_delivery_audit"
+        elif "watch ledger watch delivery" in q or \
+                "ledger watch delivery watch" in q:
+            action = "deliver_ledger_watch_delivery_watch"
+        elif "ledger" in q and ("watch delivery" in q
                               or "watch deliver" in q):
             action = "deliver_ledger_watch_delivery"
         elif "ledger" in q and "watch" in q:
@@ -873,7 +1140,9 @@ def memory_recall(action: str = "status", query: str = "",
                             "stale", "canary", "measure", "audit",
                             "watch", "deliver", "deliver_verify",
                             "deliver_ledger", "deliver_ledger_watch",
-                            "deliver_ledger_watch_delivery"],
+                            "deliver_ledger_watch_delivery",
+                            "deliver_ledger_watch_delivery_audit",
+                            "deliver_ledger_watch_delivery_watch"],
                 "caps": {"entries": MAX_ENTRIES,
                          "entry_chars": MAX_ENTRY_CHARS,
                          "total_chars": MAX_TOTAL_CHARS,
@@ -888,12 +1157,18 @@ def memory_recall(action: str = "status", query: str = "",
     if action == "canary":
         return run_canary()
     if action in ("deliver_ledger", "deliver_ledger_watch",
-                  "deliver_ledger_watch_delivery"):
+                  "deliver_ledger_watch_delivery",
+                  "deliver_ledger_watch_delivery_audit",
+                  "deliver_ledger_watch_delivery_watch"):
         parsed = _parse(ledger, "ledger")
         if parsed is None:
             return _err("bad_input", "ledger is not valid JSON")
         if action == "deliver_ledger_watch":
             return watch_delivery_ledger(parsed)
+        if action == "deliver_ledger_watch_delivery_audit":
+            return audit_ledger_watch_delivery(parsed)
+        if action == "deliver_ledger_watch_delivery_watch":
+            return watch_ledger_watch_delivery(parsed)
         if action == "deliver_ledger_watch_delivery":
             deliv, err = _claimed(delivery, "delivery")
             if err:
@@ -1015,7 +1290,9 @@ def register(registry: Any) -> None:
             "Actions: status, ingest, graph, recall, get, stale, "
             "canary, measure, audit, watch, deliver, deliver_verify, "
             "deliver_ledger, deliver_ledger_watch, "
-            "deliver_ledger_watch_delivery."),
+            "deliver_ledger_watch_delivery, "
+            "deliver_ledger_watch_delivery_audit, "
+            "deliver_ledger_watch_delivery_watch."),
         capability=Capability.MEM_READ,
         action_capabilities={
             name: Capability.MEM_READ for name in
@@ -1023,7 +1300,9 @@ def register(registry: Any) -> None:
              "canary", "measure", "audit", "watch",
              "deliver", "deliver_verify", "deliver_ledger",
              "deliver_ledger_watch",
-             "deliver_ledger_watch_delivery")},
+             "deliver_ledger_watch_delivery",
+             "deliver_ledger_watch_delivery_audit",
+             "deliver_ledger_watch_delivery_watch")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -1038,7 +1317,9 @@ def register(registry: Any) -> None:
             "action": "str — status|ingest|graph|recall|get|stale|"
                       "canary|measure|audit|watch|deliver|"
                       "deliver_verify|deliver_ledger|deliver_ledger_watch|"
-                      "deliver_ledger_watch_delivery",
+                      "deliver_ledger_watch_delivery|"
+                      "deliver_ledger_watch_delivery_audit|"
+                      "deliver_ledger_watch_delivery_watch",
             "query": "str — plain words / recall query",
             "entries": "JSON list — [{id,text,scope,owner?,group_id?,"
                        "session_id,turn,kind,supersedes[]}]",
@@ -1058,8 +1339,12 @@ def register(registry: Any) -> None:
             "ledger": "JSON list of delivery receipts for "
                       "deliver_ledger, or {previous, current, watch} "
                       "snapshots for deliver_ledger_watch and "
-                      "deliver_ledger_watch_delivery; audit/receipt "
-                      "only, sends nothing on this surface",
+                      "deliver_ledger_watch_delivery, a receipt "
+                      "list for deliver_ledger_watch_delivery_audit, "
+                      "or {previous, current, watch} receipt "
+                      "snapshots for "
+                      "deliver_ledger_watch_delivery_watch; "
+                      "audit/receipt only, sends nothing here",
         },
         examples=["recall memory about the store decision",
                   "what superseded that decision",
