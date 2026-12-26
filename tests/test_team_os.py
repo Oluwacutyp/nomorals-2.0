@@ -3661,6 +3661,153 @@ class TeamOSTests(unittest.TestCase):
 
 
 
+    def _awdawd_setup(self, path, sender=None):
+        _d, _a, out = self._awd_out(path, sender=sender)
+        first = self._awd_audit(path, out)
+        self.assertTrue(first["ok"], first)
+        return out, first
+
+    def _awdawd_delivery(self, path, first, out, **kw):
+        kw.setdefault("now", self.now + 703000)
+        kw.setdefault("authorized", True)
+        kw.setdefault("member", "anu-muse")
+        kw.setdefault("recipients",
+                      [{"recipient": "merlin",
+                        "channel": "file"}])
+        kw.setdefault("cooldown_seconds", 3600)
+        return team_os(action="delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery",
+                       audit=first,
+                       audit_watch_delivery=out,
+                       path=path, **kw)
+
+    def test_retention_awd_audit_watch_delivery_fixture(self):
+        path, _envelope = self._live_delivered_board()
+        out, first = self._awdawd_setup(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-9"})
+        calls = []
+
+        def fixture_sender(packet):
+            calls.append(packet)
+            return {"accepted": True, "receipt_id": "fx-10"}
+        result = self._awdawd_delivery(
+            path, first, out,
+            delivery_sender={"file": fixture_sender})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(
+            result["verdict"],
+            "audit_watch_delivery_audit_watch_delivery_complete")
+        self.assertEqual(result["outcomes"][0]["outcome"],
+                         "handed_off_fixture")
+        self.assertFalse(result["fixed_claimed"])
+        self.assertFalse(
+            result["external_send_performed_by_organ"])
+        self.assertTrue(
+            result["send_performed_by_injected_seam"])
+        self.assertIn("cleared != fixed", result["proof_note"])
+        self.assertFalse(result["purge_performed"])
+        self.assertIn("tombstone", result["proof_note"])
+        self.assertNotIn("tombstones",
+                         calls[0]["payload"])
+        self.assertIn("tombstone_integrity_hash",
+                      calls[0]["payload"])
+        self.assertNotIn("delivery_key",
+                         json.dumps(calls[0]["payload"]))
+        again = self._awdawd_delivery(
+            path, first, out, now=self.now + 703100,
+            delivery_sender={"file": fixture_sender})
+        self.assertEqual(again["outcomes"][0]["outcome"],
+                         "duplicate_suppressed", again)
+        self.assertEqual(len(calls), 1)
+        verify = team_os(
+            action="delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
+            audit_watch_delivery_audit_watch_delivery=result,
+            path=path, now=self.now + 703200)
+        self.assertTrue(verify["ok"], verify)
+        self.assertTrue(verify["verified"], verify)
+        self.assertTrue(team_module.team_os_is_write("delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery"))
+        self.assertFalse(team_module.team_os_is_write("delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify"))
+
+    def test_retention_awd_audit_watch_delivery_no_seam(self):
+        path, _envelope = self._live_delivered_board()
+        out, first = self._awdawd_setup(path)
+        for bad in (False, "true", 1):
+            result = self._awdawd_delivery(
+                path, first, out, authorized=bad)
+            self.assertFalse(result["ok"], bad)
+        result = self._awdawd_delivery(path, first, out)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(
+            result["verdict"],
+            "audit_watch_delivery_audit_watch_delivery_none_sent")
+        self.assertEqual(result["outcomes"][0]["outcome"],
+                         "sender_not_injected")
+        plain = team_os(
+            action="plain", query="deliver sync delivery retention watch delivery audit watch delivery audit watch",
+            audit=first, audit_watch_delivery=out,
+            member="anu-muse",
+            recipients=[{"recipient": "merlin",
+                         "channel": "file"}],
+            path=path, now=self.now + 703300)
+        self.assertFalse(plain["ok"], plain)
+
+    def test_retention_awd_audit_watch_delivery_retry(self):
+        path, _envelope = self._live_delivered_board()
+        out, first = self._awdawd_setup(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-9"})
+        calls = []
+
+        def failing(packet):
+            calls.append(packet)
+            return {"accepted": False}
+        failing.evidence_class = "live"
+        result = self._awdawd_delivery(
+            path, first, out, max_attempts=2,
+            delivery_sender={"file": failing})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["outcomes"][0]["outcome"],
+                         "dead_lettered")
+        self.assertEqual(len(calls), 2)
+        verify = team_os(
+            action="delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
+            audit_watch_delivery_audit_watch_delivery=result,
+            path=path, now=self.now + 703400)
+        self.assertTrue(verify["verified"], verify)
+
+    def test_retention_awd_audit_watch_delivery_forged(self):
+        path, _envelope = self._live_delivered_board()
+        out, first = self._awdawd_setup(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-9"})
+        forged = {**first,
+                  "verdict": "audit_watch_delivery_audit_alert"}
+        result = self._awdawd_delivery(
+            path, forged, out,
+            delivery_sender={"file": lambda p: {
+                "accepted": True}})
+        self.assertFalse(result["ok"], result)
+        secret_first = json.loads(json.dumps(first))
+        secret_first["findings"] = [{
+            "kind": "x", "detail": "api_key=" + "sk-" + "live-" + "x" * 24}]
+        result = self._awdawd_delivery(
+            path, secret_first, out)
+        self.assertFalse(result["ok"], result)
+        self.assertNotIn("sk-live", json.dumps(result))
+        result = self._awdawd_delivery(
+            path, first, out, cooldown_seconds=99999999)
+        self.assertFalse(result["ok"], result)
+        result = self._awdawd_delivery(
+            path, first, out, max_attempts=99)
+        self.assertFalse(result["ok"], result)
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery", endpoint)
+        self.assertIn("delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify", endpoint)
+
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 
