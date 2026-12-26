@@ -133,7 +133,10 @@ from __future__ import annotations
 #: 1191 after Verification fabric (+ verify_fabric tool, declared
 #: needs_brain=False, graph author-declared; drain rebase
 #: onto main c117bb64 tools 1190).
-TOOL_CENSUS = 1194
+#: 1196 after Wave-1 partial parity rebase on roots main
+#: (+ surface_utilities + format_studio, both declared
+#: needs_brain=False, graph dimensions author-declared).
+TOOL_CENSUS = 1196
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -188,7 +191,9 @@ NEEDS_BRAIN_CENSUS = 83
 NEEDS_BRAIN_DECLARED_TRUE = 8
 #: Verification fabric: +1 declared-False (15 -> 16), undeclared
 #: ceiling unchanged (1191 - 8 - 16 = 1167).
-NEEDS_BRAIN_DECLARED_FALSE = 19
+#: Partial parity: +2 declared-False (19 -> 21), undeclared
+#: ceiling unchanged (1196 - 8 - 21 = 1167).
+NEEDS_BRAIN_DECLARED_FALSE = 21
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -256,13 +261,16 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: Verification fabric (1191 tools): author-declares every graph
 #: dimension, each declared count +1 (idempotency 17 -> 18),
 #: unknown ceilings unchanged.
+#: Partial parity (1196 tools): surface_utilities + format_studio
+#: each author-declare every graph dimension, each declared count
+#: +2 (idempotency 21 -> 23), unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 8,
-    "outputs": 8,
-    "cost": 8,
-    "latency": 8,
-    "idempotency": 21,
-    "surfaces": 8,
+    "inputs": 10,
+    "outputs": 10,
+    "cost": 10,
+    "latency": 10,
+    "idempotency": 23,
+    "surfaces": 10,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,
