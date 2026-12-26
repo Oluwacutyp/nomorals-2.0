@@ -634,6 +634,8 @@ Hardening audit-watch delivery audit-watch delivery audit-watch delivery audit-w
 
 Hardening audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch (stacked on #366): receipt-only audit-watch over PR366 audit receipts, sealed thresholds, previous receipt hash-verified strict, closed events incl fixture/ack alarms every poll, verify re-derives, plain-word + GET pure-read, plan/deliver POST-only preserved, prior/now POST-only, unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven.
 
+Hardening audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery (stacked on #385): delivery over PR385 audit-watch receipts, hash-verified watch re-derived (tamper refused, sender not called), allowlisted envelopes severity routing, no_change quiet, injected sender only plan-only rung-down named, strict-bool authorize, dedupe/cooldown without sender call, bounded retry/dead-letter, hash-chained receipts, fixture!=live, ack!=fixed, secret refusal no echo, plain-word plan-only, POST plan/deliver, GET verify pure-read, verify re-derives refusing forged authority, unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven. Parallel proof chain untouched.
+
 ---
 
 ## 13. Non-goals
