@@ -237,12 +237,19 @@ GRAPH_DECLARED = {
     "idempotency": 14,
     "surfaces": 1,
 }
+#: Graph unknowns tranche (PR #29): capability/annotation rules
+#: measured on head 0a05c875, run 51862646865, artifact
+#: 17889248819 (tools 1187): inputs 1/1057/129, outputs
+#: 1/994/192, cost 1/1041/145, latency 1/1019/167, idempotency
+#: 14/495/678, surfaces 1/1186/0. Ceilings below are exactly
+#: those measured unknowns — cost/latency/idempotency tightened
+#: downward only; inputs/outputs/surfaces already exact.
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,
     "outputs": 192,
-    "cost": 884,
-    "latency": 873,
-    "idempotency": 1169,
+    "cost": 145,
+    "latency": 167,
+    "idempotency": 678,
     "surfaces": 0,
 }
 
