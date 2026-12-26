@@ -3425,5 +3425,269 @@ class AlertDeliveryAuditTests(unittest.TestCase):
         self.assertEqual(caught.exception.status, 400)
 
 
+
+class AlertDeliveryAuditWatchTests(unittest.TestCase):
+    NOW = AlertDeliveryAuditTests.NOW
+
+    def _clean_audit(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery)
+        base = AlertDeliveryAuditTests()
+        digest, policy = base._setup()
+        report = base._delivered(digest, policy)
+        audit = audit_alert_delivery(
+            digest, policy, report["receipts"], now=self.NOW)
+        self.assertEqual(audit["verdict"], "clean", audit)
+        return digest, policy, report, audit
+
+    def _watch(self, audit, **kw):
+        return verification_fabric(
+            "alert_delivery_audit_watch",
+            delivery_audit=audit, now=self.NOW, **kw)
+
+    def test_baseline_no_change_verify_receipt_only(self):
+        _, _, _, audit = self._clean_audit()
+        first = self._watch(audit, audit_watch_label="nightly")
+        self.assertTrue(first["ok"], first)
+        self.assertEqual(first["event_names"], ["baseline"])
+        self.assertEqual(first["delivery"],
+                         "receipt_only_no_external_send")
+        self.assertFalse(first["external_send_claimed"])
+        self.assertFalse(first["live_delivery_claimed"])
+        self.assertFalse(first["ack_is_fix"])
+        self.assertFalse(first["fixture_is_live"])
+        self.assertTrue(first["authority"].startswith("none:"))
+        second = self._watch(
+            audit, previous_audit_watch=first["watch_receipt"],
+            audit_watch_label="nightly")
+        self.assertEqual(second["event_names"], ["no_change"])
+        self.assertEqual(second["previous_hash"],
+                         first["watch_receipt_sha256"])
+        verified = verification_fabric(
+            "alert_delivery_audit_watch_verify",
+            audit_watch_receipt=second["watch_receipt"])
+        self.assertTrue(verified["valid"], verified)
+        self.assertEqual(verified["event_names"], ["no_change"])
+        # Bare prior audit report is a baseline snapshot too.
+        third = self._watch(audit, previous_audit_watch=audit)
+        self.assertEqual(third["event_names"], ["no_change"])
+
+    def test_new_finding_and_resolved(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery)
+        digest, policy, _, audit = self._clean_audit()
+        first = self._watch(audit)
+        empty = audit_alert_delivery(
+            digest, policy, [], now=self.NOW)
+        self.assertEqual(empty["verdict"], "findings")
+        second = self._watch(
+            empty, previous_audit_watch=first)
+        self.assertIn("new_finding", second["event_names"])
+        codes = {r["code"] for e in second["events"]
+                 if e["event"] == "new_finding"
+                 for r in e["findings"]}
+        self.assertIn("missing_receipt_for_envelope", codes)
+        third = self._watch(
+            audit, previous_audit_watch=second["watch_receipt"])
+        self.assertIn("finding_resolved", third["event_names"])
+        verified = verification_fabric(
+            "alert_delivery_audit_watch_verify",
+            audit_watch_receipt=third)
+        self.assertTrue(verified["valid"], verified)
+
+    def test_fixture_as_live_alarms_every_poll(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery)
+        base = AlertDeliveryAuditTests()
+        digest, policy = base._setup()
+        fixture = base._delivered(digest, policy,
+                                  label="fixture")
+        forged = [dict(r, status="delivered_live", live=True)
+                  for r in fixture["receipts"]]
+        audit = audit_alert_delivery(
+            digest, policy, base._rechain(forged), now=self.NOW)
+        first = self._watch(audit)
+        self.assertIn("fixture_as_live", first["event_names"])
+        self.assertIn("baseline", first["event_names"])
+        second = self._watch(
+            audit, previous_audit_watch=first["watch_receipt"])
+        self.assertEqual(second["event_names"],
+                         ["fixture_as_live"])
+
+    def test_dead_letter_growth_and_ack_rate_drop(self):
+        _, _, _, audit = self._clean_audit()
+        expected = audit["expected_envelopes"]
+        self.assertGreater(expected, 0)
+        acks = [{"dedupe_key": f"k{i}"}
+                for i in range(expected)]
+        first = self._watch(
+            audit, delivery_receipts=[],
+            acknowledgements=acks,
+            audit_watch_dead_letter_growth=2,
+            audit_watch_ack_rate_floor=0.5)
+        self.assertEqual(first["snapshot"]["ack_rate"], 1.0)
+        self.assertEqual(
+            first["snapshot"]["dead_letter_count"], 0)
+        second = self._watch(
+            audit, previous_audit_watch=first["watch_receipt"],
+            delivery_receipts=[{"status": "dead_letter"}] * 2,
+            acknowledgements=[],
+            audit_watch_dead_letter_growth=2,
+            audit_watch_ack_rate_floor=0.5)
+        self.assertIn("dead_letter_growth",
+                      second["event_names"])
+        self.assertIn("ack_rate_drop", second["event_names"])
+        drop = next(e for e in second["events"]
+                    if e["event"] == "ack_rate_drop")
+        self.assertEqual(set(drop["triggers"]),
+                         {"drop", "floor"})
+        # Below threshold growth is named no_change, not alarm.
+        third = self._watch(
+            audit, previous_audit_watch=first["watch_receipt"],
+            delivery_receipts=[{"status": "dead_letter"}],
+            acknowledgements=acks,
+            audit_watch_dead_letter_growth=2)
+        self.assertEqual(third["event_names"], ["no_change"])
+
+    def test_rung_down_carries_snapshot_then_recovered(self):
+        _, _, _, audit = self._clean_audit()
+        first = self._watch(audit)
+        tampered = dict(audit, receipts_audited=999)
+        down = self._watch(
+            tampered,
+            previous_audit_watch=first["watch_receipt"])
+        self.assertEqual(down["event_names"], ["rung_down"])
+        self.assertTrue(down["rung_down"])
+        self.assertEqual(down["snapshot"],
+                         first["snapshot"])
+        verified = verification_fabric(
+            "alert_delivery_audit_watch_verify",
+            audit_watch_receipt=down["watch_receipt"])
+        self.assertTrue(verified["valid"], verified)
+        back = self._watch(
+            audit, previous_audit_watch=down["watch_receipt"])
+        self.assertIn("recovered", back["event_names"])
+        # No evidence at all is rung_down, never a clean pass.
+        bare = verification_fabric(
+            "alert_delivery_audit_watch", now=self.NOW)
+        self.assertEqual(bare["event_names"], ["rung_down"])
+
+    def test_previous_tamper_spec_and_secret_refused(self):
+        _, _, _, audit = self._clean_audit()
+        first = self._watch(audit)
+        forged = dict(first["watch_receipt"],
+                      event_names=["no_change"])
+        refused = self._watch(
+            audit, previous_audit_watch=forged)
+        self.assertFalse(refused["ok"])
+        self.assertIn("tampered state refused",
+                      refused["error"])
+        for kw in ({"audit_watch_ack_rate_drop": True},
+                   {"audit_watch_ack_rate_floor": 1.5},
+                   {"audit_watch_dead_letter_growth": 0},
+                   {"audit_watch_finding_severities": "bogus"},
+                   {"audit_watch_label": "x" * 81}):
+            out = self._watch(audit, **kw)
+            self.assertFalse(out["ok"], kw)
+        secret = "token=" + "c" * 24
+        out = self._watch(audit, audit_watch_label=secret)
+        self.assertFalse(out["ok"])
+        self.assertNotIn("c" * 24, out["error"])
+        # Spec change is named, never silent re-baseline.
+        changed = self._watch(
+            audit, previous_audit_watch=first["watch_receipt"],
+            audit_watch_ack_rate_drop=0.9)
+        self.assertTrue(changed["spec_changed"])
+        self.assertNotEqual(
+            changed["spec"]["spec_sha256"],
+            first["spec"]["spec_sha256"])
+        # Forged authority on verify refused.
+        bad = dict(first["watch_receipt"], signed=True)
+        out = verification_fabric(
+            "alert_delivery_audit_watch_verify",
+            audit_watch_receipt=bad)
+        self.assertFalse(out["ok"])
+        self.assertIn("forged authority", out["error"])
+
+    def test_derive_current_audit_from_evidence(self):
+        digest, policy, report, _ = self._clean_audit()
+        out = verification_fabric(
+            "alert_delivery_audit_watch",
+            delivery_digest=digest, delivery_policy=policy,
+            delivery_receipts=report["receipts"], now=self.NOW)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["event_names"], ["baseline"])
+        self.assertEqual(out["snapshot"]["verdict"], "clean")
+
+    def test_plain_read_status_endpoint_parity(self):
+        import json as _json
+        from nomorals.tools.verification_fabric import (
+            READ_ACTIONS, method_gate)
+        self.assertIn("alert_delivery_audit_watch",
+                      READ_ACTIONS)
+        self.assertIn("alert_delivery_audit_watch_verify",
+                      READ_ACTIONS)
+        self.assertEqual(
+            parse_plain("proof alert delivery audit watch")
+            ["action"], "alert_delivery_audit_watch")
+        self.assertEqual(
+            parse_plain(
+                "verify proof alert delivery audit watch")
+            ["action"], "alert_delivery_audit_watch_verify")
+        gate = method_gate(
+            "GET", "alert_delivery_audit_watch")
+        self.assertTrue(gate["ok"], gate)
+        status = verification_fabric("status")
+        self.assertIn(
+            "rung_down",
+            status["bounds"]
+            ["alert_delivery_audit_watch_events"])
+        _, _, _, audit = self._clean_audit()
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        service = DevonEndpoints.__new__(DevonEndpoints)
+
+        def request(method, query=None, body=None):
+            return SimpleNamespace(
+                handler=SimpleNamespace(command=method),
+                query=query or {},
+                json=lambda: body or {})
+
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action": "alert_delivery_audit_watch",
+                    "delivery_audit": _json.dumps(audit)}))
+        self.assertEqual(code, 200)
+        first = _json.loads(payload)
+        self.assertEqual(first["event_names"], ["baseline"])
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action":
+                        "alert_delivery_audit_watch_verify",
+                    "audit_watch_receipt": _json.dumps(
+                        first["watch_receipt"])}))
+        self.assertEqual(code, 200)
+        self.assertTrue(_json.loads(payload)["valid"])
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action": "alert_delivery_audit_watch",
+                    "delivery_audit": audit,
+                    "previous_audit_watch":
+                        first["watch_receipt"],
+                    "audit_watch_ack_rate_drop": 0.5}))
+        self.assertEqual(code, 200)
+        self.assertEqual(_json.loads(payload)["event_names"],
+                         ["no_change"])
+        with self.assertRaises(HttpError) as caught:
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action": "alert_delivery_audit_watch",
+                    "sender": "mallory"}))
+        self.assertEqual(caught.exception.status, 400)
+
+
 if __name__ == "__main__":
     unittest.main()

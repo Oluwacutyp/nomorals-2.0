@@ -6956,6 +6956,551 @@ def render_alert_delivery_audit(report: dict[str, Any],
     return rendered
 
 
+# ------------------------------------------------------------------
+# Proof alert delivery audit watch: one audit poll compared
+# against caller-owned previous state.  The previous receipt is
+# hash-verified strict (tampered state refused named, never
+# compared unverified), thresholds are sealed into a hashed
+# spec, and the result is receipt-only: no scheduler, no
+# persistence, no external send.  Ack is never a fix, fixture
+# is never live, and the unkeyed hash proves internal
+# consistency only, never authenticity or live delivery.
+# ------------------------------------------------------------------
+
+ALERT_DELIVERY_AUDIT_WATCH_FORMAT = (
+    "verification-fabric-proof-alert-delivery-audit-watch/1")
+ALERT_DELIVERY_AUDIT_WATCH_EVENTS = (
+    "baseline", "no_change", "new_finding", "finding_resolved",
+    "dead_letter_growth", "ack_rate_drop", "fixture_as_live",
+    "recovered", "rung_down")
+MAX_AUDIT_WATCH_LABEL = 80
+MAX_AUDIT_WATCH_DEAD_GROWTH = 1000
+MAX_AUDIT_WATCH_FINDINGS = 100_000
+
+
+def _audit_watch_rate(name: str, value: Any,
+                      default: float) -> float:
+    if value is None:
+        return default
+    if isinstance(value, bool) \
+            or not isinstance(value, (int, float)) \
+            or not 0 <= float(value) <= 1:
+        raise ValueError(
+            f"{name} must be a number 0..1, got {value!r}; "
+            "booleans are not numbers, refused never clamped")
+    return float(value)
+
+
+def _audit_watch_spec(label: Any, ack_floor: Any,
+                      ack_drop: Any, dead_growth: Any,
+                      severities: Any) -> dict[str, Any]:
+    if label is None:
+        label = ""
+    if not isinstance(label, str) \
+            or len(label.strip()) > MAX_AUDIT_WATCH_LABEL:
+        raise ValueError(
+            "audit_watch_label must be a string of "
+            f"<= {MAX_AUDIT_WATCH_LABEL} chars")
+    _refuse_secret_shaped(label, "audit_watch_label")
+    if dead_growth is None:
+        dead_growth = 1
+    dead_growth = _bounded_int(
+        dead_growth, "audit_watch_dead_letter_growth", 1,
+        MAX_AUDIT_WATCH_DEAD_GROWTH)
+    if severities is None or severities == "":
+        chosen = ["critical", "high"]
+    elif isinstance(severities, str):
+        chosen = [p.strip() for p in severities.split(",")
+                  if p.strip()]
+    elif isinstance(severities, (list, tuple)):
+        chosen = list(severities)
+    else:
+        chosen = []
+    if not chosen or len(set(chosen)) != len(chosen) or any(
+            s not in ALERT_SEVERITIES for s in chosen):
+        raise ValueError(
+            "audit_watch_finding_severities must be a "
+            "duplicate-free subset of "
+            f"{list(ALERT_SEVERITIES)}")
+    spec = {
+        "label": label.strip(),
+        "ack_rate_floor": _audit_watch_rate(
+            "audit_watch_ack_rate_floor", ack_floor, 0.0),
+        "ack_rate_drop": _audit_watch_rate(
+            "audit_watch_ack_rate_drop", ack_drop, 0.2),
+        "dead_letter_growth": dead_growth,
+        "finding_severities": [
+            s for s in ALERT_SEVERITIES if s in chosen],
+    }
+    spec["spec_sha256"] = _sha(spec)
+    return spec
+
+
+def _audit_watch_snapshot(report: dict, receipts: Any,
+                          acknowledgements: Any
+                          ) -> dict[str, Any]:
+    by_code = dict(report.get("findings_by_code") or {})
+    dead = None
+    if isinstance(receipts, list):
+        dead = sum(1 for r in receipts
+                   if isinstance(r, dict)
+                   and r.get("status") == "dead_letter")
+    acked = None
+    ack_rate = None
+    expected = report.get("expected_envelopes")
+    if isinstance(acknowledgements, list) \
+            and isinstance(expected, int) and expected > 0:
+        keys = {a.get("alert_dedupe_key") or a.get("dedupe_key")
+                for a in acknowledgements
+                if isinstance(a, dict)}
+        keys.discard(None)
+        acked = min(len(keys), expected)
+        ack_rate = round(acked / expected, 6)
+    return {
+        "audit_receipt_sha256":
+            report.get("audit_receipt_sha256"),
+        "chain_head_sha256": report.get("chain_head_sha256"),
+        "verdict": report.get("verdict"),
+        "findings_total": report.get("findings_total"),
+        "findings_by_severity":
+            dict(report.get("findings_by_severity") or {}),
+        "findings_by_code": by_code,
+        "receipts_audited": report.get("receipts_audited"),
+        "expected_envelopes": expected,
+        "dead_letter_count": dead,
+        "acked_alerts": acked,
+        "ack_rate": ack_rate,
+        "fixture_as_live": by_code.get("fixture_as_live", 0) > 0,
+    }
+
+
+def _validate_audit_watch_snapshot(snap: Any) -> dict | None:
+    if not isinstance(snap, dict):
+        return None
+    by_code = snap.get("findings_by_code")
+    by_sev = snap.get("findings_by_severity")
+    if not isinstance(by_code, dict) \
+            or not isinstance(by_sev, dict):
+        return None
+    counts = {sev: 0 for sev in ALERT_SEVERITIES}
+    for code, n in by_code.items():
+        if code not in ALERT_DELIVERY_AUDIT_FINDINGS \
+                or isinstance(n, bool) \
+                or not isinstance(n, int) \
+                or not 0 < n <= MAX_AUDIT_WATCH_FINDINGS:
+            return None
+        counts[ALERT_DELIVERY_AUDIT_FINDINGS[code]] += n
+    if by_sev != counts \
+            or snap.get("findings_total") != sum(counts.values()):
+        return None
+    verdict = "clean" if not by_code else "findings"
+    if snap.get("verdict") != verdict:
+        return None
+    for field in ("receipts_audited", "expected_envelopes"):
+        v = snap.get(field)
+        if isinstance(v, bool) or not isinstance(v, int) \
+                or not 0 <= v <= MAX_AUDIT_WATCH_FINDINGS:
+            return None
+    dead = snap.get("dead_letter_count")
+    if dead is not None and (isinstance(dead, bool)
+                             or not isinstance(dead, int)
+                             or not 0 <= dead
+                             <= MAX_AUDIT_WATCH_FINDINGS):
+        return None
+    rate = snap.get("ack_rate")
+    if rate is not None and (isinstance(rate, bool)
+                             or not isinstance(rate, (int, float))
+                             or not 0 <= float(rate) <= 1):
+        return None
+    if snap.get("fixture_as_live") is not (
+            by_code.get("fixture_as_live", 0) > 0):
+        return None
+    if not _is_hash(snap.get("audit_receipt_sha256")):
+        return None
+    return snap
+
+
+def _parse_previous_audit_watch(previous: Any) -> dict:
+    """Hash-verified previous state or a named refusal.
+
+    Accepts a prior watch result/receipt or a bare prior audit
+    report as the baseline snapshot.  Returns {snapshot,
+    previous_hash, spec_sha256, rung_down}."""
+    _refuse_secret_shaped(previous, "previous_audit_watch")
+    if isinstance(previous, str):
+        try:
+            previous = json.loads(previous)
+        except ValueError:
+            raise ValueError(
+                "previous_audit_watch must be an object or "
+                "its JSON") from None
+    if not isinstance(previous, dict):
+        raise ValueError(
+            "previous_audit_watch must be an object or its JSON")
+    receipt = previous.get("watch_receipt")
+    if isinstance(receipt, dict):
+        previous = receipt
+    if previous.get("format") == \
+            ALERT_DELIVERY_AUDIT_WATCH_FORMAT:
+        body = {k: v for k, v in previous.items()
+                if k != "watch_receipt_sha256"}
+        if previous.get("watch_receipt_sha256") != _sha(body):
+            raise ValueError(
+                "previous_audit_watch receipt hash mismatch; "
+                "tampered state refused, never compared "
+                "unverified")
+        snap = _validate_audit_watch_snapshot(
+            previous.get("snapshot"))
+        if snap is None and not previous.get("rung_down"):
+            raise ValueError(
+                "previous_audit_watch snapshot inconsistent "
+                "with the closed finding vocabulary; refused")
+        return {"snapshot": snap,
+                "previous_hash":
+                    previous["watch_receipt_sha256"],
+                "spec_sha256": (previous.get("spec") or {}).get(
+                    "spec_sha256"),
+                "rung_down": bool(previous.get("rung_down"))}
+    if previous.get("format") == ALERT_DELIVERY_AUDIT_FORMAT:
+        verify_alert_delivery_audit(previous)
+        snap = _audit_watch_snapshot(previous, None, None)
+        if _validate_audit_watch_snapshot(snap) is None:
+            raise ValueError(
+                "previous_audit_watch audit snapshot "
+                "inconsistent; refused")
+        return {"snapshot": snap,
+                "previous_hash":
+                    previous["audit_receipt_sha256"],
+                "spec_sha256": None, "rung_down": False}
+    raise ValueError(
+        "previous_audit_watch carries no "
+        f"{ALERT_DELIVERY_AUDIT_WATCH_FORMAT} or "
+        f"{ALERT_DELIVERY_AUDIT_FORMAT} receipt; refused")
+
+
+def _audit_watch_events(spec: dict, prev: dict | None,
+                        snap: dict | None,
+                        rung_reason: str | None
+                        ) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+
+    def emit(name: str, **detail: Any) -> None:
+        assert name in ALERT_DELIVERY_AUDIT_WATCH_EVENTS, name
+        events.append({"event": name, **detail})
+
+    if rung_reason is not None or snap is None:
+        emit("rung_down", reason=rung_reason or "no_current_audit",
+             comparison_claimed=False,
+             carried_snapshot=prev is not None
+             and prev.get("snapshot") is not None)
+        return events
+    if snap["fixture_as_live"]:
+        emit("fixture_as_live",
+             count=snap["findings_by_code"]["fixture_as_live"],
+             note="fixture delivery claimed live; fixture is "
+                  "never live delivery")
+    if prev is None or prev.get("snapshot") is None:
+        if prev is not None and prev.get("rung_down") \
+                and snap["verdict"] == "clean" \
+                and not snap["fixture_as_live"]:
+            emit("recovered",
+                 note="previous poll rung-down, audit clean "
+                      "again; no baseline was carried")
+        else:
+            emit("baseline",
+                 verdict=snap["verdict"],
+                 findings_total=snap["findings_total"],
+                 note="first comparable poll; caller owns "
+                      "this receipt as previous state")
+        return events
+    before = prev["snapshot"]
+    gated = set(spec["finding_severities"])
+    new_codes, resolved_codes, below = [], [], []
+    for code in sorted(set(before["findings_by_code"])
+                       | set(snap["findings_by_code"])):
+        was = before["findings_by_code"].get(code, 0)
+        now_n = snap["findings_by_code"].get(code, 0)
+        if now_n > was:
+            row = {"code": code,
+                   "severity":
+                       ALERT_DELIVERY_AUDIT_FINDINGS[code],
+                   "was": was, "now": now_n}
+            (new_codes if row["severity"] in gated
+             else below).append(row)
+        elif now_n < was:
+            resolved_codes.append(
+                {"code": code, "was": was, "now": now_n})
+    if new_codes:
+        emit("new_finding", findings=new_codes,
+             below_severity=below)
+    if resolved_codes:
+        emit("finding_resolved", findings=resolved_codes,
+             note="finding count fell; ack alone never "
+                  "resolves a finding")
+    dead_was, dead_now = (before.get("dead_letter_count"),
+                          snap.get("dead_letter_count"))
+    if dead_was is not None and dead_now is not None \
+            and dead_now - dead_was >= spec["dead_letter_growth"]:
+        emit("dead_letter_growth", was=dead_was, now=dead_now,
+             growth=dead_now - dead_was,
+             threshold=spec["dead_letter_growth"])
+    rate_was, rate_now = before.get("ack_rate"), snap.get("ack_rate")
+    triggers = []
+    if rate_was is not None and rate_now is not None \
+            and rate_was - rate_now >= spec["ack_rate_drop"] \
+            and rate_was > rate_now:
+        triggers.append("drop")
+    if rate_now is not None and spec["ack_rate_floor"] > 0 \
+            and rate_now < spec["ack_rate_floor"]:
+        triggers.append("floor")
+    if triggers:
+        emit("ack_rate_drop", was=rate_was, now=rate_now,
+             triggers=triggers,
+             floor=spec["ack_rate_floor"],
+             drop_threshold=spec["ack_rate_drop"],
+             note="ack rate fell; ack is acknowledgement, "
+                  "never a fix")
+    if prev.get("rung_down") and snap["verdict"] == "clean" \
+            and not snap["fixture_as_live"]:
+        emit("recovered",
+             note="previous poll rung-down, audit verdict "
+                  "clean and fixture claim cleared")
+    if not events:
+        emit("no_change", verdict=snap["verdict"],
+             findings_total=snap["findings_total"],
+             below_severity_new=below,
+             dead_letter_unknown=dead_now is None
+             or dead_was is None,
+             ack_rate_unknown=rate_now is None
+             or rate_was is None,
+             note="no gated change at or above the sealed "
+                  "thresholds; below-threshold deltas named")
+    return events
+
+
+def watch_alert_delivery_audit(
+        delivery_audit: Any = None, *,
+        previous_audit_watch: Any = None,
+        delivery_digest: Any = None, delivery_policy: Any = None,
+        delivery_receipts: Any = None,
+        acknowledgements: Any = None, suppressions: Any = None,
+        alert_first_seen: Any = None, now: str | None = None,
+        audit_cooldown_s: int = 3600,
+        audit_dead_letter_after: int = 3,
+        audit_watch_label: Any = None,
+        audit_watch_ack_rate_floor: Any = None,
+        audit_watch_ack_rate_drop: Any = None,
+        audit_watch_dead_letter_growth: Any = None,
+        audit_watch_finding_severities: Any = None
+        ) -> dict[str, Any]:
+    """One audit poll vs caller-owned previous state.
+
+    Current audit is the supplied hash-verified
+    ``delivery_audit`` report, or re-derived by re-running
+    the audit over digest+policy+receipts.  An underivable or
+    hash-inconsistent current audit is a named ``rung_down``
+    event (comparison not claimed, last comparable snapshot
+    carried forward), never a silent pass.  Receipt-only:
+    nothing is sent, scheduled or persisted."""
+    spec = _audit_watch_spec(
+        audit_watch_label, audit_watch_ack_rate_floor,
+        audit_watch_ack_rate_drop,
+        audit_watch_dead_letter_growth,
+        audit_watch_finding_severities)
+    for name, value in (
+            ("delivery_audit", delivery_audit),
+            ("delivery_receipts", delivery_receipts),
+            ("acknowledgements", acknowledgements)):
+        _refuse_secret_shaped(value, name)
+    prev = None
+    if previous_audit_watch is not None:
+        prev = _parse_previous_audit_watch(previous_audit_watch)
+    snap = None
+    rung_reason = None
+    report = None
+    if delivery_audit is not None:
+        try:
+            verify_alert_delivery_audit(delivery_audit)
+            report = delivery_audit
+        except ValueError:
+            rung_reason = "current_audit_hash_inconsistent"
+    elif delivery_digest is not None \
+            and delivery_policy is not None:
+        try:
+            report = audit_alert_delivery(
+                delivery_digest, delivery_policy,
+                delivery_receipts,
+                acknowledgements=acknowledgements,
+                suppressions=suppressions,
+                alert_first_seen=alert_first_seen, now=now,
+                cooldown_s=audit_cooldown_s,
+                dead_letter_after=audit_dead_letter_after)
+        except ValueError:
+            rung_reason = "current_audit_underivable"
+    else:
+        rung_reason = "no_current_audit_supplied"
+    if report is not None:
+        snap = _audit_watch_snapshot(
+            report, delivery_receipts, acknowledgements)
+        if _validate_audit_watch_snapshot(snap) is None:
+            snap = None
+            rung_reason = "current_audit_snapshot_inconsistent"
+    events = _audit_watch_events(spec, prev, snap, rung_reason)
+    event_names = [e["event"] for e in events]
+    carried = snap
+    if carried is None and prev is not None:
+        carried = prev.get("snapshot")
+    spec_changed = bool(
+        prev is not None and prev.get("spec_sha256")
+        and prev["spec_sha256"] != spec["spec_sha256"])
+    body = {
+        "format": ALERT_DELIVERY_AUDIT_WATCH_FORMAT,
+        "spec": spec,
+        "previous_hash": prev["previous_hash"] if prev else None,
+        "previous_snapshot":
+            prev.get("snapshot") if prev else None,
+        "previous_rung_down":
+            bool(prev and prev.get("rung_down")),
+        "snapshot": carried,
+        "rung_down": rung_reason is not None,
+        "rung_reason": rung_reason,
+        "spec_changed": spec_changed,
+        "events": events,
+        "event_names": event_names,
+        "delivery": "receipt_only_no_external_send",
+        "authority": "none: unkeyed hash receipt over the "
+                     "comparison, not a signature and not "
+                     "live-delivery proof",
+    }
+    receipt = {**body, "watch_receipt_sha256": _sha(body)}
+    return {
+        "ok": True, "organ": "verification_fabric",
+        "action": "alert_delivery_audit_watch",
+        "format": ALERT_DELIVERY_AUDIT_WATCH_FORMAT,
+        "events": events, "event_names": event_names,
+        "event_vocabulary":
+            list(ALERT_DELIVERY_AUDIT_WATCH_EVENTS),
+        "snapshot": carried,
+        "previous_hash": body["previous_hash"],
+        "spec": spec, "spec_changed": spec_changed,
+        "rung_down": rung_reason is not None,
+        "watch_receipt": receipt,
+        "watch_receipt_sha256": receipt["watch_receipt_sha256"],
+        "delivery": "receipt_only_no_external_send",
+        "external_send_claimed": False,
+        "live_delivery_claimed": False,
+        "ack_is_fix": False, "fixture_is_live": False,
+        "authority": body["authority"],
+        "plain_summary": (
+            "delivery audit watch: "
+            + ", ".join(event_names)
+            + "; receipt-only, nothing sent, ack is never a "
+              "fix and fixture is never live."),
+        "honesty": "comparison over caller-supplied audit "
+                   "evidence; the unkeyed hash proves "
+                   "internal consistency, not authenticity, "
+                   "and no scheduler or persistence is "
+                   "claimed -- the caller owns the receipt",
+    }
+
+
+def verify_alert_delivery_audit_watch(receipt: Any
+                                      ) -> dict[str, Any]:
+    """Re-derive a watch receipt: hash, spec seal, snapshot
+    consistency and the event list recomputed from the bound
+    previous/current snapshots.  Forged authority refused."""
+    _refuse_secret_shaped(receipt, "audit watch receipt")
+    if isinstance(receipt, dict) and isinstance(
+            receipt.get("watch_receipt"), dict):
+        receipt = receipt["watch_receipt"]
+    if isinstance(receipt, str):
+        try:
+            receipt = json.loads(receipt)
+        except ValueError:
+            raise ValueError(
+                "audit watch verify needs a watch receipt "
+                "object or its JSON") from None
+    if not isinstance(receipt, dict) or receipt.get("format") \
+            != ALERT_DELIVERY_AUDIT_WATCH_FORMAT:
+        raise ValueError(
+            "audit watch verify needs a "
+            f"{ALERT_DELIVERY_AUDIT_WATCH_FORMAT} receipt")
+    for claim in ("signed", "authenticated", "signature",
+                  "live_delivery_proven", "authority_granted",
+                  "external_send_claimed"):
+        if receipt.get(claim):
+            raise ValueError(
+                f"forged authority: watch receipts carry no "
+                f"{claim!r} claim; the receipt is an unkeyed "
+                "hash, not a signature")
+    authority = receipt.get("authority")
+    if not isinstance(authority, str) \
+            or not authority.startswith("none:"):
+        raise ValueError(
+            "forged authority: watch authority must read "
+            "'none: ...'; no authority is minted")
+    if receipt.get("delivery") != "receipt_only_no_external_send":
+        raise ValueError(
+            "watch delivery must be receipt-only; an "
+            "external-send claim is forged")
+    spec = receipt.get("spec") or {}
+    sealed = {k: v for k, v in spec.items()
+              if k != "spec_sha256"}
+    if spec.get("spec_sha256") != _sha(sealed):
+        raise ValueError(
+            "watch spec seal mismatch; thresholds were "
+            "changed after sealing, refused")
+    body = {k: v for k, v in receipt.items()
+            if k != "watch_receipt_sha256"}
+    if receipt.get("watch_receipt_sha256") != _sha(body):
+        raise ValueError(
+            "watch receipt hash mismatch; a tampered watch "
+            "receipt is refused")
+    snap = receipt.get("snapshot")
+    if snap is not None \
+            and _validate_audit_watch_snapshot(snap) is None:
+        raise ValueError(
+            "watch snapshot inconsistent with the closed "
+            "finding vocabulary; refused")
+    prev_snap = receipt.get("previous_snapshot")
+    if prev_snap is not None \
+            and _validate_audit_watch_snapshot(prev_snap) is None:
+        raise ValueError(
+            "watch previous snapshot inconsistent; refused")
+    prev = None
+    if receipt.get("previous_hash") is not None:
+        prev = {"snapshot": prev_snap,
+                "previous_hash": receipt["previous_hash"],
+                "spec_sha256": None,
+                "rung_down": bool(
+                    receipt.get("previous_rung_down"))}
+    current = None if receipt.get("rung_down") else snap
+    events = _audit_watch_events(
+        spec, prev, current, receipt.get("rung_reason"))
+    if events != receipt.get("events") or [
+            e["event"] for e in events] != receipt.get(
+                "event_names"):
+        raise ValueError(
+            "watch events do not re-derive from the bound "
+            "snapshots and sealed spec; refused")
+    return {
+        "ok": True, "organ": "verification_fabric",
+        "action": "alert_delivery_audit_watch_verify",
+        "format": ALERT_DELIVERY_AUDIT_WATCH_FORMAT,
+        "valid": True,
+        "event_names": receipt.get("event_names"),
+        "watch_receipt_sha256":
+            receipt["watch_receipt_sha256"],
+        "authority": "none: recomputation proves internal "
+                     "consistency only, not signature or "
+                     "live delivery",
+        "plain_summary": (
+            "delivery audit watch receipt re-derives: "
+            + ", ".join(receipt.get("event_names") or [])
+            + "; no authority is minted by recomputation."),
+    }
+
+
 def _live_specs() -> dict[str, dict[str, Any]]:
     return resolve_registry(_build_live_registry())["specs"]
 
@@ -6992,6 +7537,16 @@ def parse_plain(text: str) -> dict[str, Any] | None:
         action = {"verify": "run", "test": "run", "fuzz": "fuzz",
                   "mutate": "mutate"}.get(verb, "contract")
         return {"action": action, "tool": tool, "seed": seed}
+    if "alert" in cleaned and "deliver" in cleaned \
+            and "audit" in cleaned and "watch" in cleaned:
+        # Watch is a receipt-only read over caller-owned
+        # previous state; plain words never send or schedule.
+        if "verify" in cleaned or "recompute" in cleaned:
+            return {"action":
+                    "alert_delivery_audit_watch_verify",
+                    "seed": seed}
+        return {"action": "alert_delivery_audit_watch",
+                "seed": seed}
     if "alert" in cleaned and "deliver" in cleaned \
             and "audit" in cleaned:
         # Audit is a read over supplied receipts; plain words
@@ -7121,7 +7676,9 @@ READ_ACTIONS = ("status", "contract", "generate", "mutate",
                 "ledger_paydown_plan", "dashboard", "alerts",
                 "alert_delivery_plan",
                 "alert_delivery_audit",
-                "alert_delivery_audit_verify")
+                "alert_delivery_audit_verify",
+                "alert_delivery_audit_watch",
+                "alert_delivery_audit_watch_verify")
 EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "live_sweep_run",
                    "ledger_import", "ledger_paydown_run",
                    "alert_ack", "alert_deliver")
@@ -7154,6 +7711,7 @@ def resolve_action(action: str = "status", text: str = "",
                 "markdown', 'proof trend alerts "
                 "markdown', 'proof alert delivery plan', "
                 "'proof alert delivery audit', "
+                "'proof alert delivery audit watch', "
                 "or 'proof status'")
         if normalized not in ("ask", "status") \
                 and parsed["action"] != normalized:
@@ -7247,6 +7805,15 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         audit_cooldown_s: int = 3600,
                         audit_dead_letter_after: int = 3,
                         audit_format: str = "json",
+                        previous_audit_watch: Any = None,
+                        audit_watch_receipt: Any = None,
+                        audit_watch_label: Any = None,
+                        audit_watch_ack_rate_floor: Any = None,
+                        audit_watch_ack_rate_drop: Any = None,
+                        audit_watch_dead_letter_growth:
+                            Any = None,
+                        audit_watch_finding_severities:
+                            Any = None,
                         now: str | None = None) -> dict[str, Any]:
     try:
         resolved = resolve_action(action, text, tool, seed)
@@ -7318,7 +7885,12 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "alert_delivery_audit_findings":
                         dict(ALERT_DELIVERY_AUDIT_FINDINGS),
                     "max_audit_cooldown_s":
-                        MAX_AUDIT_COOLDOWN_S},
+                        MAX_AUDIT_COOLDOWN_S,
+                    "alert_delivery_audit_watch_events":
+                        list(
+                            ALERT_DELIVERY_AUDIT_WATCH_EVENTS),
+                    "max_audit_watch_label":
+                        MAX_AUDIT_WATCH_LABEL},
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
@@ -7329,6 +7901,36 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "unauthenticated recorded claims (unkeyed "
                     "hash chain), import extend-only"),
             }
+        if action == "alert_delivery_audit_watch_verify":
+            if audit_watch_receipt is None:
+                return _err(
+                    "alert delivery audit watch verify needs "
+                    "the audit_watch_receipt to re-derive; "
+                    "nothing is trusted without it")
+            return verify_alert_delivery_audit_watch(
+                audit_watch_receipt)
+        if action == "alert_delivery_audit_watch":
+            return watch_alert_delivery_audit(
+                delivery_audit,
+                previous_audit_watch=previous_audit_watch,
+                delivery_digest=delivery_digest,
+                delivery_policy=delivery_policy,
+                delivery_receipts=delivery_receipts,
+                acknowledgements=acknowledgements,
+                suppressions=suppressions,
+                alert_first_seen=alert_first_seen, now=now,
+                audit_cooldown_s=audit_cooldown_s,
+                audit_dead_letter_after=
+                audit_dead_letter_after,
+                audit_watch_label=audit_watch_label,
+                audit_watch_ack_rate_floor=
+                audit_watch_ack_rate_floor,
+                audit_watch_ack_rate_drop=
+                audit_watch_ack_rate_drop,
+                audit_watch_dead_letter_growth=
+                audit_watch_dead_letter_growth,
+                audit_watch_finding_severities=
+                audit_watch_finding_severities)
         if action == "alert_delivery_audit_verify":
             if delivery_audit is None:
                 return _err(
@@ -7792,7 +8394,15 @@ def register(registry: Any) -> None:
             "secret-shaped evidence refused without echo, "
             "escaped digest, unkeyed audit receipt with a "
             "verify action refusing forged authority; "
-            "audit sends and appends nothing). "
+            "audit sends and appends nothing), and a "
+            "receipt-only delivery audit watch (one audit "
+            "poll vs caller-owned previous receipt "
+            "hash-verified strict, thresholds sealed/hashed, "
+            "baseline/no_change/new_finding/"
+            "finding_resolved/dead_letter_growth/"
+            "ack_rate_drop/fixture_as_live/recovered/"
+            "rung_down, verify re-derives, no scheduler, "
+            "persistence or external send). "
             "This tool is not read-only: "
             "run/fuzz/sweep_run/live_sweep_run/"
             "ledger_paydown_run execute "
@@ -7810,7 +8420,9 @@ def register(registry: Any) -> None:
             "ledger_paydown_run|dashboard|alerts|alert_ack|"
             "alert_delivery_plan|alert_deliver|"
             "alert_delivery_audit|"
-            "alert_delivery_audit_verify>; "
+            "alert_delivery_audit_verify|"
+            "alert_delivery_audit_watch|"
+            "alert_delivery_audit_watch_verify>; "
             "plain words via "
             "text='verify tool <name> seed 7', 'fuzz <name>', "
             "'sweep registry proofs', 'live registry proof "
@@ -7819,7 +8431,8 @@ def register(registry: Any) -> None:
             "paydown', 'run pay down stale proofs', 'proof "
             "coverage dashboard markdown', 'proof trend "
             "alerts markdown', 'proof alert delivery "
-            "plan', or 'proof alert delivery audit' "
+            "plan', 'proof alert delivery audit', or "
+            "'proof alert delivery audit watch' "
             "(negation/plan-only never executes; "
             "dashboard/alerts/delivery-plan/audit never "
             "execute or send, plain words never send). "
@@ -7833,7 +8446,8 @@ def register(registry: Any) -> None:
         effects=_EFFECT_CARRIES_CONTENT,
         metadata={"graph": {
             "inputs": ["text.query", "tool.name"],
-            "outputs": ["proof.receipt"],
+            "outputs": ["proof.receipt",
+                        "proof.alert_delivery_audit_watch_receipt"],
             "cost": "local",
             "latency": "bounded",
             "idempotency": "false",

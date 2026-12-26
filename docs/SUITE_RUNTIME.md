@@ -12,12 +12,12 @@ shard records its executed-vs-collected counts.
 
 - **Date:** 2026-12-24, wave-76 working tree
 - **Test files:** 3,096 (`tests/test_*.py`)
-- **Test functions:** 61,296 test functions (`def test_` in
+- **Test functions:** 61,304 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,895,630 non-blank, non-comment lines across 7,202 files (1,943,387 lines in `nomorals/` across 4,063 files)
+- **Python in repo :** 2,896,504 non-blank, non-comment lines across 7,202 files (1,944,017 lines in `nomorals/` across 4,063 files)
 - **Tool census:** 1188 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1188 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -28,6 +28,7 @@ shard records its executed-vs-collected counts.
   2026-11-29, 820 on 2026-12-10 at `e6a9545`; a bare venv without
   numpy/Pillow reads low — 789 names with 19 failed modules measured
   2026-12-09.)
+- **Proof alert delivery audit watch:** `verification_fabric` `alert_delivery_audit_watch` compares one audit poll vs caller-owned previous receipt hash-verified strict under sealed/hashed thresholds (baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down; verify re-derives; receipt-only no external send, ack never a fix, fixture never live; plain-word + endpoint GET pure-read parity); recount delta-derived (+8 tests, +874 Python lines), exact-head measurement owed, CI-unproven; no new tool, census 1188 unchanged.
 - **How counted:** `scripts/count_lines.py` for lines and
   `grep -rhE '^\s*(async )?def test_' tests | wc -l` for test
   functions — same method `scripts/count_claims.py` uses for the
@@ -311,5 +312,5 @@ executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 61,296 test functions / 3,096 test files; commands 1016
+Census 61,304 test functions / 3,096 test files; commands 1016
 (566 public), parity missing 0.

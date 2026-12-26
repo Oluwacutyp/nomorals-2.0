@@ -588,8 +588,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
-    "GET /v1/devon/verify-fabric": "Verification fabric reads only: status/contract/generate/mutate, contract sweep (?action=sweep&cap=256), live registry proof sweep plan (?action=live_sweep&cap=128; resolves live specs/handlers, failed modules named, executes nothing), proof coverage dashboard (?action=dashboard&format=markdown|html|ascii&cap=64; per-tool live/fixture/contract-only/blocked/stale/missing over the resolved registry denominator, fixture never counted live, unknown/partial denominator named, executes nothing), proof trend alerts digest (?action=alerts&format=markdown|html|ascii&cap=64; regression/denominator/fixture-inflation/debt/stale-age rules over hash-bound snapshots, digest only, no external send, alert is not proof); proof alert delivery plan/deliver are POST-only with an allowlist policy in the body (plain words plan only, never send), proof alert delivery audit/audit-verify are pure reads (GET with JSON-encoded delivery_digest/delivery_policy/delivery_receipts/delivery_audit query fields, or POST body; chain recomputation, ack-not-fixed/fixture-never-live critical findings, closed finding vocabulary, secret-shaped evidence refused without echo, audit sends nothing), proof-ledger summary/latest/stale/export/paydown-plan (?action=ledger_paydown_plan&cap=64, cap<=256 refused above, never clamped); fresh requires latest passed proof on current contract, contract-only stays unknown debt; text/plain words and execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance, ledger entries unauthenticated recorded claims",
-    "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask/sweep_run/live_sweep_run/ledger_import/ledger_paydown_run/alert_ack/alert_delivery_plan/alert_deliver POST-only, alert_delivery_audit/alert_delivery_audit_verify pure reads, dashboard/alerts reads with caller evidence (JSON {action, tool, text, seed, count, deadline_s, total_budget_s, cap, offset, sweep_deadline_s, max_age_s, names, ledger, expected_plan_hash, append_ledger, format, sweep, prior_snapshot, snapshots, thresholds, acknowledgements, suppressions, tool_ages, alert_dedupe_key, actor, reason, expires_at, delivery_policy, delivery_receipts, alert_first_seen, authorized, external_authorized, delivery_digest, delivery_audit, audit_cooldown_s, audit_dead_letter_after, audit_format}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, live sweep resolves handlers and guards per-case capability rungs with proof live only for executed live handlers, executing sweep/paydown appends proof-ledger entries under a hard sweep deadline with ledger capacity reserved first, only executed passed current-contract proof leaves paydown debt, ledger import extend-only so rollback/divergent imports refused, dashboard sweep/prior_snapshot and alerts snapshots/thresholds/acknowledgements/suppressions hash-verified and execute nothing, alert_ack hash-chained receipt with actor/reason/expiry, ack is not a fix and deletes no history, alert delivery plan/deliver over the full deduped digest with allowlisted channels and age-tier escalation, strict-bool authorized/external_authorized, no sender injected on this surface so deliver is a named rung-down and no external send is claimed, delivery receipts hash-chained and delivered envelopes never re-sent, delivery audit recomputes the chain and re-derives envelopes/escalation with ack-not-fixed, fixture-never-live, allowlist, dedupe/cooldown and partial/failed/dead-letter findings in a closed vocabulary, secret-shaped evidence refused without echo, escaped audit digest, audit-verify recomputes the unkeyed receipt and refuses forged authority, unsafe refused by name)",
+    "GET /v1/devon/verify-fabric": "Verification fabric reads only: status/contract/generate/mutate, contract sweep (?action=sweep&cap=256), live registry proof sweep plan (?action=live_sweep&cap=128; resolves live specs/handlers, failed modules named, executes nothing), proof coverage dashboard (?action=dashboard&format=markdown|html|ascii&cap=64; per-tool live/fixture/contract-only/blocked/stale/missing over the resolved registry denominator, fixture never counted live, unknown/partial denominator named, executes nothing), proof trend alerts digest (?action=alerts&format=markdown|html|ascii&cap=64; regression/denominator/fixture-inflation/debt/stale-age rules over hash-bound snapshots, digest only, no external send, alert is not proof); proof alert delivery plan/deliver are POST-only with an allowlist policy in the body (plain words plan only, never send), proof alert delivery audit/audit-verify/audit-watch/audit-watch-verify are pure reads (GET with JSON-encoded delivery_digest/delivery_policy/delivery_receipts/delivery_audit/previous_audit_watch/audit_watch_receipt query fields, or POST body; watch compares one audit poll vs caller-owned previous receipt hash-verified strict under sealed/hashed thresholds, receipt-only no external send, ack never a fix, fixture never live; chain recomputation, ack-not-fixed/fixture-never-live critical findings, closed finding vocabulary, secret-shaped evidence refused without echo, audit sends nothing), proof-ledger summary/latest/stale/export/paydown-plan (?action=ledger_paydown_plan&cap=64, cap<=256 refused above, never clamped); fresh requires latest passed proof on current contract, contract-only stays unknown debt; text/plain words and execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance, ledger entries unauthenticated recorded claims",
+    "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask/sweep_run/live_sweep_run/ledger_import/ledger_paydown_run/alert_ack/alert_delivery_plan/alert_deliver POST-only, alert_delivery_audit/alert_delivery_audit_verify/alert_delivery_audit_watch/alert_delivery_audit_watch_verify pure reads, dashboard/alerts reads with caller evidence (JSON {action, tool, text, seed, count, deadline_s, total_budget_s, cap, offset, sweep_deadline_s, max_age_s, names, ledger, expected_plan_hash, append_ledger, format, sweep, prior_snapshot, snapshots, thresholds, acknowledgements, suppressions, tool_ages, alert_dedupe_key, actor, reason, expires_at, delivery_policy, delivery_receipts, alert_first_seen, authorized, external_authorized, delivery_digest, delivery_audit, audit_cooldown_s, audit_dead_letter_after, audit_format, previous_audit_watch, audit_watch_receipt, audit_watch_label, audit_watch_ack_rate_floor, audit_watch_ack_rate_drop, audit_watch_dead_letter_growth, audit_watch_finding_severities}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, live sweep resolves handlers and guards per-case capability rungs with proof live only for executed live handlers, executing sweep/paydown appends proof-ledger entries under a hard sweep deadline with ledger capacity reserved first, only executed passed current-contract proof leaves paydown debt, ledger import extend-only so rollback/divergent imports refused, dashboard sweep/prior_snapshot and alerts snapshots/thresholds/acknowledgements/suppressions hash-verified and execute nothing, alert_ack hash-chained receipt with actor/reason/expiry, ack is not a fix and deletes no history, alert delivery plan/deliver over the full deduped digest with allowlisted channels and age-tier escalation, strict-bool authorized/external_authorized, no sender injected on this surface so deliver is a named rung-down and no external send is claimed, delivery receipts hash-chained and delivered envelopes never re-sent, delivery audit recomputes the chain and re-derives envelopes/escalation with ack-not-fixed, fixture-never-live, allowlist, dedupe/cooldown and partial/failed/dead-letter findings in a closed vocabulary, secret-shaped evidence refused without echo, escaped audit digest, audit-verify recomputes the unkeyed receipt and refuses forged authority, audit-watch receipt-only vs hash-verified previous state under sealed thresholds (baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, verify re-derives), unsafe refused by name)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2474,7 +2474,12 @@ class DevonEndpoints:
                    "external_authorized", "delivery_digest",
                    "delivery_audit", "audit_cooldown_s",
                    "audit_dead_letter_after",
-                   "audit_format"}
+                   "audit_format", "previous_audit_watch",
+                   "audit_watch_receipt", "audit_watch_label",
+                   "audit_watch_ack_rate_floor",
+                   "audit_watch_ack_rate_drop",
+                   "audit_watch_dead_letter_growth",
+                   "audit_watch_finding_severities"}
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(
@@ -2484,7 +2489,9 @@ class DevonEndpoints:
                      "expected_plan_hash", "format",
                      "dashboard_format", "alert_format",
                      "alert_dedupe_key", "actor", "reason",
-                     "expires_at", "audit_format"):
+                     "expires_at", "audit_format",
+                     "audit_watch_label",
+                     "audit_watch_finding_severities"):
             if src.get(name) is not None \
                     and not isinstance(src.get(name), str):
                 raise HttpError(400, "bad_input",
@@ -2497,7 +2504,9 @@ class DevonEndpoints:
                 src.get("action") or "").strip().lower(
                 ).replace("-", "_") in (
                 "alert_delivery_audit",
-                "alert_delivery_audit_verify"):
+                "alert_delivery_audit_verify",
+                "alert_delivery_audit_watch",
+                "alert_delivery_audit_watch_verify"):
             import json as _json
             for name in ("delivery_digest",
                          "delivery_policy",
@@ -2505,7 +2514,9 @@ class DevonEndpoints:
                          "delivery_audit",
                          "acknowledgements",
                          "suppressions",
-                         "alert_first_seen"):
+                         "alert_first_seen",
+                         "previous_audit_watch",
+                         "audit_watch_receipt"):
                 raw = src.get(name)
                 if isinstance(raw, str) and raw.strip():
                     if len(raw) > 262_144:
@@ -2543,7 +2554,9 @@ class DevonEndpoints:
         for name in ("sweep", "prior_snapshot",
                      "thresholds", "tool_ages",
                      "delivery_policy", "alert_first_seen",
-                     "delivery_digest", "delivery_audit"):
+                     "delivery_digest", "delivery_audit",
+                     "previous_audit_watch",
+                     "audit_watch_receipt"):
             if src.get(name) is not None and not isinstance(
                     src.get(name), dict):
                 raise HttpError(
@@ -2570,7 +2583,9 @@ class DevonEndpoints:
                               ("sweep_deadline_s", 60),
                               ("max_age_s", 604800),
                               ("audit_cooldown_s", 3600),
-                              ("audit_dead_letter_after", 3)):
+                              ("audit_dead_letter_after", 3),
+                              ("audit_watch_dead_letter_growth",
+                               1)):
             raw = src.get(name)
             if raw in (None, ""):
                 numbers[name] = default
@@ -2592,6 +2607,30 @@ class DevonEndpoints:
                     raise HttpError(
                         400, "bad_input",
                         f"{name} must be an integer, got {raw!r}")
+        rates: dict[str, float | None] = {}
+        for name in ("audit_watch_ack_rate_floor",
+                     "audit_watch_ack_rate_drop"):
+            raw = src.get(name)
+            if raw in (None, ""):
+                rates[name] = None
+            elif isinstance(raw, bool):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a number 0..1, "
+                    f"got {raw!r}")
+            else:
+                try:
+                    rates[name] = float(raw)
+                except (TypeError, ValueError):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name} must be a number 0..1, "
+                        f"got {raw!r}") from None
+                if not 0 <= rates[name] <= 1:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name} must be a number 0..1, "
+                        f"got {raw!r}")
         # cap absent stays None so each action applies its own
         # default (sweep 2048, paydown 64); an explicit cap is
         # passed through untouched and refused above its bound,
@@ -2682,6 +2721,18 @@ class DevonEndpoints:
             audit_format=str(
                 src.get("audit_format")
                 or src.get("format") or "json").strip().lower(),
+            previous_audit_watch=src.get(
+                "previous_audit_watch"),
+            audit_watch_receipt=src.get("audit_watch_receipt"),
+            audit_watch_label=src.get("audit_watch_label"),
+            audit_watch_ack_rate_floor=rates[
+                "audit_watch_ack_rate_floor"],
+            audit_watch_ack_rate_drop=rates[
+                "audit_watch_ack_rate_drop"],
+            audit_watch_dead_letter_growth=numbers[
+                "audit_watch_dead_letter_growth"],
+            audit_watch_finding_severities=src.get(
+                "audit_watch_finding_severities"),
             ledger_data=ledger_data)
         if not out.get("ok"):
             status = {"bad_input": 400, "unknown_tool": 404,
