@@ -630,6 +630,8 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 
 Gallery delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit (stacked on #335): read-only audit, hash-chain recomputation, expected envelopes re-derived sealed spec + hash-verified watch, ack/nack/partial/dead-letter completeness, dedupe/cooldown forged critical, fixture-as-live/ack-as-fixed/forged deployed/published critical, secret/path no echo, closed findings, verify re-derives, GET pure-read delivery POST-only, deployed/published always false; census unchanged 1188/83 delta-derived CI-unproven.
 
+Gallery delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch (stacked on #343): receipt-only watch, sealed thresholds, previous receipt hash-verified strict, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, fixture-as-live alarms every poll, verify re-derives, GET pure-read rung-down without payload, previous/watch-receipt POST-only, delivery POST-only preserved, deployed/published always false; census unchanged 1188/83 delta-derived CI-unproven.
+
 ---
 
 ## 13. Non-goals
