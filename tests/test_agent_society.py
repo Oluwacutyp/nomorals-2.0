@@ -859,5 +859,301 @@ class DispatchAuditWatchDeliveryTests(unittest.TestCase):
         self.assertNotIn(secret, str(bad))
 
 
+
+def _delivery_sent(**kw):
+    base = {"dry_run": False, "sender": lambda p: True}
+    base.update(kw)
+    return _deliver(_watch_dirty(), **base)
+
+
+def _delivery_audit(receipts, **kw):
+    return agent_society(
+        action="dispatch_delivery_audit",
+        receipts=receipts, **kw)
+
+
+class DispatchDeliveryAuditWatchTests(unittest.TestCase):
+    def test_audit_clean_sent_present_or_null(self):
+        out = _delivery_audit(
+            [_delivery_sent(acknowledged=True)])
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["status"], "clean")
+        self.assertFalse(out["dirty"])
+        self.assertEqual(out["totals"]["receipts"], 1)
+        self.assertEqual(out["totals"]["sent"], 1)
+        self.assertEqual(out["totals"]["delivery_due"], 1)
+        self.assertEqual(out["totals"]["acknowledged"], 1)
+        self.assertIsNone(out["totals"]["receipt_only"])
+        self.assertIsNone(out["totals"]["send_failed"])
+        self.assertFalse(out["gating_authorized"])
+        self.assertFalse(out["external_send_claimed"])
+        self.assertFalse(out["fixed_claimed"])
+        self.assertFalse(out["ack_is_fix"])
+        self.assertFalse(out["delivery_is_fix"])
+        self.assertFalse(out["live_polling"])
+
+    def test_audit_due_not_sent_suppressed_failed(self):
+        pending = _deliver(_watch_dirty())
+        first = _deliver(_watch_dirty())
+        suppressed = _deliver(
+            _watch_dirty(), dry_run=False,
+            prior_deliveries=[{
+                "dedupe_key": first["dedupe_key"],
+                "age_s": 5}],
+            sender=lambda p: True)
+        failed = _deliver(
+            _watch_dirty(), dry_run=False,
+            sender=lambda p: False,
+            recipient="merlin@example.com")
+        out = _delivery_audit([pending, suppressed, failed])
+        self.assertTrue(out["dirty"])
+        self.assertEqual(
+            out["finding_counts"]["delivery_due_not_sent"], 1)
+        self.assertEqual(
+            out["finding_counts"]["suppression_present"], 1)
+        self.assertEqual(
+            out["finding_counts"]["sender_failure_present"], 1)
+        self.assertEqual(
+            out["totals"]["duplicate_suppressed"], 1)
+        self.assertEqual(out["totals"]["send_failed"], 1)
+        self.assertEqual(out["totals"]["delivery_due"], 3)
+        self.assertIsNone(out["totals"]["sent"])
+        sev = {f["code"]: f["severity"]
+               for f in out["findings"]}
+        self.assertEqual(sev["delivery_due_not_sent"],
+                         "medium")
+        self.assertTrue(out["advisory_only"])
+
+    def test_audit_clean_watch_receipt_not_dirty(self):
+        out = _delivery_audit([_deliver(_watch_clean())])
+        self.assertEqual(out["status"], "clean")
+        self.assertIsNone(out["totals"]["delivery_due"])
+        self.assertEqual(out["totals"]["receipt_only"], 1)
+
+    def test_audit_zero_filled_and_mismatch_claims(self):
+        out = _delivery_audit(
+            [_delivery_sent()],
+            claimed_totals={"send_failed": 0, "sent": 9})
+        codes = out["finding_counts"]
+        self.assertEqual(codes["zero_filled_total"], 1)
+        self.assertEqual(codes["totals_recount_mismatch"], 1)
+
+    def test_audit_tampered_and_kind_mismatch(self):
+        out = _delivery_audit(
+            [dict(_delivery_sent(), dirty=False),
+             _dispatch()])
+        codes = out["finding_counts"]
+        self.assertEqual(codes["receipt_hash_mismatch"], 1)
+        self.assertEqual(codes["receipt_kind_mismatch"], 1)
+
+    def test_audit_forged_sent_rehashed_critical(self):
+        forged = _rehash(dict(
+            _deliver(_watch_clean()), sent=True,
+            send_attempted=True, sender_injected=False,
+            dry_run=True, duplicate_suppressed=True,
+            send_failed=True))
+        out = _delivery_audit([forged])
+        codes = out["finding_counts"]
+        for code in ("sent_without_injected_sender",
+                     "dry_run_claimed_sent",
+                     "suppressed_claimed_sent",
+                     "failed_claimed_sent",
+                     "clean_watch_claimed_sent"):
+            self.assertEqual(codes[code], 1, code)
+
+    def test_audit_ack_delivery_fixed_fixture_forged(self):
+        forged = _rehash(dict(
+            _delivery_sent(acknowledged=True),
+            ack_is_fix=True, watch_is_fix=True,
+            audit_is_fix=True, delivery_is_fix=True,
+            fixed=True, live=True, fixture=True,
+            gating_authorized=True,
+            external_send_claimed=True, fixed_claimed=True,
+            authenticity=True,
+            recipient="anu@example.com"))
+        out = _delivery_audit([forged])
+        codes = out["finding_counts"]
+        for code in ("ack_counted_as_fixed",
+                     "watch_counted_as_fixed",
+                     "audit_counted_as_fixed",
+                     "delivery_counted_as_fixed",
+                     "fixed_on_delivery_receipt",
+                     "live_on_delivery_receipt",
+                     "fixture_as_live", "forged_gating_claim",
+                     "forged_external_claim",
+                     "forged_fixed_claim",
+                     "authenticity_claimed",
+                     "inline_payload_present"):
+            self.assertEqual(codes[code], 1, code)
+        self.assertNotIn("anu@example.com", str(out))
+
+    def test_audit_rederive_mismatches_rehashed(self):
+        base = _delivery_sent()
+        forged = _rehash(dict(
+            base, events=[{"code": "no_change",
+                           "severity": "low"}],
+            event_codes=["no_change"],
+            totals=dict(base["totals"], critical=0),
+            delivery_due=False, dedupe_key="forged",
+            sent="yes"))
+        out = _delivery_audit([forged])
+        codes = out["finding_counts"]
+        for code in ("events_rederive_mismatch",
+                     "event_codes_mismatch",
+                     "totals_rederive_mismatch",
+                     "delivery_due_mismatch",
+                     "dedupe_rederive_mismatch",
+                     "non_strict_bool_field"):
+            self.assertEqual(codes[code], 1, code)
+
+    def test_audit_duplicate_outcome_key(self):
+        r = _delivery_sent()
+        out = _delivery_audit([r, dict(r)])
+        self.assertEqual(
+            out["finding_counts"]["duplicate_outcome_key"], 1)
+        self.assertEqual(
+            out["totals"]["duplicate_outcome_keys"], 1)
+        self.assertEqual(out["totals"]["sent"], 2)
+
+    def test_audit_empty_caps_and_secret(self):
+        out = _delivery_audit([])
+        self.assertEqual(
+            out["finding_counts"]["empty_receipt_set"], 1)
+        self.assertIsNone(out["totals"]["receipts"])
+        big = _delivery_audit([_delivery_sent()] * 501)
+        self.assertFalse(big["ok"])
+        self.assertIn("not clamped", big["error"])
+        secret = "ghp_" + "x" * 20
+        bad = _delivery_audit([dict(_delivery_sent(),
+                                    lane=secret)])
+        self.assertFalse(bad["ok"])
+        self.assertNotIn(secret, str(bad))
+
+    def test_audit_verify_rederives(self):
+        rows = [_delivery_sent()]
+        audit = _delivery_audit(rows)
+        ver = agent_society(
+            action="dispatch_delivery_audit_verify",
+            receipts=rows, receipt=audit)
+        self.assertTrue(ver["verified"], ver["problems"])
+        self.assertFalse(ver["authenticity"])
+        self.assertTrue(ver["consistency_only"])
+        forged = _rehash(dict(
+            audit, dirty=True,
+            totals=dict(audit["totals"], sent=None),
+            gating_authorized=True, fixed=True,
+            live=True, fixture=True))
+        ver2 = agent_society(
+            action="dispatch_delivery_audit_verify",
+            receipts=rows, receipt=forged)
+        self.assertFalse(ver2["verified"])
+        joined = " ".join(ver2["problems"])
+        self.assertIn("re-derive", joined)
+        self.assertIn("forged", joined)
+
+    def test_watch_baseline_no_change_and_recovered(self):
+        clean = _delivery_audit([_delivery_sent()])
+        dirty = _delivery_audit([])
+        base = agent_society(
+            action="dispatch_delivery_watch",
+            current_audit=clean)
+        self.assertEqual(base["events"][0]["code"],
+                         "baseline")
+        same = agent_society(
+            action="dispatch_delivery_watch",
+            prior_audit=clean, current_audit=clean)
+        self.assertIn("no_change",
+                      [e["code"] for e in same["events"]])
+        self.assertFalse(same["dirty"])
+        rec = agent_society(
+            action="dispatch_delivery_watch",
+            prior_audit=dirty, current_audit=clean)
+        codes = [e["code"] for e in rec["events"]]
+        self.assertIn("recovered", codes)
+        self.assertIn("finding_resolved", codes)
+        self.assertFalse(rec["delivery_is_fix"])
+        self.assertFalse(rec["live_polling"])
+
+    def test_watch_new_critical_and_due_not_sent(self):
+        clean = _delivery_audit([_delivery_sent()])
+        forged = _rehash(dict(
+            _deliver(_watch_clean()), sent=True,
+            sender_injected=False, dry_run=False))
+        dirty = _delivery_audit(
+            [forged, _deliver(_watch_dirty(),
+                              recipient="m@example.com")])
+        out = agent_society(
+            action="dispatch_delivery_watch",
+            prior_audit=clean, current_audit=dirty)
+        codes = [e["code"] for e in out["events"]]
+        for code in ("new_finding", "critical_present",
+                     "delivery_due_not_sent"):
+            self.assertIn(code, codes)
+        self.assertTrue(out["dirty"])
+        self.assertTrue(out["advisory_only"])
+        self.assertFalse(out["gating_authorized"])
+
+    def test_watch_rung_down_and_bad_prior(self):
+        out = agent_society(
+            action="dispatch_delivery_watch")
+        self.assertEqual(out["events"][0]["code"],
+                         "rung_down")
+        self.assertTrue(out["dirty"])
+        bad = agent_society(
+            action="dispatch_delivery_watch",
+            prior_audit=_dispatch(),
+            current_audit=_delivery_audit(
+                [_delivery_sent()]))
+        self.assertFalse(bad["ok"])
+
+    def test_watch_verify_forged_no_change_rehashed(self):
+        clean = _delivery_audit([_delivery_sent()])
+        dirty = _delivery_audit([])
+        watch = agent_society(
+            action="dispatch_delivery_watch",
+            prior_audit=clean, current_audit=dirty)
+        ok = agent_society(
+            action="dispatch_delivery_watch_verify",
+            receipt=watch)
+        self.assertTrue(ok["verified"], ok["problems"])
+        forged = _rehash(dict(
+            watch, events=[{"code": "no_change",
+                            "severity": "low"}],
+            dirty=False, ack_is_fix=True, fixed=True,
+            live=True, fixture=True))
+        out = agent_society(
+            action="dispatch_delivery_watch_verify",
+            receipt=forged)
+        self.assertFalse(out["verified"])
+        joined = " ".join(out["problems"])
+        self.assertIn("re-derive", joined)
+        self.assertIn("forged", joined)
+
+    def test_plain_words_status_and_secret(self):
+        out = agent_society(
+            query="audit delivery receipts",
+            receipts=[_delivery_sent()])
+        self.assertEqual(out["action"],
+                         "dispatch_delivery_audit")
+        clean = _delivery_audit([_delivery_sent()])
+        out2 = agent_society(
+            query="watch delivery audit",
+            current_audit=clean)
+        self.assertEqual(out2["action"],
+                         "dispatch_delivery_watch")
+        status = agent_society()
+        for act in ("dispatch_delivery_audit",
+                    "dispatch_delivery_audit_verify",
+                    "dispatch_delivery_watch",
+                    "dispatch_delivery_watch_verify"):
+            self.assertIn(act, status["actions"])
+        secret = "ghp_" + "y" * 20
+        bad = agent_society(
+            action="dispatch_delivery_audit",
+            receipts=[dict(_delivery_sent(), lane=secret)])
+        self.assertFalse(bad["ok"])
+        self.assertNotIn(secret, str(bad))
+
+
 if __name__ == "__main__":
     unittest.main()

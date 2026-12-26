@@ -722,8 +722,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
-    "GET /v1/devon/agent-society": "Agent-society team OS status/roster/claim/heartbeat/handover/debate/roles/vote/decision_log/escalate/dispatch/watch/seal/verify/dispatch_audit_verify/dispatch_watch_verify/dispatch_audit_watch_delivery_verify (?action=status | ?q=team+roster; ack/watch/audit never a fix, fixture never live, dissent preserved, breaker rotates, dispatch receipt-only over HTTP, audit/watch/delivery POST-only, verify pure-read)",
-    "POST /v1/devon/agent-society": "Agent-society receipts (JSON {action, members, lane, claimant, files, existing_claims, positions, votes, quorum, decisions, entry, issue, severity, owner, proof, receipt, recipient, contact, message, dedupe_key, cooldown_s, prior_dispatches, prior_watches, receipts, claimed_totals, prior_audit, current_audit, watch_receipt, prior_deliveries, dry_run, acknowledged}; dispatch is receipt-only over HTTP -- sending needs a sender injected in-process, never named in input; recipients masked, dedupe/cooldown suppress repeats, strict bools, sealed unkeyed SHA-256 is consistency not authenticity; dispatch_audit/dispatch_watch re-derive receipts present-or-null, dirty advisory never gated, ack/watch/audit never a fix, fixture never live, forged claims refused rehashed; dispatch_audit_watch_delivery is receipt-only over HTTP, sends only a re-derived delivery-due (medium+) watch via a sender injected in-process, clean watch never sent, dedupe/cooldown suppress repeats, delivery never a fix; caps refused named, secrets refused without echo)",
+    "GET /v1/devon/agent-society": "Agent-society team OS status/roster/claim/heartbeat/handover/debate/roles/vote/decision_log/escalate/dispatch/watch/seal/verify/dispatch_audit_verify/dispatch_watch_verify/dispatch_audit_watch_delivery_verify/dispatch_delivery_audit_verify/dispatch_delivery_watch_verify (?action=status | ?q=team+roster; ack/watch/audit never a fix, fixture never live, dissent preserved, breaker rotates, dispatch receipt-only over HTTP, audit/watch/delivery/delivery-audit/delivery-watch POST-only, verify pure-read)",
+    "POST /v1/devon/agent-society": "Agent-society receipts (JSON {action, members, lane, claimant, files, existing_claims, positions, votes, quorum, decisions, entry, issue, severity, owner, proof, receipt, recipient, contact, message, dedupe_key, cooldown_s, prior_dispatches, prior_watches, receipts, claimed_totals, prior_audit, current_audit, watch_receipt, prior_deliveries, dry_run, acknowledged}; dispatch is receipt-only over HTTP -- sending needs a sender injected in-process, never named in input; recipients masked, dedupe/cooldown suppress repeats, strict bools, sealed unkeyed SHA-256 is consistency not authenticity; dispatch_audit/dispatch_watch re-derive receipts present-or-null, dirty advisory never gated, ack/watch/audit never a fix, fixture never live, forged claims refused rehashed; dispatch_audit_watch_delivery is receipt-only over HTTP, sends only a re-derived delivery-due (medium+) watch via a sender injected in-process, clean watch never sent, dedupe/cooldown suppress repeats, delivery never a fix; dispatch_delivery_audit/dispatch_delivery_watch re-derive delivery receipts present-or-null, due-but-unsent advisory medium, dirty never gated, ack/watch/audit/delivery never a fix, fixture never live, forged claims refused rehashed, sends nothing; caps refused named, secrets refused without echo)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2805,11 +2805,15 @@ class DevonEndpoints:
         if request.handler.command != "POST" and \
                 (params.get("action") or "").strip().lower() \
                 in ("dispatch_audit", "dispatch_watch",
-                    "dispatch_audit_watch_delivery"):
+                    "dispatch_audit_watch_delivery",
+                    "dispatch_delivery_audit",
+                    "dispatch_delivery_watch"):
             raise HttpError(
                 400, "bad_input",
                 "dispatch_audit/dispatch_watch/"
-                "dispatch_audit_watch_delivery are "
+                "dispatch_audit_watch_delivery/"
+                "dispatch_delivery_audit/"
+                "dispatch_delivery_watch are "
                 "POST-only; verify actions are pure-read")
         out = society_tool.agent_society(
             action=(params.get("action") or "status").strip(),
