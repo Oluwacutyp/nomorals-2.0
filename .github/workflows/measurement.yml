@@ -47,6 +47,7 @@ on:
       - tests/test_plain_word_overlay_audit_watch_delivery12_audit.py
       - tests/test_plain_word_overlay_audit_watch_delivery13.py
       - tests/test_plain_word_overlay_audit_watch_delivery13_audit.py
+      - tests/test_plain_word_overlay_audit_watch_delivery14.py
       - tests/test_graph_declarations.py
       - tests/test_temp_comms.py
       - tests/test_temp_comms.py
@@ -103,6 +104,7 @@ on:
       - tests/test_plain_word_overlay_audit_watch_delivery12_audit.py
       - tests/test_plain_word_overlay_audit_watch_delivery13.py
       - tests/test_plain_word_overlay_audit_watch_delivery13_audit.py
+      - tests/test_plain_word_overlay_audit_watch_delivery14.py
       - tests/test_graph_declarations.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
