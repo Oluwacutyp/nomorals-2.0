@@ -46,6 +46,17 @@ invented:
 - ``transit_trip`` — one trip by id (MOTIS v6 trip): legs,
   intermediate stops with scheduled vs predicted times, delays,
   track changes, cancellations, leg alerts.
+- ``transit_reroute`` — disruption reroute over the same MOTIS
+  plan pool as ``transit_route``: cancelled trip/route/stop
+  inputs, a delay threshold, and alert severity/effect filters
+  hard-exclude or penalise disrupted legs (named per leg),
+  alternatives are scored/ranked by arrival, duration,
+  transfers, walking, and delay risk with transparent weights,
+  and the best reroute is compared against the earliest-arrival
+  baseline. Filtering is local over the itineraries MOTIS
+  returned; a clean alternative MOTIS did not return is
+  invisible here, and all-disrupted/empty is named honestly,
+  never invented service.
 - ``isochrone`` — reachability contours by deterministic local
   computation over one OSRM table request: sampled grid durations,
   per-contour reachable cells, cell-count area estimate, compass
@@ -103,6 +114,7 @@ ACTIONS = ("status", "sources", "geocode", "reverse", "places",
            "route", "matrix", "nearest", "transit_route",
            "transit_stops", "transit_departures",
            "transit_alerts", "transit_vehicles", "transit_trip",
+           "transit_reroute",
            "isochrone",
            "reachable", "element", "compound",
            "formula", "molar_mass", "constants", "convert",
@@ -134,6 +146,9 @@ _SOURCES = {
     "transit_vehicles": "Transitous MOTIS map trips segments "
                         "(GTFS, keyless)",
     "transit_trip": "Transitous MOTIS v6 trip (GTFS, keyless)",
+    "transit_reroute": "local disruption scoring over "
+                       "Transitous MOTIS plan pool (GTFS + "
+                       "GTFS-RT alerts, keyless)",
     "isochrone": "local sampled-grid hull over OSRM table",
     "reachable": "local composition over Overpass + OSRM table",
     "element": "local periodic table (standard atomic weights)",
@@ -944,6 +959,9 @@ def _transit_route(origin_pt: tuple, dest_pt: tuple,
             stops = leg.get("intermediateStops") or []
             legs.append({
                 "mode": leg.get("mode"),
+                "trip_id": leg.get("tripId"),
+                "route_id": leg.get("routeId"),
+                "trip_short_name": leg.get("tripShortName"),
                 "route_short_name": leg.get("routeShortName"),
                 "route_long_name": leg.get("routeLongName")
                 or None,
@@ -968,8 +986,11 @@ def _transit_route(origin_pt: tuple, dest_pt: tuple,
                 "intermediate_stops_truncated_named":
                     len(stops) > 25,
                 "alerts": [
-                    _alert_row(a, "transit_route", now, None)
+                    _alert_row(a, "transit_route", now,
+                               _iso_to_epoch(depart_at))
                     for a in (leg.get("alerts") or [])[:10]],
+                "alerts_truncated_named":
+                    len(leg.get("alerts") or []) > 10,
                 "provenance": _prov("transit_route", now)})
         itineraries.append({
             "duration_s": itin.get("duration"),
@@ -1658,6 +1679,389 @@ def _transit_trip(trip_id: str, fetch: Callable,
                      "timestamp reason")}
 
 
+# ── disruption reroute over the MOTIS plan pool ──────────────────
+# One plan request (the existing transit_route rung, pool capped
+# at MAX_ITINERARIES); disruption filtering/scoring is local and
+# derived, labelled as such. MOTIS plan takes no exclusion list
+# through this organ, so an alternative MOTIS did not return is
+# invisible: that gap is named in every result, and an
+# all-disrupted or empty pool is reported, never papered over
+# with invented service.
+MAX_DISRUPTION_ENTRIES = 20
+MAX_DELAY_THRESHOLD_S = 7200
+_REROUTE_WEIGHTS = {
+    "transfer_penalty_s": 300,
+    "walking_duration_factor": 0.5,
+    "delay_over_threshold_base_s": 300,
+    "scheduled_only_leg_risk_s": 60,
+    "alert_penalty_s": {"SEVERE": 900, "WARNING": 450,
+                        "INFO": 120, "UNKNOWN_SEVERITY": 300,
+                        "absent_named": 300},
+    "alert_effect_bonus_s": {"NO_SERVICE": 900,
+                             "SIGNIFICANT_DELAYS": 450,
+                             "REDUCED_SERVICE": 300,
+                             "DETOUR": 180},
+    "alert_penalty_cap_s": 1800,
+}
+
+
+def _parse_csv_list(name: str, value: Any, max_chars: int,
+                    no_whitespace: bool = False) -> list | dict:
+    if value is None or (isinstance(value, str)
+                         and not value.strip()):
+        return []
+    if isinstance(value, (list, tuple)):
+        parts = [str(v).strip() for v in value]
+    elif isinstance(value, str):
+        parts = [v.strip() for v in value.split(",")]
+    else:
+        return _bad(f"{name} must be a comma-separated string")
+    parts = [v for v in parts if v]
+    if len(parts) > MAX_DISRUPTION_ENTRIES:
+        return _bad(f"{name} must be <="
+                    f"{MAX_DISRUPTION_ENTRIES} entries, got "
+                    f"{len(parts)} (refused, not truncated)")
+    for part in parts:
+        if len(part) > max_chars:
+            return _bad(f"{name} entry must be <= {max_chars} "
+                        f"chars: {part[:40]!r}...")
+        if no_whitespace and any(c.isspace() for c in part):
+            return _bad(f"{name} entry {part!r} must have no "
+                        "whitespace (ids, not names)")
+    if len(parts) != len(set(parts)):
+        return _bad(f"{name} must not repeat entries")
+    return parts
+
+
+def _parse_vocab_list(name: str, value: Any,
+                      vocab: frozenset) -> list | dict:
+    parts = _parse_csv_list(name, value, 40)
+    if isinstance(parts, dict):
+        return parts
+    parts = [v.upper().replace(" ", "_") for v in parts]
+    bad = [v for v in parts if v not in vocab]
+    if bad:
+        return _bad(f"unknown {name} value(s) {bad}; "
+                    "vocabulary: " + ",".join(sorted(vocab)))
+    if len(parts) != len(set(parts)):
+        return _bad(f"{name} must not repeat entries")
+    return parts
+
+
+def _parse_bool(name: str, value: Any,
+                default: bool = True) -> bool | dict:
+    if value is None or (isinstance(value, str)
+                         and not value.strip()):
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes"):
+            return True
+        if low in ("false", "0", "no"):
+            return False
+    return _bad(f"{name} must be true or false, got {value!r}")
+
+
+def _leg_disruptions(leg: dict, cancelled_trips: list,
+                     cancelled_routes: list,
+                     cancelled_stops: list,
+                     severities: list,
+                     effects: list) -> list[dict]:
+    """Hard disruption reasons for one leg, each named with the
+    input that matched. Alert filters only hard-match when the
+    caller supplied them; unfiltered alerts are soft penalty."""
+    reasons = []
+    if leg.get("cancelled"):
+        reasons.append({"kind": "leg_cancelled_by_feed",
+                        "matched": leg.get("trip_id")})
+    if leg.get("trip_id") and \
+            leg["trip_id"] in cancelled_trips:
+        reasons.append({"kind": "cancelled_trip",
+                        "matched": leg["trip_id"]})
+    route_keys = {str(leg.get(k)).lower() for k in
+                  ("route_short_name", "route_long_name",
+                   "route_id") if leg.get(k)}
+    for route in cancelled_routes:
+        if route.lower() in route_keys:
+            reasons.append({"kind": "cancelled_route",
+                            "matched": route})
+    places = [leg.get("from") or {}, leg.get("to") or {}] + \
+        list(leg.get("intermediate_stops") or [])
+    stop_keys = set()
+    for place in places:
+        for key in ("stop_id", "parent_id", "name"):
+            if place.get(key):
+                stop_keys.add(str(place[key]).lower())
+    for stop in cancelled_stops:
+        if stop.lower() in stop_keys:
+            reasons.append({"kind": "cancelled_stop",
+                            "matched": stop})
+    for alert in leg.get("alerts") or []:
+        if severities and alert.get("severity_level") \
+                in severities:
+            reasons.append({
+                "kind": "alert_severity_filter",
+                "matched": alert["severity_level"],
+                "alert_header": alert.get("header_text")})
+        if effects and alert.get("effect") in effects:
+            reasons.append({
+                "kind": "alert_effect_filter",
+                "matched": alert["effect"],
+                "alert_header": alert.get("header_text")})
+    return reasons
+
+
+def _score_itinerary(itin: dict, depart_epoch: float | None,
+                     delay_threshold_s: int,
+                     now: float) -> dict:
+    legs = itin.get("legs") or []
+    walking_m = walking_s = 0.0
+    delay_risk = alert_penalty = 0
+    realtime_legs = scheduled_only = delay_unknown = 0
+    max_delay = None
+    for leg in legs:
+        if (leg.get("mode") or "").upper() == "WALK":
+            walking_m += leg.get("distance_m") or 0
+            walking_s += leg.get("duration_s") or 0
+            continue
+        if leg.get("real_time"):
+            realtime_legs += 1
+        else:
+            scheduled_only += 1
+        delays = [d for d in (
+            _delay_s(leg.get("start_time"),
+                     leg.get("scheduled_start_time")),
+            _delay_s(leg.get("end_time"),
+                     leg.get("scheduled_end_time")))
+            if d is not None]
+        if delays:
+            leg_delay = max(delays)
+            max_delay = leg_delay if max_delay is None \
+                else max(max_delay, leg_delay)
+            if leg_delay >= delay_threshold_s and \
+                    leg_delay > 0:
+                delay_risk += (
+                    _REROUTE_WEIGHTS[
+                        "delay_over_threshold_base_s"]
+                    + (leg_delay - delay_threshold_s))
+        elif leg.get("real_time"):
+            delay_unknown += 1
+        for alert in leg.get("alerts") or []:
+            sev = alert.get("severity_level")
+            alert_penalty += _REROUTE_WEIGHTS[
+                "alert_penalty_s"][
+                    sev if sev else "absent_named"]
+            alert_penalty += _REROUTE_WEIGHTS[
+                "alert_effect_bonus_s"].get(
+                    alert.get("effect"), 0)
+    alert_penalty = min(
+        alert_penalty,
+        _REROUTE_WEIGHTS["alert_penalty_cap_s"])
+    scheduled_risk = scheduled_only * _REROUTE_WEIGHTS[
+        "scheduled_only_leg_risk_s"]
+    arrival_epoch = _iso_to_epoch(itin.get("end_time"))
+    elapsed = None
+    if arrival_epoch is not None and depart_epoch is not None:
+        elapsed = int(round(arrival_epoch - depart_epoch))
+    base = elapsed if elapsed is not None \
+        else (itin.get("duration_s") or 0)
+    transfers = itin.get("transfers")
+    transfer_penalty = (transfers or 0) * _REROUTE_WEIGHTS[
+        "transfer_penalty_s"]
+    walking_penalty = int(round(
+        walking_s * _REROUTE_WEIGHTS[
+            "walking_duration_factor"]))
+    disruption_penalty = delay_risk + alert_penalty \
+        + scheduled_risk
+    return {
+        "score_s": int(base + transfer_penalty
+                       + walking_penalty
+                       + disruption_penalty),
+        "elapsed_to_arrival_s": elapsed,
+        "duration_s": itin.get("duration_s"),
+        "arrival": itin.get("end_time"),
+        "departure": itin.get("start_time"),
+        "transfers": transfers,
+        "transfer_penalty_s": transfer_penalty,
+        "walking_distance_m": round(walking_m, 1),
+        "walking_duration_s": int(walking_s),
+        "walking_penalty_s": walking_penalty,
+        "delay_risk_penalty_s": delay_risk,
+        "max_leg_delay_s": max_delay,
+        "delay_unknown_realtime_legs_named": delay_unknown,
+        "alert_penalty_s": alert_penalty,
+        "scheduled_only_risk_penalty_s": scheduled_risk,
+        "disruption_penalty_s": disruption_penalty,
+        "real_time_legs_named": realtime_legs,
+        "scheduled_only_legs_named": scheduled_only,
+        "time_basis": ("real_time legs carry predicted times; "
+                       "scheduled_only legs are timetable "
+                       "only and their delay is unknown, "
+                       "penalised as risk, never assumed "
+                       "on time"),
+        "provenance": _prov(
+            "transit_reroute", now,
+            note="derived local score over MOTIS plan pool; "
+                 "weights in scoring_weights")}
+
+
+def _transit_reroute(origin_pt: tuple, dest_pt: tuple,
+                     origin_name: str, dest_name: str,
+                     depart_at: str, modes: list[str],
+                     limit: int, disruption: dict,
+                     fetch: Callable, now: float) -> dict:
+    pool = _transit_route(
+        origin_pt, dest_pt, origin_name, dest_name, depart_at,
+        modes, MAX_ITINERARIES, fetch, now)
+    itineraries = pool["itineraries"]
+    depart_epoch = _iso_to_epoch(depart_at)
+    scored = []
+    for index, itin in enumerate(itineraries):
+        leg_reasons = []
+        for leg_index, leg in enumerate(itin["legs"]):
+            reasons = _leg_disruptions(
+                leg, disruption["cancelled_trips"],
+                disruption["cancelled_routes"],
+                disruption["cancelled_stops"],
+                disruption["alert_severities"],
+                disruption["alert_effects"])
+            if reasons:
+                leg_reasons.append({
+                    "leg_index": leg_index,
+                    "mode": leg.get("mode"),
+                    "route_short_name":
+                        leg.get("route_short_name"),
+                    "trip_id": leg.get("trip_id"),
+                    "reasons": reasons,
+                    "provenance": _prov(
+                        "transit_reroute", now)})
+        score = _score_itinerary(
+            itin, depart_epoch,
+            disruption["delay_threshold_s"], now)
+        if leg_reasons and not disruption["exclude_disrupted"]:
+            # Penalise-instead-of-exclude mode: hard reasons
+            # become a heavy named penalty, never silent.
+            score["hard_disruption_penalty_s"] = \
+                3600 * len(leg_reasons)
+            score["score_s"] += \
+                score["hard_disruption_penalty_s"]
+            score["disruption_penalty_s"] += \
+                score["hard_disruption_penalty_s"]
+        else:
+            score["hard_disruption_penalty_s"] = 0
+        scored.append({
+            "pool_index": index,
+            "disrupted_named": bool(leg_reasons),
+            "disrupted_legs": leg_reasons,
+            "score": score,
+            "itinerary": itin,
+            "provenance": _prov("transit_reroute", now)})
+    # Baseline: earliest arrival in the unfiltered pool (ties:
+    # shorter duration), whether or not it is disrupted.
+    baseline = None
+    if scored:
+        baseline = min(scored, key=lambda r: (
+            r["score"]["arrival"] or "9999",
+            r["score"]["duration_s"] or 10 ** 9,
+            r["pool_index"]))
+    excluded = [r for r in scored if r["disrupted_named"]
+                and disruption["exclude_disrupted"]]
+    excluded_idx = {r["pool_index"] for r in excluded}
+    candidates = [r for r in scored
+                  if r["pool_index"] not in excluded_idx]
+    candidates.sort(key=lambda r: (r["score"]["score_s"],
+                                   r["score"]["arrival"]
+                                   or "9999",
+                                   r["pool_index"]))
+    alternatives = []
+    for rank, row in enumerate(candidates[:limit], 1):
+        out = dict(row)
+        out["rank"] = rank
+        out["is_baseline_named"] = baseline is not None and \
+            row["pool_index"] == baseline["pool_index"]
+        alternatives.append(out)
+    delta = None
+    if baseline is not None and alternatives:
+        best, base = alternatives[0]["score"], \
+            baseline["score"]
+        def _diff(key):
+            if best.get(key) is None or \
+                    base.get(key) is None:
+                return None
+            return best[key] - base[key]
+        arrival_delta = None
+        b_arr = _iso_to_epoch(best["arrival"])
+        base_arr = _iso_to_epoch(base["arrival"])
+        if b_arr is not None and base_arr is not None:
+            arrival_delta = int(round(b_arr - base_arr))
+        delta = {
+            "best_is_baseline_named":
+                alternatives[0]["is_baseline_named"],
+            "arrival_delta_s": arrival_delta,
+            "duration_delta_s": _diff("duration_s"),
+            "elapsed_to_arrival_delta_s":
+                _diff("elapsed_to_arrival_s"),
+            "transfers_delta": _diff("transfers"),
+            "walking_distance_delta_m":
+                _diff("walking_distance_m"),
+            "walking_duration_delta_s":
+                _diff("walking_duration_s"),
+            "score_delta_s": _diff("score_s"),
+            "disruption_penalty_delta_s":
+                _diff("disruption_penalty_s"),
+            "note": ("positive = reroute costs more than the "
+                     "earliest-arrival baseline; zero with "
+                     "best_is_baseline_named means the "
+                     "baseline already survives the "
+                     "disruption inputs"),
+            "provenance": _prov("transit_reroute", now)}
+    all_disrupted = bool(scored) and not candidates
+    return {
+        "ok": True, "action": "transit_reroute",
+        "origin": pool["origin"],
+        "destination": pool["destination"],
+        "depart_at": depart_at, "modes": modes,
+        "disruption_inputs": disruption,
+        "scoring_weights": _REROUTE_WEIGHTS,
+        "pool_itineraries_named": len(scored),
+        "pool_returned_by_rung_named":
+            pool["itineraries_returned_by_rung_named"],
+        "pool_cap_named": MAX_ITINERARIES,
+        "baseline": (None if baseline is None else {
+            "pool_index": baseline["pool_index"],
+            "disrupted_named": baseline["disrupted_named"],
+            "disrupted_legs": baseline["disrupted_legs"],
+            "score": baseline["score"],
+            "itinerary": baseline["itinerary"],
+            "definition": ("earliest-arrival itinerary in "
+                           "the unfiltered MOTIS pool"),
+            "provenance": _prov("transit_reroute", now)}),
+        "count": len(alternatives),
+        "alternatives": alternatives,
+        "alternatives_truncated_named":
+            len(candidates) > limit,
+        "excluded_count_named": len(excluded),
+        "excluded": excluded,
+        "empty_named": len(scored) == 0,
+        "all_disrupted_named": all_disrupted,
+        "baseline_vs_reroute_delta": delta,
+        "coverage_note": (
+            "alternatives are filtered/scored locally over "
+            "the itineraries MOTIS returned for this "
+            "departure; no exclusion list is sent to MOTIS, "
+            "so a clean alternative outside the returned "
+            "pool is invisible here. Empty or all-disrupted "
+            "is not proof no service exists and no service "
+            "is invented. Transitous coverage is GTFS-feed "
+            "dependent; alerts are feed attachments and "
+            "their absence is not proof of no disruption"),
+        "provenance": _prov(
+            "transit_reroute", now,
+            note="one MOTIS plan request via transit_route "
+                 "rung; scoring/filtering derived locally")}
+
 
 def _parse_contours(contours: str) -> list[int] | dict:
     text = (contours or "15,30").strip()
@@ -2028,6 +2432,31 @@ def parse_ask(text: str) -> dict[str, Any]:
                        ("bike", "bike"), ("cycl", "bike")):
         if word in low:
             profile = prof
+    m = re.search(
+        r"(?:transit\s+)?(?:reroute|alternative(?:s)?|"
+        r"another way)\s+(?:transit\s+)?from\s+(.+?)\s+to\s+"
+        r"(.+?)(?:\s+(?:avoiding|without|if)\s+(?:route|trip|"
+        r"stop)\s+(.+))?$", t, re.I)
+    if m:
+        out = {"action": "transit_reroute",
+               "origin": m.group(1).strip(),
+               "destination": m.group(2).strip()}
+        clause = re.search(
+            r"\s+(?:avoiding|without|if)\s+"
+            r"(route|trip|stop)\s+(.+)$", t, re.I)
+        if clause:
+            kind = clause.group(1).lower()
+            value = clause.group(2).strip()
+            value = re.sub(r"\s+is cancelled$", "", value,
+                           flags=re.I)
+            out[{"route": "cancelled_routes",
+                 "trip": "cancelled_trips",
+                 "stop": "cancelled_stops"}[kind]] = value
+            out["destination"] = re.sub(
+                r"\s+(?:avoiding|without|if)\s+"
+                r"(?:route|trip|stop)\s+.+$", "",
+                out["destination"], flags=re.I).strip()
+        return out
     m = re.search(r"(?:transit\s+)?(?:alerts|disruptions) "
                   r"(?:at|for|near)\s+(.+)$", t, re.I)
     if m and not re.search(r"\d+\s*,\s*\d+", m.group(1)):
@@ -2148,7 +2577,10 @@ def parse_ask(text: str) -> dict[str, Any]:
     m = re.search(r"brief (?:for|on)\s+(.+)$", t, re.I)
     if m:
         return {"action": "brief", "query": m.group(1).strip()}
-    return _bad("could not parse ask; try 'alerts at Amsterdam Centraal', 'vehicles near "
+    return _bad("could not parse ask; try 'reroute from "
+                "Berlin Hauptbahnhof to Alexanderplatz "
+                "avoiding route S5', 'alerts at Amsterdam "
+                "Centraal', 'vehicles near "
                 "52.52, 13.405', 'transit from Berlin "
                 "Hauptbahnhof to Alexanderplatz', 'departures "
                 "from Alexanderplatz', 'isochrone 15,30 minutes "
@@ -2172,6 +2604,13 @@ def route_place_chem(action: str = "status", query: str = "",
                      contours: str = "", modes: str = "",
                      grid: Any = 9, route_name: str = "",
                      trip_id: str = "",
+                     cancelled_trips: Any = "",
+                     cancelled_routes: Any = "",
+                     cancelled_stops: Any = "",
+                     delay_threshold_s: Any = 300,
+                     alert_severities: Any = "",
+                     alert_effects: Any = "",
+                     exclude_disrupted: Any = True,
                      fetch: Callable | None = None,
                      now: float | None = None) -> dict[str, Any]:
     fetch = fetch or _fetch_json
@@ -2211,7 +2650,13 @@ def route_place_chem(action: str = "status", query: str = "",
                          "vehicle_radius_m":
                              MAX_VEHICLE_RADIUS_M,
                          "vehicle_window_minutes":
-                             MAX_VEHICLE_WINDOW_MIN},
+                             MAX_VEHICLE_WINDOW_MIN,
+                         "reroute_pool_itineraries":
+                             MAX_ITINERARIES,
+                         "disruption_entries_per_list":
+                             MAX_DISRUPTION_ENTRIES,
+                         "delay_threshold_s":
+                             MAX_DELAY_THRESHOLD_S},
                 "provenance": {"organ": "route_place_chem",
                                "action": "status",
                                "retrieved_at": now}}
@@ -2291,26 +2736,78 @@ def route_place_chem(action: str = "status", query: str = "",
         if action in ("transit_route", "transit_stops",
                       "transit_departures", "transit_alerts",
                       "transit_vehicles", "transit_trip",
+                      "transit_reroute",
                       "isochrone", "reachable"):
             mode_list = _parse_modes(modes)
             if isinstance(mode_list, dict):
                 return mode_list
+            if action == "transit_reroute" and not (
+                    depart_at and str(depart_at).strip()):
+                return _bad(
+                    "transit_reroute depart_at is required "
+                    "with a timezone (Z or +HH:MM); a "
+                    "disruption decision needs an explicit "
+                    "departure instant, not a defaulted now")
             depart = _parse_depart_at(depart_at, now)
             if isinstance(depart, dict):
                 return depart
-            if action == "transit_route":
+            if action in ("transit_route", "transit_reroute"):
                 if lim > MAX_ITINERARIES:
                     return _bad(
-                        f"transit_route limit must be "
+                        f"{action} limit must be "
                         f"1..{MAX_ITINERARIES}, got {lim}")
+                disruption = None
+                if action == "transit_reroute":
+                    disruption = {}
+                    for name, value, chars, nws in (
+                            ("cancelled_trips",
+                             cancelled_trips, 300, True),
+                            ("cancelled_routes",
+                             cancelled_routes, 100, False),
+                            ("cancelled_stops",
+                             cancelled_stops, 200, False)):
+                        parsed_list = _parse_csv_list(
+                            name, value, chars, nws)
+                        if isinstance(parsed_list, dict):
+                            return parsed_list
+                        disruption[name] = parsed_list
+                    for name, value, vocab in (
+                            ("alert_severities",
+                             alert_severities,
+                             _ALERT_SEVERITIES),
+                            ("alert_effects", alert_effects,
+                             _ALERT_EFFECTS)):
+                        parsed_list = _parse_vocab_list(
+                            name, value, vocab)
+                        if isinstance(parsed_list, dict):
+                            return parsed_list
+                        disruption[name] = parsed_list
+                    threshold = _int(
+                        "delay_threshold_s",
+                        delay_threshold_s, 0,
+                        MAX_DELAY_THRESHOLD_S)
+                    if isinstance(threshold, dict):
+                        return threshold
+                    disruption["delay_threshold_s"] = threshold
+                    exclude = _parse_bool(
+                        "exclude_disrupted",
+                        exclude_disrupted, True)
+                    if isinstance(exclude, dict):
+                        return exclude
+                    disruption["exclude_disrupted"] = exclude
                 if points:
                     pts = _parse_points(points)
                     if isinstance(pts, dict):
                         return pts
                     if len(pts) != 2:
-                        return _bad("transit_route points must "
+                        return _bad(f"{action} points must "
                                     "be exactly 2 'lat,lon' "
                                     "entries")
+                    if action == "transit_reroute":
+                        return _transit_reroute(
+                            pts[0], pts[1], origin,
+                            destination, depart, mode_list,
+                            lim, disruption, fetch, now)
                     return _transit_route(
                         pts[0], pts[1], origin, destination,
                         depart, mode_list, lim, fetch, now)
@@ -2329,6 +2826,11 @@ def route_place_chem(action: str = "status", query: str = "",
                     ends.append((float(found["lat"]),
                                  float(found["lon"])))
                     names.append(found.get("name") or q)
+                if action == "transit_reroute":
+                    return _transit_reroute(
+                        ends[0], ends[1], names[0], names[1],
+                        depart, mode_list, lim, disruption,
+                        fetch, now)
                 return _transit_route(
                     ends[0], ends[1], names[0], names[1],
                     depart, mode_list, lim, fetch, now)
@@ -2579,7 +3081,8 @@ def register(registry: Any) -> None:
             "(Nominatim/Overpass OSM), car/foot/bike routing, "
             "duration-distance matrix, nearest road (OSRM), "
             "public transit itineraries/stops/departures/"
-            "alerts/vehicles/trip-updates (Transitous MOTIS "
+            "alerts/vehicles/trip-updates/reroute "
+            "(Transitous MOTIS "
             "GTFS+GTFS-RT, keyless; alerts composed from v6 "
             "stoptimes attachments, empty never proof none "
             "exist; vehicles are trip segments, not GPS), "
@@ -2595,13 +3098,16 @@ def register(registry: Any) -> None:
             "H2SO4', 'convert 5 miles to km', 'transit from "
             "Berlin Hauptbahnhof to Alexanderplatz', "
             "'departures from Alexanderplatz', 'alerts at "
-            "Amsterdam Centraal', 'vehicles near 52.52, "
+            "Amsterdam Centraal', 'reroute from Berlin "
+            "Hauptbahnhof to Alexanderplatz avoiding route "
+            "S5', 'vehicles near 52.52, "
             "13.405', 'isochrone "
             "15,30 minutes walk from 52.52, 13.405'. Actions: "
             "status|sources|geocode|reverse|places|route|"
             "matrix|nearest|transit_route|transit_stops|"
             "transit_departures|transit_alerts|"
-            "transit_vehicles|transit_trip|isochrone|"
+            "transit_vehicles|transit_trip|"
+            "transit_reroute|isochrone|"
             "reachable|element|"
             "compound|formula|molar_mass|constants|convert|"
             "brief|ask."),
@@ -2621,6 +3127,7 @@ def register(registry: Any) -> None:
             "transit_alerts": Capability.NET_OUT,
             "transit_vehicles": Capability.NET_OUT,
             "transit_trip": Capability.NET_OUT,
+            "transit_reroute": Capability.NET_OUT,
             "isochrone": Capability.NET_OUT,
             "reachable": Capability.NET_OUT,
             "element": Capability.MEM_READ,
@@ -2642,6 +3149,7 @@ def register(registry: Any) -> None:
                         "geo.transit_alert",
                         "geo.transit_vehicle",
                         "geo.transit_trip_update",
+                        "geo.transit_reroute",
                         "geo.isochrone", "geo.reachability",
                         "chem.element", "chem.compound",
                         "science.constant", "science.conversion"],
@@ -2655,7 +3163,8 @@ def register(registry: Any) -> None:
                       "route|matrix|nearest|transit_route|"
                       "transit_stops|transit_departures|"
                       "transit_alerts|transit_vehicles|"
-                      "transit_trip|isochrone|reachable|"
+                      "transit_trip|transit_reroute|"
+                      "isochrone|reachable|"
                       "element|compound|"
                       "formula|molar_mass|constants|convert|"
                       "brief|ask",
@@ -2685,6 +3194,20 @@ def register(registry: Any) -> None:
             "grid": "int — isochrone grid 5|7|9|11",
             "route_name": "str — alerts route filter e.g. S5",
             "trip_id": "str — Transitous trip id, transit_trip",
+            "cancelled_trips": "str — csv trip ids to exclude, "
+                      "transit_reroute",
+            "cancelled_routes": "str — csv route names/ids to exclude, "
+                      "transit_reroute",
+            "cancelled_stops": "str — csv stop ids/names to exclude, "
+                      "transit_reroute",
+            "delay_threshold_s": "int — delay risk threshold 0..7200, "
+                      "transit_reroute",
+            "alert_severities": "str — csv severity filter vocabulary, "
+                      "transit_reroute",
+            "alert_effects": "str — csv effect filter vocabulary, "
+                      "transit_reroute",
+            "exclude_disrupted": "bool — exclude hard-disrupted (default true) or penalise, "
+                      "transit_reroute",
         },
         examples=["route from Lagos to Ibadan",
                   "pharmacies near 6.52, 3.38",
@@ -2697,6 +3220,8 @@ def register(registry: Any) -> None:
                   "Alexanderplatz",
                   "departures from Alexanderplatz",
                   "alerts at Amsterdam Centraal",
+                  "reroute from Berlin Hauptbahnhof to "
+                  "Alexanderplatz avoiding route S5",
                   "vehicles near 52.52, 13.405",
                   "isochrone 15,30 minutes walk from "
                   "52.52, 13.405",
@@ -2716,7 +3241,14 @@ def register(registry: Any) -> None:
             stop_id: str = "", minutes: Any = 15,
             contours: str = "", modes: str = "",
             grid: Any = 9, route_name: str = "",
-            trip_id: str = "") -> dict[str, Any]:
+            trip_id: str = "",
+            cancelled_trips: Any = "",
+            cancelled_routes: Any = "",
+            cancelled_stops: Any = "",
+            delay_threshold_s: Any = 300,
+            alert_severities: Any = "",
+            alert_effects: Any = "",
+            exclude_disrupted: Any = True) -> dict[str, Any]:
         return route_place_chem(
             action=action, query=query, text=text,
             latitude=latitude, longitude=longitude,
@@ -2728,4 +3260,11 @@ def register(registry: Any) -> None:
             depart_at=depart_at, stop_id=stop_id,
             minutes=minutes, contours=contours, modes=modes,
             grid=grid, route_name=route_name,
-            trip_id=trip_id)
+            trip_id=trip_id,
+            cancelled_trips=cancelled_trips,
+            cancelled_routes=cancelled_routes,
+            cancelled_stops=cancelled_stops,
+            delay_threshold_s=delay_threshold_s,
+            alert_severities=alert_severities,
+            alert_effects=alert_effects,
+            exclude_disrupted=exclude_disrupted)
