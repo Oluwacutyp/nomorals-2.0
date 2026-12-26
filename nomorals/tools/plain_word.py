@@ -49,7 +49,9 @@ from datetime import datetime, timezone
 from collections import Counter
 from typing import Any
 
-__all__ = ["plan_learned_recovery_audit_watch_delivery",
+__all__ = ["execute_learned_recovery_audit_watch_delivery",
+           "verify_learned_recovery_audit_watch_delivery_receipt",
+           "plan_learned_recovery_audit_watch_delivery",
            "verify_learned_recovery_audit_watch_delivery",
            "watch_learned_recovery_audit",
            "verify_learned_recovery_audit_watch_receipt",
@@ -6037,3 +6039,230 @@ def register(registry: Any) -> None:
             if hasattr(registry, "_tools") else None
         return plain_word(action=action, text=text, surface=surface,
                           max_candidates=max_candidates, specs=specs)
+
+
+_WATCH_DELIVERY_SENDER_KINDS = frozenset({"host", "fixture"})
+_WATCH_DELIVERY_ACK_KEYS = frozenset({"ack_ref"})
+
+
+def _watch_delivery_execute_refuse(error_kind):
+    return {"ok": False, "status": "refused",
+            "error_kind": error_kind,
+            "delivery": "not_attempted_no_external_send",
+            "external_send_performed": False,
+            "proof_level": "encoded", "fixed": False,
+            "resolved": False}
+
+
+def execute_learned_recovery_audit_watch_delivery(
+        plan, watch_receipt, *, authorize=False, sender=None,
+        sender_kind=None):
+    """Execute a verified delivery plan via an injected sender.
+
+    Host/brain library only -- no tool/HTTP action reaches
+    this, and this seam holds no socket, file or credential:
+    the caller-injected ``sender`` (pre-bound to its
+    recipient, since the plan carries only a recipient hash)
+    is the only thing that can send. Strict bool authorize;
+    ``sender_kind`` is a closed allowlist. The plan is
+    re-verified against the watch receipt first -- tamper
+    refuses named and the sender is never called. Chunks go
+    in order as ``sender(text, index, count)``; each ack is a
+    bare ref string or a closed ``{"ack_ref": ...}`` mapping,
+    hashed (sha256[:16]) and never echoed. A sender raise, a
+    malformed/oversized ack, or unknown ack keys (secret-
+    shaped or not, never echoed) stops at that chunk with a
+    closed ``error_kind``; the raw error never enters the
+    receipt. Proof honesty: fixture senders stay ``fixture``
+    with ``external_send_performed`` false -- a fixture ack
+    is never live proof; a host sender that acks every chunk
+    earns ``sender_acknowledged`` only, which is ack, not
+    recipient receipt and not fixed -- the store/alert state
+    is unchanged. Partial/failed host attempts keep proof
+    ``encoded``. ``receipt_id`` is an unkeyed sha256 over
+    the canonical core.
+    """
+    if not isinstance(authorize, bool):
+        return _watch_delivery_execute_refuse(
+            "authorize_must_be_bool")
+    if authorize is not True:
+        return _watch_delivery_execute_refuse(
+            "delivery_not_authorized")
+    if sender_kind not in _WATCH_DELIVERY_SENDER_KINDS:
+        return _watch_delivery_execute_refuse(
+            "unknown_sender_kind")
+    if not callable(sender):
+        return _watch_delivery_execute_refuse(
+            "sender_not_callable")
+    checked = verify_learned_recovery_audit_watch_delivery(
+        plan, watch_receipt)
+    if not checked["ok"]:
+        return _watch_delivery_execute_refuse("plan_tampered")
+    chunks = plan["chunks"]
+    if len(chunks) > _WATCH_DELIVERY_CHUNKS_MAX:
+        return _watch_delivery_execute_refuse(
+            "chunk_count_cap_exceeded")
+    ack_hashes = []
+    attempted = 0
+    error_kind = None
+    for chunk in chunks:
+        attempted += 1
+        try:
+            ack = sender(chunk["text"], chunk["index"],
+                         chunk["count"])
+        except Exception:
+            error_kind = "sender_raised"
+            break
+        ref = ack.get("ack_ref") if isinstance(ack, dict) \
+            and set(ack) == _WATCH_DELIVERY_ACK_KEYS else ack
+        if not isinstance(ref, str) or not ref.strip() \
+                or len(ref) > 512:
+            error_kind = "ack_shape_invalid"
+            break
+        ack_hashes.append(hashlib.sha256(
+            ref.encode("utf-8")).hexdigest()[:16])
+    delivered = len(ack_hashes)
+    complete = error_kind is None and delivered == len(chunks)
+    if sender_kind == "fixture":
+        proof = "fixture"
+        external = False
+        status = "fixture_delivered" if complete else \
+            "fixture_partial" if delivered else "fixture_failed"
+    else:
+        proof = "sender_acknowledged" if complete else "encoded"
+        external = attempted > 0
+        status = "sender_acknowledged" if complete else \
+            "partial" if delivered else "failed"
+    core = {
+        "delivery_id": plan["delivery_id"],
+        "watch_id": plan["watch_id"],
+        "watch_status": plan["watch_status"],
+        "alert_count": plan["alert_count"],
+        "channel": plan["channel"],
+        "recipient_hash": plan["recipient_hash"],
+        "sender_kind": sender_kind,
+        "chunk_count": len(chunks),
+        "chunk_hashes": list(plan["chunk_hashes"]),
+        "attempted_chunks": attempted,
+        "acknowledged_chunks": delivered,
+        "ack_hashes": ack_hashes,
+        "error_kind": error_kind,
+        "delivery": "injected_sender_only",
+        "external_send_performed": external,
+        "proof_level": proof,
+        "meaning": "sender_ack_not_fixed",
+        "fixed": False, "resolved": False,
+    }
+    receipt_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
+    return {"ok": complete, "status": status,
+            "receipt_id": receipt_id, **core}
+
+
+def verify_learned_recovery_audit_watch_delivery_receipt(
+        receipt, plan, watch_receipt):
+    """Verify an execution receipt against its plan and watch.
+
+    Re-derives the plan binding and the ``receipt_id`` hash
+    and checks count/proof consistency: fixture receipts
+    claiming external send or live proof, partial receipts
+    claiming ``sender_acknowledged``, softened alert counts,
+    forged fixed/resolved, or unknown keys refuse by name.
+    Verification never re-sends and cannot re-derive ack
+    hashes -- it proves the receipt is internally bound to
+    the verified plan, not that a recipient received
+    anything, and ack is not fixed.
+    """
+    if not isinstance(receipt, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["receipt_not_mapping"]}
+    checked = verify_learned_recovery_audit_watch_delivery(
+        plan, watch_receipt)
+    if not checked["ok"]:
+        return {"ok": False, "status": "refused",
+                "reasons": ["plan_tampered"]}
+    reasons = []
+    expected = {
+        "delivery_id": plan["delivery_id"],
+        "watch_id": plan["watch_id"],
+        "watch_status": plan["watch_status"],
+        "alert_count": plan["alert_count"],
+        "channel": plan["channel"],
+        "recipient_hash": plan["recipient_hash"],
+        "chunk_count": plan["chunk_count"],
+        "chunk_hashes": list(plan["chunk_hashes"]),
+        "delivery": "injected_sender_only",
+        "meaning": "sender_ack_not_fixed",
+        "fixed": False, "resolved": False,
+    }
+    for key, value in expected.items():
+        if receipt.get(key) != value:
+            reasons.append(f"{key}_mismatch")
+    kind = receipt.get("sender_kind")
+    ack_hashes = receipt.get("ack_hashes")
+    attempted = receipt.get("attempted_chunks")
+    acknowledged = receipt.get("acknowledged_chunks")
+    if kind not in _WATCH_DELIVERY_SENDER_KINDS:
+        reasons.append("sender_kind_mismatch")
+    if not isinstance(ack_hashes, list) or any(
+            not isinstance(h, str) or len(h) != 16 or any(
+                c not in "0123456789abcdef" for c in h)
+            for h in ack_hashes or []):
+        reasons.append("ack_hashes_mismatch")
+        ack_hashes = []
+    if acknowledged != len(ack_hashes) \
+            or not isinstance(attempted, int) \
+            or isinstance(attempted, bool) \
+            or attempted < acknowledged \
+            or attempted > plan["chunk_count"]:
+        reasons.append("chunk_counts_mismatch")
+    complete = acknowledged == plan["chunk_count"] \
+        and receipt.get("error_kind") is None
+    if kind == "fixture":
+        if receipt.get("proof_level") != "fixture" \
+                or receipt.get("external_send_performed") \
+                is not False:
+            reasons.append("fixture_proof_mismatch")
+        want_status = "fixture_delivered" if complete else \
+            "fixture_partial" if acknowledged else \
+            "fixture_failed"
+    else:
+        want_proof = "sender_acknowledged" if complete \
+            else "encoded"
+        if receipt.get("proof_level") != want_proof:
+            reasons.append("proof_level_mismatch")
+        if receipt.get("external_send_performed") is not \
+                (isinstance(attempted, int) and attempted > 0):
+            reasons.append("external_send_mismatch")
+        want_status = "sender_acknowledged" if complete else \
+            "partial" if acknowledged else "failed"
+    if receipt.get("status") != want_status \
+            or receipt.get("ok") is not complete:
+        reasons.append("status_mismatch")
+    if receipt.get("error_kind") not in (
+            None, "sender_raised", "ack_shape_invalid"):
+        reasons.append("error_kind_mismatch")
+    core_keys = ("delivery_id", "watch_id", "watch_status",
+                 "alert_count", "channel", "recipient_hash",
+                 "sender_kind", "chunk_count", "chunk_hashes",
+                 "attempted_chunks", "acknowledged_chunks",
+                 "ack_hashes", "error_kind", "delivery",
+                 "external_send_performed", "proof_level",
+                 "meaning", "fixed", "resolved")
+    if all(k in receipt for k in core_keys):
+        core = {k: receipt[k] for k in core_keys}
+        digest = hashlib.sha256(json.dumps(
+            core, sort_keys=True,
+            separators=(",", ":")).encode("utf-8")).hexdigest()
+        if receipt.get("receipt_id") != digest:
+            reasons.append("receipt_id_mismatch")
+    else:
+        reasons.append("receipt_keys_mismatch")
+    if set(receipt) != set(core_keys) | \
+            {"ok", "status", "receipt_id"}:
+        reasons.append("receipt_keys_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": sorted(set(reasons)),
+            "receipt_id": receipt.get("receipt_id")}
