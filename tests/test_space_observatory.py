@@ -1301,7 +1301,61 @@ SMALL_BODY_KIND = {
     "count": 4099}
 
 
+
+ECCENTRIC_PLANETS = [
+    {"pl_name": "HD 7449 b", "hostname": "HD 7449",
+     "pl_orbper": 1270.55195, "pl_orbeccen": 0.752,
+     "pl_rade": 12.6, "sy_dist": 38.662,
+     "disc_year": 2011},
+    {"pl_name": "TOI-969 c", "hostname": "TOI-969",
+     "pl_orbper": 1700.0, "pl_orbeccen": 0.628,
+     "pl_rade": None, "sy_dist": 77.2554,
+     "disc_year": 2022},
+    {"pl_name": "HD 80606 b", "hostname": "HD 80606",
+     "pl_orbper": 111.4367, "pl_orbeccen": 0.933,
+     "pl_rade": 10.2, "sy_dist": 66.0,
+     "disc_year": 2001},
+    "malformed",
+]
+SUPER_EARTH_PLANETS = [
+    {"pl_name": "Kepler-1711 b", "hostname": "Kepler-1711",
+     "pl_orbper": 21.06080055, "pl_rade": 1.923,
+     "pl_bmasse": 4.36, "sy_dist": 590.268,
+     "disc_year": 2021},
+    {"pl_name": "TOI-201 d", "hostname": "TOI-201",
+     "pl_orbper": 5.84889, "pl_rade": 1.39,
+     "pl_bmasse": None, "sy_dist": 113.825,
+     "disc_year": 2026},
+    {"pl_name": "GJ 357 b", "hostname": "GJ 357",
+     "pl_orbper": 3.9306, "pl_rade": 1.22,
+     "pl_bmasse": 1.84, "sy_dist": 9.44,
+     "disc_year": 2019},
+    "malformed",
+]
+IMAGED_PLANETS = [
+    {"pl_name": "HD 143811 AB b",
+     "hostname": "HD 143811 A",
+     "discoverymethod": "Imaging",
+     "pl_orbper": 117000.0, "sy_dist": 136.608,
+     "disc_year": 2025},
+    {"pl_name": "USco1556 b", "hostname": "USco1556 A",
+     "discoverymethod": "Imaging",
+     "pl_orbper": None, "sy_dist": 140.635,
+     "disc_year": 2019},
+    {"pl_name": "Beta Pic b", "hostname": "Beta Pic",
+     "discoverymethod": "Imaging",
+     "pl_orbper": 8000.0, "sy_dist": 19.44,
+     "disc_year": 2008},
+    "malformed",
+]
+
 def fetch(url):
+    if "pl_orbeccen" in url:
+        return ECCENTRIC_PLANETS
+    if "between+1.25" in url:
+        return SUPER_EARTH_PLANETS
+    if "discoverymethod" in url and "Imaging" in url:
+        return IMAGED_PLANETS
     if "pl_orbper+%3C" in url:
         return HOT_JUPITERS
     if "sy_snum+%3E" in url:
@@ -6413,6 +6467,198 @@ class SpaceObservatorySuccessor31Tests(unittest.TestCase):
             self.assertIn(action,
                           captured["parameters"]["action"])
 
+
+
+class SpaceObservatorySuccessor32Tests(unittest.TestCase):
+    """Eccentric + super-earth + imaged planets.
+
+    Fixture shapes mirror live payloads probed
+    2026-12-26 from exoplanetarchive pscomppars
+    pl_orbeccen>=0.6 (109 rows, 19007 bytes),
+    pl_rade 1.25..2 + pl_orbper<100 (1204 rows,
+    209715 bytes, inside sealed 1MB rung cap,
+    cap not raised) and discoverymethod=Imaging
+    (99 rows, 15204 bytes); injected evidence
+    must read injected_fixture, never live. Same
+    tool, same hosts, no keys, census delta zero.
+    LL2 launch upcoming 429 debt named, not
+    claimed, no UUID guessed. Unbounded pscomppars selection oversize against
+    1MB cap, named not claimed. TAP top-N
+    ordering not trusted: eccentric sorted by
+    eccentricity, super-earth/imaged by distance
+    here. Cuts are named selections, not class
+    boundaries; radius is not habitability;
+    discovery method is not proof of an image.
+    """
+
+
+    def test_eccentric_planets(self):
+        out = call("eccentric_planets", limit=3)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["most_eccentric_derived"],
+                         "HD 80606 b")
+        self.assertEqual(out["rows"][0]["planet_name"],
+                         "HD 80606 b")
+        self.assertIsNone(out["rows"][2]["radius_earth"])
+        self.assertIn("not a physical class",
+                      out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+
+    def test_super_earth_planets(self):
+        out = call("super_earth_planets", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["nearest_derived"],
+                         "GJ 357 b")
+        self.assertEqual(out["rows"][0]["planet_name"],
+                         "GJ 357 b")
+        self.assertIsNone(out["rows"][1]["mass_earth"])
+        self.assertIn("not habitability", out["note"])
+        self.assertIn("oversize", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+
+    def test_imaged_planets(self):
+        out = call("imaged_planets", limit=3)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["nearest_derived"],
+                         "Beta Pic b")
+        self.assertEqual(out["rows"][0]["planet_name"],
+                         "Beta Pic b")
+        self.assertIsNone(
+            out["rows"][2]["orbital_period_days"])
+        self.assertIn("not proof", out["note"])
+        self.assertIn("oversize", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+
+    def test_successor32_caps_guard(self):
+        self.assertFalse(call(
+            "eccentric_planets", limit=26)["ok"])
+        self.assertFalse(call(
+            "super_earth_planets", limit=True)["ok"])
+        self.assertFalse(call(
+            "imaged_planets", limit=26)["ok"])
+        self.assertFalse(call(
+            "imaged_planets", limit=0)["ok"])
+
+    def test_ask_parity_successor32(self):
+        self.assertEqual(
+            parse_ask("eccentric planets 5 rows"),
+            {"action": "eccentric_planets", "limit": 5})
+        self.assertEqual(
+            parse_ask("super earth planets 5 rows"),
+            {"action": "super_earth_planets",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("imaged planets 5 rows"),
+            {"action": "imaged_planets", "limit": 5})
+        self.assertEqual(
+            parse_ask("hot jupiters 5 rows"),
+            {"action": "hot_jupiters", "limit": 5})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("temperate planets")["action"],
+            "temperate_planets")
+        self.assertEqual(
+            parse_ask("small body group pha")["action"],
+            "small_body_group")
+        self.assertEqual(
+            parse_ask("stellar hosts")["action"],
+            "stellar_hosts")
+        out = call("ask", text="eccentric planets")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor32_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("hot_jupiters",
+                     "binary_star_hosts",
+                     "small_body_kind",
+                     "temperate_planets",
+                     "multiplanet_systems",
+                     "small_body_group"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("eccentric_planets",
+                       "super_earth_planets",
+                       "imaged_planets"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+            self.assertIn(action + "_page_cap",
+                          status["caps"])
+        sources = call("sources")
+        for action in ("eccentric_planets",
+                       "super_earth_planets",
+                       "imaged_planets"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn(action, sources["rungs"])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        for action in ("eccentric_planets",
+                       "super_earth_planets",
+                       "imaged_planets"):
+            self.assertIn("space." + action,
+                          graph["outputs"])
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+            self.assertIn(action,
+                          captured["parameters"]["action"])
 
 class SpaceObservatoryPeopleStationsConjunctionsPlanTests(
         unittest.TestCase):

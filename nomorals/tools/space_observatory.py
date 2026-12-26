@@ -320,6 +320,9 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "hot_jupiters",
            "binary_star_hosts",
            "small_body_kind",
+           "eccentric_planets",
+           "super_earth_planets",
+           "imaged_planets",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -985,6 +988,53 @@ _SOURCES = {
         "catalog page is not a close-approach "
         "forecast and kind membership is not an "
         "impact prediction",
+    "eccentric_planets":
+        "NASA Exoplanet Archive pscomppars TAP "
+        "(keyless) planets with orbital eccentricity "
+        "at least 0.6: planet/host names, orbital "
+        "period, eccentricity, radius, distance and "
+        "discovery year as published, nulls stay "
+        "null; rows are sorted by eccentricity here "
+        "because TAP top-N ordering is not trusted, "
+        "light-year distance and most-eccentric "
+        "planet derived here, labelled derived; the "
+        "0.6 cut is a named selection, not a "
+        "physical class boundary, eccentricity is "
+        "not an impact or stability prediction, and "
+        "an eccentric page is not a planet census",
+    "super_earth_planets":
+        "NASA Exoplanet Archive pscomppars TAP "
+        "(keyless) planets with radius 1.25 to 2 "
+        "Earth radii and orbital period under 100 "
+        "days: planet/host names, orbital period, "
+        "radius, mass, distance and discovery year "
+        "as published, nulls stay null; rows are "
+        "sorted by distance here because TAP top-N "
+        "ordering is not trusted, light-year "
+        "distance and nearest planet derived here, "
+        "labelled derived; the radius/period cuts "
+        "are a named selection, not a physical class "
+        "boundary, radius is not habitability, and "
+        "a super-earth page is not a planet census; "
+        "the unbounded pscomppars selection is "
+        "oversize against the sealed 1MB rung cap, "
+        "named not claimed, cap not raised",
+    "imaged_planets":
+        "NASA Exoplanet Archive pscomppars TAP "
+        "(keyless) planets with discovery method "
+        "Imaging: planet/host names, discovery "
+        "method, orbital period, distance and "
+        "discovery year as published, nulls stay "
+        "null; rows are sorted by distance here "
+        "because TAP top-N ordering is not trusted, "
+        "light-year distance and nearest planet "
+        "derived here, labelled derived; discovery "
+        "method is a catalog label, not proof of a "
+        "direct image in hand, and an imaged page "
+        "is not a planet census; the unbounded "
+        "pscomppars selection is oversize against "
+        "the sealed 1MB rung cap, named not "
+        "claimed, cap not raised",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -1226,6 +1276,16 @@ _RUNGS = {
         "ssd-api.jpl.nasa.gov/sbdb_query.api"
         "?fields=full_name,pdes,class,diameter"
         "&sb-kind=<a|c>&limit=<n>",
+    "eccentric_planets":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=pscomppars+pl_orbeccen>=0.6",
+    "super_earth_planets":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=pscomppars+pl_rade+1.25..2"
+        "+pl_orbper<100",
+    "imaged_planets":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=pscomppars+discoverymethod=Imaging",
 }
 
 
@@ -10487,6 +10547,244 @@ def _small_body_kind(query, limit, fetch, now, evidence):
             "small_body_kind", now, evidence)}
 
 
+def _eccentric_planets(limit, fetch, now, evidence):
+    columns = ("pl_name,hostname,pl_orbper,"
+               "pl_orbeccen,pl_rade,sy_dist,disc_year")
+    adql = (f"select {columns} from pscomppars "
+            "where pl_orbeccen >= 0.6")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "eccentric planets rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("pl_name"), str) \
+                or not raw.get("pl_name"):
+            skipped_malformed += 1
+            continue
+        year = raw.get("disc_year")
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "planet_name": raw["pl_name"],
+            "hostname": raw.get("hostname")
+                if isinstance(raw.get("hostname"), str)
+                and raw.get("hostname") else None,
+            "orbital_period_days":
+                _to_float(raw.get("pl_orbper")),
+            "eccentricity":
+                _to_float(raw.get("pl_orbeccen")),
+            "radius_earth": _to_float(raw.get("pl_rade")),
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "discovery_year": year
+                if isinstance(year, int)
+                and not isinstance(year, bool) else None,
+            "provenance": _prov(
+                "eccentric_planets", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "eccentric planets rung returned no rows")
+    rows.sort(key=lambda r: (
+        r["eccentricity"] is None,
+        -(r["eccentricity"] or 0.0),
+        r["planet_name"]))
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "eccentric_planets",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "most_eccentric_derived": rows[0]["planet_name"],
+        "rows": page,
+        "note": "NASA Exoplanet Archive pscomppars "
+                "planets with orbital eccentricity "
+                "at least 0.6 as published; nulls "
+                "stay null; rows are sorted by "
+                "eccentricity here because TAP "
+                "top-N ordering is not trusted, "
+                "and light-year distance and "
+                "most-eccentric planet are derived "
+                "here and labelled derived; the "
+                "0.6 cut is a named selection, not "
+                "a physical class boundary, "
+                "eccentricity is not an impact or "
+                "stability prediction, and an "
+                "eccentric page is not a planet "
+                "census",
+        "provenance": _prov(
+            "eccentric_planets", now, evidence)}
+
+
+def _super_earth_planets(limit, fetch, now, evidence):
+    columns = ("pl_name,hostname,pl_orbper,pl_rade,"
+               "pl_bmasse,sy_dist,disc_year")
+    adql = (f"select {columns} from pscomppars "
+            "where pl_rade between 1.25 and 2 "
+            "and pl_orbper < 100")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "super earth planets rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("pl_name"), str) \
+                or not raw.get("pl_name"):
+            skipped_malformed += 1
+            continue
+        year = raw.get("disc_year")
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "planet_name": raw["pl_name"],
+            "hostname": raw.get("hostname")
+                if isinstance(raw.get("hostname"), str)
+                and raw.get("hostname") else None,
+            "orbital_period_days":
+                _to_float(raw.get("pl_orbper")),
+            "radius_earth": _to_float(raw.get("pl_rade")),
+            "mass_earth": _to_float(raw.get("pl_bmasse")),
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "discovery_year": year
+                if isinstance(year, int)
+                and not isinstance(year, bool) else None,
+            "provenance": _prov(
+                "super_earth_planets", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "super earth planets rung returned no rows")
+    rows.sort(key=lambda r: (
+        r["distance_pc"] is None,
+        r["distance_pc"] or 0.0, r["planet_name"]))
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "super_earth_planets",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "nearest_derived": rows[0]["planet_name"],
+        "rows": page,
+        "note": "NASA Exoplanet Archive pscomppars "
+                "planets with radius 1.25 to 2 "
+                "Earth radii and orbital period "
+                "under 100 days as published; "
+                "nulls stay null; rows are sorted "
+                "by distance here because TAP "
+                "top-N ordering is not trusted, "
+                "and light-year distance and "
+                "nearest planet are derived here "
+                "and labelled derived; the "
+                "radius/period cuts are a named "
+                "selection, not a physical class "
+                "boundary, radius is not "
+                "habitability, and a super-earth "
+                "page is not a planet census; the "
+                "unbounded pscomppars selection "
+                "is oversize against the sealed "
+                "1MB rung cap, named not claimed, "
+                "cap not raised",
+        "provenance": _prov(
+            "super_earth_planets", now, evidence)}
+
+
+def _imaged_planets(limit, fetch, now, evidence):
+    columns = ("pl_name,hostname,discoverymethod,"
+               "pl_orbper,sy_dist,disc_year")
+    adql = (f"select {columns} from pscomppars "
+            "where discoverymethod = 'Imaging'")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "imaged planets rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("pl_name"), str) \
+                or not raw.get("pl_name"):
+            skipped_malformed += 1
+            continue
+        year = raw.get("disc_year")
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "planet_name": raw["pl_name"],
+            "hostname": raw.get("hostname")
+                if isinstance(raw.get("hostname"), str)
+                and raw.get("hostname") else None,
+            "discovery_method": raw.get("discoverymethod")
+                if isinstance(
+                    raw.get("discoverymethod"), str)
+                and raw.get("discoverymethod") else None,
+            "orbital_period_days":
+                _to_float(raw.get("pl_orbper")),
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "discovery_year": year
+                if isinstance(year, int)
+                and not isinstance(year, bool) else None,
+            "provenance": _prov(
+                "imaged_planets", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "imaged planets rung returned no rows")
+    rows.sort(key=lambda r: (
+        r["distance_pc"] is None,
+        r["distance_pc"] or 0.0, r["planet_name"]))
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "imaged_planets",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "nearest_derived": rows[0]["planet_name"],
+        "rows": page,
+        "note": "NASA Exoplanet Archive pscomppars "
+                "planets with discovery method "
+                "Imaging as published; nulls stay "
+                "null; rows are sorted by distance "
+                "here because TAP top-N ordering "
+                "is not trusted, and light-year "
+                "distance and nearest planet are "
+                "derived here and labelled "
+                "derived; discovery method is a "
+                "catalog label, not proof of a "
+                "direct image in hand, and an "
+                "imaged page is not a planet "
+                "census; the unbounded pscomppars "
+                "selection is oversize against "
+                "the sealed 1MB rung cap, named "
+                "not claimed, cap not raised",
+        "provenance": _prov(
+            "imaged_planets", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -10662,6 +10960,32 @@ def parse_ask(text: str) -> dict[str, Any]:
         mm = re.search(r"(\d+)\s+rows?", low)
         if mm:
             out["limit"] = int(mm.group(1))
+        return out
+    if re.search(r"\b(eccentric planets|"
+                 r"high eccentricity planets)\b", low):
+        out = {"action": "eccentric_planets",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(super earth planets|"
+                 r"super-earth planets|"
+                 r"super earths)\b", low):
+        out = {"action": "super_earth_planets",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(imaged planets|"
+                 r"directly imaged planets|"
+                 r"imaging planets)\b", low):
+        out = {"action": "imaged_planets",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
         return out
     m = re.search(
         r"\b(satellite positions|positions of satellite|"
@@ -11600,6 +11924,12 @@ def space_observatory(
                              MAX_LIMIT,
                          "small_body_kind_page_cap":
                              MAX_LIMIT,
+                         "eccentric_planets_page_cap":
+                             MAX_LIMIT,
+                         "super_earth_planets_page_cap":
+                             MAX_LIMIT,
+                         "imaged_planets_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -12257,6 +12587,15 @@ def space_observatory(
         if action == "small_body_kind":
             return _small_body_kind(
                 query, limit_v, fetch, now, evidence)
+        if action == "eccentric_planets":
+            return _eccentric_planets(
+                limit_v, fetch, now, evidence)
+        if action == "super_earth_planets":
+            return _super_earth_planets(
+                limit_v, fetch, now, evidence)
+        if action == "imaged_planets":
+            return _imaged_planets(
+                limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -12513,6 +12852,15 @@ def space_observatory(
                 ("small_body_kind",
                  lambda: _small_body_kind(
                      "c", 5, fetch, now, evidence)),
+                ("eccentric_planets",
+                 lambda: _eccentric_planets(
+                     5, fetch, now, evidence)),
+                ("super_earth_planets",
+                 lambda: _super_earth_planets(
+                     5, fetch, now, evidence)),
+                ("imaged_planets",
+                 lambda: _imaged_planets(
+                     5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -12872,7 +13220,8 @@ def register(registry: Any) -> None:
             "small_body_class|temperate_planets|"
             "multiplanet_systems|small_body_group|"
             "hot_jupiters|binary_star_hosts|"
-            "small_body_kind|ask."),
+            "small_body_kind|eccentric_planets|"
+            "super_earth_planets|imaged_planets|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -12979,6 +13328,9 @@ def register(registry: Any) -> None:
             "hot_jupiters": Capability.NET_OUT,
             "binary_star_hosts": Capability.NET_OUT,
             "small_body_kind": Capability.NET_OUT,
+            "eccentric_planets": Capability.NET_OUT,
+            "super_earth_planets": Capability.NET_OUT,
+            "imaged_planets": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -13075,7 +13427,10 @@ def register(registry: Any) -> None:
                         "space.small_body_group",
                         "space.hot_jupiters",
                         "space.binary_star_hosts",
-                        "space.small_body_kind"],
+                        "space.small_body_kind",
+                        "space.eccentric_planets",
+                        "space.super_earth_planets",
+                        "space.imaged_planets"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -13150,7 +13505,10 @@ def register(registry: Any) -> None:
                       "multiplanet_systems|"
                       "small_body_group|"
                       "hot_jupiters|binary_star_hosts|"
-                      "small_body_kind|ask",
+                      "small_body_kind|"
+                      "eccentric_planets|"
+                      "super_earth_planets|"
+                      "imaged_planets|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
