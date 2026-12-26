@@ -62,7 +62,10 @@ from datetime import datetime, timezone
 from collections import Counter
 from typing import Any
 
-__all__ = ["audit_learned_recovery",
+__all__ = ["watch_learned_recovery_audit",
+           "verify_learned_recovery_audit_watch_receipt",
+           "render_learned_recovery_audit_watch_digest",
+           "audit_learned_recovery",
            "verify_learned_recovery_audit_receipt",
            "render_learned_recovery_audit_digest",
            "diagnose_learned_store",
@@ -4996,6 +4999,924 @@ def verify_learned_recovery_audit_receipt(
     return {"ok": not findings, "findings": findings,
             "honesty": "consistency/binding only; unkeyed "
                        "hash, auditor authenticity not proven"}
+
+
+_WATCH_SCHEMA = "plain-word-learned-recovery-audit-watch/1"
+_WATCH_STATUSES = ("baseline", "no_change", "changed", "alert",
+                   "refused")
+_WATCH_EVENT_KINDS = (
+    "baseline_established", "status_changed", "new_finding",
+    "finding_resolved", "backup_stale", "quarantine_changed",
+    "drift_detected", "receipt_chain_break", "audit_failed",
+    "no_change")
+_WATCH_SUBJECTS = frozenset({
+    "store", "backup", "quarantine", "chain", "audit",
+    "watch_input", "finding"})
+_WATCH_DETAILS = frozenset({
+    "baseline", "baseline_finding", "current_audit_failed",
+    "previous_audit_tampered", "previous_watch_tampered",
+    "previous_audit_missing_required", "spec_invalid",
+    "spec_unknown_key", "spec_cap_exceeded",
+    "as_of_timezone_required", "as_of_invalid",
+    "findings_cap_exceeded", "quarantine_cap_exceeded",
+    "events_cap_exceeded", "path_binding_mismatch",
+    "previous_watch_current_mismatch",
+    "audit_time_regressed", "store_fingerprint_changed",
+    "backup_fingerprint_changed",
+    "expected_store_fingerprint_mismatch",
+    "expected_backup_fingerprint_mismatch",
+    "quarantine_count_changed", "quarantine_content_changed",
+    "quarantine_age_bound_exceeded",
+    "quarantine_count_bound_exceeded",
+    "backup_age_bound_exceeded"})
+_WATCH_MAX_FINDINGS = 256
+_WATCH_MAX_QUARANTINES = 128
+_WATCH_MAX_AGE_BOUND = 315360000
+_WATCH_SPEC_KEYS = frozenset({
+    "alert_status_transitions", "alert_finding_severities",
+    "max_backup_age_seconds", "max_quarantine_age_seconds",
+    "max_quarantine_count", "alert_on_fingerprint_drift",
+    "expected_store_fingerprint",
+    "expected_backup_fingerprint", "require_previous",
+    "alert_on_finding_resolved", "repeat_alerts",
+    "max_events"})
+
+
+def _watch_spec(spec):
+    """(normalized spec, refusal detail or None).
+
+    Caps refuse by name, never clamp; unknown keys refuse so a
+    typo'd threshold can never silently watch nothing.
+    """
+    if spec is None:
+        spec = {}
+    if not isinstance(spec, dict):
+        return None, "spec_invalid"
+    if set(spec) - _WATCH_SPEC_KEYS:
+        return None, "spec_unknown_key"
+    transitions = spec.get("alert_status_transitions", [
+        "clean->attention", "clean->failed",
+        "attention->failed"])
+    allowed = {f"{a}->{b}" for a in ("clean", "attention",
+                                     "failed")
+               for b in ("clean", "attention", "failed")
+               if a != b}
+    if not isinstance(transitions, (list, tuple)) or \
+            len(transitions) > 6 or \
+            any(t not in allowed for t in transitions) or \
+            len(set(transitions)) != len(transitions):
+        return None, "spec_invalid"
+    severities = spec.get("alert_finding_severities",
+                          ["error", "critical"])
+    if not isinstance(severities, (list, tuple)) or \
+            len(severities) > 4 or \
+            any(s not in _AUDIT_SEVERITIES for s in severities) \
+            or len(set(severities)) != len(severities):
+        return None, "spec_invalid"
+    normalized = {
+        "alert_status_transitions": sorted(transitions),
+        "alert_finding_severities": [
+            s for s in _AUDIT_SEVERITIES if s in severities]}
+    for key in ("max_backup_age_seconds",
+                "max_quarantine_age_seconds"):
+        value = spec.get(key)
+        if value is not None and (isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < 0):
+            return None, "spec_invalid"
+        if value is not None and value > _WATCH_MAX_AGE_BOUND:
+            return None, "spec_cap_exceeded"
+        normalized[key] = value
+    count = spec.get("max_quarantine_count")
+    if count is not None and (isinstance(count, bool)
+            or not isinstance(count, int) or count < 0):
+        return None, "spec_invalid"
+    if count is not None and count > _WATCH_MAX_QUARANTINES:
+        return None, "spec_cap_exceeded"
+    normalized["max_quarantine_count"] = count
+    for key, default in (("alert_on_fingerprint_drift", True),
+                         ("require_previous", False),
+                         ("alert_on_finding_resolved", False),
+                         ("repeat_alerts", False)):
+        value = spec.get(key, default)
+        if not isinstance(value, bool):
+            return None, "spec_invalid"
+        normalized[key] = value
+    for key in ("expected_store_fingerprint",
+                "expected_backup_fingerprint"):
+        value = spec.get(key)
+        if value is not None and not _is_hex64(value):
+            return None, "spec_invalid"
+        normalized[key] = value
+    max_events = spec.get("max_events", 256)
+    if isinstance(max_events, bool) or not isinstance(
+            max_events, int) or max_events < 1:
+        return None, "spec_invalid"
+    if max_events > 512:
+        return None, "spec_cap_exceeded"
+    normalized["max_events"] = max_events
+    return normalized, None
+
+
+def _watch_as_of(value):
+    """(epoch, refusal detail). Tz-aware times only: a naive
+    stamp or a bare epoch number refuses named, because a
+    watch threshold judged against an ambiguous clock is a
+    false alert or a missed one."""
+    if value is None:
+        return datetime.now(timezone.utc).timestamp(), None
+    if isinstance(value, datetime):
+        if value.tzinfo is None or \
+                value.utcoffset() is None:
+            return None, "as_of_timezone_required"
+        return value.timestamp(), None
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(
+                value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None, "as_of_invalid"
+        if parsed.tzinfo is None or \
+                parsed.utcoffset() is None:
+            return None, "as_of_timezone_required"
+        return parsed.timestamp(), None
+    return None, "as_of_timezone_required"
+
+
+def _watch_summary(receipt):
+    """Hash/closed-vocab summary of a verified audit receipt."""
+    if not isinstance(receipt, dict):
+        return None
+    store = receipt.get("store") \
+        if isinstance(receipt.get("store"), dict) else {}
+    backup = receipt.get("backup") \
+        if isinstance(receipt.get("backup"), dict) else None
+    quarantines = receipt.get("quarantines") \
+        if isinstance(receipt.get("quarantines"), list) else []
+    findings = receipt.get("findings") \
+        if isinstance(receipt.get("findings"), list) else []
+    return {
+        "audit_id": receipt.get("audit_id")
+            if _is_hex64(receipt.get("audit_id")) else None,
+        "status": receipt.get("status")
+            if receipt.get("status") in (
+                "clean", "attention", "failed") else None,
+        "path_hash": receipt.get("path_hash")
+            if _is_hex64(receipt.get("path_hash")) else None,
+        "backup_path_hash": receipt.get("backup_path_hash")
+            if _is_hex64(receipt.get("backup_path_hash"))
+            else None,
+        "store_state": store.get("state")
+            if store.get("state") in _AUDIT_STORE_STATES
+            else None,
+        "store_fingerprint": store.get("fingerprint")
+            if _is_hex64(store.get("fingerprint")) else None,
+        "store_content_hash": store.get("content_hash")
+            if _is_hex64(store.get("content_hash")) else None,
+        "backup_state": backup.get("state")
+            if backup and backup.get("state")
+            in _AUDIT_STORE_STATES else None,
+        "backup_fingerprint": backup.get("fingerprint")
+            if backup and _is_hex64(
+                backup.get("fingerprint")) else None,
+        "backup_age_seconds": backup.get("age_seconds")
+            if backup and isinstance(
+                backup.get("age_seconds"), int)
+            and not isinstance(backup.get("age_seconds"), bool)
+            else None,
+        "backup_stale": backup.get("stale")
+            if backup and isinstance(backup.get("stale"), bool)
+            else None,
+        "quarantine_count": receipt.get("quarantine_count")
+            if isinstance(receipt.get("quarantine_count"), int)
+            and not isinstance(
+                receipt.get("quarantine_count"), bool)
+            else None,
+        "quarantine_name_hashes": sorted(
+            q["name_hash"] for q in quarantines
+            if isinstance(q, dict)
+            and _is_hex64(q.get("name_hash"))),
+        "quarantine_content_hashes": sorted(
+            q["content_hash"] for q in quarantines
+            if isinstance(q, dict)
+            and _is_hex64(q.get("content_hash"))),
+        "orphan_tmp_count": receipt.get("orphan_tmp_count")
+            if isinstance(receipt.get("orphan_tmp_count"), int)
+            and not isinstance(
+                receipt.get("orphan_tmp_count"), bool)
+            else None,
+        "lockfile_state": receipt.get("lockfile_state")
+            if receipt.get("lockfile_state") in (
+                "absent", "present_regular", "present_symlink",
+                "present_not_regular", "unknown") else None,
+        "findings": [{
+            "kind": f.get("kind"),
+            "severity": f.get("severity"),
+            "subject": f.get("subject")}
+            for f in findings if isinstance(f, dict)
+            and f.get("kind") in _AUDIT_FINDING_SEVERITY],
+        "severity_counts": receipt.get("severity_counts")
+            if isinstance(receipt.get("severity_counts"), dict)
+            else None,
+        "as_of_epoch": receipt.get("as_of_epoch")
+            if isinstance(receipt.get("as_of_epoch"), int)
+            and not isinstance(receipt.get("as_of_epoch"), bool)
+            else None}
+
+
+def _watch_event(events, kind, severity, subject, detail=None,
+                 alert=False, from_status=None, to_status=None,
+                 count=None, age_seconds=None,
+                 bound_seconds=None, hash_value=None,
+                 finding_kind=None):
+    events.append({
+        "kind": kind, "severity": severity,
+        "subject": subject, "detail": detail,
+        "alert": alert, "from_status": from_status,
+        "to_status": to_status, "count": count,
+        "age_seconds": age_seconds,
+        "bound_seconds": bound_seconds, "hash": hash_value,
+        "finding_kind": finding_kind})
+
+
+def _watch_derive_events(spec, previous, current,
+                         quarantine_oldest_age,
+                         previous_quarantine_oldest_age,
+                         chain_breaks):
+    """Deterministic events from spec + summaries. Shared by
+    the watch and its verify so a forged receipt cannot
+    soften an event the summaries still imply."""
+    events: list[dict[str, Any]] = []
+    repeat = spec["repeat_alerts"]
+    for detail in chain_breaks:
+        _watch_event(events, "receipt_chain_break", "critical",
+                     "chain", detail=detail, alert=True)
+    if previous is None:
+        _watch_event(events, "baseline_established", "info",
+                     "audit", detail="baseline",
+                     to_status=current["status"])
+    elif previous["status"] != current["status"]:
+        transition = f"{previous['status']}->{current['status']}"
+        _watch_event(
+            events, "status_changed",
+            {"failed": "critical", "attention": "warning",
+             "clean": "info"}[current["status"]],
+            "audit",
+            alert=transition in spec[
+                "alert_status_transitions"],
+            from_status=previous["status"],
+            to_status=current["status"])
+    prev_counts = Counter(
+        (f["kind"], f["subject"])
+        for f in (previous["findings"] if previous else []))
+    curr_counts = Counter(
+        (f["kind"], f["subject"]) for f in current["findings"])
+    for (kind, subject), total in sorted(curr_counts.items()):
+        delta = total - prev_counts.get((kind, subject), 0)
+        severity = _AUDIT_FINDING_SEVERITY[kind]
+        if previous is None:
+            if severity in spec["alert_finding_severities"]:
+                _watch_event(
+                    events, "new_finding", severity, "finding",
+                    detail="baseline_finding", alert=True,
+                    count=total, finding_kind=kind)
+        elif delta > 0:
+            _watch_event(
+                events, "new_finding", severity, "finding",
+                detail=None,
+                alert=severity in spec[
+                    "alert_finding_severities"],
+                count=delta, finding_kind=kind)
+    if previous is not None:
+        for (kind, subject), total in sorted(
+                prev_counts.items()):
+            delta = total - curr_counts.get((kind, subject), 0)
+            if delta > 0:
+                _watch_event(
+                    events, "finding_resolved", "info",
+                    "finding",
+                    alert=spec["alert_on_finding_resolved"],
+                    count=delta, finding_kind=kind)
+    bound = spec["max_backup_age_seconds"]
+    age = current["backup_age_seconds"]
+    if bound is not None and age is not None and age > bound:
+        was = previous is not None and \
+            previous["backup_age_seconds"] is not None and \
+            previous["backup_age_seconds"] > bound
+        if repeat or not was:
+            _watch_event(
+                events, "backup_stale", "warning", "backup",
+                detail="backup_age_bound_exceeded",
+                alert=True, age_seconds=age,
+                bound_seconds=bound)
+    if previous is not None:
+        if previous["quarantine_count"] != \
+                current["quarantine_count"]:
+            _watch_event(
+                events, "quarantine_changed", "info",
+                "quarantine",
+                detail="quarantine_count_changed",
+                count=current["quarantine_count"])
+        elif previous["quarantine_content_hashes"] != \
+                current["quarantine_content_hashes"]:
+            _watch_event(
+                events, "quarantine_changed", "info",
+                "quarantine",
+                detail="quarantine_content_changed",
+                count=current["quarantine_count"])
+    q_bound = spec["max_quarantine_age_seconds"]
+    if q_bound is not None and \
+            quarantine_oldest_age is not None and \
+            quarantine_oldest_age > q_bound:
+        was = previous_quarantine_oldest_age is not None \
+            and previous_quarantine_oldest_age > q_bound
+        if repeat or not was:
+            _watch_event(
+                events, "quarantine_changed", "warning",
+                "quarantine",
+                detail="quarantine_age_bound_exceeded",
+                alert=True,
+                age_seconds=quarantine_oldest_age,
+                bound_seconds=q_bound,
+                count=current["quarantine_count"])
+    q_count_bound = spec["max_quarantine_count"]
+    if q_count_bound is not None and \
+            current["quarantine_count"] is not None and \
+            current["quarantine_count"] > q_count_bound:
+        was = previous is not None and \
+            previous["quarantine_count"] is not None and \
+            previous["quarantine_count"] > q_count_bound
+        if repeat or not was:
+            _watch_event(
+                events, "quarantine_changed", "warning",
+                "quarantine",
+                detail="quarantine_count_bound_exceeded",
+                alert=True, count=current["quarantine_count"],
+                bound_seconds=q_count_bound)
+    if previous is not None:
+        for label, key in (
+                ("store", "store_fingerprint"),
+                ("backup", "backup_fingerprint")):
+            if previous[key] is not None and \
+                    current[key] is not None and \
+                    previous[key] != current[key]:
+                _watch_event(
+                    events, "drift_detected",
+                    "warning" if spec[
+                        "alert_on_fingerprint_drift"]
+                    else "info",
+                    label,
+                    detail=f"{label}_fingerprint_changed",
+                    alert=spec["alert_on_fingerprint_drift"],
+                    hash_value=current[key])
+    for label, key, spec_key in (
+            ("store", "store_fingerprint",
+             "expected_store_fingerprint"),
+            ("backup", "backup_fingerprint",
+             "expected_backup_fingerprint")):
+        expected = spec[spec_key]
+        if expected is not None and current[key] != expected:
+            known = previous is not None and \
+                previous[key] == current[key]
+            if repeat or not known:
+                _watch_event(
+                    events, "drift_detected", "error", label,
+                    detail=f"expected_{label}_fingerprint_"
+                           "mismatch",
+                    alert=True, hash_value=current[key])
+    if current["status"] == "failed" and (
+            previous is None
+            or previous["status"] != "failed" or repeat):
+        _watch_event(events, "audit_failed", "critical",
+                     "audit", detail="current_audit_failed",
+                     alert=True, to_status="failed")
+    if previous is not None and not events:
+        _watch_event(events, "no_change", "info", "audit",
+                     from_status=previous["status"],
+                     to_status=current["status"])
+    order = {kind: i for i, kind in
+             enumerate(_WATCH_EVENT_KINDS)}
+    events.sort(key=lambda e: (
+        order[e["kind"]], e["subject"], e["detail"] or "",
+        e["hash"] or ""))
+    return events
+
+
+def _watch_status(events, previous_present, refused):
+    if refused:
+        return "refused"
+    if any(e["alert"] for e in events):
+        return "alert"
+    if not previous_present:
+        return "baseline"
+    if len(events) == 1 and events[0]["kind"] == "no_change":
+        return "no_change"
+    return "changed"
+
+
+def _watch_id(receipt):
+    return _sha({
+        "schema": receipt.get("schema"),
+        "status": receipt.get("status"),
+        "spec": receipt.get("spec"),
+        "spec_hash": receipt.get("spec_hash"),
+        "as_of_epoch": receipt.get("as_of_epoch"),
+        "previous_present": receipt.get("previous_present"),
+        "previous_audit_id": receipt.get("previous_audit_id"),
+        "previous_summary": receipt.get("previous_summary"),
+        "previous_watch_id": receipt.get("previous_watch_id"),
+        "previous_watch_current_audit_id":
+            receipt.get("previous_watch_current_audit_id"),
+        "previous_quarantine_oldest_age_seconds":
+            receipt.get("previous_quarantine_oldest_age_seconds"),
+        "chain_state": receipt.get("chain_state"),
+        "chain_breaks": receipt.get("chain_breaks"),
+        "current_audit_id": receipt.get("current_audit_id"),
+        "current_summary": receipt.get("current_summary"),
+        "quarantine_age": receipt.get("quarantine_age"),
+        "events": receipt.get("events"),
+        "event_counts": receipt.get("event_counts"),
+        "alert_count": receipt.get("alert_count"),
+        "would_be_event_count":
+            receipt.get("would_be_event_count"),
+        "refusal_reasons": receipt.get("refusal_reasons"),
+        "delivery": receipt.get("delivery")})
+
+
+def render_learned_recovery_audit_watch_digest(
+        receipt: Any) -> str:
+    """Deterministic hash/closed-vocab digest of a watch
+    receipt; forged free-text renders as unknown, never as
+    a path or store value."""
+    if not isinstance(receipt, dict):
+        return "learned_recovery_audit_watch status=invalid"
+
+    def vocab(value, allowed):
+        return value if value in allowed else "unknown"
+
+    def short(value):
+        return value[:16] if _is_hex64(value) else "none"
+
+    def count(value):
+        return value if isinstance(value, int) \
+            and not isinstance(value, bool) and value >= 0 \
+            else "unknown"
+
+    lines = [
+        "learned_recovery_audit_watch "
+        f"status={vocab(receipt.get('status'), _WATCH_STATUSES)} "
+        f"watch_id={short(receipt.get('watch_id'))} "
+        f"spec={short(receipt.get('spec_hash'))} "
+        f"previous_audit={short(receipt.get('previous_audit_id'))} "
+        f"current_audit={short(receipt.get('current_audit_id'))} "
+        f"chain={vocab(receipt.get('chain_state'), ('none', 'baseline', 'verified', 'broken', 'refused'))} "
+        f"alerts={count(receipt.get('alert_count'))} "
+        f"delivery={vocab(receipt.get('delivery'), ('receipt_only_no_external_send',))}"]
+    events = receipt.get("events")
+    if isinstance(events, list):
+        for event in events:
+            if not isinstance(event, dict):
+                lines.append("event kind=unknown_event "
+                             "severity=unknown subject=unknown "
+                             "detail=unknown alert=unknown")
+                continue
+            detail = event.get("detail")
+            lines.append(
+                "event "
+                f"kind={vocab(event.get('kind'), _WATCH_EVENT_KINDS)} "
+                f"severity={vocab(event.get('severity'), _AUDIT_SEVERITIES)} "
+                f"subject={vocab(event.get('subject'), tuple(_WATCH_SUBJECTS))} "
+                f"detail={detail if detail in _WATCH_DETAILS else 'none' if detail is None else 'unknown'} "
+                f"alert={str(event.get('alert')).lower() if isinstance(event.get('alert'), bool) else 'unknown'} "
+                f"count={count(event.get('count')) if event.get('count') is not None else 'none'} "
+                f"hash={short(event.get('hash'))} "
+                f"finding={event.get('finding_kind') if event.get('finding_kind') in _AUDIT_FINDING_SEVERITY else 'none'}")
+    return "\n".join(lines)
+
+
+def _quarantine_oldest_age(path, as_of_epoch):
+    """(oldest quarantine age seconds or None, name hashes).
+    Read-only stat under the O_NOFOLLOW parent walk; names
+    leave only as hashes."""
+    absolute, base, error = _store_path(path)
+    if error or absolute is None:
+        return None, []
+    dir_fd, parent_error = _open_parent_dir(absolute, False)
+    if parent_error:
+        return None, []
+    try:
+        prefix = f"{base}.quarantine-"
+        try:
+            names = sorted(n for n in os.listdir(dir_fd)
+                           if n.startswith(prefix))
+        except OSError:
+            return None, []
+        ages = []
+        hashes = []
+        for name in names[:_WATCH_MAX_QUARANTINES]:
+            hashes.append(hashlib.sha256(
+                name.encode()).hexdigest())
+            try:
+                info = os.stat(name, dir_fd=dir_fd,
+                               follow_symlinks=False)
+            except OSError:
+                continue
+            ages.append(int(as_of_epoch - info.st_mtime))
+        return (max(ages) if ages else None), sorted(hashes)
+    finally:
+        os.close(dir_fd)
+
+
+def watch_learned_recovery_audit(
+        path: Any, backup_path: Any = None,
+        previous_audit_receipt: Any = None,
+        previous_watch_receipt: Any = None,
+        spec: Any = None,
+        diagnose_receipt: Any = None,
+        snapshot_receipt: Any = None,
+        recovery_receipt: Any = None,
+        as_of: Any = None) -> dict[str, Any]:
+    """Watch a learned-recovery audit against caller state.
+
+    Host/brain library only — no tool/HTTP action reaches
+    this and no path crosses HTTP. Caller-owned state: the
+    caller keeps the previous audit receipt (and optionally
+    the previous watch receipt) and passes them back; this
+    organ stores nothing and sends nothing
+    (delivery=receipt_only_no_external_send). The previous
+    audit receipt is hash-verified before any comparison —
+    tamper refuses named. It then runs the read-only audit
+    (never writes/locks/promotes/deletes the store) and
+    derives closed-vocabulary events from the watch spec:
+    status transitions, new/resolved findings, backup and
+    quarantine age/count bounds, fingerprint drift against
+    the previous audit and against expected fingerprints,
+    and receipt-chain breaks. ``as_of`` must be tz-aware
+    (aware datetime or ISO with offset); naive stamps and
+    bare epochs refuse named. Caps refuse named, never
+    clamp. The receipt binds spec + previous + current
+    audit digest + events and carries hashes and closed
+    vocabulary only — never paths or store values.
+    Unkeyed hashes: watcher authenticity is not proven, and
+    a caller who withholds or replays an old previous
+    receipt is named only where the chain binding catches
+    it (previous-watch current-audit mismatch, path
+    mismatch, audit-time regression).
+    """
+    normalized_spec, spec_error = _watch_spec(spec)
+    as_of_epoch, as_of_error = _watch_as_of(as_of)
+    refusal: list[str] = []
+    if spec_error:
+        refusal.append(spec_error)
+    if as_of_error:
+        refusal.append(as_of_error)
+    previous_present = previous_audit_receipt is not None
+    previous_summary = None
+    previous_embedded = None
+    if previous_present:
+        findings = previous_audit_receipt.get("findings") \
+            if isinstance(previous_audit_receipt, dict) \
+            else None
+        quarantines = previous_audit_receipt.get(
+            "quarantines") if isinstance(
+                previous_audit_receipt, dict) else None
+        if isinstance(findings, list) and \
+                len(findings) > _WATCH_MAX_FINDINGS or \
+                isinstance(quarantines, list) and \
+                len(quarantines) > _WATCH_MAX_QUARANTINES:
+            refusal.append("findings_cap_exceeded"
+                           if isinstance(findings, list)
+                           and len(findings)
+                           > _WATCH_MAX_FINDINGS
+                           else "quarantine_cap_exceeded")
+        elif not verify_learned_recovery_audit_receipt(
+                previous_audit_receipt)["ok"]:
+            refusal.append("previous_audit_tampered")
+            previous_embedded = previous_audit_receipt
+        else:
+            previous_summary = _watch_summary(
+                previous_audit_receipt)
+            previous_embedded = previous_audit_receipt
+    elif normalized_spec and normalized_spec["require_previous"]:
+        refusal.append("previous_audit_missing_required")
+    previous_watch_id = None
+    previous_watch_current = None
+    previous_quarantine_oldest = None
+    chain_breaks: list[str] = []
+    if previous_watch_receipt is not None:
+        if not verify_learned_recovery_audit_watch_receipt(
+                previous_watch_receipt)["ok"]:
+            refusal.append("previous_watch_tampered")
+        else:
+            previous_watch_id = previous_watch_receipt.get(
+                "watch_id")
+            previous_watch_current = previous_watch_receipt.get(
+                "current_audit_id")
+            q_age = previous_watch_receipt.get(
+                "quarantine_age")
+            if isinstance(q_age, dict) and isinstance(
+                    q_age.get("oldest_age_seconds"), int):
+                previous_quarantine_oldest = q_age[
+                    "oldest_age_seconds"]
+            if not previous_present or \
+                    previous_watch_current != (
+                        previous_summary or {}).get("audit_id"):
+                chain_breaks.append(
+                    "previous_watch_current_mismatch")
+    current_receipt = None
+    current_summary = None
+    quarantine_age = {"count": None,
+                      "oldest_age_seconds": None,
+                      "name_hashes": []}
+    would_be = None
+    events: list[dict[str, Any]] = []
+    if not refusal:
+        current_receipt = audit_learned_recovery(
+            path, backup_path=backup_path,
+            diagnose_receipt=diagnose_receipt,
+            snapshot_receipt=snapshot_receipt,
+            recovery_receipt=recovery_receipt,
+            as_of=as_of_epoch,
+            max_backup_age_seconds=normalized_spec[
+                "max_backup_age_seconds"])
+        if len(current_receipt["findings"]) > \
+                _WATCH_MAX_FINDINGS:
+            refusal.append("findings_cap_exceeded")
+        elif len(current_receipt["quarantines"]) > \
+                _WATCH_MAX_QUARANTINES:
+            refusal.append("quarantine_cap_exceeded")
+        else:
+            current_summary = _watch_summary(current_receipt)
+            oldest, hashes = _quarantine_oldest_age(
+                path, as_of_epoch)
+            quarantine_age = {
+                "count": current_summary["quarantine_count"],
+                "oldest_age_seconds": oldest,
+                "name_hashes": hashes}
+            if previous_summary is not None:
+                if previous_summary["path_hash"] != \
+                        current_summary["path_hash"] or (
+                            previous_summary[
+                                "backup_path_hash"] is not None
+                            and current_summary[
+                                "backup_path_hash"] is not None
+                            and previous_summary[
+                                "backup_path_hash"]
+                            != current_summary[
+                                "backup_path_hash"]):
+                    chain_breaks.append(
+                        "path_binding_mismatch")
+                    refusal.append("path_binding_mismatch")
+                if previous_summary["as_of_epoch"] is not None \
+                        and current_summary[
+                            "as_of_epoch"] is not None \
+                        and previous_summary["as_of_epoch"] \
+                        > current_summary["as_of_epoch"]:
+                    chain_breaks.append(
+                        "audit_time_regressed")
+            if not refusal:
+                events = _watch_derive_events(
+                    normalized_spec, previous_summary,
+                    current_summary, oldest,
+                    previous_quarantine_oldest, chain_breaks)
+                would_be = len(events)
+                if would_be > normalized_spec["max_events"]:
+                    refusal.append("events_cap_exceeded")
+                    events = []
+    if refusal:
+        events = []
+        for reason in refusal:
+            _watch_event(
+                events, "receipt_chain_break"
+                if reason == "path_binding_mismatch"
+                else "audit_failed",
+                "critical",
+                "chain" if reason == "path_binding_mismatch"
+                else "watch_input",
+                detail=reason, alert=True)
+        if "path_binding_mismatch" in refusal and \
+                "path_binding_mismatch" not in chain_breaks:
+            chain_breaks.append("path_binding_mismatch")
+    status = _watch_status(events, previous_present,
+                           bool(refusal))
+    chain_state = "refused" if refusal else \
+        "broken" if chain_breaks else \
+        "verified" if previous_watch_receipt is not None \
+        else "baseline" if not previous_present else "none"
+    receipt: dict[str, Any] = {
+        "ok": status in ("baseline", "no_change", "changed"),
+        "action": "learned_recovery_audit_watch",
+        "schema": _WATCH_SCHEMA, "status": status,
+        "executed": False, "reuse_authorized": False,
+        "writes_performed": False, "promoted": False,
+        "deleted": False, "external_send_performed": False,
+        "delivery": "receipt_only_no_external_send",
+        "caller_owned_state": True,
+        "spec": normalized_spec,
+        "spec_hash": _sha(normalized_spec)
+            if normalized_spec is not None else None,
+        "as_of_epoch": int(as_of_epoch)
+            if as_of_epoch is not None else None,
+        "previous_present": previous_present,
+        "previous_audit_id": (previous_summary or {}).get(
+            "audit_id") if previous_summary else (
+                previous_audit_receipt.get("audit_id")
+                if isinstance(previous_audit_receipt, dict)
+                and _is_hex64(previous_audit_receipt.get(
+                    "audit_id")) else None),
+        "previous_audit_receipt": previous_embedded,
+        "previous_summary": previous_summary,
+        "previous_watch_id": previous_watch_id,
+        "previous_watch_current_audit_id":
+            previous_watch_current,
+        "previous_quarantine_oldest_age_seconds":
+            previous_quarantine_oldest,
+        "chain_state": chain_state,
+        "chain_breaks": chain_breaks,
+        "current_audit_id": current_summary["audit_id"]
+            if current_summary else (
+                current_receipt.get("audit_id")
+                if isinstance(current_receipt, dict)
+                else None),
+        "current_audit_receipt": current_receipt,
+        "current_summary": current_summary,
+        "quarantine_age": quarantine_age,
+        "events": events,
+        "event_counts": {
+            kind: sum(1 for e in events if e["kind"] == kind)
+            for kind in _WATCH_EVENT_KINDS},
+        "alert_count": sum(1 for e in events if e["alert"]),
+        "would_be_event_count": would_be,
+        "refusal_reasons": refusal,
+        "honesty": "caller-owned state, receipt-only "
+                   "delivery: nothing sent, stored, "
+                   "written, locked, promoted or deleted "
+                   "by the watch; the audit it runs is "
+                   "read-only. Previous receipt "
+                   "hash-verified before comparison; "
+                   "unkeyed hashes, watcher authenticity "
+                   "not proven. Host/brain library only; "
+                   "no tool/HTTP path reaches this."}
+    receipt["watch_id"] = _watch_id(receipt)
+    receipt["digest"] = \
+        render_learned_recovery_audit_watch_digest(receipt)
+    return receipt
+
+
+def verify_learned_recovery_audit_watch_receipt(
+        receipt: Any, path: Any = None,
+        backup_path: Any = None) -> dict[str, Any]:
+    """Re-derive a watch receipt; tamper/forgery fails named.
+
+    Spec, previous/current summaries, events, status, counts
+    and digest must all re-derive from the embedded audit
+    receipts; forged authority or external-send claims and
+    echoed values refuse. With ``path``/``backup_path`` the
+    current audit must still bind and match the store, so a
+    stale watch cannot pass as current.
+    """
+    findings: list[str] = []
+    if not isinstance(receipt, dict):
+        return {"ok": False, "findings": ["receipt_not_object"]}
+    if receipt.get("schema") != _WATCH_SCHEMA:
+        findings.append("schema_mismatch")
+    if receipt.get("executed") is not False or \
+            receipt.get("reuse_authorized") is not False or \
+            receipt.get("writes_performed") is not False or \
+            receipt.get("promoted") is not False or \
+            receipt.get("deleted") is not False or \
+            receipt.get("external_send_performed") is not False \
+            or receipt.get("delivery") != \
+            "receipt_only_no_external_send" or \
+            receipt.get("caller_owned_state") is not True:
+        findings.append("forged_authority_claim")
+    if {"store_values", "entries", "updated_store", "path",
+            "backup_path"} & set(receipt):
+        findings.append("values_echoed")
+    spec = receipt.get("spec")
+    normalized, spec_error = _watch_spec(spec) \
+        if isinstance(spec, dict) else (None, "spec_invalid")
+    refusal = receipt.get("refusal_reasons")
+    if not isinstance(refusal, list) or any(
+            r not in _WATCH_DETAILS for r in refusal or []):
+        findings.append("refusal_reasons_invalid")
+        refusal = []
+    if spec is not None and (spec_error
+                             or normalized != spec):
+        findings.append("spec_not_normalized")
+    if receipt.get("spec_hash") != (
+            _sha(spec) if isinstance(spec, dict) else None):
+        findings.append("spec_hash_mismatch")
+    previous = receipt.get("previous_audit_receipt")
+    previous_summary = receipt.get("previous_summary")
+    if receipt.get("previous_present") is True and \
+            "previous_audit_tampered" not in refusal and \
+            previous is not None:
+        if not isinstance(previous, dict) or not \
+                verify_learned_recovery_audit_receipt(
+                    previous)["ok"]:
+            findings.append("previous_audit_unverified")
+        elif _watch_summary(previous) != previous_summary:
+            findings.append("previous_summary_mismatch")
+    if "previous_audit_tampered" in refusal and \
+            isinstance(previous, dict) and \
+            verify_learned_recovery_audit_receipt(
+                previous)["ok"]:
+        findings.append("refusal_not_supported")
+    current = receipt.get("current_audit_receipt")
+    current_summary = receipt.get("current_summary")
+    if current is not None:
+        if not isinstance(current, dict) or not \
+                verify_learned_recovery_audit_receipt(
+                    current)["ok"]:
+            findings.append("current_audit_unverified")
+        elif current_summary is not None and \
+                _watch_summary(current) != current_summary:
+            findings.append("current_summary_mismatch")
+        if receipt.get("current_audit_id") != (
+                current.get("audit_id")
+                if isinstance(current, dict) else None):
+            findings.append("current_audit_id_mismatch")
+    events = receipt.get("events")
+    if not isinstance(events, list) or any(
+            not isinstance(e, dict)
+            or e.get("kind") not in _WATCH_EVENT_KINDS
+            or e.get("severity") not in _AUDIT_SEVERITIES
+            or e.get("subject") not in _WATCH_SUBJECTS
+            or (e.get("detail") is not None
+                and e.get("detail") not in _WATCH_DETAILS)
+            or not isinstance(e.get("alert"), bool)
+            or (e.get("finding_kind") is not None
+                and e.get("finding_kind")
+                not in _AUDIT_FINDING_SEVERITY)
+            for e in events or []):
+        findings.append("event_vocabulary_invalid")
+        events = events if isinstance(events, list) else []
+    chain_breaks = receipt.get("chain_breaks")
+    if not isinstance(chain_breaks, list) or any(
+            c not in _WATCH_DETAILS for c in chain_breaks or []):
+        findings.append("chain_breaks_invalid")
+        chain_breaks = []
+    if not refusal and isinstance(spec, dict) \
+            and isinstance(current_summary, dict):
+        q_age = receipt.get("quarantine_age")
+        oldest = q_age.get("oldest_age_seconds") \
+            if isinstance(q_age, dict) else None
+        derived = _watch_derive_events(
+            spec, previous_summary, current_summary, oldest,
+            receipt.get(
+                "previous_quarantine_oldest_age_seconds"),
+            chain_breaks)
+        if derived != events:
+            findings.append("events_mismatch")
+        if receipt.get("would_be_event_count") != len(derived):
+            findings.append("would_be_event_count_mismatch")
+    elif refusal:
+        expected = []
+        for reason in refusal:
+            _watch_event(
+                expected, "receipt_chain_break"
+                if reason == "path_binding_mismatch"
+                else "audit_failed", "critical",
+                "chain" if reason == "path_binding_mismatch"
+                else "watch_input", detail=reason, alert=True)
+        if expected != events:
+            findings.append("events_mismatch")
+    status = _watch_status(
+        events, receipt.get("previous_present") is True,
+        bool(refusal))
+    if receipt.get("status") != status:
+        findings.append("status_mismatch")
+    if receipt.get("ok") is not (
+            status in ("baseline", "no_change", "changed")):
+        findings.append("ok_flag_inconsistent")
+    if receipt.get("event_counts") != {
+            kind: sum(1 for e in events
+                      if isinstance(e, dict)
+                      and e.get("kind") == kind)
+            for kind in _WATCH_EVENT_KINDS}:
+        findings.append("event_counts_mismatch")
+    if receipt.get("alert_count") != sum(
+            1 for e in events if isinstance(e, dict)
+            and e.get("alert") is True):
+        findings.append("alert_count_mismatch")
+    if _watch_id(receipt) != receipt.get("watch_id"):
+        findings.append("watch_id_mismatch")
+    if render_learned_recovery_audit_watch_digest(receipt) \
+            != receipt.get("digest"):
+        findings.append("digest_mismatch")
+    if path is not None or backup_path is not None:
+        if not isinstance(current, dict):
+            findings.append("current_audit_absent")
+        else:
+            checked = verify_learned_recovery_audit_receipt(
+                current, path=path, backup_path=backup_path)
+            if not checked["ok"]:
+                findings.extend(
+                    "current_" + f for f in checked["findings"])
+    return {"ok": not findings, "findings": findings,
+            "honesty": "consistency/binding only; unkeyed "
+                       "hash, watcher authenticity not proven"}
 
 
 
