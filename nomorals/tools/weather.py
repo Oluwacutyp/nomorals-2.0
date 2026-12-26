@@ -56,6 +56,45 @@ def _bad(message: str) -> dict[str, Any]:
             "error": message, "text": message}
 
 
+def _echo(value: Any, limit: int = 80) -> str:
+    """Bounded repr of caller input for a refusal message.
+
+    Echoing garbage whole is its own bug: a 100k-char action or
+    parameter name would be reflected unbounded (twice, via
+    ``error`` and ``text``), and ``repr`` of a huge int raises
+    ``ValueError`` past the int-string conversion limit.  Short
+    values echo exactly as before; long ones name their size.
+    """
+    if isinstance(value, str):
+        if len(value) <= limit:
+            return repr(value)
+        return (f"{value[:limit]!r}…"
+                f" ({len(value)} chars)")
+    if isinstance(value, bool) or value is None or \
+            isinstance(value, float):
+        return repr(value)
+    if isinstance(value, int):
+        if value.bit_length() <= 64:
+            return repr(value)
+        return f"<{value.bit_length()}-bit integer>"
+    return f"<{type(value).__name__}>"
+
+
+def _echo_name(name: str, limit: int = 80) -> str:
+    """Bounded unquoted echo of one caller-supplied name."""
+    if len(name) <= limit:
+        return name
+    return f"{name[:limit]}… ({len(name)} chars)"
+
+
+def _echo_names(names: list[str], limit: int = 8) -> str:
+    """Bounded join of caller-supplied names for a refusal."""
+    shown = [_echo_name(name) for name in names[:limit]]
+    if len(names) > limit:
+        shown.append(f"… (+{len(names) - limit} more)")
+    return ", ".join(shown)
+
+
 def _settings(registry: Any) -> Any:
     context = getattr(registry, "context", None)
     return getattr(context, "settings", None) if context else None
@@ -124,11 +163,11 @@ def _owner_zone(settings: Any) -> tuple[str, str, str | None]:
         return zone, source, None
     if known is False:
         return "UTC", source, (
-            f"configured owner zone {zone!r} is not a known IANA "
-            "zone, so UTC is shown instead")
+            f"configured owner zone {_echo(zone)} is not a "
+            "known IANA zone, so UTC is shown instead")
     return "UTC", source, (
         f"tz database unavailable, so UTC is shown instead of "
-        f"the configured owner zone {zone!r}")
+        f"the configured owner zone {_echo(zone)}")
 
 
 def _parse_days(days: Any) -> int | None:
@@ -145,8 +184,22 @@ def _parse_days(days: Any) -> int | None:
         n = days
     elif isinstance(days, float) and days.is_integer():
         n = int(days)
-    elif isinstance(days, str) and days.strip().lstrip("+").isdigit():
-        n = int(days.strip())
+    elif isinstance(days, str):
+        # Length-check before int(): a digit string past the
+        # int-string conversion limit (4300 digits) raises
+        # ValueError instead of refusing, and isdigit() admits
+        # characters int() rejects (e.g. "²").  Valid days are
+        # one digit, so after sign/leading zeros anything longer
+        # is garbage without ever converting it.
+        digits = days.strip()
+        if digits.startswith("+"):
+            digits = digits[1:]
+        if not digits.isdecimal():
+            return None
+        digits = digits.lstrip("0")
+        if len(digits) > 1:
+            return None
+        n = int(digits) if digits else 0
     else:
         return None
     return n if 1 <= n <= 7 else None
@@ -277,7 +330,7 @@ def register(registry: Any) -> None:
                 to_tz: str = "", **extra: Any) -> dict[str, Any]:
         if extra:
             return _bad("unknown weather parameter(s): "
-                        + ", ".join(sorted(extra))
+                        + _echo_names(sorted(extra))
                         + " (want action, place, days, kinds, time, "
                           "from_tz, to_tz)")
         if action is None or action == "":
@@ -287,7 +340,7 @@ def register(registry: Any) -> None:
                         f"{type(action).__name__}")
         action = action.strip().lower()
         if action not in _ACTIONS:
-            return _bad(f"unknown weather action {action!r} "
+            return _bad(f"unknown weather action {_echo(action)} "
                         "(want now|forecast|alerts|usa|feed|tz|"
                         "convert|status)")
         for name, value in (("place", place), ("kinds", kinds),
@@ -302,7 +355,7 @@ def register(registry: Any) -> None:
         n_days = _parse_days(days)
         if n_days is None:
             return _bad(f"days must be an integer between 1 and 7, "
-                        f"got {days!r}")
+                        f"got {_echo(days)}")
         place = (place or "").strip()
         kinds = kinds or ""
         from_tz = (from_tz or "").strip()
@@ -338,7 +391,7 @@ def register(registry: Any) -> None:
             unknown = [k for k in want if k not in KnowledgeFeed.TTL]
             if unknown:
                 return _bad("unknown feed kind(s): "
-                            + ", ".join(unknown)
+                            + _echo_names(unknown)
                             + " (want " + ", ".join(KnowledgeFeed.TTL)
                             + ")")
             want = want or None
@@ -375,10 +428,12 @@ def register(registry: Any) -> None:
                 except GeocodeUnavailable:
                     p = None
                     reason = ("geocoding unreachable, so "
-                              f"{place!r} could not be resolved")
+                              f"{_echo(place)} could not be "
+                              "resolved")
                 else:
-                    reason = (f"no place matching {place!r} in the "
-                              "geocoder") if p is None else ""
+                    reason = (f"no place matching {_echo(place)} "
+                              "in the geocoder") \
+                        if p is None else ""
                 if p is not None and p.timezone \
                         and _zone_known(p.timezone) is True:
                     zone, label = p.timezone, p.label
@@ -399,7 +454,7 @@ def register(registry: Any) -> None:
                 now = now_in_tz(tz_name)
                 note = (f"owner-zone fallback: {reason}; this is "
                         f"the owner's time ({tz_name}), NOT "
-                        f"{place}'s local time")
+                        f"{_echo_name(place)}'s local time")
                 if tz_fallback:
                     note += f"; {tz_fallback}"
                 return {"ok": True, "tz": tz_name,
@@ -426,8 +481,8 @@ def register(registry: Any) -> None:
                 return _bad("convert needs time, from_tz and to_tz")
             for name, zone in (("from_tz", from_tz), ("to_tz", to_tz)):
                 if _zone_known(zone) is False:
-                    return _bad(f"{name} {zone!r} is not a known "
-                                "IANA timezone")
+                    return _bad(f"{name} {_echo(zone)} is not a "
+                                "known IANA timezone")
             out = convert_time(time, from_tz, to_tz)
             if not out.get("ok"):
                 out.setdefault("error_kind", "bad_input")
