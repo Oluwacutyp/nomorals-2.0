@@ -375,6 +375,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/finance", "devon_finance"),
     ("GET", "/v1/devon/travel", "devon_travel"),
     ("POST", "/v1/devon/travel", "devon_travel"),
+    ("GET", "/v1/devon/places", "devon_places"),
     ("GET", "/v1/devon/flight", "devon_flight"),
     ("POST", "/v1/devon/flight", "devon_flight"),
     ("GET", "/v1/devon/artist", "devon_artist"),
@@ -634,6 +635,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/finance": "Finance price/sources/health/analyze/signal/backtest/macro/status paged sources (?symbol=BTC | ?action=sources&limit=5&offset=5 | ?action=signal&symbol=XAUUSD&market=forex | ?action=status; freshness + source named)",
     "GET /v1/devon/travel": "Travel visa/airport/airports/watches/trips/clients/templates/status paged lines (?action=visa&origin=NG&destination=GH&passport=NG | ?action=airport&code=LOS | ?action=watches&limit=5&offset=5 | ?action=status; prices advisory, visa curated-only unknown stays unknown)",
     "POST /v1/devon/travel": "Travel watch/grid/check/trip/client mutations (JSON {action, sub, origin, destination, date, id, text, name, kind, limit, offset})",
+    "GET /v1/devon/places": "Places food/cafe/hotel/grocery/pharmacy/place search + status/home, paged (?action=food&near=Lekki | ?category=hotel&near=Lagos&limit=5&offset=5 | ?q=Eko&near=Lagos | ?action=status; OpenStreetMap federation Nominatim/Overpass, owner-policy gated, rating/price/hours/availability unknown by name, booking/order spend-gated)",
     "GET /v1/devon/flight": "Flight track/area/watches/feed/status live ADS-B paged (?flight=BA249 | ?action=area&near=LOS&limit=5&offset=5 | ?action=status; never schedule-filled)",
     "POST /v1/devon/flight": "Flight watch/unwatch mutations (JSON {action, flight, destination, expect_at, limit, offset})",
     "GET /v1/devon/artist": "Artist IDE status/list/show/capabilities paged scenes+collections (?action=list&limit=5&offset=5 | ?id=<scene_id> | ?action=status; ArtCraft port, own rungs)",
@@ -2754,6 +2756,57 @@ class DevonEndpoints:
             code = str(out.get("error_kind") or "travel_failed")
             raise HttpError(status, code,
                             str(out.get("error") or "travel failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_places(self, request: Request) -> tuple[int, str, bytes]:
+        # 6b places slice 2: HTTP door over places_query (slice 1,
+        # PR #424). Read-only search; booking/order actions refuse
+        # spend_gate in the composition and map to 403 here.
+        from nomorals.tools.places import places_query
+
+        q = dict(request.query)
+        allowed = {"action", "query", "q", "category", "near",
+                   "limit", "offset"}
+        unknown = sorted(set(q) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input",
+                            "unknown parameter(s): "
+                            + ", ".join(unknown))
+        query = q.get("query") or ""
+        alias = q.get("q") or ""
+        if query and alias and query != alias:
+            raise HttpError(400, "bad_input",
+                            "query and q disagree — send one")
+        query = query or alias
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 10), ("offset", 0)):
+            raw = q.get(name)
+            if raw in (None, ""):
+                numbers[name] = default
+            elif isinstance(raw, str) \
+                    and re.fullmatch(r"-?\d+", raw):
+                numbers[name] = int(raw)
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+        action = (q.get("action") or "").strip()
+        if not action:
+            action = "search" if (query or q.get("category")
+                                  or q.get("near")) else "status"
+        out = places_query(
+            action=action, query=query,
+            category=q.get("category") or "",
+            near=q.get("near") or "",
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "spend_gate": 403,
+                      "not_configured": 503,
+                      "provider_unavailable": 502}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind") or "places_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "places failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_flight(self, request: Request) -> tuple[int, str, bytes]:
