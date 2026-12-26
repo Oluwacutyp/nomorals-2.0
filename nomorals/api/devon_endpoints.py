@@ -701,6 +701,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/archives", "devon_archives"),
     ("GET", "/v1/devon/plugins", "devon_plugins"),
     ("POST", "/v1/devon/plugins", "devon_plugins"),
+    ("GET", "/v1/devon/legacy", "devon_legacy"),
+    ("POST", "/v1/devon/legacy", "devon_legacy"),
     ("GET", "/v1/devon/craft", "devon_craft"),
     ("POST", "/v1/devon/craft", "devon_craft"),
 ]
@@ -1020,6 +1022,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/archives": "Archives bundle_create/extract/index_refresh/index_prune/outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/formats/bundles/bundle_list/bundle_verify/bundle_read/index_search/duplicates/identify/digest/manifest_compare/audit scoped reads (JSON {action, text, contains, query, name, detail, mode, kind, container, format, member, data_b64, members, member_names, before, after, success, owner, workers, count, size_kib, latency_ms, tenant_id, owner_id, limit, offset}; bundle content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string/base64 types named, latency_ms/size_kib 0 honoured and workers 0 sized to the work and count 0 named bad input, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt index refused/unavailable never emptied or overwritten, hostile member names refuse the whole bundle, confined bundle names never a host path)",
     "GET /v1/devon/plugins": "Plugins status/home/actions/help/specialists/capabilities reads paged (?action=specialists&limit=2; catalog reads create nothing, open no store and load no plugin code, reply/items stripped on GET, counts only, provenance plugins organ, no path/content/record echoed)",
     "POST /v1/devon/plugins": "Plugins outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/posture/manifest_validate/version_check/dependency_order/render_card scoped reads (JSON {action, text, contains, query, name, detail, version, spec, manifest, manifests, theme, profile, success, latency_ms, workers, tenant_id, owner_id, limit, offset}; manifest content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, garbage version named never padded to 0.0.0, latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt ledger refused/unavailable never emptied or overwritten, validates/renders/orders only - never installs, loads or executes plugin code)",
+    "GET /v1/devon/legacy": "Legacy status/home/actions/help/specialists/capabilities/catalog reads paged (?action=specialists&limit=2; catalog reads create nothing and read no will content, reply/items stripped on GET, counts only, provenance legacy organ, no path/content/record echoed)",
+    "POST /v1/devon/legacy": "Legacy outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/will_summary/watch_status/will_validate/watch_check scoped reads (JSON {action, text, contains, query, name, detail, will, watch, days, today, success, latency_ms, workers, tenant_id, owner_id, limit, offset}; will/watch content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, days 0 named never defaulted and latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt will file or ledger refused/unavailable never emptied or overwritten, counts and watch arithmetic only - never names, instructions, sealed blob/hash, seal or reveal)",
     "GET /v1/devon/craft": "Craft status/home/actions/help/specialists/capabilities reads paged (?action=specialists&limit=2; catalog reads create nothing and open no store, reply/items stripped on GET, counts only, provenance craft organ, no path/content/record echoed)",
     "POST /v1/devon/craft": "Craft outcome_record/proof/command/dispatch + department/health/backends/learning/qa/doctor/store/levels/level/derive/seed_domains/seed_domain/occupations/occupation/presets/preset/compose scoped reads (JSON {action, text, contains, query, name, detail, goal, preset, domain, occupation, level, writes, live_knowledge, draft_knowledge, produced, tool_executed, operated, success, latency_ms, workers, tenant_id, owner_id, limit, offset}; goal/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt ledger refused/unavailable never emptied or overwritten, no records earn no level, compose is a preview that opens nothing)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
@@ -6248,6 +6252,61 @@ class DevonEndpoints:
                             str(out.get("error")
                                 or "designcraft failed")[:400])
         return 200, "application/json", _json_bytes(out)
+
+    def h_devon_legacy(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 285: composed legacy query; GET catalog reads
+        # only, content/writes POST-only, tenant+owner fail-closed.
+        from types import SimpleNamespace
+        from nomorals.legacy.query import (
+            GET_READS, legacy_is_write, legacy_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = set(['action', 'text', 'contains', 'query', 'name', 'detail', 'will', 'watch', 'days', 'today', 'success', 'latency_ms', 'workers', 'tenant_id', 'owner_id', 'actor_id', 'limit', 'offset'])
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if legacy_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"legacy {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in [['limit', 20], ['offset', 0], ['workers', None], ['days', None]]:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ['latency_ms']:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action"} - {n for n,_ in [['limit', 20], ['offset', 0], ['workers', None], ['days', None]]} - set(['latency_ms']):
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = legacy_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "legacy_failed"), str(out.get("error") or "legacy failed")[:400])
+        return 200, "application/json", _json_bytes(_legacy_public(out, include_content=is_post))
 
     def h_devon_craftfonts(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 167: composed craftfonts query; GET reads only,
@@ -15757,6 +15816,23 @@ def _plugins_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_plugins_public(item, include_content=include_content) for item in value]
+    return value
+def _legacy_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("home", "root", "path", "tenant_id",
+                       "owner_id", "api_key", "secret", "token",
+                       "password", "authorization", "sealed_blob",
+                       "plaintext_hash", "plaintext", "content",
+                       "owner_name", "executor", "contact"):
+                continue
+            if not include_content and key in ['reply', 'items', 'will', 'watch', 'catalog', 'health', 'doctor', 'metrics', 'learning', 'qa', 'store', 'proof', 'outcome', 'commands', 'sizing']:
+                continue
+            out[key] = _legacy_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_legacy_public(item, include_content=include_content) for item in value]
     return value
 def _family_public(value: Any, *, include_content: bool) -> Any:
     """Endpoint view: paths/secrets never leave; on GET content

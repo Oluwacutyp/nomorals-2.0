@@ -29,20 +29,40 @@ DEFAULT_WATCH_DAYS = 30
 
 
 def watch_status(watch: dict[str, Any]) -> list[str]:
-    """Watch lines for /legacy show (empty when the watch is off)."""
-    if not watch or not watch.get("enabled", True):
+    """Watch lines for /legacy show (empty when the watch is off).
+
+    Garbage is named, never coerced: ``enabled="false"``, a
+    boolean/zero/string ``days`` or an unparseable
+    ``last_checkin`` raise ``ValueError`` instead of silently
+    reading as off, the default window, or zero silent days.
+    """
+    if not isinstance(watch, dict):
+        raise ValueError("watch must be an object")
+    if not watch:
+        return []
+    enabled = watch.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("watch enabled must be a boolean")
+    if not enabled:
         return []
     days = watch.get("days", DEFAULT_WATCH_DAYS)
-    last = watch.get("last_checkin") or "never"
+    if isinstance(days, bool) or not isinstance(days, int) \
+            or days < 1:
+        raise ValueError("watch days must be a whole number >= 1")
+    last_raw = watch.get("last_checkin")
+    if last_raw is not None and not isinstance(last_raw, str):
+        raise ValueError("watch last_checkin must be a date string")
+    last = last_raw or "never"
     lines = [f"  watch: silence window {days} days, last check-in {last}"]
-    if watch.get("last_checkin"):
+    if last_raw:
         try:
             silent = (date.today()
-                      - date.fromisoformat(str(watch["last_checkin"]))).days
-        except ValueError:
-            silent = 0
+                      - date.fromisoformat(last_raw)).days
+        except ValueError as exc:
+            raise ValueError(
+                "watch last_checkin must be a YYYY-MM-DD date") from exc
         lines.append(f"  silent for {silent} day(s)"
-                     + (" — OVERDUE, nudge sent" if silent >= int(days)
+                     + (" — OVERDUE, nudge sent" if silent >= days
                         else " — within window"))
     return lines
 
@@ -83,7 +103,12 @@ def render_will(will: Any) -> str:
 def render_will_full(will: Any, watch: dict[str, Any] | None = None) -> str:
     """``render_will`` plus the dead-man's watch lines."""
     lines = render_will(will).split("\n")
-    lines.extend(watch_status(watch or {}))
+    try:
+        lines.extend(watch_status(watch or {}))
+    except ValueError as exc:
+        lines.append(f"  watch: damaged ({exc}) — /legacy watch "
+                     "<days> re-arms it; the will itself is "
+                     "untouched")
     return "\n".join(lines)
 
 
@@ -265,8 +290,12 @@ def legacy_control(tail: str, *, store: Any, vault_factory: Any) -> str:
                 return ("no watch set — /legacy watch <days> arms it "
                         f"(default {DEFAULT_WATCH_DAYS} days), "
                         "/legacy checkin records you are alive.")
-            return "\n".join(watch_status(watch) or
-                             ["watch is off."])
+            try:
+                return "\n".join(watch_status(watch) or
+                                 ["watch is off."])
+            except ValueError as exc:
+                return (f"watch is damaged ({exc}) — /legacy "
+                        "watch <days> re-arms it.")
         if arg == "off":
             watch["enabled"] = False
             store.put_watch(watch)

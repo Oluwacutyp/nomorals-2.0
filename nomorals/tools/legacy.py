@@ -44,7 +44,30 @@ def register(registry: Any) -> None:
         ),
         capability=Capability.FS_WRITE,
     )
-    def legacy_tool(command: str = "") -> dict[str, Any]:
+    def legacy_tool(command: str = "", action: str = "",
+                    **kw: Any) -> dict[str, Any]:
+        if action:
+            # Wave-285 parity verbs delegate to the one validated
+            # query under the local tool scope; counts/arithmetic
+            # only, seal/reveal stay on the command path below.
+            from ..legacy.query import (LEGACY_QUERY_ACTIONS,
+                                        legacy_query)
+            act = action.strip().lower().replace("-", "_") \
+                if isinstance(action, str) else ""
+            if act not in LEGACY_QUERY_ACTIONS:
+                return {"ok": False, "error_kind": "bad_input",
+                        "error": "unknown legacy action",
+                        "actions": list(LEGACY_QUERY_ACTIONS)}
+            settings = getattr(context, "settings", None) \
+                if context else None
+            home = (getattr(settings, "home_path", None)
+                    or getattr(settings, "home", None)) \
+                if settings else None
+            if home is not None:
+                kw.setdefault("home", str(home))
+            kw.setdefault("tenant_id", "local-tool")
+            kw.setdefault("owner_id", "owner")
+            return legacy_query(act, **kw)
         from ..accounts.vault import open_vault
         from ..legacy.control import legacy_control
         from ..legacy.will import WillStore

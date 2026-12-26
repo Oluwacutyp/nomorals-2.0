@@ -64,6 +64,14 @@ __all__ = [
 ]
 
 DEPARTMENT = "legacy"
+
+CAPABILITIES = (
+    "will_metadata", "sealed_body", "executor", "beneficiaries",
+    "digital_assets", "instructions", "witnesses",
+    "dead_mans_watch", "will_validation", "watch_arithmetic",
+    "parity_query", "parallel_pipeline", "learning", "metrics",
+    "doctor",
+)
 _log = logging.getLogger(__name__)
 
 #: The corporation: sub-department -> (module, responsibility).
@@ -84,6 +92,16 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                                            "department_learning "
                                            "record_outcome wiring, "
                                            "evolution targets"},
+    "parity_query": {"module": "nomorals.legacy.query",
+                     "responsibility": "one validated parity "
+                                       "surface: catalog counts "
+                                       "create nothing, will/"
+                                       "watch content tenant+"
+                                       "owner scoped counts "
+                                       "only, corrupt/symlinked "
+                                       "store refused never "
+                                       "emptied; seal/reveal "
+                                       "stay on owner surfaces"},
     "corporation": {"module": "nomorals.legacy.department",
                     "responsibility": "specialists registry, lane "
                                       "sizing, QA gate, standalone "
@@ -123,6 +141,10 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
     Lazy optional import of the shared contract; fail-open —
     learning never breaks domain work.
     """
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
     _count(action, success, latency_ms)
     try:
         from ..core.department_learning import record_outcome as _shared

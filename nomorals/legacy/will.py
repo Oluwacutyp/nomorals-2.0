@@ -171,9 +171,9 @@ class Will:
         a SHA-256 hash of the plaintext are retained.
         """
         _require_owner(is_owner)
-        if seal_fn is None:
+        if seal_fn is None or not callable(seal_fn):
             raise ValueError("seal_fn is required — will content is never stored as plaintext or fake-encrypted")
-        if not plaintext:
+        if not isinstance(plaintext, str) or not plaintext:
             raise ValueError("cannot seal empty content")
         self._sealed_blob = seal_fn(plaintext)
         self._plaintext_hash = hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
@@ -191,9 +191,11 @@ class Will:
         _require_owner(is_owner)
         if self._sealed_blob is None:
             raise SealedError("no sealed content stored on this will")
-        if unlock_fn is None:
+        if unlock_fn is None or not callable(unlock_fn):
             raise SealedError("unlock_fn (owner key) is required to reveal sealed content")
         plaintext = unlock_fn(self._sealed_blob)
+        if not isinstance(plaintext, str):
+            raise SealedError("unlock did not produce text — wrong key or tampered blob")
         digest = hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
         if digest != self._plaintext_hash:
             raise SealedError("unlock produced content that does not match the seal-time hash — wrong key or tampered blob")
@@ -345,9 +347,12 @@ class WillStore:
         if raw["will"] is None:
             return
         self.will = Will.from_dict(raw["will"])
-        raw_watch = raw.get("watch")
-        if isinstance(raw_watch, dict):
-            self.watch = raw_watch
+        raw_watch = raw.get("watch", {})
+        if not isinstance(raw_watch, dict):
+            raise ValueError(
+                f"legacy will file is unreadable ({self.path}): "
+                "watch must be an object")
+        self.watch = raw_watch
 
     def _save(self) -> None:
         assert self.path is not None
