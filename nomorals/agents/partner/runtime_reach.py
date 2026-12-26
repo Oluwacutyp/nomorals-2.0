@@ -6820,12 +6820,17 @@ class RuntimeReachMixin:
         )
         from ...social.chat.tgbot_buttons import actionable
 
-        svc = DecisionService(home=self.context.settings.home_path)
+        try:
+            svc = DecisionService(
+                home=self.context.settings.home_path)
+        except Exception:  # noqa: BLE001 - named, never echoed
+            return "decisions unavailable"
         text = handle_decisions_command(tail or "", svc)
-        verb = (tail or "").strip().split(None, 1)
+        verb = (tail or "").strip().split(None, 1) \
+            if isinstance(tail, str) else []
         verb = verb[0].lower() if verb else "list"
         if verb in ("list", "open", "", "add", "resolve", "show",
-                    "calibration"):
+                    "search", "calibration"):
             try:
                 rows = [{"id": d.id, "decision": d.decision,
                          "status": d.status,

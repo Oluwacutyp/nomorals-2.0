@@ -585,6 +585,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/focus", "devon_focus"),
     ("GET", "/v1/devon/life", "devon_life"),
     ("POST", "/v1/devon/life", "devon_life"),
+    ("GET", "/v1/devon/decisions", "devon_decisions"),
+    ("POST", "/v1/devon/decisions", "devon_decisions"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -842,6 +844,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/focus": "Focus start/pause/resume/stop/interrupt/attach + reads (JSON {action, query, label, note, mix_id, mix_title, session_id, limit, offset}; writes POST-only so a session label or note never rides a query string, limit 0 refused and never widened, garbage types and fields that do not belong to the action named, already/nothing running or a symlinked store 403, corrupt store bytes quarantined by name on save, unwritable store 503, organ failure 502)",
     "GET /v1/devon/life": "Life status/home/actions/list/show/search/kinds/sources reads paged (?action=list&limit=2&offset=2 | ?action=show&event_id=<id-or-unique-prefix> | ?action=search&query=<text>; reads create nothing, damaged store and dropped rows named in status, search %/_ literal never wildcards, no such event 404, ambiguous prefix 403, provenance the owner's own recorded events, owner-only append-only with no delete, no filesystem path echoed outside home)",
     "POST /v1/devon/life": "Life add + reads (JSON {action, query, kind, source, text, provenance, event_id, date, ts, private, limit, offset}; add POST-only so event text and provenance never ride a query string, limit 0 refused and never widened while ts/date 0 is a real instant, \"false\"/0/1 is not a boolean, garbage types and fields that do not belong to the action named, symlinked store 403, corrupt store bytes quarantined by name on add, unwritable store 503, organ failure 502)",
+    "GET /v1/devon/decisions": "Decisions status/home/actions/list/search/show/tags/review/calibration/whatif reads paged (?action=list&limit=2&offset=2 | ?action=show&decision_id=<id-or-unique-prefix> | ?action=search&query=<text>; reads create nothing, damaged journal/RFC stores and dropped rows named in status, no such decision 404, ambiguous prefix 403, provenance the owner's own recorded decisions, calibration descriptive never moral, no filesystem path echoed outside home)",
+    "POST /v1/devon/decisions": "Decisions add/resolve/rfc + reads (JSON {action, query, tag, state, decision_id, decision, chosen, prediction, predicted_outcome, context, stakes, options, tags, confidence, outcome, success, note, period, text, limit, offset}; writes POST-only so decision text, outcomes and RFC tails never ride a query string, options/tags are lists and never char-split, limit 0 refused and never widened while confidence 0 is real, \"false\"/0/1 is not a boolean, garbage types and fields that do not belong to the action named, symlinked store 403, corrupt store bytes quarantined by name on write, unwritable store 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -10403,6 +10407,104 @@ class DevonEndpoints:
                                 or "life_failed"),
                             str(out.get("error")
                                 or "life failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+
+    def h_devon_decisions(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 224: composed decisions query; GET reads only
+        # (status/home/actions/list/search/show/tags/review/
+        # calibration/whatif), add/resolve/rfc POST-only so
+        # decision text, outcomes and RFC tails never ride a
+        # query string. Home = NM_HOME (legacy NOMORALS_HOME
+        # honoured) or ~/.nomorals; state is
+        # <home>/data/decisions.json + <home>/data/rfcs.json.
+        # Validation runs before either store is touched; reads
+        # create nothing.
+        from types import SimpleNamespace
+        from nomorals.tools.decisions_standalone import (
+            decisions_is_write, decisions_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "tag", "state",
+                   "decision_id", "decision", "chosen",
+                   "prediction", "predicted_outcome", "context",
+                   "stakes", "options", "tags", "confidence",
+                   "outcome", "success", "note", "period", "text",
+                   "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post:
+            for name_ in ("decision", "chosen", "prediction",
+                          "predicted_outcome", "context", "stakes",
+                          "options", "tags", "confidence",
+                          "outcome", "success", "note", "text"):
+                if name_ in src:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} is POST-only and never rides "
+                        "a query string")
+            if decisions_is_write(action):
+                raise HttpError(
+                    400, "bad_input",
+                    f"decisions {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("query", "tag", "state", "decision_id",
+                      "decision", "chosen", "prediction",
+                      "predicted_outcome", "stakes", "options",
+                      "tags", "confidence", "outcome", "success",
+                      "note", "period", "text"):
+            if name_ in src:
+                fields[name_] = src.get(name_)
+        if "context" in src:
+            fields["decision_context"] = src.get("context")
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = decisions_query(action=action, context=context,
+                              **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "decisions_failed"),
+                            str(out.get("error")
+                                or "decisions failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

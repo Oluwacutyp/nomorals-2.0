@@ -21,6 +21,12 @@ from .service import (
     handle_decisions_command,
     render_frame,
 )
+from .query import (
+    DECISIONS_QUERY_ACTIONS,
+    decisions_is_write,
+    decisions_query,
+    format_decisions_query,
+)
 from .rfc import (
     KINDS,
     PERIOD_DAYS,
@@ -40,6 +46,7 @@ __all__ = [
     "Decision",
     "DecisionJournal",
     "DECISION_VERBS",
+    "DECISIONS_QUERY_ACTIONS",
     "DecisionService",
     "KINDS",
     "Objection",
@@ -53,6 +60,9 @@ __all__ = [
     "STATUSES",
     "buttons_for_decisions",
     "copyable",
+    "decisions_is_write",
+    "decisions_query",
+    "format_decisions_query",
     "handle_decisions_command",
     "handle_rfc",
     "render_frame",

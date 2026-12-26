@@ -40,16 +40,15 @@ Only the standard library is imported (same rule as the journal).
 
 from __future__ import annotations
 
+import functools
 import hashlib
-import json
-import logging
-import os
+import math
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
-_log = logging.getLogger(__name__)
+from ._store import StoreState, load_store, save_store, store_symlink
 
 __all__ = [
     "KINDS",
@@ -83,6 +82,51 @@ STATUSES: tuple[str, ...] = ("draft", "in_comment", "accepted", "closed")
 TERMINAL_STATUSES: tuple[str, ...] = ("accepted", "closed")
 
 _DAY = 86400.0
+
+def _rtext(value: Any, name: str, *, required: bool = False) -> str:
+    if not isinstance(value, str):
+        raise RfcError(f"{name} must be a string")
+    if required and not value.strip():
+        raise RfcError(f"{name} must not be blank")
+    return value
+
+
+def _rlist(value: Any, name: str) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        raise RfcError(f"{name} must be a list of strings")
+    out = []
+    for item in value:
+        if not isinstance(item, str):
+            raise RfcError(f"{name} must be a list of strings")
+        if item.strip():
+            out.append(item.strip())
+    return out
+
+
+def _rnumber(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(float(value)):
+        raise RfcError(f"{name} must be a finite number")
+    return float(value)
+
+
+def _ropt_number(value: Any, name: str) -> float | None:
+    return None if value is None else _rnumber(value, name)
+
+
+def _rint(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise RfcError(f"{name} must be an integer")
+    return value
+
+
+def _row_text(row: dict, name: str, default: str = "") -> str:
+    value = row.get(name, default)
+    if not isinstance(value, str):
+        raise RfcError(f"{name} must be a string")
+    return value
 
 
 class RfcError(ValueError):
@@ -128,16 +172,22 @@ class Objection:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> Objection:
+        if not isinstance(row, dict):
+            raise RfcError("objection row must be an object")
+        resolved = row.get("resolved", False)
+        if not isinstance(resolved, bool):
+            raise RfcError("resolved must be a boolean")
         return cls(
-            id=str(row.get("id", "")),
-            by=str(row.get("by", "")),
-            reason=str(row.get("reason", "")),
-            resolves=str(row.get("resolves", "")),
-            resolved=bool(row.get("resolved", False)),
-            resolved_by=str(row.get("resolved_by", "")),
-            resolved_note=str(row.get("resolved_note", "")),
-            created_at=float(row.get("created_at") or 0.0),
-            resolved_at=row.get("resolved_at"),
+            id=_row_text(row, "id"), by=_row_text(row, "by"),
+            reason=_row_text(row, "reason"),
+            resolves=_row_text(row, "resolves"),
+            resolved=resolved,
+            resolved_by=_row_text(row, "resolved_by"),
+            resolved_note=_row_text(row, "resolved_note"),
+            created_at=_rnumber(row.get("created_at", 0.0),
+                                "created_at"),
+            resolved_at=_ropt_number(row.get("resolved_at"),
+                                     "resolved_at"),
         )
 
 
@@ -155,9 +205,12 @@ class RfcComment:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> RfcComment:
-        return cls(by=str(row.get("by", "")),
-                   text=str(row.get("text", "")),
-                   created_at=float(row.get("created_at") or 0.0))
+        if not isinstance(row, dict):
+            raise RfcError("comment row must be an object")
+        return cls(by=_row_text(row, "by"),
+                   text=_row_text(row, "text"),
+                   created_at=_rnumber(row.get("created_at", 0.0),
+                                       "created_at"))
 
 
 @dataclass
@@ -224,28 +277,74 @@ class Rfc:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> Rfc:
+        if not isinstance(row, dict):
+            raise RfcError("rfc row must be an object")
+        number = _rint(row.get("number"), "number")
+        if number < 1:
+            raise RfcError("number must be >= 1")
+        kind = _row_text(row, "kind", "other")
+        if kind not in KINDS:
+            raise RfcError("kind is not an RFC kind")
+        status = _row_text(row, "status", "draft")
+        if status not in STATUSES:
+            raise RfcError("status is not an RFC status")
+        approvals_raw = row.get("approvals") or []
+        if isinstance(approvals_raw, str) \
+                or not isinstance(approvals_raw, list) \
+                or not all(isinstance(a, dict)
+                           and isinstance(a.get("by"), str)
+                           for a in approvals_raw):
+            raise RfcError("approvals must be a list of objects")
+        objections_raw = row.get("objections") or []
+        comments_raw = row.get("comments") or []
+        for name, raw_list in (("objections", objections_raw),
+                               ("comments", comments_raw)):
+            if isinstance(raw_list, str) \
+                    or not isinstance(raw_list, list):
+                raise RfcError(f"{name} must be a list")
+        supersedes = row.get("supersedes")
+        superseded_by = row.get("superseded_by")
+        decision = row.get("decision")
+        if decision is not None and not isinstance(decision, dict):
+            raise RfcError("decision must be an object or null")
         return cls(
-            number=int(row.get("number") or 0),
-            title=str(row.get("title", "")),
-            kind=str(row.get("kind", "other")),
-            author=str(row.get("author", "")),
-            modules=list(row.get("modules") or []),
-            summary=str(row.get("summary", "")),
-            body=str(row.get("body", "")),
-            status=str(row.get("status", "draft")),
-            created_at=float(row.get("created_at") or 0.0),
-            period_started_at=row.get("period_started_at"),
-            period_ends_at=row.get("period_ends_at"),
-            period_started_by=str(row.get("period_started_by", "")),
-            approvals=list(row.get("approvals") or []),
+            number=number, title=_row_text(row, "title"),
+            kind=kind, author=_row_text(row, "author"),
+            modules=_rlist(row.get("modules"), "modules"),
+            summary=_row_text(row, "summary"),
+            body=_row_text(row, "body"), status=status,
+            created_at=_rnumber(row.get("created_at", 0.0),
+                                "created_at"),
+            period_started_at=_ropt_number(
+                row.get("period_started_at"), "period_started_at"),
+            period_ends_at=_ropt_number(row.get("period_ends_at"),
+                                        "period_ends_at"),
+            period_started_by=_row_text(row, "period_started_by"),
+            approvals=[dict(a) for a in approvals_raw],
             objections=[Objection.from_dict(o)
-                        for o in (row.get("objections") or [])],
+                        for o in objections_raw],
             comments=[RfcComment.from_dict(c)
-                      for c in (row.get("comments") or [])],
-            supersedes=row.get("supersedes"),
-            superseded_by=row.get("superseded_by"),
-            decision=row.get("decision"),
+                      for c in comments_raw],
+            supersedes=(None if supersedes is None
+                        else _rint(supersedes, "supersedes")),
+            superseded_by=(None if superseded_by is None
+                           else _rint(superseded_by,
+                                      "superseded_by")),
+            decision=decision,
         )
+
+
+def _atomic(fn):
+    """Roll RFC (+journal) state back when a mutation fails."""
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        snap = self._snapshot()
+        try:
+            return fn(self, *args, **kwargs)
+        except BaseException:
+            self._restore(snap)
+            raise
+    return wrapper
 
 
 class RfcStore:
@@ -259,59 +358,133 @@ class RfcStore:
                  maintainers: list[str] | None = None,
                  owner: str = "owner",
                  journal: Any = None) -> None:
-        self.path = path
-        self.owner = owner or "owner"
-        self.maintainers: set[str] = set(maintainers or [self.owner])
+        if path is not None and (not isinstance(path, str)
+                                 or not path.strip()):
+            raise RfcError("rfc path must be a non-blank string")
+        self.path = path.strip() if isinstance(path, str) else None
+        self.owner = _rtext(owner, "owner", required=True).strip()
+        self.maintainers: set[str] = set(
+            _rlist(maintainers, "maintainers") or [self.owner])
         self.maintainers.add(self.owner)
         self.journal = journal
         self.rfcs: dict[int, Rfc] = {}
         self.next_number = 1
-        if path:
+        self._state = StoreState()
+        if self.path:
             self._load()
+
+    @property
+    def store_corrupt(self) -> bool:
+        return self._state.corrupt
+
+    @property
+    def store_symlink(self) -> bool:
+        return store_symlink(self.path) or self._state.symlink
+
+    @property
+    def store_exists(self) -> bool:
+        return self._state.exists
+
+    @property
+    def dropped_rows(self) -> int:
+        return self._state.dropped_rows
+
+    @property
+    def quarantined_name(self) -> str | None:
+        return self._state.quarantined_name
 
     # ── persistence ──────────────────────────────────────────────
     def _load(self) -> None:
-        try:
-            with open(self.path, encoding="utf-8") as fh:
-                raw = json.load(fh)
-        except (OSError, ValueError):
+        raw = load_store(self.path, self._state)
+        if raw is None:
             return
-        try:
-            self.next_number = int(raw.get("next_number") or 1)
-        except (TypeError, ValueError):
-            self.next_number = 1
-        if raw.get("owner"):
-            self.owner = str(raw["owner"])
-        for name in raw.get("maintainers") or []:
-            self.maintainers.add(str(name))
+        rows = raw.get("rfcs")
+        if rows is None:
+            rows = []
+        maintainers = raw.get("maintainers")
+        owner = raw.get("owner")
+        if isinstance(rows, str) or not isinstance(rows, list) \
+                or (maintainers is not None
+                    and (isinstance(maintainers, str)
+                         or not isinstance(maintainers, list)
+                         or not all(isinstance(m, str)
+                                    for m in maintainers))) \
+                or (owner is not None
+                    and not isinstance(owner, str)):
+            # Bare-string maintainers would char-split into names.
+            self._state.corrupt = True
+            return
+        next_number = raw.get("next_number", 1)
+        if isinstance(next_number, bool) \
+                or not isinstance(next_number, int) \
+                or next_number < 1:
+            self._state.corrupt = True
+            return
+        self.next_number = next_number
+        if owner and owner.strip():
+            self.owner = owner.strip()
+        for name in maintainers or []:
+            if name.strip():
+                self.maintainers.add(name.strip())
         self.maintainers.add(self.owner)
-        for row in raw.get("rfcs") or []:
+        for row in rows:
             try:
                 rfc = Rfc.from_dict(row)
             except (TypeError, ValueError):
+                self._state.dropped_rows += 1
                 continue
-            if rfc.number >= 1:
-                self.rfcs[rfc.number] = rfc
-                self.next_number = max(self.next_number, rfc.number + 1)
+            if rfc.number in self.rfcs:
+                self._state.dropped_rows += 1
+                continue
+            self.rfcs[rfc.number] = rfc
+            self.next_number = max(self.next_number,
+                                   rfc.number + 1)
 
     def _save(self) -> None:
-        if not self.path:
-            return
-        try:
-            parent = os.path.dirname(self.path)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({
-                    "owner": self.owner,
-                    "maintainers": sorted(self.maintainers),
-                    "next_number": self.next_number,
-                    "rfcs": [r.to_dict() for r in self.rfcs.values()],
-                }, fh, ensure_ascii=False)
-            os.replace(tmp, self.path)
-        except OSError:
-            _log.debug("rfc._save failed", exc_info=True)
+        """Atomic save; raises (symlink refused)."""
+        save_store(self.path, {
+            "owner": self.owner,
+            "maintainers": sorted(self.maintainers),
+            "next_number": self.next_number,
+            "rfcs": [r.to_dict() for r in self.rfcs.values()],
+        }, self._state)
+
+    def _snapshot(self):
+        journal_snap = None
+        if self.journal is not None and hasattr(
+                self.journal, "_snapshot"):
+            journal_snap = self.journal._snapshot()
+        return ({n: Rfc.from_dict(r.to_dict())
+                 for n, r in self.rfcs.items()},
+                self.next_number, self.owner,
+                set(self.maintainers), journal_snap)
+
+    def _restore(self, snap) -> None:
+        changed = (
+            {n: r.to_dict() for n, r in self.rfcs.items()}
+            != {n: r.to_dict() for n, r in snap[0].items()}
+            or self.next_number != snap[1]
+            or self.owner != snap[2]
+            or self.maintainers != snap[3]
+            or (snap[4] is not None and {
+                d: x.to_dict()
+                for d, x in self.journal.decisions.items()}
+                != {d: x.to_dict() for d, x in snap[4].items()}))
+        (self.rfcs, self.next_number, self.owner,
+         self.maintainers, journal_snap) = snap
+        if journal_snap is not None:
+            self.journal.decisions = journal_snap
+        if not changed:
+            return  # a refusal before mutation creates nothing
+        # Best-effort persist of the restored state (a journal
+        # entry written before an RFC save failed must not stay).
+        for save in (self._save,
+                     getattr(self.journal, "_save", None)):
+            if save is not None:
+                try:
+                    save()
+                except Exception:  # noqa: BLE001 - original error wins
+                    pass
 
     # ── roles ────────────────────────────────────────────────────
     def is_maintainer(self, name: str) -> bool:
@@ -323,17 +496,19 @@ class RfcStore:
     def _require_maintainer(self, name: str) -> None:
         if not self.is_maintainer(name):
             raise RfcError(
-                f"{name!r} is not a maintainer — maintainers are "
+                "not a maintainer — maintainers are "
                 f"{', '.join(sorted(self.maintainers))}")
 
     # ── lookup ───────────────────────────────────────────────────
     def get(self, number: int) -> Rfc | None:
-        return self.rfcs.get(int(number))
+        return self.rfcs.get(_rint(number, "number"))
 
     def resolve_ref(self, ref: str) -> Rfc | None:
         """``7``, ``"0007"``, ``"rfc-7"`` — exact number only, no
         guessing: a prefix that matches nothing is None."""
-        raw = (ref or "").strip().lower().removeprefix("rfc-")
+        if not isinstance(ref, str):
+            return None
+        raw = ref.strip().lower().removeprefix("rfc-")
         try:
             return self.rfcs.get(int(raw))
         except (TypeError, ValueError):
@@ -353,39 +528,44 @@ class RfcStore:
         return sorted(rows, key=lambda r: r.number)
 
     # ── intake ───────────────────────────────────────────────────
+    @_atomic
     def open_rfc(self, *, title: str, kind: str, modules: list[str],
                  author: str, summary: str = "", body: str = "",
                  supersedes: int | None = None,
                  ts: float | None = None) -> Rfc:
         """Open an RFC. Anyone may open one; the required fields are
         named when missing, never silently defaulted."""
-        title = (title or "").strip()
+        title = _rtext(title, "title", required=True).strip()
         if not title:
             raise RfcError("an RFC needs a title — "
                            "rfc open <title> | <kind> | <modules>")
-        kind = (kind or "").strip().lower()
+        kind = _rtext(kind, "kind", required=True).strip().lower()
         if kind not in KINDS:
             raise RfcError(
-                f"kind {kind!r} is not an RFC kind — "
+                "kind is not an RFC kind — "
                 f"use one of {', '.join(KINDS)}")
-        clean_modules = [m.strip() for m in (modules or []) if m.strip()]
+        clean_modules = _rlist(modules, "modules")
         if not clean_modules:
             raise RfcError(
                 "an RFC needs at least one affected module — "
                 "rfc open <title> | <kind> | <module1; module2>")
-        author = (author or "").strip()
+        author = _rtext(author, "author", required=True).strip()
         if not author:
             raise RfcError("an RFC needs an author")
         old = None
         if supersedes is not None:
-            old = self.rfcs.get(int(supersedes))
+            old = self.rfcs.get(_rint(supersedes, "supersedes"))
             if old is None:
-                raise RfcError(f"no RFC {supersedes} to supersede")
+                raise RfcError("no RFC to supersede")
             if old.status != "closed":
                 raise RfcError(
                     f"RFC {old.number:04d} is {old.status}, not closed — "
                     "only a closed RFC can be superseded")
-        now = float(ts if ts is not None else time.time())
+        summary = _rtext(summary, "summary")
+        body = _rtext(body, "body")
+        if supersedes is not None:
+            _rint(supersedes, "supersedes")
+        now = _rnumber(ts, "ts") if ts is not None else time.time()
         number = self.next_number
         self.next_number += 1
         rfc = Rfc(number=number, title=title, kind=kind, author=author,
@@ -398,15 +578,16 @@ class RfcStore:
         self._save()
         return rfc
 
+    @_atomic
     def supersede(self, number: int, *, title: str, kind: str,
                   modules: list[str], author: str, summary: str = "",
                   body: str = "", ts: float | None = None) -> Rfc:
         """The mined path back for a closed RFC: a NEW RFC that names
         the closed one. The old RFC stays closed, linked both ways.
         There is no reopen — a closed RFC never moves again."""
-        old = self.rfcs.get(int(number))
+        old = self.rfcs.get(_rint(number, "number"))
         if old is None:
-            raise RfcError(f"no RFC {number}")
+            raise RfcError("no RFC matching that ref")
         if old.status != "closed":
             raise RfcError(
                 f"RFC {old.number:04d} is {old.status}, not closed — "
@@ -416,6 +597,7 @@ class RfcStore:
                              supersedes=old.number, ts=ts)
 
     # ── comment period ───────────────────────────────────────────
+    @_atomic
     def start_period(self, number: int, *, by: str,
                      ts: float | None = None) -> Rfc:
         """A maintainer starts the comment period. The end date
@@ -427,7 +609,7 @@ class RfcStore:
             raise RfcError(
                 f"RFC {rfc.number:04d} is {rfc.status} — the comment "
                 "period starts only from draft")
-        now = float(ts if ts is not None else time.time())
+        now = _rnumber(ts, "ts") if ts is not None else time.time()
         rfc.period_started_at = now
         rfc.period_started_by = by
         rfc.period_ends_at = now + rfc.period_days * _DAY
@@ -435,6 +617,7 @@ class RfcStore:
         self._save()
         return rfc
 
+    @_atomic
     def comment(self, number: int, *, by: str, text: str,
                 ts: float | None = None) -> Rfc:
         """Anyone may comment on a live RFC. Terminal RFCs take no
@@ -443,15 +626,16 @@ class RfcStore:
         if rfc.status in TERMINAL_STATUSES:
             raise RfcError(
                 f"RFC {rfc.number:04d} is {rfc.status} — no more comments")
-        text = (text or "").strip()
+        text = _rtext(text, "text").strip()
         if not text:
             raise RfcError("a comment needs text")
-        now = float(ts if ts is not None else time.time())
+        now = _rnumber(ts, "ts") if ts is not None else time.time()
         rfc.comments.append(RfcComment(by=by, text=text, created_at=now))
         self._save()
         return rfc
 
     # ── approval + objection ─────────────────────────────────────
+    @_atomic
     def approve(self, number: int, *, by: str,
                 ts: float | None = None) -> Rfc:
         """A maintainer approves. The author cannot approve their own
@@ -464,15 +648,16 @@ class RfcStore:
                 "only once the comment period is running")
         if by == rfc.author:
             raise RfcError(
-                f"{by!r} wrote RFC {rfc.number:04d} — the author cannot "
+                "the author cannot "
                 "approve their own RFC")
         self._require_maintainer(by)
-        now = float(ts if ts is not None else time.time())
+        now = _rnumber(ts, "ts") if ts is not None else time.time()
         if not any(a.get("by") == by for a in rfc.approvals):
             rfc.approvals.append({"by": by, "at": now})
         self._save()
         return rfc
 
+    @_atomic
     def object(self, number: int, *, by: str, reason: str, resolves: str,
                ts: float | None = None) -> Objection:
         """A maintainer objects. The objection must give a reason AND
@@ -484,16 +669,16 @@ class RfcStore:
             raise RfcError(
                 f"RFC {rfc.number:04d} is {rfc.status} — objections count "
                 "only once the comment period is running")
-        reason = (reason or "").strip()
+        reason = _rtext(reason, "reason").strip()
         if not reason:
             raise RfcError(
                 "an objection needs a reason — what is wrong with the RFC")
-        resolves = (resolves or "").strip()
+        resolves = _rtext(resolves, "resolves").strip()
         if not resolves:
             raise RfcError(
                 "an objection needs what would resolve it — "
                 "say what change would lift the objection")
-        now = float(ts if ts is not None else time.time())
+        now = _rnumber(ts, "ts") if ts is not None else time.time()
         digest = f"{rfc.number}|{by}|{reason}|{now}"
         ob = Objection(
             id="ob-" + hashlib.sha1(digest.encode("utf-8")).hexdigest()[:10],
@@ -502,6 +687,7 @@ class RfcStore:
         self._save()
         return ob
 
+    @_atomic
     def resolve_objection(self, number: int, *, objection_id: str, by: str,
                           note: str = "", ts: float | None = None) -> Rfc:
         """Resolve an objection: the objector, or any maintainer.
@@ -515,19 +701,19 @@ class RfcStore:
         ob = next((o for o in rfc.objections if o.id == objection_id), None)
         if ob is None:
             raise RfcError(
-                f"no objection {objection_id!r} on RFC {rfc.number:04d}")
+                f"no such objection on RFC {rfc.number:04d}")
         if ob.resolved:
-            raise RfcError(f"objection {objection_id!r} is already resolved")
+            raise RfcError("objection is already resolved")
         if by != ob.by and not self.is_maintainer(by):
             raise RfcError(
-                f"{by!r} cannot resolve this objection — only the "
+                "cannot resolve this objection — only the "
                 f"objector ({ob.by}) or a maintainer can")
-        note = (note or "").strip()
+        note = _rtext(note, "note").strip()
         if not note:
             raise RfcError(
                 "resolving an objection needs a note — say how it was "
                 "addressed")
-        now = float(ts if ts is not None else time.time())
+        now = _rnumber(ts, "ts") if ts is not None else time.time()
         ob.resolved = True
         ob.resolved_by = by
         ob.resolved_note = note
@@ -536,6 +722,7 @@ class RfcStore:
         return rfc
 
     # ── decision ─────────────────────────────────────────────────
+    @_atomic
     def accept(self, number: int, *, by: str, reason: str = "",
                ts: float | None = None) -> Rfc:
         """Accept an RFC. The normal path needs the comment period
@@ -546,8 +733,8 @@ class RfcStore:
         rfc = self._live(number)
         if rfc.status in TERMINAL_STATUSES:
             raise RfcError(f"RFC {rfc.number:04d} is already {rfc.status}")
-        now = float(ts if ts is not None else time.time())
-        reason = (reason or "").strip()
+        now = _rnumber(ts, "ts") if ts is not None else time.time()
+        reason = _rtext(reason, "reason").strip()
         if self.is_owner(by) and reason:
             return self._decide(rfc, "accepted", by, now,
                                 method="owner-early", reason=reason)
@@ -572,6 +759,7 @@ class RfcStore:
                 f"{names} — resolve them first")
         return self._decide(rfc, "accepted", by, now, method="period")
 
+    @_atomic
     def close(self, number: int, *, by: str, reason: str = "",
               ts: float | None = None) -> Rfc:
         """Close an RFC. After the period, any maintainer may close
@@ -580,11 +768,11 @@ class RfcStore:
         rfc = self._live(number)
         if rfc.status in TERMINAL_STATUSES:
             raise RfcError(f"RFC {rfc.number:04d} is already {rfc.status}")
-        reason = (reason or "").strip()
+        reason = _rtext(reason, "reason").strip()
         if not reason:
             raise RfcError(
                 "closing an RFC needs a reason — say why it is closed")
-        now = float(ts if ts is not None else time.time())
+        now = _rnumber(ts, "ts") if ts is not None else time.time()
         if self.is_owner(by):
             return self._decide(rfc, "closed", by, now,
                                 method="owner-early", reason=reason)
@@ -626,25 +814,27 @@ class RfcStore:
         return rfc
 
     # ── maintainers ──────────────────────────────────────────────
+    @_atomic
     def add_maintainer(self, name: str, *, by: str) -> list[str]:
         """The owner names a maintainer. Only the owner can."""
         if not self.is_owner(by):
             raise RfcError(
-                f"{by!r} is not the owner — only the owner names "
+                "not the owner — only the owner names "
                 "maintainers")
-        name = (name or "").strip()
+        name = _rtext(name, "name").strip()
         if not name:
             raise RfcError("a maintainer needs a name")
         self.maintainers.add(name)
         self._save()
         return sorted(self.maintainers)
 
+    @_atomic
     def remove_maintainer(self, name: str, *, by: str) -> list[str]:
         """The owner removes a maintainer. The owner themself cannot
         be removed — the owner is always a maintainer."""
         if not self.is_owner(by):
             raise RfcError(
-                f"{by!r} is not the owner — only the owner removes "
+                "not the owner — only the owner removes "
                 "maintainers")
         if name == self.owner:
             raise RfcError("the owner cannot be removed as a maintainer")
@@ -654,9 +844,9 @@ class RfcStore:
 
     # ── helpers ──────────────────────────────────────────────────
     def _live(self, number: int) -> Rfc:
-        rfc = self.rfcs.get(int(number))
+        rfc = self.rfcs.get(_rint(number, "number"))
         if rfc is None:
-            raise RfcError(f"no RFC {number}")
+            raise RfcError("no RFC matching that ref")
         return rfc
 
 
@@ -699,6 +889,11 @@ def handle_rfc(store: RfcStore, parts: list[str], *,
     text; raises :class:`RfcUsageError` for bad shapes and
     :class:`RfcError` for process refusals — both name the problem.
     """
+    if isinstance(parts, str) or not isinstance(parts, (list, tuple)) \
+            or not all(isinstance(x, str) for x in parts):
+        raise RfcUsageError("rfc arguments must be a list of strings")
+    _rtext(actor, "actor", required=True)
+    parts = list(parts)
     if not parts:
         raise RfcUsageError(
             "usage: rfc list · show <n> · open <title> | <kind> | "
@@ -725,7 +920,7 @@ def handle_rfc(store: RfcStore, parts: list[str], *,
             raise RfcUsageError("usage: rfc show <n>")
         rfc = store.resolve_ref(rest[0])
         if rfc is None:
-            raise RfcError(f"no RFC {rest[0]!r}")
+            raise RfcError("no RFC matching that ref")
         return _render(rfc)
 
     if verb == "open":
@@ -748,7 +943,7 @@ def handle_rfc(store: RfcStore, parts: list[str], *,
             raise RfcUsageError("usage: rfc period <n>")
         rfc = store.resolve_ref(rest[0])
         if rfc is None:
-            raise RfcError(f"no RFC {rest[0]!r}")
+            raise RfcError("no RFC matching that ref")
         store.start_period(rfc.number, by=actor)
         return (f"RFC {rfc.number:04d} comment period started — ends at "
                 f"{rfc.period_ends_at:.0f} "
@@ -759,7 +954,7 @@ def handle_rfc(store: RfcStore, parts: list[str], *,
             raise RfcUsageError("usage: rfc comment <n> <text>")
         rfc = store.resolve_ref(rest[0])
         if rfc is None:
-            raise RfcError(f"no RFC {rest[0]!r}")
+            raise RfcError("no RFC matching that ref")
         store.comment(rfc.number, by=actor, text=" ".join(rest[1:]))
         return f"comment recorded on RFC {rfc.number:04d}"
 
@@ -768,7 +963,7 @@ def handle_rfc(store: RfcStore, parts: list[str], *,
             raise RfcUsageError("usage: rfc approve <n>")
         rfc = store.resolve_ref(rest[0])
         if rfc is None:
-            raise RfcError(f"no RFC {rest[0]!r}")
+            raise RfcError("no RFC matching that ref")
         store.approve(rfc.number, by=actor)
         return f"{actor} approved RFC {rfc.number:04d}"
 
@@ -779,7 +974,7 @@ def handle_rfc(store: RfcStore, parts: list[str], *,
                 "usage: rfc object <n> | <reason> | <what would resolve it>")
         rfc = store.resolve_ref(fields[0])
         if rfc is None:
-            raise RfcError(f"no RFC {fields[0]!r}")
+            raise RfcError("no RFC matching that ref")
         ob = store.object(rfc.number, by=actor, reason=fields[1],
                           resolves=fields[2])
         return (f"objection {ob.id} recorded on RFC {rfc.number:04d} — "
@@ -796,7 +991,7 @@ def handle_rfc(store: RfcStore, parts: list[str], *,
                 "usage: rfc resolve <n> <objection-id> | <note>")
         rfc = store.resolve_ref(head[0])
         if rfc is None:
-            raise RfcError(f"no RFC {head[0]!r}")
+            raise RfcError("no RFC matching that ref")
         note = fields[1] if len(fields) > 1 else ""
         store.resolve_objection(rfc.number, objection_id=head[1],
                                 by=actor, note=note)
@@ -808,7 +1003,7 @@ def handle_rfc(store: RfcStore, parts: list[str], *,
             raise RfcUsageError("usage: rfc accept <n> [| reason]")
         rfc = store.resolve_ref(fields[0])
         if rfc is None:
-            raise RfcError(f"no RFC {fields[0]!r}")
+            raise RfcError("no RFC matching that ref")
         reason = fields[1] if len(fields) > 1 else ""
         store.accept(rfc.number, by=actor, reason=reason)
         return (f"RFC {rfc.number:04d} accepted: {rfc.title} — "
@@ -820,7 +1015,7 @@ def handle_rfc(store: RfcStore, parts: list[str], *,
             raise RfcUsageError("usage: rfc close <n> | <reason>")
         rfc = store.resolve_ref(fields[0])
         if rfc is None:
-            raise RfcError(f"no RFC {fields[0]!r}")
+            raise RfcError("no RFC matching that ref")
         store.close(rfc.number, by=actor, reason=fields[1])
         return f"RFC {rfc.number:04d} closed: {fields[1]}"
 
@@ -837,7 +1032,7 @@ def handle_rfc(store: RfcStore, parts: list[str], *,
                 "[| summary]")
         rfc = store.resolve_ref(head[0])
         if rfc is None:
-            raise RfcError(f"no RFC {head[0]!r}")
+            raise RfcError("no RFC matching that ref")
         kind = fields[1]
         modules = ([m.strip() for m in fields[2].split(";") if m.strip()]
                    if fields[2] else [])
@@ -866,13 +1061,13 @@ def handle_rfc(store: RfcStore, parts: list[str], *,
             raise RfcUsageError("usage: rfc module <name>")
         rows = store.by_module(rest[0])
         if not rows:
-            return f"no RFCs affect module {rest[0]!r}"
-        lines = [f"RFCs affecting {rest[0]} ({len(rows)}):"]
+            return "no RFCs affect that module"
+        lines = [f"RFCs affecting that module ({len(rows)}):"]
         for r in rows:
             lines.append(f"  RFC {r.number:04d} [{r.status}] {r.title}")
         return "\n".join(lines)
 
-    raise RfcUsageError(f"unknown rfc verb {verb!r} — "
+    raise RfcUsageError("unknown rfc verb — "
                         "list · show · open · period · comment · approve · "
                         "object · resolve · accept · close · supersede · "
                         "maintainers · module")

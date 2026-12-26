@@ -44,19 +44,25 @@ Example::
 
 Only the standard library is imported (see the layering note in
 :mod:`nomorals.commitments.ledger`).
+
+Wave 224 root-fixes: a corrupt store is named (``store_corrupt``)
+and quarantined by name on the next write, never silently emptied;
+garbage/duplicate rows are dropped and counted, never coerced
+(a bare-string ``options`` is not char-split, ``"false"`` success
+is not truthy, confidence 0 is real); a symlinked store is
+refused; saves are atomic and raise, with in-memory rollback, so
+a failed write never reports success or leaves partial state.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
-import logging
-import os
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
-_log = logging.getLogger(__name__)
+from ._store import StoreState, load_store, save_store, store_symlink
 
 __all__ = [
     "Decision",
@@ -75,6 +81,46 @@ CONFIDENCE_BUCKETS = (
     ("90–100%", 0.90, 1.01),
 )
 
+def _text(value: Any, name: str, *, required: bool = False) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    if required and not value.strip():
+        raise ValueError(f"{name} must not be blank")
+    return value
+
+
+def _text_list(value: Any, name: str) -> list[str]:
+    """A list/tuple of strings — a bare string is never char-split."""
+    if value is None:
+        return []
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        raise ValueError(f"{name} must be a list of strings")
+    out = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError(f"{name} must be a list of strings")
+        if item.strip():
+            out.append(item.strip())
+    return out
+
+
+def _number(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(float(value)):
+        raise ValueError(f"{name} must be a finite number")
+    return float(value)
+
+
+def _opt_number(value: Any, name: str) -> float | None:
+    return None if value is None else _number(value, name)
+
+
+def _row_text(row: dict, name: str, default: str = "") -> str:
+    value = row.get(name, default)
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    return value
+
 
 @dataclass
 class OutcomeRevision:
@@ -91,10 +137,16 @@ class OutcomeRevision:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> OutcomeRevision:
-        return cls(ts=float(row.get("ts") or 0.0),
-                   outcome=str(row.get("outcome", "")),
-                   success=row.get("success"),
-                   note=str(row.get("note", "")))
+        if not isinstance(row, dict):
+            raise ValueError("history row must be an object")
+        success = row.get("success")
+        if success is not None and not isinstance(success, bool):
+            # "false"/0/1 in a stored row is garbage, never truthy.
+            raise ValueError("success must be a boolean or null")
+        return cls(ts=_number(row.get("ts", 0.0), "ts"),
+                   outcome=_row_text(row, "outcome"),
+                   success=success,
+                   note=_row_text(row, "note"))
 
 
 @dataclass
@@ -139,22 +191,40 @@ class Decision:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> Decision:
+        if not isinstance(row, dict):
+            raise ValueError("decision row must be an object")
+        did = _row_text(row, "id").strip()
+        decision = _row_text(row, "decision")
+        if not did or not decision.strip():
+            raise ValueError("decision row needs id and decision")
+        confidence = _opt_number(row.get("confidence"), "confidence")
+        if confidence is not None and not 0.0 <= confidence <= 1.0:
+            raise ValueError("confidence must be in [0, 1]")
+        status = _row_text(row, "status", "open")
+        if status not in ("open", "resolved"):
+            raise ValueError("status must be open or resolved")
+        history_raw = row.get("history") or []
+        if isinstance(history_raw, str) \
+                or not isinstance(history_raw, list):
+            raise ValueError("history must be a list")
         return cls(
-            id=str(row.get("id", "")),
-            decision=str(row.get("decision", "")),
-            context=str(row.get("context", "")),
-            options=list(row.get("options") or []),
-            chosen=str(row.get("chosen", "")),
-            prediction=str(row.get("prediction", "")),
-            predicted_outcome=str(row.get("predicted_outcome", "")),
-            confidence=row.get("confidence"),
-            stakes=str(row.get("stakes", "")),
-            tags=list(row.get("tags") or []),
-            status=str(row.get("status", "open")),
-            created_at=float(row.get("created_at") or 0.0),
-            resolved_at=row.get("resolved_at"),
+            id=did,
+            decision=decision,
+            context=_row_text(row, "context"),
+            options=_text_list(row.get("options"), "options"),
+            chosen=_row_text(row, "chosen"),
+            prediction=_row_text(row, "prediction"),
+            predicted_outcome=_row_text(row, "predicted_outcome"),
+            confidence=confidence,
+            stakes=_row_text(row, "stakes"),
+            tags=_text_list(row.get("tags"), "tags"),
+            status=status,
+            created_at=_number(row.get("created_at", 0.0),
+                               "created_at"),
+            resolved_at=_opt_number(row.get("resolved_at"),
+                                    "resolved_at"),
             history=[OutcomeRevision.from_dict(h)
-                     for h in (row.get("history") or [])],
+                     for h in history_raw],
         )
 
 
@@ -162,41 +232,69 @@ class DecisionJournal:
     """The owner's decision record + calibration. JSON-backed, optional."""
 
     def __init__(self, path: str | None = None) -> None:
-        self.path = path
+        if path is not None and (not isinstance(path, str)
+                                 or not path.strip()):
+            raise ValueError("journal path must be a non-blank string")
+        self.path = path.strip() if isinstance(path, str) else None
         self.decisions: dict[str, Decision] = {}
-        if path:
+        self._state = StoreState()
+        if self.path:
             self._load()
+
+    # ── store state (named, never echoed as a path) ──────────────
+    @property
+    def store_corrupt(self) -> bool:
+        return self._state.corrupt
+
+    @property
+    def store_symlink(self) -> bool:
+        return store_symlink(self.path) or self._state.symlink
+
+    @property
+    def store_exists(self) -> bool:
+        return self._state.exists
+
+    @property
+    def dropped_rows(self) -> int:
+        return self._state.dropped_rows
+
+    @property
+    def quarantined_name(self) -> str | None:
+        return self._state.quarantined_name
 
     # ── persistence ──────────────────────────────────────────────
     def _load(self) -> None:
-        try:
-            with open(self.path, encoding="utf-8") as fh:
-                raw = json.load(fh)
-        except (OSError, ValueError):
+        raw = load_store(self.path, self._state)
+        if raw is None:
             return
-        for row in raw.get("decisions") or []:
+        rows = raw.get("decisions")
+        if rows is None:
+            rows = []
+        if isinstance(rows, str) or not isinstance(rows, list):
+            self._state.corrupt = True
+            return
+        for row in rows:
             try:
                 decision = Decision.from_dict(row)
-                self.decisions[decision.id] = decision
             except (TypeError, ValueError):
+                self._state.dropped_rows += 1
                 continue
+            if decision.id in self.decisions:
+                # Duplicate id: first wins, the rest counted.
+                self._state.dropped_rows += 1
+                continue
+            self.decisions[decision.id] = decision
 
     def _save(self) -> None:
-        if not self.path:
-            return
-        try:
-            parent = os.path.dirname(self.path)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(
-                    {"decisions": [d.to_dict()
-                                   for d in self.decisions.values()]},
-                    fh, ensure_ascii=False)
-            os.replace(tmp, self.path)
-        except OSError as exc:
-            _log.debug("journal._save failed", exc_info=True)
+        """Atomic save; raises (symlink refused, IO named by caller)."""
+        save_store(self.path,
+                   {"decisions": [d.to_dict()
+                                  for d in self.decisions.values()]},
+                   self._state)
+
+    def _snapshot(self) -> dict[str, Decision]:
+        return {did: Decision.from_dict(d.to_dict())
+                for did, d in self.decisions.items()}
 
     # ── intake ───────────────────────────────────────────────────
     def record(self, *, decision: str, context: str = "",
@@ -207,52 +305,82 @@ class DecisionJournal:
                ts: float | None = None) -> Decision:
         """Record a decision WITH its prediction, before the outcome.
 
-        ``confidence`` must be in [0, 1] when given. The id is
+        ``confidence`` must be in [0, 1] when given (0 is real,
+        never dropped; ``"false"``/True/NaN refuse). The id is
         deterministic on (decision, timestamp) so re-recording the
         same decision at the same time does not duplicate it.
+        Validation runs before the store is touched; a failed save
+        rolls the in-memory journal back and raises.
         """
+        decision = _text(decision, "decision", required=True).strip()
+        context = _text(context, "context")
+        chosen = _text(chosen, "chosen")
+        prediction = _text(prediction, "prediction")
+        predicted_outcome = _text(predicted_outcome,
+                                  "predicted_outcome")
+        stakes = _text(stakes, "stakes")
+        clean_options = _text_list(options, "options")
+        clean_tags = _text_list(tags, "tags")
         if confidence is not None:
-            confidence = float(confidence)
+            confidence = _number(confidence, "confidence")
             if not 0.0 <= confidence <= 1.0:
-                raise ValueError(
-                    f"confidence {confidence!r} must be in [0, 1]")
-        now = float(ts if ts is not None else time.time())
+                raise ValueError("confidence must be in [0, 1]")
+        now = _number(ts, "ts") if ts is not None else time.time()
         digest_src = f"{decision}|{chosen}|{now}"
-        did = "dc-" + hashlib.sha1(digest_src.encode("utf-8")).hexdigest()[:12]
+        did = "dc-" + hashlib.sha1(
+            digest_src.encode("utf-8")).hexdigest()[:12]
         if did in self.decisions:
             return self.decisions[did]
         entry = Decision(
             id=did, decision=decision, context=context,
-            options=list(options or []), chosen=chosen,
-            prediction=prediction, predicted_outcome=predicted_outcome,
+            options=clean_options, chosen=chosen,
+            prediction=prediction,
+            predicted_outcome=predicted_outcome,
             confidence=confidence, stakes=stakes,
-            tags=list(tags or []), created_at=now)
+            tags=clean_tags, created_at=now)
+        snapshot = self._snapshot()
         self.decisions[did] = entry
-        self._save()
+        try:
+            self._save()
+        except BaseException:
+            self.decisions = snapshot
+            raise
         return entry
 
     def resolve(self, decision_id: str, *, outcome: str,
                 success: bool | None = None, note: str = "",
                 ts: float | None = None) -> Decision:
         """Record what actually happened. Appends a revision; never
-        rewrites the previously recorded outcome."""
-        entry = self.decisions.get(decision_id)
+        rewrites the previously recorded outcome. ``success`` is a
+        real boolean or None — ``"false"``/0/1 refuse."""
+        if not isinstance(decision_id, str) or not decision_id.strip():
+            raise ValueError("decision_id must be a non-blank string")
+        outcome = _text(outcome, "outcome")
+        note = _text(note, "note")
+        if success is not None and not isinstance(success, bool):
+            raise ValueError("success must be a boolean or null")
+        now = _number(ts, "ts") if ts is not None else time.time()
+        entry = self.decisions.get(decision_id.strip())
         if entry is None:
-            raise KeyError(f"unknown decision {decision_id!r}")
-        now = float(ts if ts is not None else time.time())
+            raise KeyError("unknown decision")
+        snapshot = self._snapshot()
         entry.history.append(OutcomeRevision(
-            ts=now, outcome=outcome,
-            success=(None if success is None else bool(success)),
-            note=note))
+            ts=now, outcome=outcome, success=success, note=note))
         entry.status = "resolved"
         entry.resolved_at = now
-        self._save()
-        return entry
+        try:
+            self._save()
+        except BaseException:
+            self.decisions = snapshot
+            raise
+        return self.decisions[entry.id]
 
     def get(self, decision_id: str) -> Decision | None:
         return self.decisions.get(decision_id)
 
     def open_decisions(self, tag: str | None = None) -> list[Decision]:
+        if tag is not None and not isinstance(tag, str):
+            raise ValueError("tag must be a string")
         rows = [d for d in self.decisions.values() if d.status == "open"]
         if tag is not None:
             rows = [d for d in rows if tag in d.tags]
@@ -260,6 +388,8 @@ class DecisionJournal:
 
     def resolved(self, since: float | None = None,
                  until: float | None = None) -> list[Decision]:
+        since = _opt_number(since, "since")
+        until = _opt_number(until, "until")
         rows = [d for d in self.decisions.values()
                 if d.status == "resolved"]
         if since is not None:
@@ -345,7 +475,9 @@ class DecisionJournal:
         (last 30 days), measured on resolution time. Open decisions
         are always listed in full — they are the review's real payload.
         """
-        now = float(now if now is not None else time.time())
+        if period not in ("weekly", "monthly"):
+            raise ValueError("period must be weekly or monthly")
+        now = _number(now, "now") if now is not None else time.time()
         window = 7 * 86400 if period == "weekly" else 30 * 86400
         since = now - window
         stats = self.calibration(since, now)

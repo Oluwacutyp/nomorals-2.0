@@ -3,68 +3,82 @@
 Census #20: ``nomorals/decisions`` had chat + CLI twins, but no
 brain tool — Devon could render the journal, never log or resolve a
 decision from her own tool loop. This registers the ``decisions``
-tool delegating :class:`~nomorals.decisions.service.DecisionService`
-(the same service chat ``/decisions`` and ``nm decisions`` run),
-over the same journal. The what-if comparison runs through
+tool over the same journal chat ``/decisions`` and ``nm decisions``
+run. The what-if comparison runs through
 ``planning.counterfactual`` against the live world graph and never
 writes.
+
+Wave 224 parity composition: this tool delegates to the one
+composed ``decisions_query`` (in :mod:`nomorals.decisions.query`,
+so the endpoint, CLI and chat handler compose the same organ
+without a second store), legacy shapes kept, garbage types and
+irrelevant fields refused by name instead of coerced or silently
+ignored.  Legacy string forms are parsed here, once: options
+``"a; b"``, tags ``"a,b"``, success ``good``/``bad``.
 """
 
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Any
 
 from ..core.policy import Capability
-from ..decisions.service import DecisionService, handle_decisions_command
+from ..decisions.query import (
+    DECISIONS_QUERY_ACTIONS,
+    decisions_is_write,
+    decisions_query,
+    format_decisions_query,
+)
 
-__all__ = ["register", "decisions_tool", "ACTIONS"]
+__all__ = ["DECISIONS_QUERY_ACTIONS", "decisions_is_write",
+           "decisions_query", "decisions_tool",
+           "format_decisions_query", "register", "ACTIONS"]
 
-ACTIONS = ("status", "list", "add", "resolve", "show", "review",
-           "calibration", "whatif", "rfc", "help")
-
-
-def _home_of(context: Any, params: dict) -> Path | None:
-    if params.get("home"):
-        return Path(str(params["home"]))
-    if params.get("root"):
-        return Path(str(params["root"]))
-    settings = getattr(context, "settings", None) if context else None
-    home = None
-    if settings is not None:
-        home = getattr(settings, "home_path", None) or \
-            getattr(settings, "home", None)
-    if home:
-        return Path(str(home))
-    # Slice 196: was ``NOMORALS_HOME`` only — NM_HOME was never
-    # consulted, so the tool raised "needs a home" with NM_HOME set.
-    # Legacy name still wins when set (matching health/form.py); NM_HOME
-    # is the fallback. Neither set still returns None (the tool raises).
-    env = os.environ.get("NOMORALS_HOME") or os.environ.get("NM_HOME")
-    return Path(env) if env else None
-
-
-def _service(params: dict, context: Any = None) -> DecisionService:
-    home = _home_of(context, params)
-    if home is None:
-        raise ValueError(
-            "decisions tool needs a home: pass params.home or run "
-            "with a registry context carrying settings.home_path")
-    return DecisionService(home=home)
+ACTIONS = DECISIONS_QUERY_ACTIONS + ("help",)
+_FIELDS = {"home", "root", "decision", "chosen", "prediction",
+           "predicted_outcome", "confidence", "options", "stakes",
+           "context", "tags", "id", "decision_id", "outcome",
+           "success", "note", "period", "tag", "text", "tail",
+           "query", "q", "state", "limit", "offset"}
 
 
 def _success_flag(raw: Any) -> bool | None:
+    """Legacy good/bad words, or a real boolean; garbage refuses."""
     if raw is None or raw == "":
         return None
     if isinstance(raw, bool):
         return raw
-    text = str(raw).strip().lower()
-    if text in ("good", "true", "yes", "1", "success"):
-        return True
-    if text in ("bad", "false", "no", "0", "failure"):
-        return False
-    return None
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in ("good", "true", "yes", "success"):
+            return True
+        if text in ("bad", "false", "no", "failure"):
+            return False
+    raise ValueError("success must be good/bad or a boolean")
+
+
+def _list_field(raw: Any, name: str, sep: str) -> list[str] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return [item.strip() for item in raw.split(sep)
+                if item.strip()]
+    if isinstance(raw, (list, tuple)) and all(
+            isinstance(item, str) for item in raw):
+        return list(raw)
+    raise ValueError(f"{name} must be a list of strings")
+
+
+def _int_field(raw: Any, name: str, default: int) -> int:
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        raise ValueError(f"{name} must be an integer")
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str) and raw.strip().lstrip("+-").isdigit():
+        return int(raw.strip())
+    raise ValueError(f"{name} must be an integer")
 
 
 def decisions_tool(action: str = "status",
@@ -73,96 +87,116 @@ def decisions_tool(action: str = "status",
                    **kw: Any) -> dict[str, Any]:
     """Direct-callable handler (the registered tool wraps this).
 
-    params: home/root (state location), decision, chosen, prediction,
-    confidence (0..1 or percent), options (list or "a; b"), stakes,
-    context, tags, id, outcome, success (good/bad), period
-    (weekly/monthly), text (rfc tail).
+    params: home/root (state location), decision, chosen,
+    prediction, confidence (0..1 or percent), options (list or
+    "a; b"), stakes, context, tags (list or "a,b"), id, outcome,
+    success (good/bad), period (weekly/monthly), tag, query,
+    state, text (rfc tail), limit/offset.
     """
+    if params is not None and not isinstance(params, dict):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "params must be an object"}
     p = dict(params or {})
-    p.update({k: v for k, v in kw.items() if v not in (None, "")})
-    action = (action or "status").strip().lower()
-    if action not in ACTIONS:
-        raise ValueError(f"unknown decisions action {action!r}; "
-                         f"use one of {', '.join(ACTIONS)}")
-    svc = _service(p, context)
-    if action == "status":
-        return {"ok": True, **svc.status()}
-    if action in ("list", "review", "calibration", "show", "whatif"):
-        tail = action
-        if action == "list" and p.get("tag"):
-            tail = f"list {p['tag']}"
-        if action == "review" and p.get("period"):
-            tail = f"review {p['period']}"
-        if action == "show":
-            ref = str(p.get("id") or "")
-            if not ref:
-                raise ValueError("show needs params.id")
-            tail = f"show {ref}"
-        if action == "whatif":
-            ref = str(p.get("id") or "")
-            if ref:
-                tail = f"whatif {ref}"
-            elif p.get("decision") and p.get("options"):
-                opts = p["options"]
-                if isinstance(opts, str):
-                    opts = [o.strip() for o in opts.split(";") if o.strip()]
-                return {"ok": True,
-                        **svc.whatif(str(p["decision"]), list(opts))}
-            else:
-                raise ValueError(
-                    "whatif needs params.id or params.decision + "
-                    "params.options")
-        return {"ok": True, "reply": handle_decisions_command(tail, svc)}
-    if action == "add":
-        decision = str(p.get("decision") or p.get("text") or "").strip()
-        if not decision:
-            raise ValueError("add needs params.decision")
-        options = p.get("options") or []
-        if isinstance(options, str):
-            options = [o.strip() for o in options.split(";") if o.strip()]
+    for key, value in kw.items():
+        if value is not None:
+            if key in p and p[key] != value:
+                return {"ok": False, "error_kind": "bad_input",
+                        "error": f"{key} supplied twice, "
+                                 "disagreeing"}
+            p[key] = value
+    unknown = sorted(set(p) - _FIELDS)
+    if unknown:
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "unknown field(s): " + ", ".join(unknown)}
+    if action is not None and not isinstance(action, str):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "action must be a string"}
+    action = str(action or "status").strip().lower() \
+        .replace("-", "_")
+    try:
+        home = p.get("home")
+        root = p.get("root")
+        if home is not None and root is not None and home != root:
+            raise ValueError("home and root disagree")
+        home = home if home is not None else root
+        if home is not None and (not isinstance(
+                home, (str, os.PathLike)) or not str(home).strip()):
+            raise ValueError("home must be a non-blank path")
+        decision_id = p.get("decision_id")
+        if p.get("id") is not None:
+            if decision_id is not None and p["id"] != decision_id:
+                raise ValueError("id and decision_id disagree")
+            decision_id = p["id"]
+        query = p.get("query")
+        if p.get("q") is not None:
+            if query is not None and p["q"] != query:
+                raise ValueError("q and query disagree")
+            query = p["q"]
+        text = p.get("text")
+        if p.get("tail") is not None:
+            if text is not None and p["tail"] != text:
+                raise ValueError("text and tail disagree")
+            text = p["tail"]
         confidence = p.get("confidence")
-        if confidence is not None and confidence != "":
+        if isinstance(confidence, str) and confidence.strip():
             try:
-                confidence = float(confidence)
-            except (TypeError, ValueError):
+                confidence = float(confidence.strip().rstrip("%"))
+            except ValueError:
                 raise ValueError(
-                    "confidence must be a number 0..1 or a percent")
-            if confidence > 1.0:
-                confidence = confidence / 100.0
-        else:
+                    "confidence must be a number 0..1 or a "
+                    "percent") from None
+        elif confidence == "":
             confidence = None
-        tags = p.get("tags") or []
-        if isinstance(tags, str):
-            tags = [t.strip() for t in tags.split(",") if t.strip()]
-        d = svc.record(decision=decision,
-                       chosen=str(p.get("chosen") or ""),
-                       prediction=str(p.get("prediction") or ""),
-                       confidence=confidence, options=list(options),
-                       context=str(p.get("context") or ""),
-                       stakes=str(p.get("stakes") or ""),
-                       tags=list(tags))
-        out: dict[str, Any] = {"ok": True, "decision": d.to_dict(),
-                               "reply": f"recorded: {d.id}: {d.decision}"}
-        if options:
-            out["whatif"] = svc.whatif_block(d.decision, list(options))
-        return out
+        out = decisions_query(
+            action, query=query or "", tag=p.get("tag"),
+            state=p.get("state"), decision_id=decision_id,
+            decision=p.get("decision"), chosen=p.get("chosen"),
+            prediction=p.get("prediction"),
+            predicted_outcome=p.get("predicted_outcome"),
+            decision_context=p.get("context"),
+            stakes=p.get("stakes"),
+            options=_list_field(p.get("options"), "options", ";"),
+            tags=_list_field(p.get("tags"), "tags", ","),
+            confidence=confidence, outcome=p.get("outcome"),
+            success=_success_flag(p.get("success")),
+            note=p.get("note"), period=p.get("period"),
+            text=text,
+            limit=_int_field(p.get("limit"), "limit", 1_000_000),
+            offset=_int_field(p.get("offset"), "offset", 0),
+            home=home, context=context)
+    except ValueError as exc:
+        return {"ok": False, "error_kind": "bad_input",
+                "error": str(exc)}
+    if not out.get("ok"):
+        return {"ok": False, "action": out.get("action", action),
+                "error": out.get("error") or "decisions failed",
+                "error_kind": out.get("error_kind") or "upstream",
+                "source": out.get("source"),
+                "reply": out.get("reply")}
+    # Legacy shapes for the original verbs.
+    if action == "status":
+        return {"ok": True, **out["status"],
+                "reply": out["reply"], "source": out["source"]}
+    if action in ("add", "record"):
+        result: dict[str, Any] = {
+            "ok": True, "decision": out["decision"],
+            "reply": f"recorded: {out['decision']['id']}: "
+                     f"{out['decision']['decision']}",
+            "framed_reply": out["reply"], "source": out["source"]}
+        if out.get("whatif"):
+            result["whatif"] = out["whatif"]
+        return result
     if action == "resolve":
-        ref = str(p.get("id") or "")
-        if not ref:
-            raise ValueError("resolve needs params.id")
-        outcome = str(p.get("outcome") or p.get("text") or "")
-        d = svc.resolve(ref, outcome=outcome,
-                        success=_success_flag(p.get("success")),
-                        note=str(p.get("note") or ""))
-        return {"ok": True, "decision": d.to_dict(),
-                "reply": f"resolved: {d.decision} → "
-                         f"{d.outcome or 'no outcome noted'}",
-                "calibration": svc.journal.calibration_sentence()}
-    if action == "rfc":
-        tail = str(p.get("text") or p.get("tail") or "")
-        return {"ok": True,
-                "reply": handle_decisions_command(f"rfc {tail}".strip(), svc)}
-    return {"ok": True, "reply": handle_decisions_command("help", svc)}
+        entry = out["decision"]
+        outcome = (entry["history"][-1]["outcome"]
+                   if entry.get("history") else "")
+        return {"ok": True, "decision": entry,
+                "reply": f"resolved: {entry['decision']} → "
+                         f"{outcome or 'no outcome noted'}",
+                "framed_reply": out["reply"],
+                "calibration": out.get("calibration"),
+                "source": out["source"]}
+    return out
 
 
 def register(registry: Any) -> None:
@@ -174,23 +208,25 @@ def register(registry: Any) -> None:
         description=(
             "The owner's decision journal: predictions recorded "
             "BEFORE outcomes, so judgement calibrates honestly. "
-            "Actions: status (open/resolved + calibration sentence); "
-            "list (params.tag); add (params.decision, chosen, "
-            "prediction, confidence 0..1 or percent, options list or "
-            "'a; b', stakes, context, tags — records the what-if "
-            "comparison at record time); resolve (params.id, outcome, "
-            "success good/bad); show (params.id, full detail); review "
-            "(params.period weekly/monthly); calibration (buckets + "
-            "over/under-confidence); whatif (params.id, or "
-            "params.decision + params.options — read-only simulation "
-            "against the live world graph); rfc (params.text — the "
-            "RFC-0000 process verbs). No caps by default "
-            "(NM_DECISIONS_MAX_LIST, 0=unlimited)."
+            "Actions: status (open/resolved + calibration "
+            "sentence); home; actions; list (params.tag/state); "
+            "search (params.query); add (params.decision, chosen, "
+            "prediction, confidence 0..1 or percent, options list "
+            "or 'a; b', stakes, context, tags — records the "
+            "what-if comparison at record time); resolve "
+            "(params.id, outcome, success good/bad); show "
+            "(params.id, full detail); tags; review "
+            "(params.period weekly/monthly); calibration (buckets "
+            "+ over/under-confidence); whatif (params.id, or "
+            "params.decision + params.options — read-only "
+            "simulation against the live world graph); rfc "
+            "(params.text — the RFC-0000 process verbs). No caps "
+            "by default (NM_DECISIONS_MAX_LIST, 0=unlimited)."
         ),
         capability=Capability.FS_WRITE,
         parameters={
             "action": "str — " + " | ".join(ACTIONS),
-            "decision": "str — the decision (add) ",
+            "decision": "str — the decision (add)",
             "chosen": "str — what was chosen",
             "prediction": "str — what was predicted to happen",
             "confidence": "number — 0..1 or percent",
@@ -204,8 +240,11 @@ def register(registry: Any) -> None:
             "note": "str — resolution note",
             "period": "str — weekly/monthly",
             "tag": "str — list filter tag",
+            "query": "str — search text",
             "text": "str — rfc tail",
             "home": "str — home dir (state location override)",
+            "limit": "int — page size",
+            "offset": "int — page offset",
         },
     )
     def decisions(action: str = "status",

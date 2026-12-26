@@ -30,7 +30,7 @@ from typing import Any
 
 from ..core.limits import register_cap
 from .journal import DecisionJournal
-from .rfc import RfcError, RfcStore, handle_rfc
+from .rfc import RfcStore
 
 __all__ = [
     "DecisionService",
@@ -41,7 +41,8 @@ __all__ = [
     "DECISION_VERBS",
 ]
 
-DECISION_VERBS = ("list", "add", "resolve", "show", "review",
+DECISION_VERBS = ("status", "home", "actions", "list", "search",
+                  "add", "resolve", "show", "tags", "review",
                   "calibration", "whatif", "rfc", "help")
 
 
@@ -52,17 +53,16 @@ register_cap("NM_DECISIONS_MAX_LIST", 0, area="decisions",
 
 
 def _env_cap(name: str) -> int:
-    """Positive env cap, else 0 = unlimited (the default)."""
-    try:
-        return max(0, int(os.environ.get(name, "0") or 0))
-    except ValueError:
+    """Positive env cap, else 0 = unlimited (the default).
+
+    A garbage/negative value raises by name — ``"false"`` never
+    launders into unlimited."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
         return 0
-
-
-def _capped(rows: list, cap: int) -> tuple[list, bool]:
-    if cap and len(rows) > cap:
-        return rows[:cap], True
-    return rows, False
+    if not raw.lstrip("+").isdigit():
+        raise ValueError(f"{name} must be a whole number >= 0")
+    return int(raw)
 
 
 def copyable(command: str) -> str:
@@ -96,7 +96,8 @@ def buttons_for_decisions(view: str = "list",
     rows_out: list[list[tuple[str, str]]] = []
     if view in ("list", "show") and rows:
         for r in rows:
-            if r.get("status") == "open" and r.get("options"):
+            if isinstance(r, dict) and r.get("status") == "open" \
+                    and r.get("options") and r.get("id"):
                 rows_out.append([
                     (f"🔮 What-if: {str(r.get('decision', ''))[:24]}",
                      f"decisions whatif {r['id']}"),
@@ -120,7 +121,9 @@ def _fmt_row(d: Any) -> str:
         did = d.id
         text = d.decision
         status = d.status
-    conf_txt = f" · {conf:.0%} sure" if conf is not None else ""
+    conf_txt = (f" · {conf:.0%} sure"
+                if isinstance(conf, (int, float))
+                and not isinstance(conf, bool) else "")
     chosen_txt = f" → {chosen}" if chosen else ""
     return f"  {did}: {text}{chosen_txt}{conf_txt} [{status}]"
 
@@ -137,11 +140,20 @@ class DecisionService:
                  rfc_path: str | None = None,
                  journal: DecisionJournal | None = None,
                  rfc_store: RfcStore | None = None) -> None:
-        self.home = Path(home) if home is not None else None
+        if home is not None and (not isinstance(
+                home, (str, os.PathLike)) or not str(home).strip()):
+            raise ValueError("home must be a non-blank path")
+        for name, value in (("path", path), ("rfc_path", rfc_path)):
+            if value is not None and (not isinstance(
+                    value, (str, os.PathLike))
+                    or not str(value).strip()):
+                raise ValueError(f"{name} must be a non-blank path")
+        self.home = Path(os.path.expanduser(
+            os.fspath(home).strip())) if home is not None else None
         if journal is not None:
             self._journal = journal
         elif path is not None:
-            self._journal = DecisionJournal(str(path))
+            self._journal = DecisionJournal(os.fspath(path))
         elif self.home is not None:
             self._journal = DecisionJournal(
                 str(self.home / "data" / "decisions.json"))
@@ -150,7 +162,8 @@ class DecisionService:
         if rfc_store is not None:
             self._rfc = rfc_store
         elif rfc_path is not None:
-            self._rfc = RfcStore(str(rfc_path), journal=self._journal)
+            self._rfc = RfcStore(os.fspath(rfc_path),
+                                 journal=self._journal)
         elif self.home is not None:
             self._rfc = RfcStore(
                 str(self.home / "data" / "rfcs.json"),
@@ -169,8 +182,11 @@ class DecisionService:
             # <home>/data/decisions.json -> <home>
             home = Path(self._journal.path).resolve().parents[1]
         if home is not None:
-            return WorldGraph(
-                str(Path(home) / "planning" / "world_graph.db"))
+            db = Path(home) / "planning" / "world_graph.db"
+            # A what-if read creates nothing: no graph file yet
+            # means an empty in-memory graph, honestly unmatched.
+            return WorldGraph(str(db)) if db.is_file() \
+                else WorldGraph(":memory:")
         return WorldGraph()
 
     @property
@@ -183,42 +199,59 @@ class DecisionService:
 
     # ── journal operations ───────────────────────────────────────
     def resolve_ref(self, ref: str) -> Any | None:
-        """Exact id, else unique id-prefix, else None."""
-        ref = (ref or "").strip()
+        """Exact id, else unique id-prefix, else None.
+
+        A blank/garbage ref matches nothing (never every decision
+        by empty prefix); an ambiguous prefix is None here and a
+        named refusal in :meth:`resolve_ref_strict`."""
+        if not isinstance(ref, str) or not ref.strip():
+            return None
+        ref = ref.strip()
         if ref in self._journal.decisions:
             return self._journal.decisions[ref]
         matches = [d for did, d in self._journal.decisions.items()
                    if did.startswith(ref)]
         return matches[0] if len(matches) == 1 else None
 
+    def resolve_ref_strict(self, ref: str) -> Any:
+        """Exact/unique-prefix decision, else LookupError (none)
+        or ValueError (ambiguous — refused, never guessed)."""
+        if not isinstance(ref, str) or not ref.strip():
+            raise LookupError("no such decision")
+        ref = ref.strip()
+        if ref in self._journal.decisions:
+            return self._journal.decisions[ref]
+        matches = [d for did, d in self._journal.decisions.items()
+                   if did.startswith(ref)]
+        if not matches:
+            raise LookupError("no such decision")
+        if len(matches) > 1:
+            raise ValueError(
+                "ambiguous decision prefix — use the full id "
+                "from /decisions list")
+        return matches[0]
+
     def record(self, decision: str, *, chosen: str = "",
                prediction: str = "", confidence: float | None = None,
                options: list[str] | None = None,
                context: str = "", stakes: str = "",
-               tags: list[str] | None = None) -> Any:
+               tags: list[str] | None = None,
+               predicted_outcome: str = "") -> Any:
         return self._journal.record(
             decision=decision, chosen=chosen, prediction=prediction,
-            confidence=confidence, options=options or [], context=context,
-            stakes=stakes, tags=tags or [])
+            confidence=confidence, options=options, context=context,
+            stakes=stakes, tags=tags,
+            predicted_outcome=predicted_outcome)
 
     def resolve(self, ref: str, *, outcome: str,
                 success: bool | None = None, note: str = "") -> Any:
-        d = self.resolve_ref(ref)
-        if d is None:
-            raise LookupError(
-                f"no decision matching {ref!r} — "
-                "/decisions list shows ids.")
+        d = self.resolve_ref_strict(ref)
         return self._journal.resolve(d.id, outcome=outcome,
                                      success=success, note=note)
 
     def show(self, ref: str) -> dict[str, Any]:
         """One decision, full detail — prediction, options, history."""
-        d = self.resolve_ref(ref)
-        if d is None:
-            raise LookupError(
-                f"no decision matching {ref!r} — "
-                "/decisions list shows ids.")
-        return d.to_dict()
+        return self.resolve_ref_strict(ref).to_dict()
 
     def whatif_block(self, decision: str,
                      options: list[str]) -> str:
@@ -236,8 +269,9 @@ class DecisionService:
         try:
             graph = self._graph()
             result = whatif_for_options(graph, options)
-        except Exception as exc:  # noqa: BLE001 — simulation never fails a command
-            return f"what-if unavailable: {exc}"
+        except Exception:  # noqa: BLE001 — simulation never fails a command
+            return ("what-if unavailable — the world graph could "
+                    "not simulate those options")
         return render_whatif_block(decision, graph, result)
 
     def whatif(self, decision: str, options: list[str]) -> dict[str, Any]:
@@ -264,19 +298,44 @@ class DecisionService:
         return data
 
     def status(self) -> dict[str, Any]:
-        """Counts + calibration sentence, one dict."""
+        """Counts + calibration sentence + named store state."""
+        corrupt = self._journal.store_corrupt
         return {
-            "open": len(self._journal.open_decisions()),
-            "resolved": len(self._journal.resolved()),
-            "calibration": self._journal.calibration_sentence(),
+            "open": None if corrupt else len(
+                self._journal.open_decisions()),
+            "resolved": None if corrupt else len(
+                self._journal.resolved()),
+            "total": None if corrupt else len(
+                self._journal.decisions),
+            "calibration": None if corrupt else
+            self._journal.calibration_sentence(),
+            "store_corrupt": corrupt,
+            "store_symlink": self._journal.store_symlink,
+            "dropped_rows": self._journal.dropped_rows,
+            "quarantined": self._journal.quarantined_name,
+            "rfc_store_corrupt": self._rfc.store_corrupt,
+            "rfc_store_symlink": self._rfc.store_symlink,
+            "rfc_dropped_rows": self._rfc.dropped_rows,
+            "rfc_quarantined": self._rfc.quarantined_name,
         }
 
 
 def _parse_confidence(raw: str) -> float | None:
-    raw = (raw or "").strip().rstrip("%").strip()
-    if not raw:
+    """``70``/``70%``/``0.7``/``0`` — 0 is real; garbage, NaN/inf
+    and >100 refuse (ValueError, no echo of the raw text)."""
+    if not isinstance(raw, str):
+        raise ValueError("confidence is not a number")
+    text = raw.strip().rstrip("%").strip()
+    if not text:
         return None
-    value = float(raw)
+    try:
+        value = float(text)
+    except ValueError:
+        raise ValueError("confidence is not a number") from None
+    if value != value or value in (float("inf"), float("-inf")) \
+            or value < 0 or value > 100:
+        raise ValueError(
+            "confidence must be 0..1 or a percent up to 100")
     if value > 1.0:
         value = value / 100.0
     return value
@@ -285,105 +344,86 @@ def _parse_confidence(raw: str) -> float | None:
 def handle_decisions_command(tail: str, svc: DecisionService) -> str:
     """Designed ``/decisions`` handler. Never raises (usage on error).
 
-    Same verbs chat always had — list/add/resolve/review/calibration/
-    whatif/rfc — plus ``status`` (counts + calibration, the brain
-    tool's default action) and ``show <id>`` (one decision, full
-    detail). The what-if comparison runs at record time too, before
-    the decision is settled: the owner sees what each option would
-    disturb while their pick is still just a pick.
+    Wave 224: parses the legacy plain-words tail and delegates to
+    the one composed ``decisions_query`` over the same service, so
+    chat / CLI / brain / endpoint compose one organ.  Same verbs
+    chat always had — list/add/resolve/review/calibration/whatif/
+    rfc/status/show — plus search/tags/home/actions.  Extra words
+    after a verb that takes none refuse instead of being silently
+    ignored; caller text is never echoed in an error.
     """
+    from .query import decisions_query
+
+    if tail is not None and not isinstance(tail, str):
+        return "usage: /decisions list · add <decision> · show <id>"
     parts = (tail or "").strip().split(None, 1)
     verb = parts[0].lower() if parts else "list"
     rest = parts[1] if len(parts) > 1 else ""
-    journal = svc.journal
-    usage = [
-        "/decisions status · list · add <decision> [| chosen | prediction | conf% | opt1; opt2; ...]",
+    usage = render_frame("Usage", [
+        "/decisions status · list · search <text> · tags · add "
+        "<decision> [| chosen | prediction | conf% | opt1; opt2]",
         "resolve <id> [good|bad] <outcome> · show <id>",
         "review [weekly|monthly] · calibration · whatif <id>",
-        "rfc list · show <n> · open <title> | <kind> | <mod1; mod2> · period <n> · approve <n> · object <n> | <reason> | <resolves> · accept <n> · close <n> | <reason> · supersede <n> <title> | <kind> | <modules>",
-    ]
-    if verb == "status":
-        st = svc.status()
-        lines = [f"open: {st['open']} · resolved: {st['resolved']}"]
-        if st.get("calibration"):
-            lines.append(f"🧭 {st['calibration']}")
-        return render_frame(
-            "Status", lines,
-            commands=["/decisions list", "/decisions calibration",
-                      "/decisions review"])
-    if verb == "rfc":
-        try:
-            return handle_rfc(svc.rfc_store,
-                              rest.split() if rest else [],
-                              actor="owner")
-        except RfcError as exc:
-            return str(exc)
+        "rfc list · show <n> · open <title> | <kind> | <modules>",
+    ], commands=["/decisions list"])
+
+    def run(action: str, **kwargs: Any) -> str:
+        out = decisions_query(action, service=svc, **kwargs)
+        return str(out.get("reply") or "decisions failed")
+
+    if verb in ("status", "home", "calibration"):
+        if rest.strip():
+            return usage
+        return run(verb)
+    if verb in ("actions", "help", "catalogue", "catalog"):
+        return run("actions", query=rest.strip(), limit=100)
     if verb in ("list", "open", ""):
         tag = rest.strip() or None
-        rows = journal.open_decisions(tag=tag)
-        cap = _env_cap("NM_DECISIONS_MAX_LIST")
-        shown, truncated = _capped(rows, cap)
-        lines: list[str] = []
-        sentence = journal.calibration_sentence()
-        if sentence:
-            lines.append(f"🧭 {sentence}")
-        if not rows:
-            lines.append(
-                "no open decisions — record one with its prediction, "
-                "before the outcome.")
-            return render_frame(
-                "Open decisions", lines,
-                commands=["/decisions add Ship the trading bot | Paper-trade a month | Paper trading will reveal one real bug | 70%"])
-        lines.append(f"open decisions ({len(rows)}):")
-        lines.extend(_fmt_row(d) for d in shown)
-        if truncated:
-            lines.append(f"… {len(rows) - len(shown)} more — "
-                         "NM_DECISIONS_MAX_LIST is set; unset it (0) "
-                         "for the full list.")
-        return render_frame("Open decisions", lines,
-                            commands=["/decisions calibration",
-                                      "/decisions review"])
+        try:
+            cap = _env_cap("NM_DECISIONS_MAX_LIST")
+        except ValueError:
+            return ("NM_DECISIONS_MAX_LIST must be a whole number "
+                    ">= 0 (0 = unlimited)")
+        return run("list", tag=tag,
+                   limit=cap if cap > 0 else 1_000_000)
+    if verb == "search":
+        if not rest.strip():
+            return usage
+        return run("search", query=rest.strip(), limit=1_000_000)
+    if verb == "tags":
+        return run("tags", query=rest.strip(), limit=1_000_000)
     if verb == "add":
         fields = [f.strip() for f in rest.split("|")]
-        decision = fields[0] if fields else ""
-        if not decision:
+        if len(fields) > 5 or not fields or not fields[0]:
             return render_frame(
                 "Usage",
-                ["record a decision with its prediction, before the outcome."],
-                commands=["/decisions add <decision> | chosen | prediction | conf% | opt1; opt2"])
-        chosen = fields[1] if len(fields) > 1 else ""
-        prediction = fields[2] if len(fields) > 2 else ""
-        options = ([o.strip() for o in fields[4].split(";") if o.strip()]
+                ["record a decision with its prediction, before "
+                 "the outcome."],
+                commands=["/decisions add <decision> | chosen | "
+                          "prediction | conf% | opt1; opt2"])
+        options = ([o.strip() for o in fields[4].split(";")
+                    if o.strip()]
                    if len(fields) > 4 and fields[4] else [])
         try:
             confidence = _parse_confidence(fields[3]) \
                 if len(fields) > 3 else None
         except ValueError:
-            return (f"confidence {fields[3]!r} is not a number — "
-                    "use a percent like 70 or a fraction like 0.7")
-        try:
-            d = svc.record(decision=decision, chosen=chosen,
-                           prediction=prediction, confidence=confidence,
-                           options=options)
-        except ValueError as exc:
-            return str(exc)
-        lines = [f"recorded: {d.id}: {d.decision}"
-                 + (f" → {d.chosen}" if d.chosen else "")
-                 + " — resolve it when the outcome lands."]
-        if options:
-            lines.append(svc.whatif_block(d.decision, options))
-        return render_frame(
-            "Recorded", lines,
-            commands=[f"/decisions resolve {d.id} [good|bad] <outcome>",
-                      f"/decisions whatif {d.id}",
-                      "/decisions list"])
+            return ("confidence is not a number — use a percent "
+                    "like 70 or a fraction like 0.7")
+        return run(
+            "add", decision=fields[0],
+            chosen=fields[1] if len(fields) > 1 else "",
+            prediction=fields[2] if len(fields) > 2 else "",
+            confidence=confidence, options=options)
     if verb == "resolve":
         bits = rest.strip().split(None, 1)
         if not bits:
             return render_frame(
-                "Usage", ["resolve a decision with what actually happened."],
-                commands=["/decisions resolve <id> [good|bad] <outcome>",
-                          "/decisions list"])
+                "Usage",
+                ["resolve a decision with what actually "
+                 "happened."],
+                commands=["/decisions resolve <id> [good|bad] "
+                          "<outcome>", "/decisions list"])
         tail_text = bits[1].strip() if len(bits) > 1 else ""
         success: bool | None = None
         outcome = tail_text
@@ -393,81 +433,31 @@ def handle_decisions_command(tail: str, svc: DecisionService) -> str:
                 success = verdict
                 outcome = tail_text[len(word):].strip()
                 break
-        try:
-            d = svc.resolve(bits[0], outcome=outcome, success=success)
-        except (LookupError, KeyError) as exc:
-            return str(exc)
-        lines = [f"resolved: {d.decision} → {d.outcome or 'no outcome noted'}"]
-        sentence = journal.calibration_sentence()
-        if sentence:
-            lines.append(f"🧭 {sentence}")
-        return render_frame("Resolved", lines,
-                            commands=["/decisions calibration",
-                                      "/decisions list"])
+        return run("resolve", decision_id=bits[0],
+                   outcome=outcome, success=success)
     if verb == "show":
-        if not rest.strip():
+        bits = rest.strip().split()
+        if len(bits) != 1:
             return render_frame(
                 "Usage", ["show one decision, full detail."],
-                commands=["/decisions show <id>", "/decisions list"])
-        try:
-            row = svc.show(rest.strip().split(None, 1)[0])
-        except LookupError as exc:
-            return str(exc)
-        lines = [f"{row['decision']} [{row['status']}]"]
-        if row.get("chosen"):
-            lines.append(f"chosen: {row['chosen']}")
-        if row.get("prediction"):
-            lines.append(f"predicted: {row['prediction']}")
-        if row.get("confidence") is not None:
-            lines.append(f"confidence: {row['confidence']:.0%}")
-        if row.get("options"):
-            lines.append("options: " + "; ".join(row["options"]))
-        if row.get("outcome"):
-            lines.append(f"outcome: {row['outcome']}")
-        for h in row.get("history", []):
-            lines.append(f"  · {h.get('outcome', '')}"
-                         + (f" ({'good' if h.get('success') else 'bad'})"
-                            if h.get("success") is not None else ""))
-        return render_frame("Decision", lines,
-                            commands=[f"/decisions whatif {row['id']}",
-                                      "/decisions list"])
+                commands=["/decisions show <id>",
+                          "/decisions list"])
+        return run("show", decision_id=bits[0])
     if verb == "whatif":
-        if not rest.strip():
+        bits = rest.strip().split()
+        if len(bits) != 1:
             return render_frame(
-                "Usage", ["compare a decision's options against the world graph."],
-                commands=["/decisions whatif <id>", "/decisions list"])
-        d = svc.resolve_ref(rest.strip().split(None, 1)[0])
-        if d is None:
-            return (f"no decision matching {rest.strip()!r} — "
-                    "/decisions list shows ids.")
-        if not d.options:
-            return (f"no options recorded for {d.id} — record them with "
-                    "/decisions add <decision> | chosen | prediction "
-                    "| conf% | opt1; opt2")
-        return svc.whatif_block(d.decision, list(d.options))
+                "Usage",
+                ["compare a decision's options against the "
+                 "world graph."],
+                commands=["/decisions whatif <id>",
+                          "/decisions list"])
+        return run("whatif", decision_id=bits[0], limit=1_000_000)
     if verb == "review":
         period = rest.strip().lower() or "weekly"
         if period not in ("weekly", "monthly"):
             return "usage: /decisions review [weekly|monthly]"
-        return journal.render_review(period)
-    if verb == "calibration":
-        sentence = journal.calibration_sentence()
-        if sentence is None:
-            return render_frame(
-                "Calibration",
-                ["no resolved decisions yet — nothing to calibrate. "
-                 "Record one, then resolve it when the outcome lands."],
-                commands=["/decisions add <decision> | chosen | prediction | conf%"])
-        data = journal.calibration()
-        lines = [f"🧭 {sentence}"]
-        for b in (data.get("buckets") or []):
-            if b.get("n"):
-                hit = b.get("hit_rate")
-                lines.append(f"  {b['bucket']}: {b['n']} call(s)"
-                             + (f", {hit:.0%} hit" if hit is not None else ""))
-        return render_frame("Calibration", lines,
-                            commands=["/decisions review",
-                                      "/decisions list"])
-    if verb == "help":
-        return render_frame("Help", usage, commands=usage)
-    return render_frame("Usage", usage, commands=usage)
+        return run("review", period=period, limit=1_000_000)
+    if verb == "rfc":
+        return run("rfc", text=rest.strip())
+    return usage
