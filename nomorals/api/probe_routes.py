@@ -152,6 +152,10 @@ __all__ = [
 # (by_runner + deployment-wide unknown).  Old-shape runner
 # results are malformed, never ok.
 SCHEMA = "nomorals.probe/v2"
+#: D9 additive marker: this deployment's send path carries
+#: structured SendVerdict; minting requires it (fail-closed
+#: mixed deploy).  Additive in v2 — counts unchanged.
+SEND_VERDICTS = "structured-v1"
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _EVENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
@@ -435,6 +439,7 @@ def _sparks_ack(result: Any, latency_ms: float) -> dict[str, Any]:
         "verdict": verdict,
         "probe": "sparks-exactly-once",
         "schema": SCHEMA,
+        "send_verdicts": SEND_VERDICTS,
         "triggered": triggered,
         "aggregate_summaries": summaries,
         "duplicates": duplicates,
@@ -602,6 +607,7 @@ def _buttons_ack(result: Any, kinds: tuple[str, ...],
         "verdict": verdict,
         "probe": "whatsapp-buttons",
         "schema": SCHEMA,
+        "send_verdicts": SEND_VERDICTS,
         "sent": sent,
         "render": render,
         # An unnamed/unknown route promotes no cell; relay only a
@@ -668,6 +674,7 @@ def _start_bot_ack(result: Any, phase: str,
         "verdict": verdict,
         "probe": "sparks-start-bot",
         "schema": SCHEMA,
+        "send_verdicts": SEND_VERDICTS,
         "phase": phase,
         "bypass_attempted_by_runner": bypass,
         "bypass_observed_deployment_wide": bypass_wide,
@@ -696,7 +703,8 @@ def _failure_ack(probe: str, error_code: str,
                  detail: str) -> dict[str, Any]:
     return {"ok": False, "verdict": "failed",
             "probe": PROBE_SPECS[probe]["probe"],
-            "schema": SCHEMA, "error_code": error_code,
+            "schema": SCHEMA, "send_verdicts": SEND_VERDICTS,
+            "error_code": error_code,
             "error": detail, "deduped": False}
 
 
@@ -1002,6 +1010,7 @@ def register_probe_routes(
                 "verdict": cached.get("verdict", "failed"),
                 "probe": "sparks-exactly-once",
                 "schema": SCHEMA,
+        "send_verdicts": SEND_VERDICTS,
                 "triggered": False,
                 "deduped": True,
                 "new_sends": 0,

@@ -1250,6 +1250,11 @@ def _require_verdict_ok(body: Mapping[str, Any], what: str) -> None:
             f"{what} ack schema {body.get('schema')!r} is not "
             f"{_ACK_SCHEMA} -- mixed deploy; partial proof mints "
             "nothing")
+    if body.get("send_verdicts") != "structured-v1":
+        raise ProbeFailure(
+            f"{what} ack lacks send_verdicts=structured-v1 -- "
+            "old gateway can false-mint already_delivered with "
+            "a real message_id; partial proof mints nothing")
     verdict = body.get("verdict")
     if verdict != "ok" or body.get("ok") is not True:
         raise ProbeFailure(

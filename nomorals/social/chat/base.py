@@ -21,10 +21,12 @@ Conventions every adapter obeys:
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any, Callable
 
 from ...core.logging_setup import get_logger
@@ -35,6 +37,8 @@ __all__ = [
     "ChatMessage",
     "MediaRef",
     "SendResult",
+    "SendVerdict",
+    "normalize_send_result",
     "ChatAdapter",
     "IncomingHandler",
     "is_owner_chat",
@@ -491,6 +495,65 @@ class ChatMessage:
         return self.media[0] if self.media else None
 
 
+class SendVerdict(str, Enum):
+    """Structured send outcome (gateway minting gate, PR-A).
+
+    ``ok`` is demoted: it is True iff ``verdict == delivered``
+    (this call freshly landed the message).  Every stand-down /
+    unresolved / skipped shape carries its own verdict and
+    ``ok=False``, so no caller can stamp, count or mint on a
+    suppression by reading ``ok`` alone.
+    """
+
+    DELIVERED = "delivered"
+    ALREADY_DELIVERED = "already_delivered"
+    IN_FLIGHT = "in_flight"
+    DELIVERY_UNKNOWN = "delivery_unknown"
+    DELIVERY_UNKNOWN_ESCALATED = "delivery_unknown_escalated"
+    QUEUED = "queued"
+    QUEUED_ESCALATED = "queued_escalated"
+    EXHAUSTED = "exhausted"
+    FAILED_TERMINAL = "failed_terminal"
+    FAILED_TRANSIENT = "failed_transient"
+    FAILED_UNKNOWN = "failed_unknown"
+    SKIPPED = "skipped"
+    DRY_RUN = "dry_run"
+    REFUSED = "refused"
+    PARTIAL = "partial"
+
+
+#: Verdicts where the message may still land (or may already
+#: have): never ok, never retryable, never mintable.
+UNRESOLVED_VERDICTS = frozenset({
+    SendVerdict.IN_FLIGHT.value,
+    SendVerdict.DELIVERY_UNKNOWN.value,
+    SendVerdict.DELIVERY_UNKNOWN_ESCALATED.value,
+    SendVerdict.QUEUED.value,
+    SendVerdict.QUEUED_ESCALATED.value,
+})
+
+
+def _verdict_str(value: Any) -> str:
+    raw = getattr(value, "value", value)
+    return str(raw or "").strip().lower()
+
+
+_KNOWN_VERDICTS = frozenset(v.value for v in SendVerdict)
+_DEDUPED_RE = re.compile(r"deduped:([a-z_]+)")
+
+
+def _deduped_reason(error: Any, message_id: Any) -> str:
+    """``deduped:<reason>`` marker in error text or message_id."""
+    match = _DEDUPED_RE.search(str(error or "").lower())
+    if match:
+        return match.group(1)
+    mid = str(message_id or "").strip().lower()
+    if mid.startswith("deduped:"):
+        match = _DEDUPED_RE.match(mid)
+        return match.group(1) if match else "unknown_reason"
+    return ""
+
+
 @dataclass
 class SendResult:
     ok: bool
@@ -533,11 +596,62 @@ class SendResult:
     #: but it is NOT retryable: re-entering the send would queue
     #: a second copy. Claim ledgers leave the claim in flight.
     queued: bool = False
+    #: Structured verdict (SendVerdict value).  Empty only for a
+    #: legacy unspecified failure; a fresh delivery always
+    #: carries ``delivered`` after normalisation.
+    verdict: str = ""
+    #: Suppression reason when a claim/lane stood this send down
+    #: (already_delivered / in_flight / exhausted / a stuck
+    #: state).  Probe v2 already reads this name first.
+    suppressed_reason: str = ""
+    escalated: bool = False
+    age_s: float = 0.0
+    escalate_at: float = 0.0
+
+    def __post_init__(self) -> None:
+        normalize_send_result(self)
+
+    @property
+    def stand_down(self) -> bool:
+        return _verdict_str(self.verdict) == \
+            SendVerdict.ALREADY_DELIVERED.value
+
+    @property
+    def unresolved(self) -> bool:
+        return _verdict_str(self.verdict) in UNRESOLVED_VERDICTS
+
+    @property
+    def mintable(self) -> bool:
+        """Only a closed-shape fresh delivery may mint evidence.
+
+        Checked on the live fields, not just verdict+ok, so a
+        result mutated after construction (suppressed_reason /
+        escalated / deduped marker added) cannot mint.  A real
+        message_id is required: a legacy ok with no id may be a
+        delivery, but it is not minting evidence.
+        """
+        message_id = str(self.message_id or "").strip()
+        return (
+            _verdict_str(self.verdict)
+            == SendVerdict.DELIVERED.value
+            and bool(self.ok)
+            and bool(message_id)
+            and not _deduped_reason(self.error, message_id)
+            and not str(self.suppressed_reason or "").strip()
+            and not self.escalated
+            and not self.delivery_unknown
+            and not self.queued
+            and not str(self.error or "").strip())
 
     @property
     def non_retryable(self) -> bool:
         """True when no retry layer may re-enter this send."""
-        return bool(self.delivery_unknown or self.queued)
+        return bool(self.delivery_unknown or self.queued
+                    or self.unresolved or self.stand_down
+                    or self.escalated
+                    or str(self.suppressed_reason or "").strip()
+                    or _verdict_str(self.verdict)
+                    == SendVerdict.EXHAUSTED.value)
 
     def to_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "platform": self.platform, "message_id": self.message_id,
@@ -547,7 +661,184 @@ class SendResult:
                 "views": self.views,
                 "buttons_form": self.buttons_form,
                 "delivery_unknown": self.delivery_unknown,
-                "queued": self.queued}
+                "queued": self.queued,
+                "verdict": _verdict_str(self.verdict),
+                "suppressed_reason": self.suppressed_reason,
+                "escalated": self.escalated,
+                "age_s": self.age_s,
+                "escalate_at": self.escalate_at}
+
+
+def normalize_send_result(result: Any) -> Any:
+    """Enforce the closed verdict shape on one send result.
+
+    ``delivered`` is mintable only as a closed shape: ok=True,
+    a real message_id, empty error, and no suppressed_reason /
+    escalated / delivery_unknown / queued / deduped marker.
+    Any contradiction fails closed to the most specific
+    non-delivered verdict (suppression/deduped reason wins,
+    unknown suppression or mismatch is delivery_unknown,
+    escalated alone is delivery_unknown_escalated) with
+    ok=False — a delivered verdict never beats a suppression,
+    escalation or deduped marker riding on the same shape.
+
+    Legacy shapes: ok=True with no verdict and no error stamps
+    ``delivered`` even with an empty message_id (old adapters),
+    but such a result is not mintable (see ``mintable``); an
+    explicit ``verdict="delivered"`` with an empty message_id
+    or ok=False is a broken structured shape and demotes to
+    delivery_unknown.  Duck objects are normalised best-effort
+    via setattr.  Contradictions are logged named.
+    """
+    try:
+        verdict = _verdict_str(getattr(result, "verdict", ""))
+        suppressed = str(
+            getattr(result, "suppressed_reason", "") or ""
+        ).strip().lower()
+        unknown = bool(getattr(result, "delivery_unknown", False))
+        queued = bool(getattr(result, "queued", False))
+        escalated = bool(getattr(result, "escalated", False))
+        ok = bool(getattr(result, "ok", False))
+        error = str(getattr(result, "error", "") or "")
+        message_id = str(getattr(result, "message_id", "") or "")
+        deduped = _deduped_reason(error, message_id)
+        error_l = error.lower()
+        unknown_marker = any(p in error_l for p in (
+            "bridge ack unconfirmed", "delivery_unknown",
+            "delivery unknown"))
+        queued_marker = any(p in error_l for p in (
+            "queued for delivery on reconnect", "queued for retry",
+            "queued_escalated"))
+        if verdict.endswith("_escalated") or \
+                "delivery_unknown_escalated" in error_l or \
+                "queued_escalated" in error_l:
+            escalated = True
+
+        def _demote(new_verdict: str, why: str) -> None:
+            nonlocal verdict, suppressed, unknown, queued, ok
+            if verdict == SendVerdict.DELIVERED.value or ok:
+                _log.warning(
+                    "send shape contradiction (%s): verdict=%s "
+                    "suppressed=%s escalated=%s deduped=%s "
+                    "demoted to %s, never delivered/mintable",
+                    why, verdict or "-", suppressed or "-",
+                    escalated, deduped or "-", new_verdict)
+            verdict = new_verdict
+            # Keep the shape closed: a suppression/deduped
+            # marker is renamed to the demoted verdict, and
+            # stand-down verdicts always carry their reason;
+            # plain unknown/queued keep an empty reason.
+            if suppressed or deduped or new_verdict in (
+                    SendVerdict.ALREADY_DELIVERED.value,
+                    SendVerdict.EXHAUSTED.value,
+                    SendVerdict.IN_FLIGHT.value):
+                suppressed = new_verdict
+            unknown = new_verdict.startswith("delivery_unknown")
+            queued = new_verdict.startswith("queued")
+            ok = False
+
+        if unknown or unknown_marker or verdict in (
+                SendVerdict.DELIVERY_UNKNOWN.value,
+                SendVerdict.DELIVERY_UNKNOWN_ESCALATED.value):
+            _demote(
+                SendVerdict.DELIVERY_UNKNOWN_ESCALATED.value
+                if escalated
+                else SendVerdict.DELIVERY_UNKNOWN.value,
+                "delivery_unknown beats delivered/ok")
+        elif queued or queued_marker or verdict in (
+                SendVerdict.QUEUED.value,
+                SendVerdict.QUEUED_ESCALATED.value):
+            _demote(
+                SendVerdict.QUEUED_ESCALATED.value
+                if escalated else SendVerdict.QUEUED.value,
+                "queued beats delivered/ok")
+        elif suppressed:
+            if suppressed not in _KNOWN_VERDICTS or \
+                    suppressed == SendVerdict.DELIVERED.value:
+                _demote(SendVerdict.DELIVERY_UNKNOWN.value,
+                        "unknown suppression reason")
+            elif deduped and deduped != suppressed:
+                _demote(SendVerdict.DELIVERY_UNKNOWN.value,
+                        "suppressed_reason/deduped mismatch")
+            elif verdict and verdict not in (
+                    suppressed, SendVerdict.DELIVERED.value) \
+                    and not (
+                        verdict.endswith("_escalated")
+                        and verdict[:-len("_escalated")]
+                        == suppressed):
+                _demote(SendVerdict.DELIVERY_UNKNOWN.value,
+                        "verdict/suppressed_reason mismatch")
+            elif escalated and suppressed not in (
+                    SendVerdict.DELIVERY_UNKNOWN.value,
+                    SendVerdict.DELIVERY_UNKNOWN_ESCALATED.value,
+                    SendVerdict.QUEUED.value,
+                    SendVerdict.QUEUED_ESCALATED.value):
+                _demote(
+                    SendVerdict.DELIVERY_UNKNOWN_ESCALATED.value,
+                    "escalated suppression is unresolved")
+            else:
+                _demote(suppressed,
+                        "suppressed_reason beats delivered/ok")
+                if suppressed.endswith("_escalated"):
+                    escalated = True
+        elif deduped:
+            if deduped not in _KNOWN_VERDICTS or \
+                    deduped == SendVerdict.DELIVERED.value:
+                _demote(SendVerdict.DELIVERY_UNKNOWN.value,
+                        "unknown deduped reason")
+            elif verdict and verdict not in (
+                    deduped, SendVerdict.DELIVERED.value):
+                _demote(SendVerdict.DELIVERY_UNKNOWN.value,
+                        "verdict/deduped mismatch")
+            elif escalated and deduped not in (
+                    SendVerdict.DELIVERY_UNKNOWN.value,
+                    SendVerdict.DELIVERY_UNKNOWN_ESCALATED.value,
+                    SendVerdict.QUEUED.value,
+                    SendVerdict.QUEUED_ESCALATED.value):
+                _demote(
+                    SendVerdict.DELIVERY_UNKNOWN_ESCALATED.value,
+                    "escalated deduped is unresolved")
+            else:
+                _demote(deduped, "deduped marker beats delivered/ok")
+                if deduped.endswith("_escalated"):
+                    escalated = True
+        elif escalated:
+            _demote(SendVerdict.DELIVERY_UNKNOWN_ESCALATED.value,
+                    "escalated beats delivered/ok")
+        elif verdict and verdict not in _KNOWN_VERDICTS:
+            _demote(SendVerdict.DELIVERY_UNKNOWN.value,
+                    "unknown verdict string")
+        elif verdict == SendVerdict.DELIVERED.value:
+            if not ok or not message_id.strip() or error.strip():
+                _demote(SendVerdict.DELIVERY_UNKNOWN.value,
+                        "structured delivered needs ok, a real "
+                        "message_id and empty error")
+        elif verdict:
+            if ok:
+                _log.warning(
+                    "send verdict %s arrived ok=True; demoted "
+                    "(ok is fresh-delivered only)", verdict)
+            ok = False
+            if verdict == SendVerdict.ALREADY_DELIVERED.value:
+                suppressed = verdict
+        elif ok:
+            if error.strip():
+                _demote(SendVerdict.DELIVERY_UNKNOWN.value,
+                        "ok with an error is not delivered")
+            else:
+                verdict = SendVerdict.DELIVERED.value
+        for name, value in (("ok", ok), ("verdict", verdict),
+                            ("suppressed_reason", suppressed),
+                            ("delivery_unknown", unknown),
+                            ("queued", queued),
+                            ("escalated", escalated)):
+            try:
+                setattr(result, name, value)
+            except Exception:  # noqa: BLE001 - duck best-effort
+                pass
+    except Exception as exc:  # noqa: BLE001 - never break a send
+        _log.warning("normalize_send_result failed: %s", exc)
+    return result
 
 
 class ChatAdapter(ABC):

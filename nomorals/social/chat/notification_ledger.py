@@ -103,6 +103,7 @@ __all__ = [
     "STATE_QUEUED",
     "STATE_DELIVERY_UNKNOWN_ESCALATED",
     "STATE_QUEUED_ESCALATED",
+    "STATE_SUPPRESSED",
 ]
 
 _log = get_logger(__name__)
@@ -111,6 +112,11 @@ STATE_CLAIMED = "claimed"
 STATE_DELIVERED = "delivered"
 STATE_FAILED = "failed"          # one real failure; one failover may claim
 STATE_EXHAUSTED = "exhausted"    # preferred + failover both failed this pass
+#: Nested stand-down (D5): a downstream claim proved the event
+#: already delivered; this claim retires suppressed — never
+#: stamped delivered (that would mint on someone else's send),
+#: never re-claimable inside retention.
+STATE_SUPPRESSED = "suppressed"
 # Wave 81 breaker slice C: a dispatched-but-unconfirmed send (ack
 # lost, may already be live) and a bridge-down queued send (will
 # land exactly once) are NAMED states, not a claim left in flight.
@@ -144,6 +150,18 @@ _UNKNOWN_MARKERS = ("delivery_unknown:", "queued:")
 def _wave82_marked(row: dict[str, Any]) -> bool:
     return str(row.get("error") or "").startswith(
         _UNKNOWN_MARKERS)
+
+
+#: D8: wave-82 reconciliation-claim regime is retired for
+#: sparks/economy — those classes escalate to the owner and
+#: never blind-resend, whatever mark the row carries.
+_ESCALATE_ONLY_CLASSES = frozenset({"sparks", "economy"})
+
+
+def _wave82_applies(row: dict[str, Any]) -> bool:
+    return _wave82_marked(row) and str(
+        row.get("notification_class") or "").strip().lower() \
+        not in _ESCALATE_ONLY_CLASSES
 #: Wave-82 name for the same dispatched-unconfirmed state.
 #: One state, two marks: mark_unknown rows (error prefixed
 #: ``kind:``) expire into one reconciliation claim after
@@ -656,6 +674,25 @@ class ClaimResult:
     error: str = ""
     age_s: float = 0.0
     escalate_at: float = 0.0
+    #: True when THIS claim() call won the opportunistic
+    #: escalation CAS — the caller owns the owner notice; the
+    #: alarm is never eaten by a later sweep finding nothing.
+    escalated_now: bool = False
+
+    @property
+    def escalated(self) -> bool:
+        return self.state in _ESCALATED_FOR.values()
+
+    @property
+    def verdict(self) -> str:
+        """SendVerdict-shaped suppression verdict for losers."""
+        if self.claimed:
+            return ""
+        if self.reason in ("already_delivered", "in_flight",
+                           "exhausted") or self.state in STUCK_STATES:
+            return self.state if self.state in STUCK_STATES \
+                else self.reason
+        return "delivery_unknown"
 
     @property
     def already_delivered(self) -> bool:
@@ -685,6 +722,12 @@ class DeliveryResult:
     state: str = ""
     delivery_unknown: bool = False
     queued: bool = False
+    verdict: str = ""
+    suppressed_reason: str = ""
+    escalated: bool = False
+    escalated_now: bool = False
+    age_s: float = 0.0
+    escalate_at: float = 0.0
 
 
 # ── the ledger ───────────────────────────────────────────────────────────
@@ -820,8 +863,11 @@ class NotificationLedger:
         Exactly one caller wins — that winner owns the owner
         notification; expiry never frees a resend."""
         state = str(row.get("state") or "")
-        target = _ESCALATED_FOR.get(state)
-        if target is None or _wave82_marked(row) \
+        # Legacy literal 'unknown' rows migrate to escalated.
+        target = _ESCALATED_FOR.get(state) or (
+            STATE_DELIVERY_UNKNOWN_ESCALATED
+            if state == "unknown" else None)
+        if target is None or _wave82_applies(row) \
                 or moment < self._escalate_at(row):
             return False
         return bool(self._execute(
@@ -886,17 +932,22 @@ class NotificationLedger:
                     chat_key=chat_key, window_seconds=window_seconds,
                     lease_seconds=lease_seconds, now=moment)
             state = str(row.get("state") or "")
-            if state in STUCK_STATES and not (
+            if (state in STUCK_STATES or state == "unknown") and not (
                     state in (STATE_DELIVERY_UNKNOWN,
                               STATE_QUEUED)
-                    and _wave82_marked(row)):
+                    and _wave82_applies(row)):
                 # Never takeover, never fingerprint-expiry reclaim,
                 # never failover: the send may already be live
                 # (unknown) or already queued for its one delivery.
                 # Past the deadline it escalates (named), it does
                 # not become claimable again.
-                if self._escalate_row(row, moment):
-                    state = _ESCALATED_FOR[state]
+                escalated_now = self._escalate_row(row, moment)
+                if escalated_now:
+                    state = _ESCALATED_FOR.get(
+                        state, STATE_DELIVERY_UNKNOWN_ESCALATED)
+                    row = {**row, "state": state}
+                elif state == "unknown":
+                    state = STATE_DELIVERY_UNKNOWN
                     row = {**row, "state": state}
                 stuck = self._stuck_dict(row, moment)
                 return ClaimResult(
@@ -906,7 +957,8 @@ class NotificationLedger:
                     attempts=int(row.get("attempts") or 0),
                     event_key=event_key, person_key=person_key,
                     error=stuck["reason"], age_s=stuck["age_s"],
-                    escalate_at=stuck["escalate_at"])
+                    escalate_at=stuck["escalate_at"],
+                    escalated_now=escalated_now)
             row_expires = float(row.get("expires_at") or 0)
             if row_expires and moment >= row_expires \
                     and state not in STUCK_STATES:
@@ -932,7 +984,7 @@ class NotificationLedger:
                         event_key=event_key, person_key=person_key)
                 row = self._row(person_key, event_key) or row
                 state = str(row.get("state") or "")
-            if state == STATE_DELIVERED:
+            if state in (STATE_DELIVERED, STATE_SUPPRESSED):
                 return ClaimResult(
                     claimed=False, reason="already_delivered", state=state,
                     surface=str(row.get("surface") or ""),
@@ -1110,6 +1162,33 @@ class NotificationLedger:
             _log.warning("notification ledger mark_delivered failed: %s", exc)
             return False
 
+    def mark_suppressed(
+        self, claim: ClaimResult, *, reason: str = "already_delivered",
+        message_id: str = "", now: float | None = None,
+    ) -> bool:
+        """Retire a claim whose nested send stood down (D5).
+
+        The winner delivered; this claim is suppressed, NOT
+        stamped delivered, and never re-claimable inside
+        retention.  Token-checked like the other marks."""
+        if not claim.token:
+            return False
+        moment = self._clock() if now is None else float(now)
+        try:
+            self._ensure()
+            return bool(self._execute(
+                f"UPDATE {_TABLE} SET state=?, message_id=?, "
+                "error=?, updated_at=? WHERE person_key=? "
+                "AND event_key=? AND claim_token=? AND state=?",
+                (STATE_SUPPRESSED, str(message_id or ""),
+                 f"suppressed:{reason}"[:300], moment,
+                 claim.person_key, claim.event_key, claim.token,
+                 STATE_CLAIMED)))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("notification ledger mark_suppressed "
+                         "failed: %s", exc)
+            return False
+
     def mark_failed(
         self, claim: ClaimResult, *, error: str = "",
         retry_after_seconds: float = DEFAULT_EXHAUSTED_RETRY_SECONDS,
@@ -1227,7 +1306,9 @@ class NotificationLedger:
         try:
             self._ensure()
             marker = ("(error LIKE 'delivery_unknown:%' "
-                      "OR error LIKE 'queued:%')")
+                      "OR error LIKE 'queued:%') "
+                      "AND notification_class NOT IN "
+                      "('sparks', 'economy')")
             counts["failed"] = self._execute(
                 f"UPDATE {_TABLE} SET state=?, retry_after=0, "
                 "updated_at=? WHERE state IN (?, ?) "
@@ -1326,17 +1407,18 @@ class NotificationLedger:
         try:
             self._ensure()
             rows = self._select(
-                f"SELECT * FROM {_TABLE} WHERE state IN (?, ?) "
+                f"SELECT * FROM {_TABLE} WHERE state IN (?, ?, ?) "
                 "ORDER BY updated_at LIMIT ?",
-                (STATE_DELIVERY_UNKNOWN, STATE_QUEUED,
+                (STATE_DELIVERY_UNKNOWN, STATE_QUEUED, "unknown",
                  max(1, int(limit)) * 5))
             for row in rows:
                 if len(out) >= max(1, int(limit)):
                     break
                 if self._escalate_row(row, moment):
                     escalated = {**row,
-                                 "state": _ESCALATED_FOR[
-                                     str(row.get("state"))]}
+                                 "state": _ESCALATED_FOR.get(
+                                     str(row.get("state")),
+                                     STATE_DELIVERY_UNKNOWN_ESCALATED)}
                     entry = self._stuck_dict(escalated, moment)
                     out.append(entry)
                     _log.warning(
@@ -1860,10 +1942,16 @@ class NotificationLedger:
                 fingerprint=fingerprint, surface=surface_l,
                 chat_key=chat_key, window_seconds=window_seconds, now=now)
             if not claim.claimed:
-                result.suppressed = claim.reason in (
-                    "already_delivered", "in_flight") or (
-                    claim.state in STUCK_STATES)
+                # Exhausted stops fan-out too: it is suppressed,
+                # never a clean failure inviting the next surface.
+                result.suppressed = True
                 result.state = claim.state
+                result.verdict = claim.verdict
+                result.suppressed_reason = claim.verdict
+                result.escalated = claim.escalated
+                result.escalated_now = claim.escalated_now
+                result.age_s = claim.age_s
+                result.escalate_at = claim.escalate_at
                 result.delivery_unknown = claim.delivery_unknown
                 result.queued = claim.queued
                 result.surface = claim.surface
@@ -1898,12 +1986,52 @@ class NotificationLedger:
                 getattr(sent, "ok", False))
             outcome = classify_send_outcome(sent) if sent is not None \
                 else ""
-            unknown = (not ok and bool(
-                exc_unknown or exc_queued
-                or getattr(sent, "delivery_unknown", False)
-                or getattr(sent, "uncertain", False)
-                or getattr(sent, "queued", False)
-                or outcome in ("delivery_unknown", "queued")))
+            if exc_unknown:
+                outcome = "delivery_unknown"
+            elif exc_queued and outcome not in (
+                    "delivery_unknown",
+                    "delivery_unknown_escalated"):
+                outcome = "queued"
+            # Verdict beats ok: ok+unknown parks, ok+already
+            # stands down, only outcome==delivered stamps.
+            unknown = outcome in (
+                "delivery_unknown", "delivery_unknown_escalated",
+                "queued", "queued_escalated", "in_flight")
+            if outcome == "already_delivered":
+                message_id = str(
+                    getattr(sent, "message_id", "") or "")
+                self.mark_suppressed(
+                    claim, reason="already_delivered",
+                    message_id=message_id, now=now)
+                result.suppressed = True
+                result.state = STATE_SUPPRESSED
+                result.verdict = "already_delivered"
+                result.suppressed_reason = "already_delivered"
+                result.surface = surface_l
+                result.message_id = message_id
+                result.error = "already_delivered"
+                result.attempts.append({
+                    "surface": surface_l, "chat_key": chat_key,
+                    "state": "suppressed",
+                    "message_id": message_id,
+                    "error": "already_delivered — stand-down, "
+                             "claim retired suppressed, not "
+                             "stamped delivered"})
+                continue
+            if outcome == "exhausted":
+                self.mark_suppressed(
+                    claim, reason="exhausted", now=now)
+                result.suppressed = True
+                result.state = STATE_EXHAUSTED
+                result.verdict = "exhausted"
+                result.suppressed_reason = "exhausted"
+                result.surface = surface_l
+                result.error = "exhausted"
+                result.attempts.append({
+                    "surface": surface_l, "chat_key": chat_key,
+                    "state": "suppressed",
+                    "error": "exhausted — fan-out stopped"})
+                continue
             if unknown:
                 # Wave 22/81 + slice C: delivery unknown — and an
                 # adapter-queued send that will land exactly
@@ -1913,13 +2041,7 @@ class NotificationLedger:
                 # named state with its reason; it escalates to
                 # the owner after the bounded wait and only an
                 # explicit resolution moves it.
-                queued = bool(
-                    (exc_queued or getattr(sent, "queued", False)
-                     or outcome == "queued")
-                    and not (exc_unknown or getattr(
-                        sent, "delivery_unknown", False)
-                        or getattr(sent, "uncertain", False)
-                        or outcome == "delivery_unknown"))
+                queued = outcome in ("queued", "queued_escalated")
                 state = self.mark_delivery_unknown(
                     claim, error=error or (
                         "queued" if queued else "delivery_unknown"),
@@ -1928,6 +2050,9 @@ class NotificationLedger:
                         else STATE_DELIVERY_UNKNOWN)
                 result.suppressed = True
                 result.state = state
+                result.verdict = outcome
+                result.suppressed_reason = outcome
+                result.escalated = outcome.endswith("_escalated")
                 result.delivery_unknown = not queued
                 result.queued = queued
                 result.surface = surface_l
@@ -1941,12 +2066,13 @@ class NotificationLedger:
                              "withheld; escalates to owner if "
                              "unresolved, never blind-resent"})
                 continue
-            if ok:
+            if ok and outcome == "delivered":
                 message_id = str(getattr(sent, "message_id", "") or "")
                 self.mark_delivered(claim, message_id=message_id,
                                     surface=surface_l, now=now)
                 result.delivered = True
                 result.state = STATE_DELIVERED
+                result.verdict = "delivered"
                 result.surface = surface_l
                 result.message_id = message_id
                 result.attempts.append({
@@ -1958,6 +2084,7 @@ class NotificationLedger:
                 result.state = self.mark_failed(
                     claim, error=error or "send failed",
                     now=now) or STATE_FAILED
+                result.verdict = outcome or "failed_unknown"
                 result.error = error or "send failed"
                 result.attempts.append({
                     "surface": surface_l, "chat_key": chat_key,
@@ -2269,6 +2396,16 @@ def deliver_pending_sparks(
                 suppressed_reasons.append(str(claim.reason or ""))
             else:
                 claims.append(claim)
+        if suppressed_reasons and claims and not all(
+                r == "already_delivered"
+                for r in suppressed_reasons):
+            # D6: partial unknown/in_flight/exhausted — hold the
+            # whole card unsent; sending the remainder and
+            # retiring would vanish the suppressed lines.
+            for claim in claims:
+                ledger.release_claim(claim)
+            out["held"] += 1
+            continue
         if suppressed_reasons and not claims:
             if all(r == "already_delivered"
                    for r in suppressed_reasons):
@@ -2320,24 +2457,51 @@ def deliver_pending_sparks(
                     c.event_key for c in claims)).encode()
             ).hexdigest()[:16])
         try:
+            # Signature-probe once: a TypeError raised INSIDE the
+            # send must never re-dispatch a second copy.
+            import inspect as _inspect
             try:
+                _params = _inspect.signature(send).parameters
+                _full = any(
+                    prm.kind == _inspect.Parameter.VAR_KEYWORD
+                    for prm in _params.values()) or \
+                    "notification_event_id" in _params
+            except (TypeError, ValueError):
+                _full = False
+            if _full:
                 result = send(
                     platform, chat, text,
                     buttons=buttons, parse_mode="",
                     system_notification=True,
                     notification_event_id=_event_id,
                     notification_class="sparks")
-            except TypeError:
+            else:
                 result = send(platform, chat, text,
                               buttons=buttons, parse_mode="")
         except Exception as exc:  # noqa: BLE001
             result = False
             if getattr(exc, "delivery_unknown", False) or \
-                    getattr(exc, "queued", False):
+                    getattr(exc, "queued", False) or \
+                    getattr(exc, "verdict", ""):
                 result = exc
-        ok = result if isinstance(result, bool) else bool(
-            getattr(result, "ok", False))
-        if ok:
+        _outcome = classify_send_outcome(result)
+        ok = _outcome == "delivered"
+        if _outcome == "already_delivered":
+            # Nested stand-down: retire suppressed, card done
+            # elsewhere — never stamp these claims delivered.
+            for claim in claims:
+                if hasattr(ledger, "mark_suppressed"):
+                    ledger.mark_suppressed(
+                        claim, reason="already_delivered",
+                        message_id=str(getattr(
+                            result, "message_id", "") or ""),
+                        now=now)
+                else:
+                    ledger.release_claim(claim)
+            ledger.mark_pending_delivered(
+                row["pending_id"], now=now)
+            out["suppressed"] += 1
+        elif ok:
             for claim in claims:
                 ledger.mark_delivered(
                     claim, surface=platform, now=now)
@@ -2346,13 +2510,15 @@ def deliver_pending_sparks(
             out["delivered"] += 1
             if suppressed_reasons:
                 out["suppressed"] += 1
-        elif classify_send_outcome(result) in (
-                "delivery_unknown", "queued"):
+        elif _outcome in (
+                "delivery_unknown", "delivery_unknown_escalated",
+                "queued", "queued_escalated", "in_flight",
+                "exhausted"):
             # Ack lost / queued once: releasing the claims would
             # let the next Start blind-resend a maybe-live card.
             # Park named (escalates to owner); card stays pending
             # but its events are no longer claimable.
-            queued = classify_send_outcome(result) == "queued"
+            queued = _outcome in ("queued", "queued_escalated")
             for claim in claims:
                 ledger.mark_delivery_unknown(
                     claim,

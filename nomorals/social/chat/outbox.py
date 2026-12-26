@@ -58,6 +58,7 @@ from .send_retry import (
     classify_send_error,
     classify_send_outcome,
 )
+from .base import normalize_send_result
 from .failures import record_failure
 
 __all__ = ["Outbox", "parse_since", "OUTBOX_TOPIC_PREFIX",
@@ -77,6 +78,27 @@ _ESCALATED_FOR = {"delivery_unknown": "delivery_unknown_escalated",
                   "queued": "queued_escalated"}
 
 _log = get_logger(__name__)
+
+
+def _stored_send_outcome(stored: dict[str, Any]) -> str:
+    """Closed-shape outcome for a stored outbox result dict.
+
+    A stored ``state="sent"`` is the internal ok stamp, and a
+    sent row with an empty message_id is a legacy stamp (old
+    adapter, no id) — neither is re-litigated here.  Every
+    contradiction riding on the stored shape (suppressed_reason,
+    escalated, deduped marker, error, unknown/queued flags, a
+    delivered verdict on a non-sent row) fails closed through
+    ``classify_send_outcome`` instead of reading back ok/sent.
+    """
+    shape = dict(stored)
+    state = str(shape.get("state") or "")
+    shape["ok"] = bool(shape.get("ok")) or state == "sent"
+    if state == "sent" and str(shape.get("verdict") or "") \
+            == "delivered" and not str(
+                shape.get("message_id") or "").strip():
+        shape["message_id"] = "stored-sent"
+    return classify_send_outcome(shape)
 
 OUTBOX_TOPIC_PREFIX = "chat_outbox"
 
@@ -219,7 +241,7 @@ class Outbox:
                 return str(row.get("id") or "")
         return None
 
-    def submit(
+    def _submit_impl(
         self,
         *,
         platform: str,
@@ -258,7 +280,7 @@ class Outbox:
         if idempotency_key:
             existing = self._find_by_key(topic, idempotency_key)
             if existing:
-                return existing
+                return existing, True
         order_seq = self._next_seq(topic)
         # Without an explicit key the queueing lock only has to be
         # unique per submit (never a false dedup) — the instance suffix
@@ -334,7 +356,45 @@ class Outbox:
             max_attempts=self.max_attempts,
             queueing_lock=key,
         )
+        return job_id, False
+
+    def submit(self, **kwargs: Any) -> str:
+        """Enqueue one send; returns the job id (see
+        :meth:`submit_receipt` for the replay-aware form)."""
+        job_id, _replayed = self._submit_impl(**kwargs)
         return job_id
+
+    def submit_receipt(self, **kwargs: Any) -> dict[str, Any]:
+        """Submit with replay truth: a repeat idempotency key
+        returns ``replayed=True`` and the stored verdict —
+        ``already_delivered`` stand-down for a sent row, the
+        stuck verdict verbatim, ``delivery_unknown`` for a
+        legacy done row with no stored verdict (D3), never a
+        second mintable delivered."""
+        job_id, replayed = self._submit_impl(**kwargs)
+        if not replayed:
+            return {"job_id": job_id, "replayed": False,
+                    "verdict": "queued", "state": "queued",
+                    "ok": False}
+        stored = self.job_result(job_id)
+        if stored is None:
+            job = self.queue.get(job_id)
+            verdict = ("in_flight" if job is not None
+                       and job.status == "leased" else "queued")
+            return {"job_id": job_id, "replayed": True,
+                    "verdict": verdict, "state": verdict,
+                    "ok": False}
+        verdict = str(stored.get("verdict") or "")
+        if verdict == "delivered":
+            verdict = "already_delivered"
+        return {"job_id": job_id, "replayed": True,
+                "verdict": verdict or "delivery_unknown",
+                "state": str(stored.get("state") or ""),
+                "ok": False,
+                "message_id": str(stored.get("message_id") or ""),
+                "suppressed_reason": (
+                    "already_delivered"
+                    if verdict == "already_delivered" else "")}
 
     def job_result(self, job_id: str, *,
                    now: float | None = None) -> dict[str, Any] | None:
@@ -354,13 +414,29 @@ class Outbox:
             )
             stored = _parse_json((row or {}).get("result"))
             state = str(stored.get("state") or "")
-            if (stored.get("delivery_unknown")
+            verdict = str(stored.get("verdict") or "")
+            outcome = _stored_send_outcome(stored)
+            if outcome == "delivered" and state in ("sent", ""):
+                return {"ok": True, "state": "sent",
+                        "verdict": "delivered",
+                        "message_id": str(
+                            stored.get("message_id") or ""),
+                        "attempts": job.attempts, "error": ""}
+            if (outcome in STUCK_STATES
+                    or outcome in ("already_delivered",
+                                   "exhausted", "in_flight")
+                    or outcome.startswith("failed")
+                    and (verdict or state)
+                    or stored.get("delivery_unknown")
                     or stored.get("queued")
                     or state in STUCK_STATES
+                    or verdict in STUCK_STATES
                     or state == "failed_terminal"):
                 receipt = self._row_receipt(dict(row or {}), moment)
                 return {"ok": False,
                         "state": receipt["state"],
+                        "verdict": receipt["verdict"],
+                        "suppressed_reason": receipt["verdict"],
                         "message_id": receipt["message_id"],
                         "attempts": job.attempts,
                         "error": receipt["error"],
@@ -372,15 +448,33 @@ class Outbox:
                         "escalate_at": receipt["escalate_at"],
                         "escalated": receipt["escalated"],
                         "escalation_due": receipt["escalation_due"]}
-            return {"ok": True, "state": "sent",
-                    "message_id": str(stored.get("message_id") or ""),
-                    "attempts": job.attempts, "error": ""}
+            # D3: legacy done row, no stored verdict — named
+            # delivery_unknown, never default-sent.
+            return {"ok": False, "state": "delivery_unknown",
+                    "verdict": "delivery_unknown",
+                    "suppressed_reason": "delivery_unknown",
+                    "message_id": str(
+                        stored.get("message_id") or ""),
+                    "attempts": job.attempts,
+                    "error": "legacy_done_no_verdict",
+                    "reason": "legacy_done_no_verdict",
+                    "delivery_unknown": True, "queued": False,
+                    "unknown_since": float(
+                        (row or {}).get("updated_at") or moment),
+                    "age_s": max(0.0, moment - float(
+                        (row or {}).get("updated_at") or moment)),
+                    "escalate_at": float(
+                        (row or {}).get("updated_at") or moment)
+                    + DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS,
+                    "escalated": False,
+                    "escalation_due": False}
         if job.status == "dead":
             row = self.db.query_one(
                 f"SELECT error FROM {self.queue.TABLE} WHERE id = ?",
                 (job_id,),
             )
             return {"ok": False, "state": "failed_terminal",
+                    "verdict": "failed_terminal",
                     "message_id": "",
                     "attempts": job.attempts,
                     "error": str((row or {}).get("error") or "")}
@@ -479,13 +573,45 @@ class Outbox:
                 result, _inner_attempts = raw[0], raw[1] if len(raw) > 1 else 0
             else:
                 result = raw
-            ok = bool(getattr(result, "ok", False))
+            if result is not None and not isinstance(result, bool):
+                normalize_send_result(result)
+            _outcome = classify_send_outcome(result) \
+                if result is not None else \
+                classify_send_outcome(error := send_error)
+            ok = _outcome == "delivered"
             message_id = str(getattr(result, "message_id", "") or "")
             error = str(getattr(result, "error", "") or "") or send_error
+            if _outcome == "already_delivered":
+                # Stand-down: complete suppressed, never sent.
+                try:
+                    self.queue.complete(
+                        job.id,
+                        result={"message_id": message_id,
+                                "state": "suppressed",
+                                "verdict": "already_delivered",
+                                "suppressed_reason":
+                                    "already_delivered",
+                                "error": error or
+                                    "already_delivered"},
+                        lease_token=job.lease_token)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("outbox: suppressed complete "
+                                 "failed for %s: %s", job.id, exc)
+                outcomes.append({
+                    "job_id": job.id, "ok": False,
+                    "state": "suppressed",
+                    "verdict": "already_delivered",
+                    "suppressed_reason": "already_delivered",
+                    "attempts": job.attempts,
+                    "message_id": message_id,
+                    "error": error or "already_delivered"})
+                continue
             if ok:
                 try:
                     landed = self.queue.complete(
-                        job.id, result={"message_id": message_id},
+                        job.id, result={"message_id": message_id,
+                                "state": "sent",
+                                "verdict": "delivered"},
                         lease_token=job.lease_token)
                     if not landed:
                         # Our send happened, but the lease had been
@@ -497,16 +623,36 @@ class Outbox:
                             job.id)
                 except Exception as exc:  # noqa: BLE001
                     _log.warning("outbox: complete failed for %s: %s", job.id, exc)
+                    landed = False
+                if not landed:
+                    # D4 ack-persist failure: the send may be
+                    # live and the row may lease-reclaim — named
+                    # delivery_unknown, never ok/sent.  Media
+                    # slice3 consumes this verdict.
+                    outcomes.append({
+                        "job_id": job.id, "ok": False,
+                        "state": "delivery_unknown",
+                        "verdict": "delivery_unknown",
+                        "suppressed_reason": "delivery_unknown",
+                        "delivery_unknown": True, "queued": False,
+                        "attempts": job.attempts,
+                        "message_id": message_id,
+                        "error": "ack_persist_failed",
+                        "reason": "ack_persist_failed",
+                        "unknown_since": moment,
+                        "escalate_at": moment
+                        + DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS,
+                        "escalated": False})
+                    continue
                 outcomes.append({"job_id": job.id, "ok": True, "state": "sent",
+                                 "verdict": "delivered",
                                  "attempts": job.attempts,
                                  "message_id": message_id, "error": ""})
                 continue
-            _outcome = classify_send_outcome(result) \
-                if result is not None else \
-                classify_send_outcome(error)
-            if getattr(result, "delivery_unknown", False) or \
-                    getattr(result, "queued", False) or \
-                    _outcome in ("delivery_unknown", "queued"):
+            if _outcome in (
+                    "delivery_unknown", "delivery_unknown_escalated",
+                    "queued", "queued_escalated", "in_flight",
+                    "exhausted"):
                 # Wave 81 exactly-once handoff: the adapter has
                 # taken ownership — queued in its own durable
                 # outbox for one delivery, or dispatched with a
@@ -516,32 +662,38 @@ class Outbox:
                 # and carry the flags to the caller.
                 # Flags win; a flag-stripped named error string
                 # parks the same way (never failed_terminal).
-                queued = bool(
-                    (getattr(result, "queued", False)
-                     or _outcome == "queued")
-                    and not (getattr(result, "delivery_unknown",
-                                     False)
-                             or _outcome == "delivery_unknown"))
-                state = "queued" if queued else "delivery_unknown"
+                queued = _outcome in ("queued", "queued_escalated")
+                state = _outcome if _outcome in STUCK_STATES else (
+                    "queued" if queued else "delivery_unknown")
                 unknown_since = moment
                 escalate_at = (unknown_since
                                + DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS)
+                _handoff_landed = True
                 try:
-                    self.queue.complete(
+                    _handoff_landed = bool(self.queue.complete(
                         job.id,
                         result={"message_id": message_id,
                                 "state": state,
+                                "verdict": state,
+                                "suppressed_reason": state,
                                 "delivery_unknown": not queued,
                                 "queued": queued,
                                 "error": error or state,
                                 "reason": error or state,
                                 "unknown_since": unknown_since,
                                 "escalate_at": escalate_at},
-                        lease_token=job.lease_token)
+                        lease_token=job.lease_token))
                 except Exception as exc:  # noqa: BLE001
+                    _handoff_landed = False
                     _log.warning(
                         "outbox: handoff complete failed for %s: %s",
                         job.id, exc)
+                if not _handoff_landed:
+                    # Row can lease-reclaim and resend: report
+                    # ack-persist unknown, not parked-clean.
+                    error = "ack_persist_failed"
+                    state = "delivery_unknown"
+                    queued = False
                 _log.warning(
                     "outbox: %s for %s (%s) — escalates to owner "
                     "at +%.0fs if unresolved, never blind-resent",
@@ -549,6 +701,7 @@ class Outbox:
                     DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS)
                 outcomes.append({
                     "job_id": job.id, "ok": False, "state": state,
+                    "verdict": state, "suppressed_reason": state,
                     "attempts": job.attempts,
                     "message_id": message_id, "error": error,
                     "reason": error or state,
@@ -567,6 +720,7 @@ class Outbox:
                     _log.warning("outbox: fail failed for %s: %s", job.id, exc)
                 outcomes.append({"job_id": job.id, "ok": False,
                                  "state": "failed_terminal",
+                                 "verdict": "failed_terminal",
                                  "attempts": job.attempts,
                                  "message_id": "", "error": error})
                 self._cancel_group(topic, str(payload.get("group_id") or ""),
@@ -593,6 +747,7 @@ class Outbox:
                     int(getattr(job, "attempts", 0) or 0))
                 outcomes.append({"job_id": job.id, "ok": False,
                                  "state": "skipped_after_attempts",
+                                 "verdict": "failed_transient",
                                  "attempts": job.attempts,
                                  "message_id": "", "error": error})
                 continue
@@ -603,6 +758,7 @@ class Outbox:
                 _log.warning("outbox: fail failed for %s: %s", job.id, exc)
             outcomes.append({"job_id": job.id, "ok": False,
                              "state": "failed_transient",
+                             "verdict": "failed_transient",
                              "attempts": job.attempts,
                              "message_id": "", "error": error})
             break
@@ -687,11 +843,34 @@ class Outbox:
         stored = _parse_json(row.get("result"))
         status = str(row.get("status") or "")
         stored_state = str(stored.get("state") or "")
+        outcome = _stored_send_outcome(stored)
         if status == "dead":
             error = str(row.get("error") or "")
             state = ("failed_terminal"
                      if classify_send_error(error) == "terminal"
                      else "failed_transient")
+        elif outcome == "delivered" and status == "done" and \
+                stored_state in ("sent", ""):
+            state = "sent"
+            error = ""
+        elif outcome in STUCK_STATES and status == "done":
+            # Includes contradictory stored sent/delivered
+            # shapes demoted by the closed-shape classifier.
+            state = outcome
+            error = str(stored.get("error") or row.get("error")
+                        or outcome)
+        elif outcome in ("already_delivered", "exhausted",
+                         "in_flight") and status == "done":
+            state = "suppressed"
+            error = str(stored.get("error") or row.get("error")
+                        or outcome)
+        elif outcome.startswith("failed") and status == "done" \
+                and (stored_state in ("sent", "failed_terminal",
+                                      "suppressed")
+                     or str(stored.get("verdict") or "")
+                     .startswith("failed")):
+            state = outcome
+            error = str(stored.get("error") or row.get("error") or "")
         elif stored_state in STUCK_STATES or (
                 status == "done" and (stored.get("delivery_unknown")
                                       or stored.get("queued"))):
@@ -700,9 +879,15 @@ class Outbox:
                 and not stored.get("delivery_unknown")
                 else "delivery_unknown")
             error = str(stored.get("error") or row.get("error") or "")
-        elif stored_state in ("sent", "failed_terminal"):
+        elif stored_state in ("failed_terminal", "suppressed"):
             state = stored_state
             error = str(stored.get("error") or row.get("error") or "")
+        elif status == "done":
+            # D3 legacy done, no stored verdict (or a stored
+            # sent shape that failed the closed shape above).
+            state = "delivery_unknown"
+            error = str(stored.get("error")
+                        or "legacy_done_no_verdict")
         else:
             state = _STATE_MAP.get(status, status or "unknown")
             error = str(row.get("error") or stored.get("error") or "")
@@ -719,15 +904,34 @@ class Outbox:
             "platform": str(payload.get("platform") or ""),
             "chat_key": str(payload.get("chat_key") or ""),
             "state": state,
+            "verdict": (
+                "delivered" if state == "sent"
+                else outcome if state == "suppressed"
+                and outcome in ("already_delivered", "exhausted",
+                                "in_flight")
+                else "already_delivered" if state == "suppressed"
+                else state if state in STUCK_STATES
+                or state.startswith("failed")
+                else str(stored.get("verdict") or "")),
+            "suppressed_reason": (
+                outcome if state in STUCK_STATES
+                or state == "suppressed" and outcome in (
+                    "already_delivered", "exhausted", "in_flight")
+                else str(stored.get("suppressed_reason") or (
+                    "already_delivered"
+                    if state == "suppressed" else ""))),
             "attempts": int(row.get("attempts") or 0),
             "message_id": str(stored.get("message_id") or ""),
             "error": error,
             "reason": str(stored.get("reason") or error),
             "delivery_unknown": bool(
-                stored.get("delivery_unknown")
-                or state.startswith("delivery_unknown")),
-            "queued": bool(stored.get("queued")
-                           or state.startswith("queued")),
+                state.startswith("delivery_unknown")
+                or stored.get("delivery_unknown")
+                and state in STUCK_STATES),
+            "queued": bool(
+                state.startswith("queued")
+                or stored.get("queued")
+                and state in STUCK_STATES),
             "unknown_since": unknown_since,
             "age_s": (max(0.0, moment - unknown_since)
                       if unknown_since else 0.0),
@@ -842,6 +1046,9 @@ class Outbox:
             stored = _parse_json(row.get("result"))
             stored.update({
                 "state": _ESCALATED_FOR[receipt["state"]],
+                "verdict": _ESCALATED_FOR[receipt["state"]],
+                "suppressed_reason":
+                    _ESCALATED_FOR[receipt["state"]],
                 "unknown_since": receipt["unknown_since"],
                 "escalate_at": receipt["escalate_at"],
                 "escalated_at": moment,
@@ -895,11 +1102,22 @@ class Outbox:
         stored = _parse_json(row.get("result"))
         stored.update({
             "state": "sent" if delivered else "failed_terminal",
+            "verdict": "delivered" if delivered
+            else "failed_terminal",
+            # Closed shape: resolution clears the stuck
+            # markers it supersedes, or the resolved row
+            # would read back demoted as still-stuck.  The
+            # original stuck reason survives in "reason";
+            # "error" must not carry its unknown/queued
+            # marker text into the terminal shape.
+            "suppressed_reason": "",
+            "escalated": False,
             "delivery_unknown": False,
             "queued": False,
             "message_id": str(message_id or
                               stored.get("message_id") or ""),
-            "error": "" if delivered else receipt["error"],
+            "error": "" if delivered
+            else "owner_confirmed_not_delivered",
             "reason": receipt["reason"],
             "resolved_at": moment,
             "resolution": ("owner_confirmed_delivered" if delivered
