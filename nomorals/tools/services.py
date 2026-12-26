@@ -32,15 +32,64 @@ _LIFECYCLE = {
 }
 
 # Actions that move money or mutate critical state: owner-only.
-_SENSITIVE_VERBS = (
+# Matched as whole name tokens, never substrings: substring matching
+# both missed real mutations (``book_flight``, ``delete_event``,
+# ``cancel_orders`` contain no money verb) and gated innocent reads
+# (``list_orders``, ``get_payment_methods`` contain "order"/"pay").
+_SENSITIVE_VERBS = frozenset({
+    # Money movement.
     "send", "transfer", "withdraw", "deposit", "trade", "order",
     "buy", "sell", "pay", "charge", "refund", "payout",
-)
+    "checkout", "purchase", "subscribe", "unsubscribe",
+    # Booking / destructive / mutating actions on a connected
+    # account. Creating, updating or deleting state on the owner's
+    # external accounts is owner-only, same as moving money.
+    "book", "cancel", "create", "update", "edit", "delete",
+    "remove", "destroy", "terminate", "revoke", "close",
+})
+
+
+def _action_tokens(action: str) -> list[str]:
+    """Split an action name into lowercase word tokens.
+
+    Handles snake_case, kebab-case and camelCase so ``bookFlight``
+    and ``book_flight`` classify identically.
+    """
+    import re
+
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(action or ""))
+    return [t for t in re.split(r"[^A-Za-z]+", spaced.lower()) if t]
 
 
 def _is_sensitive(action: str) -> bool:
-    a = action.lower()
-    return any(v in a for v in _SENSITIVE_VERBS)
+    return any(t in _SENSITIVE_VERBS for t in _action_tokens(action))
+
+
+def _finance_granted(context: Any) -> bool:
+    """True only when the context visibly grants finance.
+
+    Fail-closed: no context, no capabilities object, a grant check
+    that raises, or an unrecognised grant shape all refuse. The
+    real AgentContext always carries a CapabilitySet (owner turns
+    carry the full grant), so a missing grant means the call did
+    not arrive through an owner-scoped turn and must not move
+    money or mutate a connected account.
+    """
+    caps = getattr(context, "capabilities", None)
+    if caps is None:
+        return False
+    from ..core.policy import Capability
+
+    grants = getattr(caps, "grants", None)
+    if callable(grants):
+        try:
+            return bool(grants(Capability.FINANCE))
+        except Exception:  # noqa: BLE001 - fail closed
+            return False
+    try:
+        return Capability.FINANCE in caps or "*" in caps
+    except Exception:  # noqa: BLE001 - fail closed
+        return False
 
 
 def _discover_actions(connector_id: str) -> list[dict[str, Any]]:
@@ -139,21 +188,31 @@ def register(registry: Any) -> None:
         context = registry.context
         from ..connectors.registry import create_connector, get_connector
         from ..core.errors import ToolError
-        if not connector or not action:
+        if not isinstance(connector, str) or not isinstance(action, str) \
+                or not connector or not action:
             raise ToolError("service_call needs connector and action")
-        params = params or {}
-        # Capability check: sensitive actions need finance (owner-only).
-        if _is_sensitive(action):
-            from ..core.policy import Capability
-            caps = getattr(context, "capabilities", None)
-            if caps is not None and not caps.grants(Capability.FINANCE):
-                return {
-                    "ok": False,
-                    "error": (
-                        f"action '{action}' moves money or mutates critical "
-                        "state — owner finance capability required"
-                    ),
-                }
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            return {
+                "ok": False,
+                "error_code": "bad_input",
+                "error": (
+                    f"params for '{action}' must be a dict of action "
+                    f"arguments, got {type(params).__name__}"
+                ),
+            }
+        # Capability check: sensitive actions need finance
+        # (owner-only), fail-closed when no grant is visible.
+        if _is_sensitive(action) and not _finance_granted(context):
+            return {
+                "ok": False,
+                "error_code": "finance_capability_required",
+                "error": (
+                    f"action '{action}' moves money or mutates critical "
+                    "state — owner finance capability required"
+                ),
+            }
         try:
             cls = get_connector(connector)
         except Exception as exc:  # noqa: BLE001
