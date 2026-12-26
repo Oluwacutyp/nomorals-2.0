@@ -356,7 +356,26 @@ class _StreamOpener:
         return self.raws.pop(0)
 
 
+def _patch_public_dns(monkeypatch):
+    # Hermetic DNS: example.test must never consult the host
+    # resolver (some resolvers answer it with a private address,
+    # which the SSRF guard then correctly blocks).  Pin it to a
+    # public address; any other name is unresolvable here.
+    import socket as _socket
+
+    def fake_getaddrinfo(host, port, family=0, type=0, proto=0,
+                         flags=0):
+        if host == "example.test":
+            return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "",
+                     ("93.184.216.34", port or 0))]
+        raise _socket.gaierror(f"hermetic DNS: no record for {host}")
+
+    monkeypatch.setattr(http_mod.socket, "getaddrinfo",
+                        fake_getaddrinfo)
+
+
 def _patch_opener(monkeypatch, opener):
+    _patch_public_dns(monkeypatch)
     monkeypatch.setattr(http_mod, "_no_proxy_opener",
                         lambda kwargs: opener)
     monkeypatch.setattr(http_mod, "_default_proxy", "")
@@ -476,6 +495,7 @@ def test_slice5_open_stream_honours_proxy_chain(monkeypatch):
         seen["url"] = request.full_url
         return _StreamRaw(b"DATA", status=200)
 
+    _patch_public_dns(monkeypatch)
     monkeypatch.setattr(http_mod, "_proxied_open", fake_proxied)
     client = HttpClient(proxy_url="http://proxy.test:8080")
     with client.open_stream("GET", "https://example.test/x") as stream:
@@ -511,3 +531,21 @@ def test_slice5_ssrf_block_messages_redact_query_tokens():
         http_mod.validate_public_url(
             f"http://127.0.0.1/admin?token={secret}")
     assert "127.0.0.1/admin?<redacted>" in str(ei.value)
+
+
+def test_slice5_validate_public_url_hermetic_dns(monkeypatch):
+    # example.test pinned public passes; the same name resolving
+    # private is still ssrf_block — the guard, not the resolver,
+    # decides, and neither leg touches real DNS.
+    _patch_public_dns(monkeypatch)
+    assert http_mod.validate_public_url(
+        "https://example.test/x") == "https://example.test/x"
+    import socket as _socket
+    monkeypatch.setattr(
+        http_mod.socket, "getaddrinfo",
+        lambda host, port, family=0, type=0, proto=0, flags=0: [
+            (_socket.AF_INET, _socket.SOCK_STREAM, 6, "",
+             ("10.0.0.9", port or 0))])
+    with pytest.raises(NoMoralsError) as ei:
+        http_mod.validate_public_url("https://example.test/x")
+    assert ei.value.details.get("error_code") == "ssrf_block"
