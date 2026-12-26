@@ -3092,6 +3092,175 @@ class TeamOSTests(unittest.TestCase):
         self.assertIn("delivery_retention_watch", endpoint)
 
 
+    def _retention_watch_delivery(self, path, previous,
+                                  **kw):
+        kw.setdefault("now", self.now + 700000)
+        kw.setdefault("authorized", True)
+        kw.setdefault("member", "anu-muse")
+        kw.setdefault("recipients",
+                      [{"recipient": "merlin",
+                        "channel": "file"}])
+        kw.setdefault("cooldown_seconds", 3600)
+        return team_os(
+            action="delivery_retention_watch_delivery",
+            previous=previous, path=path, **kw)
+
+    def test_retention_watch_delivery_hash_only_dedupe(self):
+        path, _envelope = self._live_delivered_board()
+        before = self._retention_audit(path)
+        execution = self._retention_execute(path)
+        self.assertTrue(execution["ok"], execution)
+        calls = []
+
+        def fixture_sender(packet):
+            calls.append(packet)
+            return {"accepted": True, "receipt_id": "fx-1"}
+
+        out = self._retention_watch_delivery(
+            path, before,
+            delivery_sender={"file": fixture_sender})
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"],
+                         "watch_delivery_complete")
+        row = out["outcomes"][0]
+        self.assertEqual(row["outcome"], "handed_off_fixture")
+        self.assertFalse(out["fixed_claimed"])
+        self.assertFalse(out["payload"]["purge_performed"])
+        self.assertIn("fixture tombstones stay fixture",
+                      out["proof_note"])
+        # Tombstone integrity rides as hash only: no raw
+        # records, tombstones or delivery keys in payload.
+        payload_text = json.dumps(calls[0]["payload"])
+        self.assertIn("tombstone_integrity_hash",
+                      payload_text)
+        self.assertNotIn("delivery_key", payload_text)
+        self.assertNotIn("record_hash", payload_text)
+        self.assertEqual(
+            out["payload"]["tombstone_count"], 1)
+        # Delivery purged nothing: tombstone still audited.
+        audit = self._retention_audit(path)
+        self.assertEqual(audit["summary"]["tombstones"], 1)
+        again = self._retention_watch_delivery(
+            path, before, now=self.now + 700100,
+            delivery_sender={"file": fixture_sender})
+        self.assertEqual(again["outcomes"][0]["outcome"],
+                         "duplicate_suppressed")
+        self.assertEqual(len(calls), 1)
+        verify = team_os(
+            action="delivery_retention_watch_delivery_verify",
+            watch_delivery=out, path=path,
+            now=self.now + 700200)
+        self.assertTrue(verify["ok"], verify)
+        self.assertTrue(verify["verified"], verify)
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_retention_watch_delivery_verify"))
+        self.assertTrue(team_module.team_os_is_write(
+            "delivery_retention_watch_delivery"))
+
+    def test_retention_watch_delivery_cooldown(self):
+        path, _envelope = self._live_delivered_board()
+        before = self._retention_audit(path)
+        calls = []
+
+        def sender(packet):
+            calls.append(packet)
+            return {"accepted": True, "receipt_id": "fx"}
+
+        out = self._retention_watch_delivery(
+            path, before,
+            delivery_sender={"file": sender})
+        self.assertEqual(out["outcomes"][0]["outcome"],
+                         "handed_off_fixture")
+        # Changed watch (post-purge audit as previous)
+        # inside cooldown: suppressed named, not sent.
+        self._retention_execute(path)
+        after = self._retention_audit(path)
+        cooled = self._retention_watch_delivery(
+            path, after, now=self.now + 700200,
+            delivery_sender={"file": sender})
+        self.assertEqual(cooled["outcomes"][0]["outcome"],
+                         "cooldown_suppressed", cooled)
+        self.assertEqual(len(calls), 1)
+
+    def test_retention_watch_delivery_strict_no_seam(self):
+        path, _envelope = self._live_delivered_board()
+        before = self._retention_audit(path)
+        for over in ({"authorized": False},
+                     {"authorized": "true"},
+                     {"authorized": 1}):
+            out = self._retention_watch_delivery(
+                path, before, **over)
+            self.assertFalse(out["ok"], over)
+        plain = team_os(
+            action="plain",
+            query="deliver sync delivery retention watch",
+            previous=before, member="anu-muse",
+            recipients=[{"recipient": "merlin",
+                         "channel": "file"}],
+            path=path, now=self.now + 700000)
+        self.assertFalse(plain["ok"], plain)
+        out = self._retention_watch_delivery(path, before)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["outcomes"][0]["outcome"],
+                         "sender_not_injected")
+        self.assertEqual(out["verdict"],
+                         "watch_delivery_none_sent")
+        out = self._retention_watch_delivery(
+            path, before,
+            recipients=[{"recipient": "outsider",
+                         "channel": "file"}])
+        self.assertFalse(out["ok"])
+        out = self._retention_watch_delivery(
+            path, before, allowed_channels=["telegram"])
+        self.assertFalse(out["ok"])
+
+    def test_retention_watch_delivery_retry_tamper(self):
+        path, _envelope = self._live_delivered_board()
+        before = self._retention_audit(path)
+        calls, sleeps = [], []
+
+        def failing(packet):
+            calls.append(packet["attempt"])
+            return {"accepted": False}
+        failing.evidence_class = "live"
+
+        out = self._retention_watch_delivery(
+            path, before, max_attempts=2,
+            base_delay_seconds=5, max_delay_seconds=60,
+            delivery_sender={"file": failing},
+            delivery_sleeper=sleeps.append)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["outcomes"][0]["outcome"],
+                         "dead_lettered")
+        self.assertEqual(calls, [1, 2])
+        self.assertEqual(len(sleeps), 1)
+        forged = {**before, "summary": {**before["summary"],
+                                   "records": 999}}
+        bad = self._retention_watch_delivery(
+            path, forged,
+            delivery_sender={"file": lambda p: {
+                "accepted": True}})
+        self.assertFalse(bad["ok"], bad)
+        secret = "sk-" + "A" * 40
+        bad = self._retention_watch_delivery(
+            path, {**before, "note": secret})
+        self.assertFalse(bad["ok"])
+        self.assertNotIn(secret, json.dumps(bad))
+        tampered = {**out, "fixed_claimed": True}
+        verify = team_os(
+            action="delivery_retention_watch_delivery_verify",
+            watch_delivery=tampered, path=path,
+            now=self.now + 700100)
+        self.assertTrue(verify["ok"], verify)
+        self.assertFalse(verify["verified"], verify)
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("delivery_retention_watch_delivery",
+                      endpoint)
+        self.assertIn("cooldown_seconds", endpoint)
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 
