@@ -32,6 +32,13 @@ alerts. Sealed receipts carry an unkeyed SHA-256 hash: that is
 consistency evidence only, never authenticity, and ``verify``
 flags any receipt claiming otherwise. Ack and watch are never
 a fix; fixture proof never counts as live.
+
+Audit successor (stacked on dispatch/watch/seal): dispatch_audit
+re-derives dispatch receipt hashes/outcome keys and recounts
+present-or-null, dispatch_watch diffs sealed audit snapshots,
+and both verify actions re-derive instead of trusting claimed
+receipts. Dirty is advisory only, never gated; ack/watch/audit
+is never a fix and fixture is never live.
 """
 
 from __future__ import annotations
@@ -57,8 +64,11 @@ STALE_AFTER_S = 900
 
 _ACTIONS = ("status", "roster", "claim", "heartbeat", "handover",
             "debate", "roles", "vote", "decision_log", "escalate",
-            "dispatch", "watch", "seal", "verify")
-_SEALED_KINDS = ("dispatch", "watch", "seal")
+            "dispatch", "watch", "seal", "verify",
+            "dispatch_audit", "dispatch_audit_verify",
+            "dispatch_watch", "dispatch_watch_verify")
+_SEALED_KINDS = ("dispatch", "watch", "seal",
+                 "dispatch_audit", "dispatch_watch")
 _HASH_NOTE = ("unkeyed SHA-256 is consistency evidence only, "
               "not authenticity")
 _SECRET = re.compile(
@@ -746,7 +756,505 @@ def _verify(receipt_raw: Any) -> dict[str, Any]:
         "consistency_only": True, "hash_note": _HASH_NOTE})
 
 
-_PLAIN = (("roster", "roster"), ("who is on the team", "roster"),
+# Audit + audit-watch over PR920 dispatch receipts
+# (stacked on #920, head 9c29ddfa). The audit
+# re-derives every dispatch receipt hash, recounts
+# sent / receipt-only / suppressed / failed /
+# acknowledged present-or-null (never zero-filled:
+# an absent category is null, and a claimed 0 for it
+# is a critical zero-fill), re-derives each outcome
+# key from dedupe key + status + message hash +
+# masked recipient and counts duplicates by name.
+# Forged sent-without-injected-sender, dry-run-sent,
+# suppressed-but-sent, ack/watch-as-fix, fixed or
+# live on a dispatch receipt, fixture-as-live,
+# authenticity, gating/external/fixed/scheduler/
+# persistence claims and unmasked inline payloads
+# are critical even when rehashed. Thresholds are
+# sealed at zero: any finding makes the audit dirty,
+# yet dirty is advisory only -- gating_authorized,
+# external_send_claimed and fixed_claimed are always
+# False, fixture is never live, ack is never fixed.
+# The watch diffs sealed previous/current audit
+# snapshots; its verify re-derives events from the
+# snapshots, refusing a forged no_change rehashed.
+# Audit verify re-runs the audit over the receipts
+# and compares totals/findings, never trusting the
+# claimed receipt. Unkeyed sha256 is consistency,
+# not authenticity. Sends nothing, polls nothing.
+
+DISPATCH_AUDIT_FORMAT = "agent-society-dispatch-audit/1"
+DISPATCH_AUDIT_WATCH_FORMAT = (
+    "agent-society-dispatch-audit-watch/1")
+DISPATCH_AUDIT_THRESHOLDS = {
+    "critical": 0, "high": 0, "medium": 0, "low": 0}
+DISPATCH_AUDIT_FINDINGS = {
+    "empty_receipt_set": "high",
+    "receipt_not_object": "critical",
+    "receipt_kind_mismatch": "critical",
+    "receipt_hash_mismatch": "critical",
+    "receipt_not_sealed": "critical",
+    "non_strict_bool_field": "critical",
+    "sent_without_injected_sender": "critical",
+    "dry_run_claimed_sent": "critical",
+    "suppressed_claimed_sent": "critical",
+    "failed_claimed_sent": "critical",
+    "duplicate_outcome_key": "high",
+    "totals_recount_mismatch": "critical",
+    "zero_filled_total": "critical",
+    "ack_counted_as_fixed": "critical",
+    "watch_counted_as_fixed": "critical",
+    "fixed_on_dispatch_receipt": "critical",
+    "live_on_dispatch_receipt": "critical",
+    "fixture_as_live": "critical",
+    "forged_external_claim": "critical",
+    "forged_fixed_claim": "critical",
+    "forged_gating_claim": "critical",
+    "authenticity_claimed": "critical",
+    "inline_payload_present": "critical",
+    "sender_failure_present": "medium",
+    "suppression_present": "low",
+}
+DISPATCH_AUDIT_WATCH_EVENTS = {
+    "baseline": "low",
+    "no_change": "low",
+    "new_finding": "high",
+    "finding_resolved": "low",
+    "finding_growth": "high",
+    "critical_present": "critical",
+    "recovered": "low",
+    "rung_down": "medium",
+    "ack_counted_as_fixed": "critical",
+    "fixture_as_live": "critical",
+    "forged_claim_present": "critical",
+}
+_DISPATCH_TOTAL_KEYS = (
+    "receipts", "sent", "receipt_only",
+    "duplicate_suppressed", "send_failed",
+    "acknowledged", "duplicate_outcome_keys")
+_DISPATCH_BOOL_FIELDS = (
+    "sent", "dry_run", "sender_injected",
+    "duplicate_suppressed", "acknowledged",
+    "send_attempted", "send_failed", "receipt_only",
+    "ack_is_fix", "watch_is_fix", "fixed", "live",
+    "fixture", "sealed")
+_DISPATCH_FORGED = {
+    "external_send_claimed": "forged_external_claim",
+    "fixed_claimed": "forged_fixed_claim",
+    "gating_authorized": "forged_gating_claim",
+    "scheduler_claimed": "forged_gating_claim",
+    "persistence_claimed": "forged_gating_claim",
+    "live_polling": "forged_gating_claim",
+}
+_DISPATCH_INLINE = ("recipient", "contact", "message",
+                    "sender", "sender_result")
+
+
+def _dispatch_status(r: dict[str, Any]) -> str:
+    if r.get("sent") is True:
+        return "sent"
+    if r.get("duplicate_suppressed") is True:
+        return "duplicate_suppressed"
+    if r.get("send_failed") is True:
+        return "send_failed"
+    return "receipt_only"
+
+
+def _dispatch_outcome_key(r: dict[str, Any]) -> str:
+    """Re-derived outcome key for one dispatch receipt.
+
+    Bound to the dedupe key, the derived status, the
+    message hash and the masked recipient: two
+    receipts sharing it claim the same dispatch
+    outcome twice.
+    """
+    return _hash({
+        "dedupe_key": r.get("dedupe_key"),
+        "status": _dispatch_status(r),
+        "message_hash": r.get("message_hash"),
+        "masked_recipient": r.get("masked_recipient"),
+    })
+
+
+def _audit_finding(findings: list, code: str,
+                   index: Any = None) -> None:
+    findings.append({
+        "code": code,
+        "severity": DISPATCH_AUDIT_FINDINGS[code],
+        "index": index})
+
+
+def _dispatch_audit(receipts_raw: Any,
+                    claimed_raw: Any) -> dict[str, Any]:
+    """Audit PR920 dispatch receipts read-only.
+
+    Recounts present-or-null, re-derives hashes and
+    outcome keys, sends nothing, gates nothing.
+    """
+    try:
+        rows = _parse(receipts_raw, [])
+        claimed = _parse(claimed_raw, {})
+    except (ValueError, TypeError):
+        return _err("bad_input",
+                    "receipts/claimed_totals must be JSON")
+    if isinstance(rows, dict):
+        rows = rows.get("receipts") or [rows]
+    if not isinstance(rows, list):
+        return _err("bad_input",
+                    "receipts must be a list of dispatch "
+                    "receipts; none is invented")
+    if not isinstance(claimed, dict):
+        return _err("bad_input",
+                    "claimed_totals must be an object")
+    bad = _cap("dispatch_receipts", rows, MAX_PRIORS)
+    if bad:
+        return bad
+    findings: list[dict[str, Any]] = []
+    counts = {k: 0 for k in _DISPATCH_TOTAL_KEYS}
+    seen_keys: dict[str, int] = {}
+    hashes = []
+    if not rows:
+        _audit_finding(findings, "empty_receipt_set")
+    for i, r in enumerate(rows):
+        if not isinstance(r, dict):
+            _audit_finding(findings, "receipt_not_object", i)
+            continue
+        counts["receipts"] += 1
+        hashes.append(r.get("receipt_hash"))
+        if r.get("kind") != "dispatch":
+            _audit_finding(
+                findings, "receipt_kind_mismatch", i)
+        expect = _hash({k: v for k, v in r.items() if k
+                        not in ("ok", "action",
+                                "receipt_hash")})
+        if expect != r.get("receipt_hash"):
+            _audit_finding(
+                findings, "receipt_hash_mismatch", i)
+        if r.get("sealed") is not True:
+            _audit_finding(findings, "receipt_not_sealed", i)
+        for field in _DISPATCH_BOOL_FIELDS:
+            if field in r and type(r[field]) is not bool:
+                _audit_finding(
+                    findings, "non_strict_bool_field", i)
+                break
+        status = _dispatch_status(r)
+        if status in counts:
+            counts[status] += 1
+        if r.get("acknowledged") is True:
+            counts["acknowledged"] += 1
+        if r.get("sent") is True and \
+                r.get("sender_injected") is not True:
+            _audit_finding(
+                findings, "sent_without_injected_sender", i)
+        if r.get("sent") is True and r.get("dry_run") is True:
+            _audit_finding(
+                findings, "dry_run_claimed_sent", i)
+        if r.get("sent") is True and \
+                r.get("duplicate_suppressed") is True:
+            _audit_finding(
+                findings, "suppressed_claimed_sent", i)
+        if r.get("sent") is True and \
+                r.get("send_failed") is True:
+            _audit_finding(
+                findings, "failed_claimed_sent", i)
+        if r.get("ack_is_fix") is True or (
+                r.get("acknowledged") is True
+                and r.get("fixed") is True):
+            _audit_finding(
+                findings, "ack_counted_as_fixed", i)
+        if r.get("watch_is_fix") is True:
+            _audit_finding(
+                findings, "watch_counted_as_fixed", i)
+        if r.get("fixed") is True:
+            _audit_finding(
+                findings, "fixed_on_dispatch_receipt", i)
+        if r.get("live") is True:
+            _audit_finding(
+                findings, "live_on_dispatch_receipt", i)
+        if r.get("fixture") is True and \
+                r.get("live") is True:
+            _audit_finding(findings, "fixture_as_live", i)
+        if r.get("authenticity") is True:
+            _audit_finding(
+                findings, "authenticity_claimed", i)
+        for field, code in _DISPATCH_FORGED.items():
+            if r.get(field) is True:
+                _audit_finding(findings, code, i)
+        if any(k in r for k in _DISPATCH_INLINE):
+            _audit_finding(
+                findings, "inline_payload_present", i)
+        if r.get("send_failed") is True:
+            _audit_finding(
+                findings, "sender_failure_present", i)
+        if r.get("duplicate_suppressed") is True:
+            _audit_finding(findings, "suppression_present", i)
+        key = _dispatch_outcome_key(r)
+        if key in seen_keys:
+            counts["duplicate_outcome_keys"] += 1
+            _audit_finding(
+                findings, "duplicate_outcome_key", i)
+        else:
+            seen_keys[key] = i
+    # Present-or-null: absent category is null, never 0.
+    totals = {k: (counts[k] if counts[k] else None)
+              for k in _DISPATCH_TOTAL_KEYS}
+    if rows:
+        totals["receipts"] = counts["receipts"]
+    for k, v in claimed.items():
+        if k not in totals:
+            _audit_finding(
+                findings, "totals_recount_mismatch")
+        elif totals[k] is None and v == 0:
+            _audit_finding(findings, "zero_filled_total")
+        elif v != totals[k]:
+            _audit_finding(
+                findings, "totals_recount_mismatch")
+    finding_counts: dict[str, Any] = {}
+    for f in findings:
+        finding_counts[f["code"]] = \
+            finding_counts.get(f["code"], 0) + 1
+    dirty = bool(findings)
+    body = _sealed_fields()
+    body.update({
+        "format": DISPATCH_AUDIT_FORMAT,
+        "status": "dirty" if dirty else "clean",
+        "dirty": dirty, "advisory_only": True,
+        "gating_authorized": False,
+        "external_send_claimed": False,
+        "fixed_claimed": False,
+        "thresholds": dict(DISPATCH_AUDIT_THRESHOLDS),
+        "totals": totals, "findings": findings,
+        "finding_counts": finding_counts,
+        "receipt_hashes": hashes,
+        "outcome_keys": sorted(seen_keys),
+        "next": ("dirty audit is advisory, never gated; "
+                 "ack/watch/audit is not a fix, fixture "
+                 "is not live" if dirty else
+                 "clean audit; ack is still not a fix "
+                 "and nothing was sent")})
+    return _receipt("dispatch_audit", body)
+
+
+def _audit_snapshot(r: Any) -> dict[str, Any] | None:
+    if not isinstance(r, dict) \
+            or r.get("kind") != "dispatch_audit":
+        return None
+    expect = _hash({k: v for k, v in r.items() if k
+                    not in ("ok", "action", "receipt_hash")})
+    if expect != r.get("receipt_hash"):
+        return None
+    codes = sorted({str(f.get("code")) for f in
+                    (r.get("findings") or [])
+                    if isinstance(f, dict)})
+    return {"receipt_hash": r.get("receipt_hash"),
+            "dirty": r.get("dirty") is True,
+            "totals": r.get("totals") or {},
+            "finding_codes": codes,
+            "finding_counts": r.get("finding_counts") or {}}
+
+
+def _watch_events(prev: Any, cur: Any) -> list:
+    events = []
+
+    def add(code):
+        events.append({
+            "code": code,
+            "severity": DISPATCH_AUDIT_WATCH_EVENTS[code]})
+
+    if cur is None:
+        add("rung_down")
+        return events
+    if prev is None:
+        add("baseline")
+    else:
+        old = set(prev["finding_codes"])
+        new = set(cur["finding_codes"])
+        if old == new and prev["totals"] == cur["totals"]:
+            add("no_change")
+        if new - old:
+            add("new_finding")
+        if old - new:
+            add("finding_resolved")
+        grew = any(
+            cur["finding_counts"].get(c, 0)
+            > prev["finding_counts"].get(c, 0)
+            for c in new & old)
+        if grew:
+            add("finding_growth")
+        if prev["dirty"] and not cur["dirty"]:
+            add("recovered")
+    codes = set(cur["finding_codes"])
+    if any(DISPATCH_AUDIT_FINDINGS.get(c) == "critical"
+           for c in codes):
+        add("critical_present")
+    if "ack_counted_as_fixed" in codes:
+        add("ack_counted_as_fixed")
+    if "fixture_as_live" in codes:
+        add("fixture_as_live")
+    if codes & {"forged_external_claim",
+                "forged_fixed_claim",
+                "forged_gating_claim",
+                "authenticity_claimed"}:
+        add("forged_claim_present")
+    return events
+
+
+def _dispatch_watch(prior_raw: Any,
+                    current_raw: Any) -> dict[str, Any]:
+    """Watch diff over sealed dispatch-audit snapshots.
+
+    Receipt-only: no live polling, no send, dirty is
+    advisory, ack/watch/audit never a fix.
+    """
+    try:
+        prior = _parse(prior_raw, None)
+        current = _parse(current_raw, None)
+    except (ValueError, TypeError):
+        return _err("bad_input",
+                    "prior_audit/current_audit must be JSON")
+    prev = _audit_snapshot(prior) if prior else None
+    cur = _audit_snapshot(current) if current else None
+    if prior and prev is None:
+        return _err("bad_input",
+                    "prior_audit must be a hash-consistent "
+                    "dispatch_audit receipt")
+    events = _watch_events(prev, cur)
+    dirty = bool(cur and cur["dirty"]) or any(
+        e["severity"] in ("critical", "high")
+        for e in events)
+    body = _sealed_fields()
+    body.update({
+        "format": DISPATCH_AUDIT_WATCH_FORMAT,
+        "status": "dirty" if dirty else "clean",
+        "dirty": dirty, "advisory_only": True,
+        "gating_authorized": False,
+        "external_send_claimed": False,
+        "fixed_claimed": False, "live_polling": False,
+        "events": events,
+        "previous": prev, "current": cur,
+        "next": ("watch is advisory and receipt-only; "
+                 "watching/ack/audit is not a fix, "
+                 "fixture is not live" if dirty else
+                 "no dispatch-audit change; ack is "
+                 "still not a fix, nothing was sent")})
+    return _receipt("dispatch_watch", body)
+
+
+def _dispatch_audit_verify(receipts_raw: Any,
+                           claimed_raw: Any,
+                           receipt_raw: Any) -> dict[str, Any]:
+    """Re-derive the audit; never trust the claimed one."""
+    try:
+        claimed = _parse(receipt_raw, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be JSON")
+    if not isinstance(claimed, dict) \
+            or not claimed.get("receipt_hash"):
+        return _err("bad_input",
+                    "dispatch_audit receipt required")
+    fresh = _dispatch_audit(receipts_raw, claimed_raw)
+    if not fresh.get("ok"):
+        return fresh
+    problems = []
+    if claimed.get("kind") != "dispatch_audit":
+        problems.append("critical: kind is not "
+                        "dispatch_audit")
+    expect = _hash({k: v for k, v in claimed.items() if k
+                    not in ("ok", "action", "receipt_hash")})
+    if expect != claimed.get("receipt_hash"):
+        problems.append("receipt_hash mismatch: "
+                        "tampered or stale")
+    if claimed.get("totals") != fresh["totals"]:
+        problems.append("critical: totals do not "
+                        "re-derive from the receipts")
+    if claimed.get("finding_counts") != \
+            fresh["finding_counts"]:
+        problems.append("critical: findings do not "
+                        "re-derive from the receipts")
+    if claimed.get("dirty") is not fresh["dirty"]:
+        problems.append("critical: dirty flag rounded "
+                        "quiet or inflated")
+    for field in ("gating_authorized",
+                  "external_send_claimed", "fixed_claimed",
+                  "ack_is_fix", "watch_is_fix", "fixed",
+                  "live", "authenticity"):
+        if claimed.get(field) is True:
+            problems.append(
+                f"critical: forged {field} claim")
+    return _receipt("dispatch_audit_verify", {
+        "verified": not problems, "problems": problems,
+        "receipt_kind": claimed.get("kind"),
+        "rederived_totals": fresh["totals"],
+        "rederived_finding_counts":
+            fresh["finding_counts"],
+        "hash_kind": "unkeyed_sha256",
+        "authenticity": False, "consistency_only": True,
+        "hash_note": _HASH_NOTE, "ack_is_fix": False,
+        "watch_is_fix": False, "fixed": False,
+        "live": False, "fixture": False,
+        "fixture_counts_as_live": False,
+        "gating_authorized": False,
+        "external_send_claimed": False,
+        "fixed_claimed": False})
+
+
+def _dispatch_watch_verify(receipt_raw: Any) -> dict[str, Any]:
+    """Re-derive watch events from embedded snapshots.
+
+    A forged no_change refuses even when rehashed,
+    because events are recomputed from the snapshot
+    finding codes/totals the receipt itself carries.
+    """
+    try:
+        claimed = _parse(receipt_raw, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be JSON")
+    if not isinstance(claimed, dict) \
+            or not claimed.get("receipt_hash"):
+        return _err("bad_input",
+                    "dispatch_watch receipt required")
+    problems = []
+    if claimed.get("kind") != "dispatch_watch":
+        problems.append("critical: kind is not "
+                        "dispatch_watch")
+    expect = _hash({k: v for k, v in claimed.items() if k
+                    not in ("ok", "action", "receipt_hash")})
+    if expect != claimed.get("receipt_hash"):
+        problems.append("receipt_hash mismatch: "
+                        "tampered or stale")
+    fresh_events = _watch_events(claimed.get("previous"),
+                                 claimed.get("current"))
+    if claimed.get("events") != fresh_events:
+        problems.append("critical: watch events do not "
+                        "re-derive from the snapshots")
+    for field in ("gating_authorized",
+                  "external_send_claimed", "fixed_claimed",
+                  "ack_is_fix", "watch_is_fix", "fixed",
+                  "live", "live_polling", "authenticity"):
+        if claimed.get(field) is True:
+            problems.append(
+                f"critical: forged {field} claim")
+    if claimed.get("fixture") and claimed.get("live"):
+        problems.append("critical: fixture claimed as live")
+    return _receipt("dispatch_watch_verify", {
+        "verified": not problems, "problems": problems,
+        "receipt_kind": claimed.get("kind"),
+        "rederived_events": fresh_events,
+        "hash_kind": "unkeyed_sha256",
+        "authenticity": False, "consistency_only": True,
+        "hash_note": _HASH_NOTE, "ack_is_fix": False,
+        "watch_is_fix": False, "fixed": False,
+        "live": False, "fixture": False,
+        "fixture_counts_as_live": False,
+        "gating_authorized": False,
+        "external_send_claimed": False,
+        "fixed_claimed": False, "live_polling": False})
+
+
+_PLAIN = (("watch dispatch audit", "dispatch_watch"),
+          ("audit dispatch receipts", "dispatch_audit"),
+          ("dispatch audit", "dispatch_audit"),
+          ("roster", "roster"), ("who is on the team", "roster"),
           ("claim", "claim"), ("heartbeat", "heartbeat"),
           ("hand over", "handover"), ("handover", "handover"),
           ("debate", "debate"), ("rotate breaker", "roles"),
@@ -778,6 +1286,10 @@ def agent_society(action: str = "status", query: str = "",
                   prior_dispatches: Any = None,
                   prior_watches: Any = None,
                   dry_run: Any = None,
+                  receipts: Any = None,
+                  claimed_totals: Any = None,
+                  prior_audit: Any = None,
+                  current_audit: Any = None,
                   sender: Any = None) -> dict[str, Any]:
     """Agent-society receipts; plain words via ``query``."""
     # sender is deliberately excluded: it is an injected
@@ -787,7 +1299,9 @@ def agent_society(action: str = "status", query: str = "",
                        proposal, votes, decisions, entry, issue,
                        proof, recipient, contact, message,
                        dedupe_key, prior_dispatches,
-                       prior_watches, receipt],
+                       prior_watches, receipt, receipts,
+                       claimed_totals, prior_audit,
+                       current_audit],
                       ensure_ascii=False, default=str)
     if _SECRET.search(blob):
         return _err("refused",
@@ -817,7 +1331,10 @@ def agent_society(action: str = "status", query: str = "",
                       "unkeyed SHA-256 is consistency, not "
                       "authenticity",
                       "recipients masked; dedupe/cooldown "
-                      "suppress repeats"],
+                      "suppress repeats",
+                      "dispatch audit re-derives receipts, "
+                      "present-or-null, dirty advisory "
+                      "never gated, ack never fixed"],
             "caps": {"members": MAX_MEMBERS, "claims": MAX_CLAIMS,
                      "positions": MAX_POSITIONS,
                      "decisions": MAX_DECISIONS,
@@ -854,6 +1371,15 @@ def agent_society(action: str = "status", query: str = "",
         return _seal(receipt)
     if act == "verify":
         return _verify(receipt)
+    if act == "dispatch_audit":
+        return _dispatch_audit(receipts, claimed_totals)
+    if act == "dispatch_audit_verify":
+        return _dispatch_audit_verify(
+            receipts, claimed_totals, receipt)
+    if act == "dispatch_watch":
+        return _dispatch_watch(prior_audit, current_audit)
+    if act == "dispatch_watch_verify":
+        return _dispatch_watch_verify(receipt)
     return _err("bad_input", f"unknown action {act!r}; "
                              f"use {'|'.join(_ACTIONS)}")
 
@@ -882,10 +1408,18 @@ def register(registry: Any) -> None:
             "team_os. Plain words: 'team roster', 'claim this "
             "lane', 'rotate breaker', 'vote on this', 'decision "
             "log', 'dispatch', 'watch this lane', 'seal this "
-            "receipt'. Actions: status, roster, claim, "
+            "receipt', 'audit dispatch receipts', 'watch "
+            "dispatch audit'. Audit/watch over dispatch "
+            "receipts re-derives hashes/outcome keys, "
+            "recounts present-or-null, dirty advisory "
+            "never gated, ack/watch/audit never a fix, "
+            "fixture never live, forged claims refused "
+            "rehashed. Actions: status, roster, claim, "
             "heartbeat, handover, debate, roles, vote, "
             "decision_log, escalate, dispatch, watch, seal, "
-            "verify."),
+            "verify, dispatch_audit, "
+            "dispatch_audit_verify, dispatch_watch, "
+            "dispatch_watch_verify."),
         capability=Capability.VERIFY_RUN,
         action_capabilities={name: Capability.VERIFY_RUN
                              for name in _ACTIONS},
@@ -901,7 +1435,9 @@ def register(registry: Any) -> None:
         parameters={
             "action": "str — status|roster|claim|heartbeat|"
                       "handover|debate|roles|vote|decision_log|"
-                      "escalate|dispatch|watch|seal|verify",
+                      "escalate|dispatch|watch|seal|verify|"
+                      "dispatch_audit|dispatch_audit_verify|"
+                      "dispatch_watch|dispatch_watch_verify",
             "query": "str — plain words",
             "members": "JSON [{name, roles, capabilities, load, "
                        "heartbeat_age_s}]",
@@ -920,10 +1456,17 @@ def register(registry: Any) -> None:
             "prior_watches": "JSON [{dedupe_key, age_s}]",
             "dry_run": "strict bool (default true; dispatch "
                        "via tool/HTTP is always receipt-only)",
+            "receipts": "JSON list of dispatch receipts "
+                        "for dispatch_audit",
+            "claimed_totals": "JSON present-or-null totals",
+            "prior_audit": "JSON dispatch_audit receipt",
+            "current_audit": "JSON dispatch_audit receipt",
         },
         examples=["team roster", "claim this lane",
                   "rotate breaker", "decision log",
-                  "watch this lane", "seal this receipt"],
+                  "watch this lane", "seal this receipt",
+                  "audit dispatch receipts",
+                  "watch dispatch audit"],
     )
     def agent_society_tool(action: str = "status", query: str = "",
                            members: str = "", lane: str = "",
@@ -950,6 +1493,10 @@ def register(registry: Any) -> None:
                            cooldown_s: str = "",
                            prior_dispatches: str = "",
                            prior_watches: str = "",
+                           receipts: str = "",
+                           claimed_totals: str = "",
+                           prior_audit: str = "",
+                           current_audit: str = "",
                            dry_run: str = "") -> dict[str, Any]:
         return agent_society(
             action=action, query=query, members=members, lane=lane,
@@ -969,6 +1516,10 @@ def register(registry: Any) -> None:
             cooldown_s=cooldown_s or None,
             prior_dispatches=prior_dispatches,
             prior_watches=prior_watches,
+            receipts=receipts,
+            claimed_totals=claimed_totals,
+            prior_audit=prior_audit,
+            current_audit=current_audit,
             dry_run=_boundary_bool(dry_run),
             acknowledged=_boundary_bool(acknowledged)
             if action.strip().lower() in ("dispatch", "watch")
