@@ -184,7 +184,10 @@ on every row, rung-down named, never invented:
   "satellite group stations", "electron flux last 24 hours",
   "dst index last 7 days", "fireballs last 365 days",
   "goes magnetometer last 24 hours",
-  "solar radio flux last 30 days", "noaa scales".
+  "solar radio flux last 30 days", "noaa scales",
+  "differential proton flux last 24 hours",
+  "differential electron flux last 24 hours",
+  "planetary k index minute last 6 hours".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -227,7 +230,9 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "solar_regions", "satellite_group",
            "electron_flux", "geomagnetic_dst", "fireballs",
            "goes_magnetometer", "solar_radio_flux",
-           "noaa_scales", "ask")
+           "noaa_scales", "differential_proton_flux",
+           "differential_electron_flux",
+           "planetary_k_minute", "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
 MAX_AURORA_HOURS = 72
@@ -242,6 +247,8 @@ MAX_DST_DAYS = 7
 MAX_FIREBALL_DAYS = 3660
 MAX_MAGNETOMETER_HOURS = 24
 MAX_RADIO_FLUX_DAYS = 60
+MAX_DIFFERENTIAL_HOURS = 24
+MAX_K_MINUTE_HOURS = 24
 MAX_LIMIT = 25
 MAX_QUERY = 200
 MAX_NEO_DAYS = 60
@@ -416,6 +423,24 @@ _SOURCES = {
                    "scale, text and probabilities as "
                    "published, nulls stay null; maxima "
                    "derived here, labelled derived",
+    "differential_proton_flux": "NOAA SWPC GOES primary "
+                   "differential proton flux 1-day "
+                   "product (keyless): channel, energy "
+                   "band, flux and yaw-flip flag as "
+                   "published; max/mean derived here, "
+                   "labelled derived",
+    "differential_electron_flux": "NOAA SWPC GOES "
+                   "primary differential electron flux "
+                   "1-day product (keyless): energy "
+                   "channel and flux as published; "
+                   "max/mean derived here, labelled "
+                   "derived",
+    "planetary_k_minute": "NOAA SWPC planetary K index "
+                   "1-minute product (keyless): kp "
+                   "index, estimated kp and kp label "
+                   "as published; max/mean and "
+                   "Kp>=5 sample count derived here, "
+                   "labelled derived",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -483,6 +508,14 @@ _RUNGS = {
                         "f107_cm_flux.json",
     "noaa_scales": "services.swpc.noaa.gov/products/"
                    "noaa-scales.json",
+    "differential_proton_flux":
+        "services.swpc.noaa.gov/json/goes/primary/"
+        "differential-protons-1-day.json",
+    "differential_electron_flux":
+        "services.swpc.noaa.gov/json/goes/primary/"
+        "differential-electrons-1-day.json",
+    "planetary_k_minute": "services.swpc.noaa.gov/json/"
+                          "planetary_k_index_1m.json",
 }
 
 
@@ -5838,6 +5871,182 @@ def _noaa_scales(query: str, limit: int, fetch: Callable,
         "provenance": _prov("noaa_scales", now, evidence)}
 
 
+_PROTON_CHANNELS = ("all", "P1", "P2A", "P2B", "P3", "P4",
+                    "P5", "P6", "P7", "P8A", "P8B", "P8C",
+                    "P9", "P10")
+_ELECTRON_ENERGIES = ("all", "79", "134", "186", "271",
+                      "378", "548", "865", "1509", "2205",
+                      "2894")
+
+
+def _differential_series(action, query, hours, limit, fetch,
+                         now, evidence):
+    if action == "differential_proton_flux":
+        channel = query.strip().upper() or "ALL"
+        if channel == "ALL":
+            channel = "all"
+        if channel not in _PROTON_CHANNELS:
+            return _bad(
+                "differential_proton_flux query must be "
+                f"one of {list(_PROTON_CHANNELS)} "
+                f"(channel), got {query!r}")
+        wanted = None if channel == "all" else channel
+        url = ("https://services.swpc.noaa.gov/json/goes/"
+               "primary/differential-protons-1-day.json")
+        label = channel
+    else:
+        energy = query.strip().lower().removesuffix(
+            "kev").strip() or "all"
+        if energy not in _ELECTRON_ENERGIES:
+            return _bad(
+                "differential_electron_flux query must "
+                f"be one of {list(_ELECTRON_ENERGIES)} "
+                f"(energy keV), got {query!r}")
+        wanted = None if energy == "all" else energy + " keV"
+        url = ("https://services.swpc.noaa.gov/json/goes/"
+               "primary/differential-electrons-1-day.json")
+        label = energy
+    data = fetch(url)
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            f"{action} rung returned no series")
+    cutoff = now - hours * 3600
+    rows = []
+    skipped_malformed = 0
+    other_channel = 0
+    for raw in data:
+        if not isinstance(raw, dict):
+            skipped_malformed += 1
+            continue
+        when = _parse_utc(raw.get("time_tag"))
+        flux = _to_float(raw.get("flux"))
+        if when is None or flux is None:
+            skipped_malformed += 1
+            continue
+        if when.timestamp() < cutoff:
+            continue
+        key = raw.get("channel") if action == \
+            "differential_proton_flux" else raw.get("energy")
+        if wanted is not None and key != wanted:
+            other_channel += 1
+            continue
+        yaw = raw.get("yaw_flip")
+        rows.append({
+            "time_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "satellite": raw.get("satellite"),
+            "channel": raw.get("channel"),
+            "energy": raw.get("energy"),
+            "flux": flux,
+            "yaw_flip": yaw if isinstance(yaw, int)
+                and not isinstance(yaw, bool) else None,
+            "provenance": _prov(action, now, evidence)})
+    rows.sort(key=lambda r: (r["time_utc"],
+                             str(r["channel"]),
+                             str(r["energy"])))
+    matched = len(rows)
+    latest = rows[-1] if rows else None
+    page = rows
+    if matched > limit:
+        stride = matched / float(limit)
+        page = [rows[int(i * stride)] for i in range(limit)]
+        if page[-1] is not latest:
+            page[-1] = latest
+    fluxes = [r["flux"] for r in rows]
+    return {
+        "ok": True, "action": action, "query": label,
+        "window_hours": hours,
+        "count": len(page), "matched_in_window": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "other_channel_rows": other_channel,
+        "channels_present": sorted({
+            str(r["channel"] or r["energy"]) for r in rows}),
+        "latest": latest,
+        "max_flux": max(fluxes) if fluxes else None,
+        "mean_flux_derived": (
+            sum(fluxes) / matched if matched else None),
+        "samples": page,
+        "note": "GOES primary differential particle flux "
+                "by energy channel as published by SWPC; "
+                "a non-int yaw-flip flag stays null, "
+                "never coerced; max is the published "
+                "maximum in window and the mean is "
+                "derived here and labelled derived; "
+                "differential flux is not integral flux "
+                "and no S-scale or charging verdict is "
+                "derived from it",
+        "provenance": _prov(action, now, evidence)}
+
+
+def _planetary_k_minute(hours, limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/"
+        "planetary_k_index_1m.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "planetary K 1-minute rung returned no series")
+    cutoff = now - hours * 3600
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict):
+            skipped_malformed += 1
+            continue
+        when = _parse_utc(raw.get("time_tag"))
+        estimated = _to_float(raw.get("estimated_kp"))
+        if when is None or estimated is None:
+            skipped_malformed += 1
+            continue
+        if when.timestamp() < cutoff:
+            continue
+        index = raw.get("kp_index")
+        rows.append({
+            "time_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "kp_index": index if isinstance(index, int)
+                and not isinstance(index, bool) else None,
+            "estimated_kp": estimated,
+            "kp_label": raw.get("kp"),
+            "provenance": _prov("planetary_k_minute", now,
+                                evidence)})
+    rows.sort(key=lambda r: r["time_utc"])
+    matched = len(rows)
+    latest = rows[-1] if rows else None
+    page = rows
+    if matched > limit:
+        stride = matched / float(limit)
+        page = [rows[int(i * stride)] for i in range(limit)]
+        if page[-1] is not latest:
+            page[-1] = latest
+    values = [r["estimated_kp"] for r in rows]
+    return {
+        "ok": True, "action": "planetary_k_minute",
+        "window_hours": hours,
+        "count": len(page), "matched_in_window": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": latest,
+        "max_estimated_kp": max(values) if values else None,
+        "mean_estimated_kp_derived": (
+            sum(values) / matched if matched else None),
+        "kp_ge_5_samples_derived": sum(
+            1 for v in values if v >= 5.0),
+        "samples": page,
+        "note": "SWPC planetary K index 1-minute "
+                "estimated kp and label as published; "
+                "the product carries only recent "
+                "minutes, so a longer window matches "
+                "only what the product holds, named by "
+                "matched_in_window; mean and Kp>=5 "
+                "sample count are derived here and "
+                "labelled derived",
+        "provenance": _prov("planetary_k_minute", now,
+                            evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -5925,6 +6134,39 @@ def parse_ask(text: str) -> dict[str, Any]:
     if m:
         return {"action": "satellite_search",
                 "query": m.group(1).strip()}
+    if re.search(r"\b(differential proton|"
+                 r"differential protons)\b", low):
+        out = {"action": "differential_proton_flux",
+               "hours": 24, "query": "all"}
+        h = re.search(r"(?:last|past)\s+(\d+)\s+hours?",
+                      low)
+        if h:
+            out["hours"] = int(h.group(1))
+        c = re.search(r"\bchannel\s+(p\d+[abc]?)\b", low)
+        if c:
+            out["query"] = c.group(1).upper()
+        return out
+    if re.search(r"\b(differential electron|"
+                 r"differential electrons)\b", low):
+        out = {"action": "differential_electron_flux",
+               "hours": 24, "query": "all"}
+        h = re.search(r"(?:last|past)\s+(\d+)\s+hours?",
+                      low)
+        if h:
+            out["hours"] = int(h.group(1))
+        e = re.search(r"\b(\d+)\s*kev\b", low)
+        if e:
+            out["query"] = e.group(1)
+        return out
+    if re.search(r"\b(planetary k index minute|"
+                 r"planetary k minute|kp minute|"
+                 r"1-minute kp|one minute kp)\b", low):
+        out = {"action": "planetary_k_minute", "hours": 6}
+        h = re.search(r"(?:last|past)\s+(\d+)\s+hours?",
+                      low)
+        if h:
+            out["hours"] = int(h.group(1))
+        return out
     if re.search(r"\b(proton flux|solar protons?|"
                  r"radiation storm|s-scale)\b", low):
         out = {"action": "proton_flux", "hours": 24}
@@ -6329,6 +6571,14 @@ def space_observatory(
                              list(_RADIO_SCHEDULES),
                          "noaa_scale_views":
                              list(_SCALE_VIEWS),
+                         "differential_hours":
+                             f"1..{MAX_DIFFERENTIAL_HOURS}",
+                         "differential_proton_channels":
+                             list(_PROTON_CHANNELS),
+                         "differential_electron_energies_kev":
+                             list(_ELECTRON_ENERGIES),
+                         "k_minute_hours":
+                             f"1..{MAX_K_MINUTE_HOURS}",
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -6772,6 +7022,28 @@ def space_observatory(
                     f"string <= {MAX_QUERY} chars")
             return _noaa_scales(query, limit_v, fetch,
                                 now, evidence)
+        if action in ("differential_proton_flux",
+                      "differential_electron_flux"):
+            if not isinstance(query, str) \
+                    or len(query.strip()) > MAX_QUERY:
+                return _bad(
+                    f"{action} query must be a closed-"
+                    "vocabulary channel string "
+                    f"<= {MAX_QUERY} chars")
+            hours_v = _int("hours", hours, 1,
+                           MAX_DIFFERENTIAL_HOURS)
+            if isinstance(hours_v, dict):
+                return hours_v
+            return _differential_series(
+                action, query, hours_v, limit_v, fetch,
+                now, evidence)
+        if action == "planetary_k_minute":
+            hours_v = _int("hours", hours, 1,
+                           MAX_K_MINUTE_HOURS)
+            if isinstance(hours_v, dict):
+                return hours_v
+            return _planetary_k_minute(
+                hours_v, limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -6852,6 +7124,17 @@ def space_observatory(
                 ("noaa_scales",
                  lambda: _noaa_scales(
                      "all", 5, fetch, now, evidence)),
+                ("differential_proton_flux",
+                 lambda: _differential_series(
+                     "differential_proton_flux", "all",
+                     24, 5, fetch, now, evidence)),
+                ("differential_electron_flux",
+                 lambda: _differential_series(
+                     "differential_electron_flux", "all",
+                     24, 5, fetch, now, evidence)),
+                ("planetary_k_minute",
+                 lambda: _planetary_k_minute(
+                     6, 5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -6965,6 +7248,10 @@ def register(registry: Any) -> None:
             "derived mean/range (NOAA SWPC), F10.7 "
             "solar radio flux as published (NOAA "
             "SWPC), NOAA R/S/G scales current/forecast "
+            "as published (NOAA SWPC), GOES "
+            "differential proton/electron flux by "
+            "energy channel as published (NOAA SWPC), "
+            "planetary K index 1-minute estimated kp "
             "as published (NOAA SWPC), "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
@@ -6997,6 +7284,9 @@ def register(registry: Any) -> None:
             "'goes magnetometer last 24 hours', "
             "'solar radio flux last 30 days', "
             "'noaa scales', "
+            "'differential proton flux last 24 hours', "
+            "'differential electron flux last 24 hours', "
+            "'planetary k index minute last 6 hours', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -7011,7 +7301,9 @@ def register(registry: Any) -> None:
             "solar_regions|satellite_group|electron_flux|"
             "geomagnetic_dst|fireballs|"
             "goes_magnetometer|solar_radio_flux|"
-            "noaa_scales|ask."),
+            "noaa_scales|differential_proton_flux|"
+            "differential_electron_flux|"
+            "planetary_k_minute|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -7056,6 +7348,9 @@ def register(registry: Any) -> None:
             "goes_magnetometer": Capability.NET_OUT,
             "solar_radio_flux": Capability.NET_OUT,
             "noaa_scales": Capability.NET_OUT,
+            "differential_proton_flux": Capability.NET_OUT,
+            "differential_electron_flux": Capability.NET_OUT,
+            "planetary_k_minute": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -7092,7 +7387,10 @@ def register(registry: Any) -> None:
                         "space.fireballs",
                         "space.goes_magnetometer",
                         "space.solar_radio_flux",
-                        "space.noaa_scales"],
+                        "space.noaa_scales",
+                        "space.differential_proton_flux",
+                        "space.differential_electron_flux",
+                        "space.planetary_k_minute"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -7113,7 +7411,10 @@ def register(registry: Any) -> None:
                       "solar_regions|satellite_group|"
                       "electron_flux|geomagnetic_dst|"
                       "fireballs|goes_magnetometer|"
-                      "solar_radio_flux|noaa_scales|ask",
+                      "solar_radio_flux|noaa_scales|"
+                      "differential_proton_flux|"
+                      "differential_electron_flux|"
+                      "planetary_k_minute|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
@@ -7139,7 +7440,11 @@ def register(registry: Any) -> None:
                      "for solar_radio_flux "
                      "all|morning|noon|afternoon, view "
                      "for noaa_scales "
-                     "all|current|yesterday|forecast "
+                     "all|current|yesterday|forecast, "
+                     "channel for "
+                     "differential_proton_flux, energy "
+                     "keV for "
+                     "differential_electron_flux "
                      "(<=200 chars)",
             "text": "str — plain words for ask",
             "latitude": "float — observer -90..90",
@@ -7203,7 +7508,10 @@ def register(registry: Any) -> None:
                   "fireballs last 365 days",
                   "goes magnetometer last 24 hours",
                   "solar radio flux last 30 days",
-                  "noaa scales"],
+                  "noaa scales",
+                  "differential proton flux last 24 hours",
+                  "differential electron flux last 24 hours",
+                  "planetary k index minute last 6 hours"],
     )
     def space_observatory_tool(
             action: str = "status", query: str = "",

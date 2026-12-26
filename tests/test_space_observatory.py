@@ -571,9 +571,55 @@ NOAA_SCALES = {
     "bogus": {"DateStamp": "x"},
 }
 
+DIFF_PROTONS = [
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 18,
+     "flux": 1.0, "energy": "1020-1860 keV", "yaw_flip": 0,
+     "channel": "P1"},
+    {"time_tag": "2026-12-26T05:00:00Z", "satellite": 18,
+     "flux": 3.0, "energy": "1020-1860 keV", "yaw_flip": 1,
+     "channel": "P1"},
+    {"time_tag": "2026-12-26T05:30:00Z", "satellite": 18,
+     "flux": 2.0, "energy": "1900-2300 keV",
+     "yaw_flip": "yes", "channel": "P2A"},
+    {"time_tag": "2026-12-20T05:30:00Z", "satellite": 18,
+     "flux": 99.0, "energy": "1020-1860 keV", "yaw_flip": 0,
+     "channel": "P1"},
+    {"time_tag": "broken", "satellite": 18, "flux": 1.0,
+     "channel": "P1"},
+    "malformed",
+]
+DIFF_ELECTRONS = [
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 19,
+     "flux": 100.0, "energy": "134 keV"},
+    {"time_tag": "2026-12-26T05:00:00Z", "satellite": 19,
+     "flux": 300.0, "energy": "134 keV"},
+    {"time_tag": "2026-12-26T05:30:00Z", "satellite": 19,
+     "flux": 200.0, "energy": "865 keV"},
+    {"time_tag": "2026-12-20T05:30:00Z", "satellite": 19,
+     "flux": 999.0, "energy": "134 keV"},
+    "malformed",
+]
+KP_MINUTE = [
+    {"time_tag": "2026-12-26T05:00:00", "kp_index": 1,
+     "estimated_kp": 1.0, "kp": "1Z"},
+    {"time_tag": "2026-12-26T05:30:00", "kp_index": 5,
+     "estimated_kp": 5.33, "kp": "5P"},
+    {"time_tag": "2026-12-26T05:59:00", "kp_index": True,
+     "estimated_kp": 2.67, "kp": "3M"},
+    {"time_tag": "2026-12-25T05:59:00", "kp_index": 9,
+     "estimated_kp": 9.0, "kp": "9Z"},
+    "malformed",
+]
+
 def fetch(url):
     if "celestrak.org" in url and "GROUP=" in url:
         return SAT_GROUP
+    if "differential-protons-1-day" in url:
+        return DIFF_PROTONS
+    if "differential-electrons-1-day" in url:
+        return DIFF_ELECTRONS
+    if "planetary_k_index_1m" in url:
+        return KP_MINUTE
     if "magnetometers-1-day" in url:
         return MAGNETOMETER
     if "f107_cm_flux" in url:
@@ -2339,6 +2385,224 @@ class SpaceObservatorySuccessor11Tests(unittest.TestCase):
                 "net_out")
         self.assertIn("magnetometer", captured["description"])
         self.assertIn("radio flux", captured["description"])
+
+
+class SpaceObservatorySuccessor12Tests(unittest.TestCase):
+    """differential proton/electron flux, planetary K minute.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from SWPC differential-protons-1-day,
+    differential-electrons-1-day and
+    planetary_k_index_1m; injected evidence must read
+    injected_fixture, never live.
+    """
+
+    def test_differential_protons_channel_yaw(self):
+        out = call("differential_proton_flux", hours=24,
+                   limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_in_window"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 2)
+        self.assertEqual(out["latest"]["channel"], "P2A")
+        self.assertIsNone(out["latest"]["yaw_flip"])
+        self.assertEqual(out["max_flux"], 3.0)
+        self.assertEqual(out["mean_flux_derived"], 2.0)
+        self.assertEqual(out["channels_present"],
+                         ["P1", "P2A"])
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["samples"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        p1 = call("differential_proton_flux", query="p1",
+                  hours=24, limit=10)
+        self.assertEqual(p1["matched_in_window"], 2)
+        self.assertEqual(p1["other_channel_rows"], 1)
+        limited = call("differential_proton_flux", hours=24,
+                       limit=1)
+        self.assertTrue(limited["more_named"])
+
+    def test_differential_protons_caps_guard(self):
+        self.assertFalse(call(
+            "differential_proton_flux", hours=25)["ok"])
+        self.assertFalse(call(
+            "differential_proton_flux", hours=True)["ok"])
+        self.assertFalse(call(
+            "differential_proton_flux", query="P99")["ok"])
+        self.assertFalse(call(
+            "differential_proton_flux",
+            query="x" * 201)["ok"])
+
+    def test_differential_electrons_energy(self):
+        out = call("differential_electron_flux", hours=24,
+                   limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_in_window"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["latest"]["energy"], "865 keV")
+        self.assertEqual(out["max_flux"], 300.0)
+        self.assertEqual(out["mean_flux_derived"], 200.0)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["samples"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        e134 = call("differential_electron_flux",
+                    query="134 keV", hours=24, limit=10)
+        self.assertEqual(e134["matched_in_window"], 2)
+        self.assertEqual(e134["other_channel_rows"], 1)
+
+    def test_differential_electrons_caps_guard(self):
+        self.assertFalse(call(
+            "differential_electron_flux", hours=0)["ok"])
+        self.assertFalse(call(
+            "differential_electron_flux", query="999")["ok"])
+
+    def test_planetary_k_minute_derived(self):
+        out = call("planetary_k_minute", hours=6, limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_in_window"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["latest"]["kp_label"], "3M")
+        self.assertIsNone(out["latest"]["kp_index"])
+        self.assertEqual(out["max_estimated_kp"], 5.33)
+        self.assertAlmostEqual(
+            out["mean_estimated_kp_derived"], 3.0)
+        self.assertEqual(out["kp_ge_5_samples_derived"], 1)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["samples"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        limited = call("planetary_k_minute", hours=6,
+                       limit=1)
+        self.assertTrue(limited["more_named"])
+        self.assertEqual(
+            limited["samples"][-1]["kp_label"], "3M")
+
+    def test_planetary_k_minute_caps(self):
+        self.assertFalse(
+            call("planetary_k_minute", hours=25)["ok"])
+        self.assertFalse(
+            call("planetary_k_minute", hours=0)["ok"])
+        self.assertFalse(
+            call("planetary_k_minute", hours=True)["ok"])
+
+    def test_ask_parity_successor12(self):
+        self.assertEqual(
+            parse_ask(
+                "differential proton flux last 24 hours"),
+            {"action": "differential_proton_flux",
+             "hours": 24, "query": "all"})
+        self.assertEqual(
+            parse_ask(
+                "differential proton flux channel p2a "
+                "last 6 hours"),
+            {"action": "differential_proton_flux",
+             "hours": 6, "query": "P2A"})
+        self.assertEqual(
+            parse_ask(
+                "differential electron flux 865 kev "
+                "last 12 hours"),
+            {"action": "differential_electron_flux",
+             "hours": 12, "query": "865"})
+        self.assertEqual(
+            parse_ask(
+                "planetary k index minute last 6 hours"),
+            {"action": "planetary_k_minute", "hours": 6})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("proton flux last 24 hours")["action"],
+            "proton_flux")
+        self.assertEqual(
+            parse_ask("electron flux last 24 hours")["action"],
+            "electron_flux")
+        self.assertEqual(
+            parse_ask("noaa scales")["action"], "noaa_scales")
+        out = call("ask", text="planetary k index minute "
+                               "last 6 hours")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor12_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("differential_proton_flux",
+                     "differential_electron_flux",
+                     "planetary_k_minute", "noaa_scales"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        out = call("status")
+        for action in ("differential_proton_flux",
+                       "differential_electron_flux",
+                       "planetary_k_minute"):
+            self.assertIn(action, out["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(
+            out["caps"]["differential_hours"], "1..24")
+        self.assertEqual(
+            out["caps"]["k_minute_hours"], "1..24")
+        self.assertIn(
+            "P2A",
+            out["caps"]["differential_proton_channels"])
+        out = call("sources")
+        for action in ("differential_proton_flux",
+                       "differential_electron_flux",
+                       "planetary_k_minute"):
+            self.assertIn(action, out["sources"])
+            self.assertNotIn(
+                action, out["local_actions_no_network"])
+        self.assertEqual(
+            sorted(out["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com", "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        for output in ("space.differential_proton_flux",
+                       "space.differential_electron_flux",
+                       "space.planetary_k_minute"):
+            self.assertIn(output, graph["outputs"])
+        self.assertFalse(captured["needs_brain"])
+        for action in ("differential_proton_flux",
+                       "differential_electron_flux",
+                       "planetary_k_minute"):
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+        self.assertIn("differential", captured["description"])
+        self.assertIn("planetary K", captured["description"])
 
 
 if __name__ == "__main__":
