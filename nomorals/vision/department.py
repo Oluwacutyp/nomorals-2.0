@@ -211,6 +211,13 @@ SPECIALISTS: tuple[Specialist, ...] = (
         "nomorals.vision.department.doctor",
         "Doctor/health, synthetic-image self-test, speed/starvation "
         "proof — demonstrably operable standalone."),
+    Specialist(
+        "parity-query", "operations",
+        ("batch_pipeline",),
+        ("validated-query",),
+        "nomorals.vision.query.vision_query",
+        "One validated parity surface: catalog/scoped reads + "
+        "writes, endpoint/CLI/brain/plain-words delegation."),
 )
 
 

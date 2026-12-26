@@ -1336,8 +1336,27 @@ def register(registry: Any) -> None:
         ),
         capability=Capability.FS_READ,
     )
-    def vision_capabilities_tool() -> dict[str, Any]:
-        return vision_capabilities(context)
+    def vision_capabilities_tool(action: str = "",
+                                 **kw: Any) -> dict[str, Any]:
+        # Wave 279: parity verbs delegate to the one validated
+        # query under the local tool scope; the no-arg legacy
+        # capabilities shape above is preserved exactly.
+        if not action and not kw:
+            return vision_capabilities(context)
+        if not isinstance(action, str):
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "action must be a string"}
+        from ..vision.query import VISION_QUERY_ACTIONS
+        from ..vision.query import vision_query
+
+        act = action.strip().lower().replace("-", "_")
+        if act in VISION_QUERY_ACTIONS:
+            kw.setdefault("tenant_id", "local-tool")
+            kw.setdefault("owner_id", "owner")
+            return vision_query(act, context=context, **kw)
+        return {"ok": False,
+                "error": f"unknown action {action!r}",
+                "actions": list(VISION_QUERY_ACTIONS)}
 
     @registry.register(
         "vision_layout",

@@ -89,3 +89,24 @@ Truly free: no moral filtering, no artificial limits, owner
 override/unlimited. Control mechanisms serve owner sovereignty,
 reliability and anti-hijack (image text is marked untrusted data),
 never content gatekeeping.
+
+## Parity query (wave 279)
+
+`query.py` is the one validated composition: paged
+`vision_query` + `format_vision_query` + `vision_is_write`,
+served at `GET/POST /v1/devon/vision` (catalog reads on GET
+with content stripped; image content, filters, tenant and
+writes POST-only), delegated from
+`python -m nomorals.vision [action]` (legacy
+doctor/capabilities/analyze FILE/stats/self-test/demo/
+speed-proof/status shapes preserved), the existing
+`vision_capabilities` brain tool (`action=` delegates, no-arg
+shape preserved) and plain words (`vision status`,
+`/vision analyze`). Scoped actions fail closed without
+tenant+owner; images arrive base64 or as a labelled synthetic,
+never an arbitrary host path; a missing store reads empty
+labelled missing and reads create nothing; a corrupt or
+symlinked store is named/refused, never emptied or
+overwritten. Tap walk: `python -m nomorals.vision status`,
+then `python -m nomorals.vision analyze --synthetic`, then
+`python -m nomorals.vision store --json-out`.

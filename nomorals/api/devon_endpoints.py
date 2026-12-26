@@ -695,6 +695,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/context", "devon_context"),
     ("GET", "/v1/devon/console", "devon_console"),
     ("POST", "/v1/devon/console", "devon_console"),
+    ("GET", "/v1/devon/vision", "devon_vision"),
+    ("POST", "/v1/devon/vision", "devon_vision"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -1006,6 +1008,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/context": "Context snapshot_save/snapshot_delete/snapshot_prune/build_many/outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/store/doctor/sections/profiles/caps/sizing/snapshots/snapshot/snapshot_load/diff/budget/tokens/build/cache_plan/waste/compress/compact/scope_check scoped reads (JSON {action, text, contains, query, name, detail, other, profile, profile_kind, ordering, mode, chat_key, platform, kind, sender_id, focus, sections, records, history, rooms, keep, budget_tokens, max_tokens, keep_last_n, keep_n, breakpoints, workers, success, is_owner_chat, owner_override, latency_ms, tenant_id, owner_id, limit, offset}; content/records/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, own-room scope gate with cross-room snapshot restore refused, garbage/false/bare-string types named, budget_tokens 0 invariant and keep_last_n/keep_n/breakpoints/max_tokens/latency_ms 0 honoured as named and workers 0 sized to the work, missing snapshot store reads empty labelled missing and reads create nothing, symlinked/corrupt snapshot refused/unavailable never emptied or overwritten or pruned)",
     "GET /v1/devon/console": "Console status/home/actions/help/specialists/capabilities reads paged (?action=specialists&limit=2; catalog reads create nothing and open no store, reply/items stripped on GET, counts only, provenance console organ, no path/content/record echoed)",
     "POST /v1/devon/console": "Console run/theme_set/export/recording_save/failure_record/outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/commands/search/themes/views/dashboard/banner/widgets/transcript/failures/debug/alerts/cost/recording_load scoped reads (JSON {action, text, args, contains, query, name, detail, mode, style, format, title, organ, severity, role, label, snapshot, state, events, entries, rows, values, commands, queries, prefixes, views, adapters, labels, headers, success, color, battery_low, owner, workers, width, seed, tokens, value, ngn, window_s, latency_ms, tenant_id, owner_id, limit, offset}; content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, width 0 unlimited transcript and seed/tokens/ngn/value/latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, terminal-only console/watch/clear/arbitrary-path export refused in words, theme_set process-local named not persisted, alert decision delivers nothing without a sender)",
+    "GET /v1/devon/vision": "Vision status/home/actions/help/specialists/capabilities reads paged (?action=specialists&limit=2; catalog reads create nothing and open no store, reply/items stripped on GET, counts only, provenance vision organ, no path/content/record echoed)",
+    "POST /v1/devon/vision": "Vision analyze/analyze_many/outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/matrix/native/backends/failures/cache/synthetic/metadata/exif/colors/quality/hashes/compare/hash_distance/classify/grounded/fusion_prompt/ocr/qr/faces/layout/marks scoped reads (JSON {action, text, contains, query, name, detail, mode, profile_kind, backend, kind, language, image_b64, image2_b64, images_b64, backends, ocr_text, answer, report, success, owner, parallel, use_cache, synthetic, seed, width, height, workers, psm, latency_ms, timeout_s, tenant_id, owner_id, limit, offset}; image content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string/base64 types named, seed/psm/latency_ms 0 honoured and workers 0 sized to the work and width/height 0 named bad input, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, model describe/screen refused in words never faked, synthetic images labelled synthetic)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -13896,6 +13900,61 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "console_failed"), str(out.get("error") or "console failed")[:400])
         return 200, "application/json", _json_bytes(_console_public(out, include_content=is_post))
 
+    def h_devon_vision(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 279: composed vision query; GET catalog reads only,
+        # content/writes POST-only, tenant+owner fail-closed.
+        from types import SimpleNamespace
+        from nomorals.vision.query import (
+            GET_READS, vision_is_write, vision_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = set(['action', 'text', 'contains', 'query', 'name', 'detail', 'mode', 'profile_kind', 'backend', 'kind', 'language', 'image_b64', 'image2_b64', 'images_b64', 'backends', 'ocr_text', 'answer', 'report', 'success', 'owner', 'parallel', 'use_cache', 'synthetic', 'seed', 'width', 'height', 'workers', 'psm', 'latency_ms', 'timeout_s', 'tenant_id', 'owner_id', 'actor_id', 'limit', 'offset'])
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if vision_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"vision {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in [['limit', 20], ['offset', 0], ['seed', None], ['width', None], ['height', None], ['workers', None], ['psm', None]]:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ['latency_ms', 'timeout_s']:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action"} - {n for n,_ in [['limit', 20], ['offset', 0], ['seed', None], ['width', None], ['height', None], ['workers', None], ['psm', None]]} - set(['latency_ms', 'timeout_s']):
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = vision_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "vision_failed"), str(out.get("error") or "vision failed")[:400])
+        return 200, "application/json", _json_bytes(_vision_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -15456,6 +15515,22 @@ def _console_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_console_public(item, include_content=include_content) for item in value]
+    return value
+
+def _vision_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("home", "root", "path", "tenant_id",
+                       "owner_id", "api_key", "secret", "token",
+                       "password", "authorization"):
+                continue
+            if not include_content and key in ['reply', 'items', 'report', 'metadata', 'exif', 'colors', 'quality', 'hashes', 'compare', 'ocr', 'qr', 'faces', 'layout', 'marks', 'image_b64', 'prompt', 'classification', 'health', 'doctor', 'metrics', 'learning', 'qa', 'store', 'sizing', 'native_capabilities', 'department_status', 'proof', 'outcome', 'adapted_order']:
+                continue
+            out[key] = _vision_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_vision_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:
