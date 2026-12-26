@@ -307,11 +307,8 @@ def _estimate_from_comps(comps: list[Comp]) -> tuple[int, int, int, float, bool]
 
 
 def _default_db() -> str:
-    try:
-        return os.path.join(os.path.expanduser("~"), ".nomorals",
-                            "property", "values.db")
-    except Exception:  # noqa: BLE001
-        return os.path.join(os.path.expanduser("~"), ".nomorals_values.db")
+    from .limits import property_home
+    return os.path.join(property_home(), "property", "values.db")
 
 
 #: The store's own DDL — the native path executes it and the seam

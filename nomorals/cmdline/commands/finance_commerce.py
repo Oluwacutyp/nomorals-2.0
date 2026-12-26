@@ -91,6 +91,15 @@ def _cmd_property(args: Any, context: Any) -> int:
     if action == "status" and not getattr(args, "json", False):
         print(render_status(status()))
         return 0
+    from ...property.query import PROPERTY_QUERY_ACTIONS, property_query
+    if action.replace("-", "_") in PROPERTY_QUERY_ACTIONS and action not in (
+            "scamcheck", "passport", "truecost", "value", "valuepick", "help"):
+        result = property_query(action, text=" ".join(words[1:]),
+                                context=context)
+        if not result.get("ok"):
+            print(str(result.get("error")), file=sys.stderr)
+            return 2
+        return _emit_result(args, result)
     try:
         result = run_property(action, " ".join(words[1:]), context=context)
     except ValueError as exc:

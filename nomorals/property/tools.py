@@ -64,7 +64,9 @@ def run_property(action: str, args: str = "",
     """Dispatch one property action. Raises ValueError on an
     unknown action (matching-tool pattern); the controls
     themselves never raise."""
-    act = (action or "").strip().lower()
+    if not isinstance(action, str) or not isinstance(args, str):
+        raise ValueError("property action and args must be strings")
+    act = action.strip().lower()
     if act not in ACTIONS:
         # Failure teaches under its true label, then raises as before.
         try:
@@ -76,7 +78,7 @@ def run_property(action: str, args: str = "",
         except Exception:  # noqa: BLE001 - learning is fail-open
             pass
         raise ValueError(
-            f"unknown property action {action!r} — " + " | ".join(ACTIONS))
+            "unknown property action — " + " | ".join(ACTIONS))
     tail = (args or "").strip()
     import time as _time
 

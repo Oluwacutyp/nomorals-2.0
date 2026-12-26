@@ -22,7 +22,7 @@ import os
 from typing import Any
 
 from . import failures as _failures
-from .limits import knob_values
+from .limits import knob_values, property_home
 from .passport import AGENCY_PCT, ATTESTATION_VALID_DAYS, LEGAL_PCT
 from .scam import AREA_NORMS
 
@@ -30,7 +30,7 @@ __all__ = ["status", "render_status"]
 
 
 def _store_paths() -> dict[str, str]:
-    base = os.path.join(os.path.expanduser("~"), ".nomorals", "property")
+    base = os.path.join(property_home(), "property")
     return {
         "scam_seen_listings": os.path.join(base, "scam.db"),
         "rental_passport": os.path.join(base, "passport.db"),

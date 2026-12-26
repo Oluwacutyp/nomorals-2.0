@@ -125,6 +125,8 @@ from .standalone import status as property_status
 from .tools import ACTIONS as PROPERTY_ACTIONS
 from .tools import register as register_property_tool
 from .tools import run_property
+from .query import (PROPERTY_QUERY_ACTIONS, format_property_query,
+                    property_is_write, property_query)
 
 __all__ += [
     "PROPERTY_KNOBS",
@@ -134,6 +136,10 @@ __all__ += [
     "PROPERTY_ACTIONS",
     "register_property_tool",
     "run_property",
+    "PROPERTY_QUERY_ACTIONS",
+    "format_property_query",
+    "property_is_write",
+    "property_query",
 ]
 
 

@@ -340,9 +340,13 @@ class PropertyPassportStore:
 
     def __init__(self, path: str = "") -> None:
         self._lock = threading.RLock()
-        self._path = path or os.path.join(
-            os.path.expanduser("~"), ".nomorals", "property",
-            "cross_listing_passports.json")
+        if path:
+            self._path = path
+        else:
+            from .limits import property_home
+            self._path = os.path.join(
+                property_home(), "property",
+                "cross_listing_passports.json")
         self.path = self._path
         self.recovered_from_corruption = False
         self.corrupt_backup: str | None = None

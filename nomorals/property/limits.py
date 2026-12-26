@@ -22,7 +22,15 @@ from __future__ import annotations
 
 import os
 
-__all__ = ["cap", "clip", "take", "KNOBS", "knob_values"]
+__all__ = ["cap", "clip", "take", "KNOBS", "knob_values", "property_home"]
+
+def property_home() -> str:
+    """Owner home seam: NM_HOME, then NOMORALS_HOME, then ~/.nomorals.
+    Blank env never resolves to the cwd."""
+    raw = ((os.environ.get("NM_HOME") or "").strip()
+           or (os.environ.get("NOMORALS_HOME") or "").strip()
+           or "~/.nomorals")
+    return os.path.expanduser(raw)
 
 _UNLIMITED_WORDS = {"", "0", "-1", "unlimited", "none", "inf", "infinity"}
 

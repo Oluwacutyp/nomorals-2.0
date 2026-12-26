@@ -108,8 +108,8 @@ def _listing_source(raw: str, url: str) -> str:
 
 
 def _default_db() -> str:
-    home = os.path.expanduser("~")
-    return os.path.join(home, ".nomorals", "property", "scam.db")
+    from .limits import property_home
+    return os.path.join(property_home(), "property", "scam.db")
 
 
 # ── area norms ──────────────────────────────────────────────────────

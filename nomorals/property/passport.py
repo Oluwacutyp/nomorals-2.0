@@ -119,8 +119,8 @@ NIGERIA_KYC_DOCS = [
 
 
 def _default_db() -> str:
-    return os.path.join(os.path.expanduser("~"), ".nomorals", "property",
-                        "passport.db")
+    from .limits import property_home
+    return os.path.join(property_home(), "property", "passport.db")
 
 
 # ── money parsing ─────────────────────────────────────────────────────
