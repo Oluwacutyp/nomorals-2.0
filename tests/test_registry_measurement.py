@@ -223,6 +223,15 @@ class RegistryMeasurementTests(unittest.TestCase):
                     "audit-owed:exact-head-artifact"
                     if SCHEMA_HANDLER_CEILING["undeclared_delegated"]
                     is None else "idempotent-audit"),
+                # Audit trail (stacked on PR #128): the persistent
+                # append-only ledger envelope sealing the audit
+                # chain; replay/duplicate/tamper refuse by name,
+                # persistence caller-owned, organ writes nothing.
+                # See nomorals/tools/ceiling_pin_audit_trail.py.
+                "delegated_ceiling_pin_audit_trail=" + (
+                    "trail-owed:exact-head-artifact"
+                    if SCHEMA_HANDLER_CEILING["undeclared_delegated"]
+                    is None else "idempotent-audit-trail"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",

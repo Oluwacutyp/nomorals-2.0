@@ -352,6 +352,20 @@ GRAPH_UNKNOWN_CEILING = {
 #: receipt: unkeyed sha256 proves consistency, not authenticity.
 #: Read-only; no --apply; the census is never written and no
 #: ceiling is ever raised.
+#: Ceiling-pin audit trail (stacked on PR #128): the pin is still
+#: owed, so the ceiling stays None. What lands instead is
+#: nomorals/tools/ceiling_pin_audit_trail.py, the persistent
+#: append-only ledger envelope around the PR #128 hash-chained
+#: audit trail: version/kind/plan/length/head/entries/honesty
+#: sealed under one ledger_sha256, appends preserving the exact
+#: prefix and refusing replay, duplicates, out-of-order or
+#: wrong-plan receipts by name, tamper (truncation, substitution,
+#: reorder, rehashed or not) named, export/import round-tripping
+#: digest-identically with duplicate JSON keys refused.
+#: Persistence is caller-owned: the organ writes nothing, has no
+#: --apply/--write/--out, never writes the census, and never
+#: raises a ceiling; unkeyed sha256 is consistency, not
+#: authenticity, named in every ledger.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {
