@@ -978,6 +978,34 @@ class RegistryMeasurementTests(unittest.TestCase):
                     "delivery-audit-watch-delivery-audit-watch-"
                     "delivery-audit-watch-delivery-audit-watch-"
                     "delivery"),
+                # Delivery audit + audit-watch + verify
+                # successor (stacked PR #770): sent vs
+                # plan-only recount, present-or-null
+                # totals, delivery keys re-derived,
+                # duplicates counted, forged external/
+                # fixed/gating/fixture-live critical,
+                # sealed zero thresholds, count-total-
+                # delta x6 naming bounded, deltas
+                # int-or-null never zero-filled.
+                "delegated_ceiling_pin_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit="
+                + (
+                    "delivery-audit-watch-delivery-audit-watch-"
+                    "delivery-audit-watch-delivery-audit-watch-"
+                    "delivery-audit-watch-delivery-audit-watch-"
+                    "delivery-audit-owed:exact-head-artifact"
+                    if SCHEMA_HANDLER_CEILING[
+                        "undeclared_delegated"]
+                    is None else
+                    "idempotent-audit-watch-delivery-audit-watch-"
+                    "delivery-audit-watch-delivery-audit-watch-"
+                    "delivery-audit-watch-delivery-audit-watch-"
+                    "delivery-audit"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",
