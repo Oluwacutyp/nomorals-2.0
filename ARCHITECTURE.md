@@ -668,6 +668,8 @@ Gallery delivery audit (stacked on #662): read-only audit+verify over PR662 deli
 
 Gallery audit-watch (stacked on #669): receipt-only audit-watch+verify over PR669 delivery-audit receipts on world_render closing delivery -> delivery-audit -> audit-watch, previous receipt hash-verified strict, sealed thresholds, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down incl fixture-as-live alarm every poll, verify re-derives refusing forged authority, plain-word + GET pure-read rung-down, previous/watch-receipt POST-only delivery POST-only, deployed/published always false, no sender called, fixture!=live ack/watch!=fixed, unkeyed sha256 consistency not authenticity; census unchanged 1188/83 delta-derived CI-unproven. Canonical PR162 chain and PR159 untouched.
 
+Gallery audit-watch delivery (stacked on #688): delivery+verify over PR688 audit-watch receipts on world_render closing audit-watch -> delivery, hash-verified watch tamper rung-down sender not called, allowlisted masked/hashed targets, sealed policy spec, strict-bool authorize, injected sender only tool/endpoint encode-only named, dedupe/cooldown forged-prior refused, bounded retry/dead-letter partial named, hash-chained ack/nack/partial/dead-letter receipts, proof encoded!=handed_off!=received!=acked, plain-word + delivery POST-only GET 405 verify GET pure-read report POST-only, deployed/published always false, fixture!=live ack/watch!=fixed, unkeyed sha256 consistency not authenticity, receipt-only no external send claimed; census unchanged 1188/83 delta-derived CI-unproven. Canonical PR162 chain and PR159 untouched; PR688 duplicate-chain via PR645/PR662/PR669 successor only.
+
 ---
 
 ## 13. Non-goals
