@@ -10,13 +10,24 @@ from .core import RichMsgError
 
 
 def to_telegram(spec: dict) -> dict:
+    if not isinstance(spec, dict) or not isinstance(spec.get("kind"), str) \
+            or not isinstance(spec.get("fields"), dict):
+        raise RichMsgError("spec must be a richmsg spec object")
+    if spec.get("meta") is not None and not isinstance(spec["meta"], dict):
+        raise RichMsgError("spec.meta must be an object")
     kind, fields, meta = spec["kind"], spec["fields"], spec.get("meta") or {}
+    if not isinstance(meta.get("guard") or {}, dict):
+        raise RichMsgError("spec.meta.guard must be an object")
     guard = meta.get("guard") or {}
     label = guard.get("label")
     prefix = f"[{label}] " if label else ""
     if kind in ("request_payment", "order", "product", "invoice"):
-        amount = fields.get("amount_minor") or fields.get("total_minor") or \
-            (fields.get("product") or {}).get("price_minor")
+        # falsy-zero is a real (if invalid) amount: never fall through
+        amount = next((v for v in (fields.get("amount_minor"),
+                                   fields.get("total_minor"),
+                                   (fields.get("product") or {}).get("price_minor")
+                                   if isinstance(fields.get("product"), dict)
+                                   else None) if v is not None), None)
         currency = fields.get("currencyCodeIso4217") or fields.get("currency") or \
             (fields.get("product") or {}).get("currencyCode")
         title = fields.get("orderTitle") or (fields.get("product") or {}).get("title") or (
@@ -65,4 +76,5 @@ def to_telegram(spec: dict) -> dict:
     if kind == "document":
         return {"method": "sendDocument", "caption": fields.get("caption", ""),
                 "file_name": fields["fileName"], "gaps": ["media upload is route-adapter work"]}
-    raise RichMsgError(f"no Telegram parity mapping for {kind!r} yet (named gap, not silent)")
+    raise RichMsgError("no Telegram parity mapping for that kind yet "
+                       "(named gap, not silent)")

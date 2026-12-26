@@ -1,7 +1,16 @@
 """Preview renderer: text + HTML-ish preview strings. Pure, escaped."""
 from __future__ import annotations
 
+from .core import RichMsgError
 from .creative import escape
+
+
+def _check_spec(spec):
+    if not isinstance(spec, dict) or not isinstance(spec.get("kind"), str) \
+            or not isinstance(spec.get("fields"), dict):
+        raise RichMsgError("spec must be a richmsg spec object")
+    if spec.get("meta") is not None and not isinstance(spec["meta"], dict):
+        raise RichMsgError("spec.meta must be an object")
 
 
 def _headline_amount_note(spec):
@@ -17,6 +26,9 @@ def _headline_amount_note(spec):
 
 
 def render_text_preview(spec: dict, width: int = 44) -> str:
+    _check_spec(spec)
+    if isinstance(width, bool) or not isinstance(width, int) or width < 20:
+        raise RichMsgError("width must be an int >= 20")
     headline, amount, note, design = _headline_amount_note(spec)
     guard = (spec.get("meta") or {}).get("guard") or {}
     lines = []
@@ -47,6 +59,7 @@ def render_text_preview(spec: dict, width: int = 44) -> str:
 
 
 def render_html_preview(spec: dict) -> str:
+    _check_spec(spec)
     headline, amount, note, design = _headline_amount_note(spec)
     guard = (spec.get("meta") or {}).get("guard") or {}
     pal = design.get("palette") or {"bg": "#111", "surface": "#222", "accent": "#E8B84B",

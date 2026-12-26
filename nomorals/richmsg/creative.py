@@ -62,7 +62,10 @@ MOTIFS = ("confetti", "rings", "grid", "waves", "stars", "none", "balloons", "he
 
 
 def _lum(hex_color: str) -> float:
-    h = hex_color.lstrip("#")
+    if not isinstance(hex_color, str) or not re.fullmatch(
+            r"#?[0-9a-fA-F]{6}", hex_color.strip()):
+        raise RichMsgError("colour must be a #RRGGBB hex string")
+    h = hex_color.strip().lstrip("#")
     rgb = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
     rgb = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
     return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
@@ -77,14 +80,22 @@ def contrast_ratio(a: str, b: str) -> float:
 def personalize(template: str, fields: dict) -> str:
     """{name}-style substitution; unknown keys stay visible, values escaped
     by renderers (kept raw here so text preview stays readable)."""
+    if not isinstance(template, str):
+        raise RichMsgError("template must be a string")
+    if not isinstance(fields, dict) or any(
+            not isinstance(k, str) or not isinstance(v, str)
+            for k, v in fields.items()):
+        raise RichMsgError("fields must map strings to strings")
     def sub(m):
         key = m.group(1)
-        return str(fields[key]) if key in fields else m.group(0)
+        return fields[key] if key in fields else m.group(0)
     return re.sub(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}", sub, template)
 
 
 def generative_variant(seed: str) -> dict:
     """Deterministic variant from a seed: same seed -> same card, forever."""
+    if not isinstance(seed, str) or not seed:
+        raise RichMsgError("seed must be a non-empty string")
     digest = hashlib.sha256(seed.encode()).digest()
     pick = lambda options, i: options[digest[i] % len(options)]  # noqa: E731
     return {"palette": pick(sorted(PALETTES), 0), "typography": pick(sorted(TYPOGRAPHY), 1),
@@ -119,7 +130,7 @@ def palette_contrast_report(name: str | None = None) -> dict:
     report = {}
     for n in names:
         if n not in PALETTES:
-            raise RichMsgError(f"unknown palette {n!r}")
+            raise RichMsgError("unknown palette")
         pal = PALETTES[n]
         ratios = {f"{a}_on_{b}": contrast_ratio(pal[a], pal[b])
                   for a, b in (("text", "bg"), ("text", "surface"),
@@ -165,7 +176,7 @@ _LOOPING = {"shimmer", "float", "marquee", "pulse_ring", "gradient_shift"}
 
 def animated_variant(kind: str = "shimmer") -> dict:
     if kind not in ANIMATIONS:
-        raise RichMsgError(f"unknown animation {kind!r}")
+        raise RichMsgError("unknown animation")
     return {"kind": kind, "duration_ms": 1800 if kind != "none" else 0, "easing": "ease-out",
             "loop": kind in _LOOPING,
             "keyframes": [dict(k) for k in _KEYFRAMES[kind]],
@@ -178,21 +189,28 @@ def design_card(spec: dict, *, palette: str | None = None, typography: str | Non
                 animation: str | None = None, motif: str | None = None,
                 occasion: str | None = None) -> dict:
     """Attach a creative design to a built spec (returns a new dict)."""
+    if not isinstance(spec, dict) or not isinstance(spec.get("fields"), dict) \
+            or not isinstance(spec.get("kind"), str):
+        raise RichMsgError("spec must be a richmsg spec object")
+    if personal is not None and not isinstance(personal, dict):
+        raise RichMsgError("personal must be an object")
+    if not isinstance(headline, str):
+        raise RichMsgError("headline must be a string")
     variant = generative_variant(seed) if seed else {}
     palette = palette or variant.get("palette", "midnight_gold")
     typography = typography or variant.get("typography", "grotesk")
     layout = layout or variant.get("layout", "hero_amount")
     for name, table in ((palette, PALETTES), (typography, TYPOGRAPHY), (layout, LAYOUTS)):
         if name not in table:
-            raise RichMsgError(f"unknown design token {name!r}")
+            raise RichMsgError("unknown design token")
     motif = motif or variant.get("motif", "rings")
     if motif not in MOTIFS:
-        raise RichMsgError(f"unknown motif {motif!r}")
+        raise RichMsgError("unknown motif")
     pal = PALETTES[palette]
     report = palette_contrast_report(palette)
     ratio = report["text_on_bg"]
     if not report["aa"]:
-        raise RichMsgError(f"palette {palette} fails WCAG AA contrast: {report}")
+        raise RichMsgError("palette fails WCAG AA contrast")
     guard = (spec.get("meta") or {}).get("guard") or {}
     design = {"palette_name": palette, "palette": pal, "typography_name": typography,
               "typography": TYPOGRAPHY[typography], "layout_name": layout, "layout": LAYOUTS[layout],

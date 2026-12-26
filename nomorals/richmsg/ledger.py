@@ -28,24 +28,40 @@ def _hash(s: str) -> str:
 
 class Ledger:
     def __init__(self, path: str | Path):
+        # Lazy: constructing a Ledger (or a studio over one) creates
+        # nothing on disk; the store materializes on first real use,
+        # so catalog/preview/send-direct paths stay create-nothing.
+        if not isinstance(path, (str, Path)) or not str(path).strip():
+            raise RichMsgError("ledger path must be a non-empty path")
         self.path = str(path)
-        if self.path != ":memory:":
-            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path)
-        self.db.row_factory = sqlite3.Row
-        self.db.executescript("""
-        CREATE TABLE IF NOT EXISTS intents(
-          id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
-          kind TEXT NOT NULL, spec_json TEXT NOT NULL, state TEXT NOT NULL,
-          token_hash TEXT, token_expires REAL, receipt_json TEXT,
-          created REAL NOT NULL, updated REAL NOT NULL,
-          UNIQUE(tenant_id, idempotency_key));
-        CREATE TABLE IF NOT EXISTS audit(
-          seq INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL,
-          intent_id TEXT NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL,
-          prev_hash TEXT NOT NULL, hash TEXT NOT NULL, ts REAL NOT NULL);
-        """)
-        self.db.commit()
+        self._db = None
+
+    @property
+    def db(self):
+        if self._db is None:
+            if self.path != ":memory:":
+                Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+            self._db = sqlite3.connect(self.path)
+            self._db.row_factory = sqlite3.Row
+            self._db.executescript("""
+            CREATE TABLE IF NOT EXISTS intents(
+              id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
+              kind TEXT NOT NULL, spec_json TEXT NOT NULL, state TEXT NOT NULL,
+              token_hash TEXT, token_expires REAL, receipt_json TEXT,
+              created REAL NOT NULL, updated REAL NOT NULL,
+              UNIQUE(tenant_id, idempotency_key));
+            CREATE TABLE IF NOT EXISTS audit(
+              seq INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL,
+              intent_id TEXT NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL,
+              prev_hash TEXT NOT NULL, hash TEXT NOT NULL, ts REAL NOT NULL);
+            """)
+            self._db.commit()
+        return self._db
+
+    def close(self) -> None:
+        if self._db is not None:
+            self._db.close()
+            self._db = None
 
     def _audit(self, tenant, intent_id, event, detail):
         row = self.db.execute("SELECT hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
@@ -55,7 +71,15 @@ class Ledger:
         self.db.execute("INSERT INTO audit(tenant_id,intent_id,event,detail,prev_hash,hash,ts)"
                         " VALUES(?,?,?,?,?,?,?)", (tenant, intent_id, event, detail, prev, h, ts))
 
+    @staticmethod
+    def _tenant_key(tenant, label="tenant_id"):
+        if not isinstance(tenant, str) or not tenant.strip():
+            raise RichMsgError(f"{label} required (non-empty string)")
+        return tenant
+
     def _get(self, tenant, intent_id):
+        self._tenant_key(tenant)
+        self._tenant_key(intent_id, "intent_id")
         row = self.db.execute("SELECT * FROM intents WHERE id=? AND tenant_id=?",
                               (intent_id, tenant)).fetchone()
         if row is None:
@@ -63,8 +87,8 @@ class Ledger:
         return row
 
     def create_draft(self, tenant_id: str, spec: dict, idempotency_key: str) -> dict:
-        if not tenant_id.strip() or not idempotency_key.strip():
-            raise RichMsgError("tenant_id and idempotency_key required")
+        self._tenant_key(tenant_id)
+        self._tenant_key(idempotency_key, "idempotency_key")
         assert_label_intact(spec)
         existing = self.db.execute(
             "SELECT * FROM intents WHERE tenant_id=? AND idempotency_key=?",
@@ -103,7 +127,9 @@ class Ledger:
             raise RichMsgError(f"cannot confirm from state {row['state']} (token already consumed?)")
         if time.time() > (row["token_expires"] or 0):
             raise RichMsgError("confirm token expired")
-        if not hmac.compare_digest(_hash(token or ""), row["token_hash"] or ""):
+        if not isinstance(token, str) or not token:
+            raise RichMsgError("bad confirm token")
+        if not hmac.compare_digest(_hash(token), row["token_hash"] or ""):
             self._audit(tenant_id, intent_id, "confirm_rejected_bad_token", "")
             self.db.commit()
             raise RichMsgError("bad confirm token")
@@ -137,11 +163,16 @@ class Ledger:
                                (tenant_id, intent_id)).fetchall()
         return [dict(r) for r in rows]
 
-    def verify_chain(self) -> bool:
+    @staticmethod
+    def verify_rows(rows) -> bool:
         prev = "GENESIS"
-        for r in self.db.execute("SELECT * FROM audit ORDER BY seq"):
+        for r in rows:
             expect = _hash(f"{prev}|{r['tenant_id']}|{r['intent_id']}|{r['event']}|{r['detail']}|{r['ts']}")
             if r["prev_hash"] != prev or not hmac.compare_digest(expect, r["hash"]):
                 return False
             prev = r["hash"]
         return True
+
+    def verify_chain(self) -> bool:
+        return self.verify_rows(
+            [dict(r) for r in self.db.execute("SELECT * FROM audit ORDER BY seq")])

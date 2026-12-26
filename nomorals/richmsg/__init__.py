@@ -19,6 +19,8 @@ from .templates import OCCASIONS, build_occasion_card, occasion_catalog
 from .ledger import Ledger
 from .parity import to_telegram
 from .preview import render_html_preview, render_text_preview
+from .query import (RICHMSG_QUERY_ACTIONS, format_richmsg_query,
+                    richmsg_is_write, richmsg_query)
 from .studio import FakeTransport, RichMessageStudio
 
 __all__ = [n for n in dir() if not n.startswith("_")]

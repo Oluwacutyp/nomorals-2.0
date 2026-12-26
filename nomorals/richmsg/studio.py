@@ -26,6 +26,10 @@ class FakeTransport:
         self.sent: list[dict] = []
 
     def send(self, tenant_id: str, spec: dict, to: str) -> dict:
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise RichMsgError("tenant_id required (non-empty string)")
+        if not isinstance(to, str) or not to.strip():
+            raise RichMsgError("to required (non-empty string)")
         assert_label_intact(spec)
         receipt = {"transport": "fake", "tenant_id": tenant_id, "to": to,
                    "kind": spec["kind"], "message_id": "fake_" + secrets.token_hex(8)}
@@ -41,6 +45,11 @@ class RichMessageStudio:
 
     # -- creative templates, tenant-isolated --
     def save_template(self, tenant_id: str, name: str, design_kwargs: dict) -> None:
+        if not isinstance(tenant_id, str) or not tenant_id.strip() \
+                or not isinstance(name, str) or not name.strip():
+            raise RichMsgError("tenant_id and template name required")
+        if not isinstance(design_kwargs, dict):
+            raise RichMsgError("design_kwargs must be an object")
         self._templates[(tenant_id, name)] = dict(design_kwargs)
 
     def get_template(self, tenant_id: str, name: str) -> dict:
@@ -93,6 +102,7 @@ class RichMessageStudio:
 
     def send_direct(self, tenant_id: str, spec: dict, to: str) -> dict:
         """Non-commerce only. Commerce/payment always goes through confirmation."""
+        assert_label_intact(spec)
         if spec["kind"] in COMMERCE_KINDS:
             raise RichMsgError("commerce/payment specs require the confirmation flow")
         return self.transport.send(tenant_id, spec, to)

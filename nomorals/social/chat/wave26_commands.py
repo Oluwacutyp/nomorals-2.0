@@ -292,8 +292,9 @@ class Wave26Services:
             if self._richmsg is None:
                 from ...richmsg.ledger import Ledger
                 from ...richmsg.studio import RichMessageStudio
+                # Ledger is lazy: catalog/card/send-direct create
+                # nothing on disk; only ledger writes materialize it.
                 root = self.home / "richmsg"
-                root.mkdir(parents=True, exist_ok=True)
                 self._richmsg = RichMessageStudio(
                     Ledger(root / "ledger.db"))
             return self._richmsg
@@ -799,7 +800,7 @@ def _card(kind: str, tail: str, ctx: CommandContext,
                      * (10 ** exponent(currency))).to_integral_value())
     except (InvalidOperation, ValueError):
         return _result(kind, "richmsg.card",
-                       f"⛔ amount {amount_s!r} is not a number; "
+                       "⛔ amount is not a number; "
                        "try /card 250.00 USD", ok=False)
     try:
         bundle = services.richmsg.creative_payment_card(
@@ -830,11 +831,10 @@ def _dispatch_richmsg(kind: str, tail: str, ctx: CommandContext,
         return _card(kind, tail, ctx, services)
     verb, _, rest = tail.strip().partition(" ")
     verb = verb.lower()
-    studio = services.richmsg
 
     def _send(action: str, spec: dict) -> Wave26Result:
         try:
-            receipt = studio.send_direct(
+            receipt = services.richmsg.send_direct(
                 ctx.tenant, spec, ctx.chat_id or ctx.sender_id)
         except Exception as exc:
             return _result(kind, action, f"⛔ {exc}", ok=False)
@@ -922,7 +922,7 @@ def _dispatch_richmsg(kind: str, tail: str, ctx: CommandContext,
             else "richmsg.catalog",
             f"⛔ {exc}\n{_RICH_USAGE}", ok=False)
     return _result(kind, "richmsg.catalog",
-                   f"⛔ unknown richmsg verb {verb!r}\n{_RICH_USAGE}",
+                   f"⛔ unknown richmsg verb\n{_RICH_USAGE}",
                    ok=False, actions=(_help_action(kind),))
 
 

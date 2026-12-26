@@ -143,7 +143,8 @@ def _display_lines(occasion: str, fields: dict, spec: dict) -> list[str]:
         cur = fields.get("currency", "USD")
         for it in fields["items"]:
             price = (format_amount(it["price_minor"], cur)
-                     if isinstance(it.get("price_minor"), int) else "")
+                     if isinstance(it.get("price_minor"), int)
+                     and not isinstance(it.get("price_minor"), bool) else "")
             lines.append(f"{it['label']} — {price}".rstrip(" —"))
     elif occasion == "invoice":
         cur = fields["currency"]
@@ -173,16 +174,24 @@ def build_occasion_card(occasion: str, fields: dict | None = None, *,
     generative; explicit design overrides win over both.
     """
     if occasion not in OCCASIONS:
-        raise RichMsgError(f"unknown occasion {occasion!r} "
-                           f"(known: {', '.join(sorted(OCCASIONS))})")
+        raise RichMsgError("unknown occasion")
     occ = OCCASIONS[occasion]
+    if fields is not None and not isinstance(fields, dict):
+        raise RichMsgError("fields must be an object")
+    if personal is not None and not isinstance(personal, dict):
+        raise RichMsgError("personal must be an object")
     fields = dict(fields or {})
     missing = [f for f in occ["required"]
                if fields.get(f) in (None, "", [])]
     if missing:
         raise RichMsgError(f"occasion {occasion} missing required fields: "
                            f"{', '.join(missing)}")
-    copy_fields = {**fields, **(personal or {}),
+    for _k in ("message", "name", "title", "where", "when", "footer",
+               "section", "issuer", "seller_jid", "join_link", "pack"):
+        if _k in fields and not isinstance(fields[_k], str):
+            raise RichMsgError(f"fields.{_k} must be a string")
+    copy_fields = {**{k: v for k, v in fields.items()
+                      if isinstance(v, str)}, **(personal or {}),
                    "message": fields.get("message", "")}
     headline = personalize(occ["headline"], copy_fields)
     body = personalize(occ["body"], copy_fields).strip(" —·")
@@ -198,52 +207,59 @@ def build_occasion_card(occasion: str, fields: dict | None = None, *,
             header=occ["label"], footer=fields.get("footer", ""))
     elif kind == "event":
         spec = core.build_event(
-            name=str(fields["title"]), start_ts=fields["start_ts"],
+            name=fields["title"], start_ts=fields["start_ts"],
             end_ts=fields.get("end_ts"), description=body,
-            location_name=str(fields.get("where", "")),
-            join_link=str(fields.get("join_link", "")))
+            location_name=fields.get("where", ""),
+            join_link=fields.get("join_link", ""))
     elif kind == "list":  # menu
         cur = fields.get("currency", "USD")
+        if isinstance(fields["items"], (str, bytes, dict)) or not isinstance(
+                fields["items"], (list, tuple)):
+            raise RichMsgError("menu items must be a list of objects")
         rows = []
         for i, it in enumerate(fields["items"]):
-            if not str(it.get("label", "")).strip():
+            if not isinstance(it, dict) or not isinstance(
+                    it.get("label"), str) or not it["label"].strip():
                 raise RichMsgError("menu item label required")
             desc = (format_amount(it["price_minor"], cur)
                     if isinstance(it.get("price_minor"), int)
-                    else str(it.get("description", "")))
-            rows.append({"id": str(it.get("id", f"item-{i}")),
-                         "title": str(it["label"]), "description": desc})
+                    and not isinstance(it.get("price_minor"), bool)
+                    else it.get("description", ""))
+            if not isinstance(desc, str):
+                raise RichMsgError("menu item description must be a string")
+            rows.append({"id": it.get("id", f"item-{i}"),
+                         "title": it["label"], "description": desc})
         spec = core.build_list_message(
             title=headline, button_text="View menu",
             sections=[{"title": str(fields.get("section", "Menu")), "rows": rows}],
             description=body)
     elif kind == "invoice":
         spec = core.build_invoice(
-            invoice_id=str(fields["invoice_id"]), items=fields["items"],
-            currency=fields["currency"], issuer=str(fields.get("issuer", "")),
-            note=str(fields.get("message", "")), due_ts=fields.get("due_ts"),
+            invoice_id=fields["invoice_id"], items=fields["items"],
+            currency=fields["currency"], issuer=fields.get("issuer", ""),
+            note=fields.get("message", ""), due_ts=fields.get("due_ts"),
             total_minor=fields.get("total_minor"), **guard_kw)
     elif kind == "poll":
-        spec = core.build_poll(question=str(fields["question"]),
-                               options=list(fields["options"]),
-                               selectable=int(fields.get("selectable", 1)))
+        spec = core.build_poll(question=fields["question"],
+                               options=fields["options"],
+                               selectable=fields.get("selectable", 1))
     elif kind == "sticker":
         spec = core.build_sticker_card(
-            media_ref=str(fields["media_ref"]),
+            media_ref=fields["media_ref"],
             caption=body or headline,
-            animated=bool(fields.get("animated", False)),
-            pack=str(fields.get("pack", "")))
+            animated=fields.get("animated", False),
+            pack=fields.get("pack", ""))
     elif kind == "product":
         spec = core.build_product_card(
-            product_id=str(fields["product_id"]), name=str(fields["title"]),
+            product_id=fields["product_id"], name=fields["title"],
             price_minor=fields["price_minor"], currency=fields["currency"],
-            description=body, business_owner_jid=str(fields.get("seller_jid", "")),
+            description=body, business_owner_jid=fields.get("seller_jid", ""),
             mode=mode, relation=relation, consent_context=consent_context)
     elif kind == "request_payment":
         spec = core.build_request_payment(
             amount_minor=fields["amount_minor"], currency=fields["currency"],
-            request_from=str(fields["request_from"]),
-            note=str(fields.get("message", "")), **guard_kw)
+            request_from=fields["request_from"],
+            note=fields.get("message", ""), **guard_kw)
     else:  # pragma: no cover - catalog is closed above
         raise RichMsgError(f"occasion {occasion} kind {kind} unimplemented")
 
