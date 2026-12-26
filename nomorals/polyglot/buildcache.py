@@ -13,10 +13,22 @@ from pathlib import Path
 
 
 def default_cache_dir() -> Path:
-    env = os.environ.get("NOMORALS_POLYGLOT_CACHE")
+    """Cache dir: cache env > NM_HOME seam > tmp. Blank never cwd."""
+    env = (os.environ.get("NOMORALS_POLYGLOT_CACHE") or "").strip()
     if env:
-        return Path(env)
+        return Path(env).expanduser()
+    home = ((os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip())
+    if home:
+        return Path(home).expanduser() / "polyglot-cache"
     return Path(tempfile.gettempdir()) / "nomorals-polyglot-cache"
+
+
+def _plain_name(value: str) -> bool:
+    """A cache key/artifact name is one path component, never a
+    traversal out of the cache root."""
+    return bool(value) and value not in (".", "..") and "/" not in value \
+        and "\\" not in value and "\x00" not in value
 
 
 def content_key(source: bytes, flags: tuple[str, ...], toolchain_version: str) -> str:
@@ -40,6 +52,8 @@ class BuildCache:
         self.root.mkdir(parents=True, exist_ok=True)
 
     def lookup(self, key: str, artifact_name: str) -> CacheEntry | None:
+        if not _plain_name(key) or not _plain_name(artifact_name):
+            return None  # traversal is an honest miss, never a read
         d = self.root / key
         artifact, manifest_p = d / artifact_name, d / "manifest.json"
         if not artifact.is_file() or not manifest_p.is_file():
@@ -48,14 +62,16 @@ class BuildCache:
             manifest = json.loads(manifest_p.read_text())
         except (ValueError, OSError):
             return None
-        if manifest.get("key") != key:
-            return None
+        if not isinstance(manifest, dict) or manifest.get("key") != key:
+            return None  # non-object manifest: corrupt, honest miss
         digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
         if digest != manifest.get("artifact_sha256"):
             return None  # corrupted/tampered: honest miss, caller rebuilds
         return CacheEntry(key, artifact, manifest)
 
     def store(self, key: str, artifact: Path, meta: dict) -> CacheEntry:
+        if not _plain_name(key) or not _plain_name(artifact.name):
+            raise ValueError("cache key/artifact must be a plain name")
         d = self.root / key
         d.mkdir(parents=True, exist_ok=True)
         dest = d / artifact.name
