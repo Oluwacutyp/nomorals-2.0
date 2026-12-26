@@ -61,6 +61,7 @@ on:
       - tests/test_scp_aw_delivery_aw_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_aw_delivery_audit_delivery_audit.py
       - tests/test_scp_delivery_of_audit_watch_pr788.py
       - tests/test_scp_audit_watch_of_delivery_pr816.py
+      - tests/test_scp_audit_watch_of_delivery_pr839.py
       - tests/test_temp_comms.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
@@ -130,6 +131,7 @@ on:
       - tests/test_scp_aw_delivery_aw_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_aw_delivery_audit_delivery_audit.py
       - tests/test_scp_delivery_of_audit_watch_pr788.py
       - tests/test_scp_audit_watch_of_delivery_pr816.py
+      - tests/test_scp_audit_watch_of_delivery_pr839.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
       - tests/test_devon_endpoint_honesty.py
