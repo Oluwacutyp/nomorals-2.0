@@ -16,20 +16,20 @@ No lookahead: HTF filter uses completed 4h bars only (shifted by 1).
 Session gate uses each bar's own timestamp.
 """
 
-import sys
-import time
 import json
 import os
+import sys
+import time
 
 sys.path.insert(0, os.path.expanduser("~/workspace/devon"))
 
 import numpy as np
 import pandas as pd
 
-from nomorals.ta.analyst import Analyst
-from nomorals.ta.math import ema, resample_ohlcv
-from nomorals.ta.indicators import adx
 import nomorals.ta.sessions as sess_mod
+from nomorals.ta.analyst import Analyst
+from nomorals.ta.indicators import adx
+from nomorals.ta.math import ema, resample_ohlcv
 
 _orig_gate = sess_mod.time_filter_ok
 LOG = os.path.expanduser("~/workspace/trend_bt.log")

@@ -189,10 +189,13 @@ def _load_lazy(name: str, spec: tuple[str, str | None]) -> _Any:
 
             obj = PersistedBus
         elif submodule == "tier0_rollback":
-            from .tier0_rollback import (promotion_status,
-                                         promotions,
-                                         record_promotion,
-                                         rollback, rollback_all)
+            from .tier0_rollback import (
+                promotion_status,
+                promotions,
+                record_promotion,
+                rollback,
+                rollback_all,
+            )
 
             obj = {"promotion_status": promotion_status,
                    "promotions": promotions,

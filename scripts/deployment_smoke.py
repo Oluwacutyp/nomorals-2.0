@@ -223,8 +223,7 @@ def _code_side_gates(results: _Results) -> None:
     # Parity gate: complete matrix, zero missing, degraded stays
     # degraded with live-owed remedy status.
     try:
-        from nomorals.social.chat.parity import (
-            Verdict, build_matrix, gap_report, parity_gate)
+        from nomorals.social.chat.parity import Verdict, build_matrix, gap_report, parity_gate
 
         matrix = build_matrix()
         gate = parity_gate(matrix)
@@ -252,8 +251,7 @@ def _code_side_gates(results: _Results) -> None:
         import hashlib
         import time as _time
 
-        from nomorals.capability_ladder.live_proof import (
-            validate_live_proof)
+        from nomorals.capability_ladder.live_proof import validate_live_proof
 
         empty = validate_live_proof(None)
         # Hand-built synthetic record (make_probe_record rightly

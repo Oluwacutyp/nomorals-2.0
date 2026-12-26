@@ -45,7 +45,10 @@ def main() -> int:
     from nomorals.commerce.store import CommerceStore, default_commerce_path
     from nomorals.media.promo import BrandKit, make_flyer
     from nomorals.media_edit.productshot import (
-        PhotoLibrary, default_photo_library_path, product_shot)
+        PhotoLibrary,
+        default_photo_library_path,
+        product_shot,
+    )
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(REPO / "examples" / "shop-design"))

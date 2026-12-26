@@ -609,7 +609,7 @@ def test_endpoint_reads_writes_and_honesty(tmp_path, monkeypatch):
     assert exc.value.status == 400
     assert "hunter2-secret" not in str(exc.value)
 
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/breach", "devon_breach") in ROUTES
     assert ("POST", "/v1/devon/breach", "devon_breach") in ROUTES
     assert "GET /v1/devon/breach" in ROUTE_DOCS

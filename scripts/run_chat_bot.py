@@ -512,16 +512,15 @@ def _start_needs_brain_warmup(context: object, log: logging.Logger) -> None:
 def main() -> int:
     from nomorals.agents.context import build_context
     from nomorals.agents.partner_runtime import PartnerRuntime
+    from nomorals.console.failures import record_failure
     from nomorals.core.config import load_settings
     from nomorals.core.logging_setup import setup_logging
-    from nomorals.console.failures import record_failure
 
     # Colored, compact logs — no black backgrounds, no red text.
     setup_logging(level=os.environ.get("NM_LOG_LEVEL", "INFO"), color=True)
     log = logging.getLogger("run_chat_bot")
 
-    from nomorals.agents.startup_progress import (
-        StartupProgress, verify_stores)
+    from nomorals.agents.startup_progress import StartupProgress, verify_stores
 
     progress = StartupProgress()
     progress.start()
