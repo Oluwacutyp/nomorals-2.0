@@ -474,9 +474,54 @@ SAT_GROUP = [
 ]
 
 
+ELECTRONS = [
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 19,
+     "flux": 500.0, "energy": ">=2 MeV"},
+    {"time_tag": "2026-12-26T05:00:00Z", "satellite": 19,
+     "flux": 1500.0, "energy": ">=2 MeV"},
+    {"time_tag": "2026-12-26T05:30:00Z", "satellite": 19,
+     "flux": 2500.0, "energy": ">=2 MeV"},
+    {"time_tag": "2026-12-20T05:30:00Z", "satellite": 19,
+     "flux": 9000.0, "energy": ">=2 MeV"},
+    {"time_tag": "broken", "satellite": 19,
+     "flux": 10.0, "energy": ">=2 MeV"},
+    "malformed",
+]
+DST = [
+    {"time_tag": "2026-12-25T06:00:00", "dst": -10},
+    {"time_tag": "2026-12-26T00:00:00", "dst": -80},
+    {"time_tag": "2026-12-26T03:00:00", "dst": -120},
+    {"time_tag": "2026-12-26T05:00:00", "dst": -45},
+    {"time_tag": "2026-12-10T05:00:00", "dst": -300},
+    {"time_tag": "broken", "dst": -5},
+    "malformed",
+]
+FIREBALLS = {
+    "signature": {"version": "1.2",
+                  "source": "NASA/JPL Fireball Data API"},
+    "count": "3",
+    "fields": ["date", "energy", "impact-e", "lat",
+               "lat-dir", "lon", "lon-dir", "alt", "vel"],
+    "data": [
+        ["2026-10-04 03:14:45", "5.4", "0.18", "41.8",
+         "S", "173.1", "W", "26.9", "13.8"],
+        ["2026-12-20 11:26:13", "20.0", "0.9", "10.0",
+         "N", "20.0", "E", "37.0", None],
+        ["2020-01-01 00:00:00", "100.0", "5.0", "0.2",
+         "S", "129.6", "W", "70.0", None],
+        ["broken"],
+    ],
+}
+
 def fetch(url):
     if "celestrak.org" in url and "GROUP=" in url:
         return SAT_GROUP
+    if "integral-electrons-1-day" in url:
+        return ELECTRONS
+    if "kyoto-dst" in url:
+        return DST
+    if "fireball.api" in url:
+        return FIREBALLS
     if "integral-protons-1-day" in url:
         return PROTONS
     if "solar_regions.json" in url:
@@ -1790,6 +1835,225 @@ class SpaceObservatorySkyCatalogSunSeasonsTests(unittest.TestCase):
             "exoplanetarchive.ipac.caltech.edu",
             "ll.thespacedevs.com", "services.swpc.noaa.gov",
             "ssd-api.jpl.nasa.gov"])
+
+
+class SpaceObservatorySuccessor10Tests(unittest.TestCase):
+    """electron_flux / geomagnetic_dst / fireballs.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from SWPC integral-electrons / kyoto-dst
+    and JPL fireball.api; injected evidence must read
+    injected_fixture, never live.
+    """
+
+    def test_electron_flux_peak_charging_count(self):
+        out = call("electron_flux", hours=24, limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["energy_band"], ">=2 MeV")
+        self.assertEqual(out["matched_in_window"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 2)
+        self.assertEqual(out["latest"]["flux_pfu"], 2500.0)
+        self.assertEqual(out["peak"]["flux_pfu"], 2500.0)
+        self.assertEqual(out["mean_flux_pfu"], 1500.0)
+        self.assertEqual(
+            out["samples_at_or_above_charging_threshold"],
+            2)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["samples"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        limited = call("electron_flux", hours=24, limit=1)
+        self.assertTrue(limited["more_named"])
+        self.assertEqual(limited["samples"][-1]["flux_pfu"],
+                         2500.0)
+
+    def test_electron_flux_caps_and_band_guard(self):
+        self.assertFalse(call("electron_flux", hours=25)["ok"])
+        self.assertFalse(call("electron_flux", hours=0)["ok"])
+        self.assertFalse(call(
+            "electron_flux", query=">=0.8 MeV")["ok"])
+        self.assertFalse(call(
+            "electron_flux", query="x" * 201)["ok"])
+
+    def test_geomagnetic_dst_storm_class_derived(self):
+        out = call("geomagnetic_dst", days=7, limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_in_window"], 4)
+        self.assertEqual(out["skipped_malformed_rows"], 2)
+        self.assertEqual(out["latest"]["dst_nt"], -45.0)
+        self.assertEqual(out["minimum"]["dst_nt"], -120.0)
+        self.assertEqual(out["mean_dst_nt"], -63.75)
+        self.assertEqual(
+            out["hours_at_or_below_minus_50nt"], 2)
+        self.assertEqual(
+            out["latest_storm_class_derived"], "weak")
+        self.assertEqual(
+            out["minimum_storm_class_derived"], "strong")
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["samples"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_geomagnetic_dst_caps_refused(self):
+        self.assertFalse(call("geomagnetic_dst", days=8)["ok"])
+        self.assertFalse(call("geomagnetic_dst", days=0)["ok"])
+        self.assertFalse(call(
+            "geomagnetic_dst", days=True)["ok"])
+
+    def test_fireballs_window_sort_null_velocity(self):
+        out = call("fireballs", days=365, limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_in_window"], 2)
+        self.assertEqual(out["outside_window_rows"], 1)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["api_page_bound"], 100)
+        newest = out["fireballs"][0]
+        self.assertEqual(newest["date_utc"],
+                         "2026-12-20T11:26:13Z")
+        self.assertIsNone(newest["velocity_km_s"])
+        self.assertEqual(newest["latitude"], 10.0)
+        self.assertEqual(newest["longitude"], 20.0)
+        southern = out["fireballs"][1]
+        self.assertEqual(southern["latitude"], -41.8)
+        self.assertEqual(southern["longitude"], -173.1)
+        self.assertEqual(out["max_impact_energy_kt"], 0.9)
+        self.assertAlmostEqual(
+            out["total_impact_energy_kt"], 1.08)
+        self.assertEqual(out["with_velocity"], 1)
+        self.assertIn("never invented", out["note"])
+        self.assertEqual(
+            newest["provenance"]["evidence"],
+            "injected_fixture")
+        by_energy = call("fireballs", days=365,
+                         sort="energy")
+        self.assertEqual(
+            by_energy["fireballs"][0]["impact_energy_kt"],
+            0.9)
+        limited = call("fireballs", days=365, limit=1)
+        self.assertTrue(limited["more_named"])
+        wide = call("fireballs", days=3660, limit=10)
+        self.assertEqual(wide["matched_in_window"], 3)
+
+    def test_fireballs_caps_and_sort_guard(self):
+        self.assertFalse(call("fireballs", days=3661)["ok"])
+        self.assertFalse(call("fireballs", days=0)["ok"])
+        self.assertFalse(call(
+            "fireballs", sort="loud")["ok"])
+
+    def test_ask_parity_successor10(self):
+        self.assertEqual(
+            parse_ask("electron flux last 24 hours"),
+            {"action": "electron_flux", "hours": 24})
+        self.assertEqual(
+            parse_ask("electron flux last 6 hours"),
+            {"action": "electron_flux", "hours": 6})
+        self.assertEqual(
+            parse_ask("dst index last 7 days"),
+            {"action": "geomagnetic_dst", "days": 7})
+        self.assertEqual(
+            parse_ask("fireballs last 365 days"),
+            {"action": "fireballs", "days": 365,
+             "sort": "date"})
+        self.assertEqual(
+            parse_ask("biggest fireballs last 90 days"),
+            {"action": "fireballs", "days": 90,
+             "sort": "energy"})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("proton flux last 24 hours")["action"],
+            "proton_flux")
+        self.assertEqual(
+            parse_ask("solar flares last 24 hours")["action"],
+            "flare_activity")
+        self.assertEqual(parse_ask("space weather")["action"],
+                         "solar")
+        self.assertEqual(
+            parse_ask("satellite group stations")["action"],
+            "satellite_group")
+        out = call("ask", text="dst index last 7 days")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor10_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("electron_flux", "geomagnetic_dst",
+                     "fireballs", "proton_flux"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        out = call("status")
+        for action in ("electron_flux", "geomagnetic_dst",
+                       "fireballs"):
+            self.assertIn(action, out["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(out["caps"]["electron_hours"],
+                         "1..24")
+        self.assertEqual(out["caps"]["electron_bands"],
+                         [">=2 MeV"])
+        self.assertEqual(out["caps"]["dst_days"], "1..7")
+        self.assertEqual(out["caps"]["fireball_days"],
+                         "1..3660")
+        out = call("sources")
+        for action in ("electron_flux", "geomagnetic_dst",
+                       "fireballs"):
+            self.assertIn(action, out["sources"])
+            self.assertNotIn(
+                action, out["local_actions_no_network"])
+        # No new hosts, no keys.
+        self.assertEqual(
+            sorted(out["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com", "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        for output in ("space.electron_flux",
+                       "space.geomagnetic_dst",
+                       "space.fireballs"):
+            self.assertIn(output, graph["outputs"])
+        self.assertFalse(captured["needs_brain"])
+        for action in ("electron_flux", "geomagnetic_dst",
+                       "fireballs"):
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+        self.assertIn("electron flux",
+                      captured["description"])
+        self.assertIn("fireball", captured["description"])
 
 
 if __name__ == "__main__":

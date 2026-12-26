@@ -181,7 +181,8 @@ on every row, rung-down named, never invented:
   "close approaches for 99942 next 366 days",
   "solar flares last 24 hours", "satellite search goes",
   "proton flux last 24 hours", "solar regions",
-  "satellite group stations".
+  "satellite group stations", "electron flux last 24 hours",
+  "dst index last 7 days", "fireballs last 365 days".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -221,7 +222,9 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "solar_wind_detail", "station_passes",
            "close_approach_detail", "flare_activity",
            "satellite_search", "proton_flux",
-           "solar_regions", "satellite_group", "ask")
+           "solar_regions", "satellite_group",
+           "electron_flux", "geomagnetic_dst", "fireballs",
+           "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
 MAX_AURORA_HOURS = 72
@@ -231,6 +234,9 @@ MAX_STATION_PASS_HOURS = 72
 MAX_CLOSE_APPROACH_DAYS = 366
 MAX_FLARE_HOURS = 24
 MAX_PROTON_HOURS = 24
+MAX_ELECTRON_HOURS = 24
+MAX_DST_DAYS = 7
+MAX_FIREBALL_DAYS = 3660
 MAX_LIMIT = 25
 MAX_QUERY = 200
 MAX_NEO_DAYS = 60
@@ -372,6 +378,22 @@ _SOURCES = {
                        "closed group allowlist (keyless) "
                        "+ local orbital-regime "
                        "classification",
+    "electron_flux": "NOAA SWPC GOES primary integral "
+                     "electron flux 1-day product "
+                     "(keyless); >=1000 pfu charging-"
+                     "threshold sample count derived "
+                     "here, labelled derived",
+    "geomagnetic_dst": "NOAA SWPC Kyoto Dst index "
+                       "product (keyless, hourly nT); "
+                       "storm class derived here from "
+                       "published Dst thresholds, "
+                       "labelled derived",
+    "fireballs": "NASA/JPL SSD Fireball Data API "
+                 "(keyless): bolide date, radiated "
+                 "energy, impact energy, location, "
+                 "altitude and velocity as published; "
+                 "null velocity stays null, never "
+                 "invented",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -428,6 +450,11 @@ _RUNGS = {
                      "solar_regions.json",
     "satellite_group": "celestrak.org/NORAD/elements/"
                        "gp.php?GROUP=<group>",
+    "electron_flux": "services.swpc.noaa.gov/json/goes/"
+                     "primary/integral-electrons-1-day.json",
+    "geomagnetic_dst": "services.swpc.noaa.gov/products/"
+                       "kyoto-dst.json",
+    "fireballs": "ssd-api.jpl.nasa.gov/fireball.api",
 }
 
 
@@ -5254,6 +5281,285 @@ def _satellite_group(query: str, limit: int,
 
 
 
+_ELECTRON_BANDS = (">=2 MeV",)
+_ELECTRON_CHARGING_PFU = 1000.0
+
+
+def _electron_flux(query: str, hours: int, limit: int,
+                   fetch: Callable, now: float,
+                   evidence: str) -> dict:
+    band = query.strip() or ">=2 MeV"
+    if band not in _ELECTRON_BANDS:
+        return _bad(
+            "electron_flux query must be one of "
+            f"{list(_ELECTRON_BANDS)} (the only band the "
+            f"GOES primary product publishes), got {query!r}")
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/primary/"
+        "integral-electrons-1-day.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "GOES electron rung returned no series")
+    cutoff = now - hours * 3600
+    rows = []
+    skipped_malformed = 0
+    other_band = 0
+    for raw in data:
+        if not isinstance(raw, dict):
+            skipped_malformed += 1
+            continue
+        when = _parse_utc(raw.get("time_tag"))
+        flux = _to_float(raw.get("flux"))
+        if when is None or flux is None:
+            if raw.get("energy") == band:
+                skipped_malformed += 1
+            else:
+                other_band += 1
+            continue
+        if when.timestamp() < cutoff:
+            continue
+        if raw.get("energy") != band:
+            other_band += 1
+            continue
+        rows.append({
+            "time_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "satellite": raw.get("satellite"),
+            "energy_band": raw.get("energy"),
+            "flux_pfu": flux,
+            "provenance": _prov("electron_flux", now,
+                                evidence)})
+    rows.sort(key=lambda r: r["time_utc"])
+    matched = len(rows)
+    latest = rows[-1] if rows else None
+    peak = max(rows, key=lambda r: r["flux_pfu"],
+               default=None)
+    page = rows
+    if matched > limit:
+        stride = matched / float(limit)
+        page = [rows[int(i * stride)] for i in range(limit)]
+        if page[-1] is not latest:
+            page[-1] = latest
+    return {
+        "ok": True, "action": "electron_flux",
+        "energy_band": band, "window_hours": hours,
+        "count": len(page), "matched_in_window": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "other_energy_band_rows": other_band,
+        "latest": latest, "peak": peak,
+        "mean_flux_pfu": (
+            sum(r["flux_pfu"] for r in rows) / matched
+            if matched else None),
+        "samples_at_or_above_charging_threshold": sum(
+            1 for r in rows
+            if r["flux_pfu"] >= _ELECTRON_CHARGING_PFU),
+        "charging_threshold_pfu": _ELECTRON_CHARGING_PFU,
+        "samples": page,
+        "note": "GOES integral electron flux as published "
+                "for the >=2 MeV band (the only band in "
+                "the primary product; other bands refuse "
+                "named, never substituted); the count of "
+                "samples at or above 1000 pfu is derived "
+                "here against the published spacecraft-"
+                "charging alert threshold and labelled "
+                "derived; measured flux only, no "
+                "charging forecast is derived",
+        "provenance": _prov("electron_flux", now, evidence)}
+
+
+def _dst_storm_class_derived(dst_nt: float | None) -> str | None:
+    """Dst storm class; labelled derived, never SWPC's own.
+
+    Thresholds are the standard Dst storm classification
+    (weak -50 < Dst <= -30 nT, moderate -100 < Dst <= -50,
+    strong -200 < Dst <= -100, severe Dst <= -200); above
+    -30 nT is named ``quiet`` here, not an official scale.
+    """
+    if dst_nt is None:
+        return None
+    if dst_nt <= -200.0:
+        return "severe"
+    if dst_nt <= -100.0:
+        return "strong"
+    if dst_nt <= -50.0:
+        return "moderate"
+    if dst_nt <= -30.0:
+        return "weak"
+    return "quiet"
+
+
+def _geomagnetic_dst(days: int, limit: int,
+                     fetch: Callable, now: float,
+                     evidence: str) -> dict:
+    data = fetch(
+        "https://services.swpc.noaa.gov/products/"
+        "kyoto-dst.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError("Kyoto Dst rung returned no series")
+    cutoff = now - days * 86400
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict):
+            skipped_malformed += 1
+            continue
+        when = _parse_utc(raw.get("time_tag"))
+        dst = _to_float(raw.get("dst"))
+        if when is None or dst is None:
+            skipped_malformed += 1
+            continue
+        if when.timestamp() < cutoff:
+            continue
+        rows.append({
+            "time_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "dst_nt": dst,
+            "storm_class_derived":
+                _dst_storm_class_derived(dst),
+            "provenance": _prov("geomagnetic_dst", now,
+                                evidence)})
+    rows.sort(key=lambda r: r["time_utc"])
+    matched = len(rows)
+    latest = rows[-1] if rows else None
+    minimum = min(rows, key=lambda r: r["dst_nt"],
+                  default=None)
+    page = rows
+    if matched > limit:
+        stride = matched / float(limit)
+        page = [rows[int(i * stride)] for i in range(limit)]
+        if page[-1] is not latest:
+            page[-1] = latest
+    return {
+        "ok": True, "action": "geomagnetic_dst",
+        "window_days": days,
+        "count": len(page), "matched_in_window": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": latest, "minimum": minimum,
+        "mean_dst_nt": (
+            sum(r["dst_nt"] for r in rows) / matched
+            if matched else None),
+        "hours_at_or_below_minus_50nt": sum(
+            1 for r in rows if r["dst_nt"] <= -50.0),
+        "latest_storm_class_derived":
+            _dst_storm_class_derived(
+                latest["dst_nt"] if latest else None),
+        "minimum_storm_class_derived":
+            _dst_storm_class_derived(
+                minimum["dst_nt"] if minimum else None),
+        "samples": page,
+        "note": "Kyoto Dst hourly index in nT as published "
+                "by SWPC (quicklook values can be revised "
+                "by Kyoto; the product carries no "
+                "revision flag, named here); storm class "
+                "is derived here from the standard Dst "
+                "thresholds (weak <=-30, moderate <=-50, "
+                "strong <=-100, severe <=-200 nT) and "
+                "labelled derived, quiet above -30 nT "
+                "is not an official scale value",
+        "provenance": _prov("geomagnetic_dst", now,
+                            evidence)}
+
+
+def _fireballs(days: int, limit: int, sort: str,
+               fetch: Callable, now: float,
+               evidence: str) -> dict:
+    # The API page is bounded at 100 newest events; the
+    # day window filters locally and the bound is named
+    # in the result, never silently widened.
+    data = fetch(
+        "https://ssd-api.jpl.nasa.gov/fireball.api"
+        "?limit=100&sort=-date")
+    if not isinstance(data, dict):
+        raise ValueError(
+            "fireball rung returned non-object JSON")
+    fields = data.get("fields")
+    records = data.get("data")
+    if not isinstance(fields, list) \
+            or not isinstance(records, list):
+        raise ValueError(
+            "fireball rung missing fields/data arrays")
+    cutoff = now - days * 86400
+    rows = []
+    skipped_malformed = 0
+    outside_window = 0
+    for raw in records:
+        if not isinstance(raw, list) \
+                or len(raw) != len(fields):
+            skipped_malformed += 1
+            continue
+        item = dict(zip(fields, raw))
+        when = _parse_utc(item.get("date"))
+        if when is None:
+            skipped_malformed += 1
+            continue
+        if when.timestamp() < cutoff:
+            outside_window += 1
+            continue
+        lat = _to_float(item.get("lat"))
+        if lat is not None and item.get("lat-dir") == "S":
+            lat = -lat
+        lon = _to_float(item.get("lon"))
+        if lon is not None and item.get("lon-dir") == "W":
+            lon = -lon
+        rows.append({
+            "date_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "radiated_energy_10e10_j":
+                _to_float(item.get("energy")),
+            "impact_energy_kt":
+                _to_float(item.get("impact-e")),
+            "latitude": lat, "longitude": lon,
+            "altitude_km": _to_float(item.get("alt")),
+            "velocity_km_s": _to_float(item.get("vel")),
+            "provenance": _prov("fireballs", now,
+                                evidence)})
+    if sort == "energy":
+        rows.sort(
+            key=lambda r: (
+                r["impact_energy_kt"] is not None,
+                r["impact_energy_kt"] or 0.0),
+            reverse=True)
+    else:
+        rows.sort(key=lambda r: r["date_utc"],
+                  reverse=True)
+    matched = len(rows)
+    page = rows[:limit]
+    energies = [r["impact_energy_kt"] for r in rows
+                if r["impact_energy_kt"] is not None]
+    return {
+        "ok": True, "action": "fireballs",
+        "window_days": days, "sort": sort,
+        "count": len(page), "matched_in_window": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "outside_window_rows": outside_window,
+        "api_page_bound": 100,
+        "api_total_reported": data.get("count"),
+        "max_impact_energy_kt": (
+            max(energies) if energies else None),
+        "total_impact_energy_kt": (
+            sum(energies) if energies else None),
+        "with_velocity": sum(
+            1 for r in rows
+            if r["velocity_km_s"] is not None),
+        "fireballs": page,
+        "note": "JPL fireball/bolide events as published; "
+                "the API page is bounded at the 100 "
+                "newest events and the day window filters "
+                "that page locally, so a wide window "
+                "cannot see past the bound (named, not "
+                "widened); null velocity/altitude stay "
+                "null, never invented; impact energy is "
+                "JPL's published estimate, not derived "
+                "here",
+        "provenance": _prov("fireballs", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -5365,6 +5671,32 @@ def parse_ask(text: str) -> dict[str, Any]:
     if m:
         return {"action": "satellite_group",
                 "query": m.group(1).strip()}
+    if re.search(r"\b(electron flux|solar electrons?|"
+                 r"charging flux)\b", low):
+        out = {"action": "electron_flux", "hours": 24}
+        h = re.search(r"(?:last|past)\s+(\d+)\s+hours?",
+                      low)
+        if h:
+            out["hours"] = int(h.group(1))
+        return out
+    if re.search(r"\b(dst index|geomagnetic dst|"
+                 r"kyoto dst)\b", low):
+        out = {"action": "geomagnetic_dst", "days": 7}
+        d = re.search(r"(?:last|past)\s+(\d+)\s+days?",
+                      low)
+        if d:
+            out["days"] = int(d.group(1))
+        return out
+    if re.search(r"\b(fireballs?|bolides?)\b", low):
+        out = {"action": "fireballs", "days": 365,
+               "sort": "date"}
+        d = re.search(r"(?:last|past)\s+(\d+)\s+days?",
+                      low)
+        if d:
+            out["days"] = int(d.group(1))
+        if "biggest" in low or "largest" in low:
+            out["sort"] = "energy"
+        return out
     m = re.search(r"\b(?:asteroid detail|asteroid|"
                   r"small body)\s+(.+)$", low)
     if m and "near earth" not in low \
@@ -5672,6 +6004,15 @@ def space_observatory(
                              list(_PROTON_ENERGIES),
                          "satellite_groups":
                              sorted(_SATELLITE_GROUPS),
+                         "electron_hours":
+                             f"1..{MAX_ELECTRON_HOURS}",
+                         "electron_bands":
+                             list(_ELECTRON_BANDS),
+                         "dst_days": f"1..{MAX_DST_DAYS}",
+                         "fireball_days":
+                             f"1..{MAX_FIREBALL_DAYS}",
+                         "fireball_sorts": ["date",
+                                            "energy"],
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -6057,6 +6398,35 @@ def space_observatory(
                     f"1..{MAX_QUERY} chars")
             return _satellite_group(query, limit_v, fetch,
                                     now, evidence)
+        if action == "electron_flux":
+            if not isinstance(query, str) \
+                    or len(query.strip()) > MAX_QUERY:
+                return _bad(
+                    "electron_flux query must be an energy "
+                    f"band string <= {MAX_QUERY} chars")
+            hours_v = _int("hours", hours, 1,
+                           MAX_ELECTRON_HOURS)
+            if isinstance(hours_v, dict):
+                return hours_v
+            return _electron_flux(query, hours_v, limit_v,
+                                  fetch, now, evidence)
+        if action == "geomagnetic_dst":
+            days_v = _int("days", days, 1, MAX_DST_DAYS)
+            if isinstance(days_v, dict):
+                return days_v
+            return _geomagnetic_dst(days_v, limit_v, fetch,
+                                    now, evidence)
+        if action == "fireballs":
+            days_v = _int("days", days, 1,
+                          MAX_FIREBALL_DAYS)
+            if isinstance(days_v, dict):
+                return days_v
+            if sort not in ("date", "energy"):
+                return _bad(
+                    "sort must be 'date' or 'energy', "
+                    f"got {sort!r}")
+            return _fireballs(days_v, limit_v, sort, fetch,
+                              now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -6119,6 +6489,15 @@ def space_observatory(
                 ("solar_regions",
                  lambda: _solar_regions(
                      "", 5, "area", fetch, now, evidence)),
+                ("electron_flux",
+                 lambda: _electron_flux(
+                     "", 24, 5, fetch, now, evidence)),
+                ("geomagnetic_dst",
+                 lambda: _geomagnetic_dst(
+                     7, 5, fetch, now, evidence)),
+                ("fireballs",
+                 lambda: _fireballs(
+                     365, 5, "date", fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -6222,7 +6601,12 @@ def register(registry: Any) -> None:
             "derived NOAA S-scale (NOAA SWPC), solar "
             "active regions as published (NOAA SWPC), "
             "satellite group catalog over a closed "
-            "CelesTrak group allowlist, "
+            "CelesTrak group allowlist, GOES integral "
+            "electron flux with derived charging-"
+            "threshold count (NOAA SWPC), Kyoto Dst "
+            "geomagnetic index with derived storm "
+            "class (NOAA SWPC), fireball/bolide events "
+            "as published (NASA/JPL SSD), "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -6248,6 +6632,9 @@ def register(registry: Any) -> None:
             "'satellite search goes', "
             "'proton flux last 24 hours', 'solar regions', "
             "'satellite group stations', "
+            "'electron flux last 24 hours', "
+            "'dst index last 7 days', "
+            "'fireballs last 365 days', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -6259,7 +6646,8 @@ def register(registry: Any) -> None:
             "asteroid_detail|solar_wind_detail|"
             "station_passes|close_approach_detail|"
             "flare_activity|satellite_search|proton_flux|"
-            "solar_regions|satellite_group|ask."),
+            "solar_regions|satellite_group|electron_flux|"
+            "geomagnetic_dst|fireballs|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -6298,6 +6686,9 @@ def register(registry: Any) -> None:
             "proton_flux": Capability.NET_OUT,
             "solar_regions": Capability.NET_OUT,
             "satellite_group": Capability.NET_OUT,
+            "electron_flux": Capability.NET_OUT,
+            "geomagnetic_dst": Capability.NET_OUT,
+            "fireballs": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -6328,7 +6719,10 @@ def register(registry: Any) -> None:
                         "space.satellite_search",
                         "space.proton_flux",
                         "space.solar_regions",
-                        "space.satellite_group"],
+                        "space.satellite_group",
+                        "space.electron_flux",
+                        "space.geomagnetic_dst",
+                        "space.fireballs"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -6366,8 +6760,9 @@ def register(registry: Any) -> None:
                      "energy band for proton_flux "
                      "(>=10 MeV default), region filter "
                      "for solar_regions, or closed-"
-                     "allowlist group for satellite_group "
-                     "(<=200 chars)",
+                     "allowlist group for satellite_group, "
+                     "energy band for electron_flux "
+                     "(>=2 MeV only) (<=200 chars)",
             "text": "str — plain words for ask",
             "latitude": "float — observer -90..90",
             "longitude": "float — observer -180..180",
@@ -6385,7 +6780,8 @@ def register(registry: Any) -> None:
                            "0.001..0.5",
             "sort": "str — neo/comets/conjunctions sort "
                     "date|dist (dist = closest); "
-                    "solar_regions sort area|spots|region",
+                    "solar_regions sort area|spots|region; "
+                    "fireballs sort date|energy",
             "norad_id": "int — satellite NORAD id 1..999999",
             "launch_id": "str — Launch Library launch UUID",
         },
@@ -6423,7 +6819,10 @@ def register(registry: Any) -> None:
                   "satellite search goes",
                   "proton flux last 24 hours",
                   "solar regions",
-                  "satellite group stations"],
+                  "satellite group stations",
+                  "electron flux last 24 hours",
+                  "dst index last 7 days",
+                  "fireballs last 365 days"],
     )
     def space_observatory_tool(
             action: str = "status", query: str = "",
