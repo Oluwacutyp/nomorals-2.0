@@ -384,6 +384,7 @@ ARENA_FLOOR_COMMANDS: tuple[str, ...] = (
     'arena_floor_withdraw', 'arena_floor_safe',
     'arena_floor_rob', 'arena_floor_shoot', 'arena_floor_fish',
     'arena_floor_mine', 'arena_floor_grant',
+    'arena_floor_military', 'arena_floor_hire', 'arena_floor_armoury', 'arena_floor_clash', 'arena_floor_bankheist', 'arena_floor_bail', 'arena_floor_lockdown', 'arena_floor_patrol',
 )
 DESIGN_COMMANDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
@@ -1480,6 +1481,14 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_floor_fish': (0, None),  # /arena_floor_fish · /arena floor_fish
     'arena_floor_mine': (0, None),  # /arena_floor_mine · /arena floor_mine
     'arena_floor_grant': (0, None),  # /arena_floor_grant · /arena floor_grant
+    'arena_floor_military': (0, None),  # /arena_floor_military · /arena floor_military
+    'arena_floor_hire': (0, None),  # /arena_floor_hire · /arena floor_hire
+    'arena_floor_armoury': (0, None),  # /arena_floor_armoury · /arena floor_armoury
+    'arena_floor_clash': (0, None),  # /arena_floor_clash · /arena floor_clash
+    'arena_floor_bankheist': (0, None),  # /arena_floor_bankheist · /arena floor_bankheist
+    'arena_floor_bail': (0, None),  # /arena_floor_bail · /arena floor_bail
+    'arena_floor_lockdown': (0, None),  # /arena_floor_lockdown · /arena floor_lockdown
+    'arena_floor_patrol': (0, None),  # /arena_floor_patrol · /arena floor_patrol
     'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
     'design_identity': (0, None),  # /design_identity [season]
     'design_card': (0, None),  # /design_card [kind|season] [title...]

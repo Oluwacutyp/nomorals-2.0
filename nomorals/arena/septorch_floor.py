@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 __all__ = ["Floor", "parse_floor_text", "FLOOR_COMMANDS",
-           "SHOP", "COUNTRIES", "ASSETS"]
+           "SHOP", "COUNTRIES", "ASSETS", "UNITS", "ARSENAL"]
 
 ASSETS: dict[str, dict[str, Any]] = {
     "BTC": {"name": "Bitcoin", "market": "crypto", "icon": "₿"},
@@ -126,7 +126,60 @@ FLOOR_COMMANDS = (
     "rent", "nuke", "bunker", "heal", "treatment", "discharge",
     "support", "tickets", "wallet", "deposit", "withdraw",
     "safe", "rob", "shoot", "fish", "mine", "grant",
+    "military", "hire", "armoury", "clash", "bankheist",
+    "bail", "lockdown", "patrol",
 )
+
+# Recruitment balanced to Devon economy (gun 15k, vest 12k,
+# penthouse 450k): Septorch stats kept, prices scaled so a
+# full HQ is a season goal, not a wallet rounding error.
+# safecracker Septorch 25m -> 2.5m here (still elite).
+UNITS: dict[str, dict[str, Any]] = {
+    "bodyguard": {"name": "Bodyguards", "icon": "🕴️", "price": 12000,
+                  "atk": 8, "def": 24, "cap": 50, "upkeep": 300,
+                  "loot_cap": 0},
+    "militant": {"name": "Militants", "icon": "🪖", "price": 24000,
+                 "atk": 26, "def": 16, "cap": 50, "upkeep": 600,
+                 "loot_cap": 2000},
+    "pmc": {"name": "Private Military", "icon": "🎖️", "price": 68000,
+            "atk": 68, "def": 58, "cap": 30, "upkeep": 1700,
+            "loot_cap": 6000},
+    "safecracker": {"name": "Safe Crackers", "icon": "🔓",
+                    "price": 2_500_000, "atk": 120, "def": 40,
+                    "cap": 15, "upkeep": 25000, "loot_cap": 0},
+}
+_UNIT_ALIASES = {"bodyguards": "bodyguard", "militants": "militant",
+                 "private": "pmc", "mercenary": "pmc",
+                 "mercenaries": "pmc", "safecrackers": "safecracker",
+                 "cracker": "safecracker", "crackers": "safecracker"}
+
+ARSENAL: dict[str, dict[str, Any]] = {
+    "railgun": {"name": "Plasma Railgun", "icon": "⚡", "price": 5_000_000,
+                "atk": 4000, "def": 1000, "cap": 5},
+    "emp": {"name": "Orbital EMP Cannon", "icon": "🔋", "price": 8_000_000,
+            "atk": 3000, "def": 3000, "cap": 3},
+    "mech": {"name": "Quantum Exo-Mech Suit", "icon": "🦾",
+             "price": 15_000_000, "atk": 6000, "def": 6000, "cap": 2},
+    "apc": {"name": "Armored Tactical APC", "icon": "🚙",
+            "price": 3_000_000, "atk": 1500, "def": 3500, "cap": 5},
+    "gunship": {"name": "Stealth Attack Gunship", "icon": "🚁",
+                "price": 12_000_000, "atk": 7000, "def": 3000, "cap": 3},
+    "hovertank": {"name": "Titan Siege Hover-Tank", "icon": "🤖",
+                  "price": 20_000_000, "atk": 9000, "def": 9000, "cap": 2},
+    "antimatter": {"name": "Singularity Antimatter Cannon", "icon": "🕳️",
+                   "price": 50_000_000, "atk": 20000, "def": 5000, "cap": 2},
+    "satellite": {"name": "Kinetic Orbital Strike Satellite", "icon": "🛰️",
+                  "price": 100_000_000, "atk": 30000, "def": 10000, "cap": 1},
+    "dreadnought": {"name": "Quantum Stealth Dreadnought", "icon": "🚀",
+                    "price": 250_000_000, "atk": 60000, "def": 40000,
+                    "cap": 1},
+}
+_ARMOURY_NAMES = ["Street Kit", "Omega Singularity Command Arsenal"]
+_BAIL = 500_000  # 5000 diamonds in Septorch; coins here, named
+_COOLDOWNS = {"rob": 60, "clash": 1800, "bankheist": 3600,
+              "shoot": 60}
+_LOCKDOWN_BLOCKED = ("rob", "clash", "bankheist", "shoot", "nuke")
+
 
 _ICU_SECONDS = 20 * 60
 _ICU_BILL = 4  # diamonds in Septorch; coins here, named
@@ -190,6 +243,20 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
     if re.search(r"\bnuke\b.*\b(group|chat|everyone|them)\b", low) \
             or low in ("nuke", "launch the nuke", "detonate"):
         return "nuke", []
+    m = re.search(r"\bhire\s+(\d+)\s+(\w+)", low)
+    if m:
+        unit = _UNIT_ALIASES.get(m.group(2), m.group(2))
+        if unit in UNITS:
+            return "hire", [unit, m.group(1)]
+    m = re.search(r"\bclash\s+(?:with\s+)?(@\S+)", raw)
+    if m:
+        return "clash", [m.group(1)]
+    if re.search(r"\b(bank\s*heist|rob\s+the\s+bank)\b", low):
+        return "bankheist", []
+    if re.search(r"\b(military|army|forces)\b.*\b(hq|status|show)?\b",
+                 low) and low.split()[0] in (
+            "military", "army", "show", "open", "check"):
+        return "military", []
     if low.startswith("support "):
         return "support", raw.split()[1:]
     if re.search(r"\b(show|open|check)\b.*\b(shop|market|"
@@ -265,11 +332,12 @@ class Floor:
                     data.setdefault("tickets", [])
                     data.setdefault("receipts", {})
                     data.setdefault("demand", {})
+                    data.setdefault("lockdown", {})
                     return data
             except (OSError, ValueError):
                 pass
         return {"players": {}, "tickets": [], "receipts": {},
-                "demand": {}}
+                "demand": {}, "lockdown": {}}
 
     def _save(self, tenant: str, state: dict[str, Any]) -> None:
         path = self._path(tenant)
@@ -281,14 +349,31 @@ class Floor:
 
     @staticmethod
     def _player(state: dict[str, Any], member: str) -> dict:
-        return state["players"].setdefault(str(member), {
+        player = state["players"].setdefault(str(member), {
             "wallet": 0, "bank": 0, "safe": 0, "items": {},
             "positions": [], "land": {}, "estates": [],
             "insurance_claims": 0, "bunker_hp": 0,
             "in_bunker": False, "icu_until": 0.0,
             "rent_last": 0.0, "vest_hits": 0,
             "bodyguard_hits": 0, "ammo": 0, "jailed_until": 0.0,
+            "forces": {}, "arsenal": {}, "armoury_level": 0,
+            "upkeep_last": 0.0,
+            "clash": {"wins": 0, "losses": 0, "looted": 0,
+                      "lost": 0},
+            "cooldowns": {}, "watchlist_until": 0.0,
+            "deposit_blacklist_until": 0.0, "busts": 0,
+            "frozen": False,
         })
+        for key, default in (
+                ("forces", {}), ("arsenal", {}),
+                ("armoury_level", 0), ("upkeep_last", 0.0),
+                ("clash", {"wins": 0, "losses": 0, "looted": 0,
+                           "lost": 0}),
+                ("cooldowns", {}), ("watchlist_until", 0.0),
+                ("deposit_blacklist_until", 0.0), ("busts", 0),
+                ("frozen", False)):
+            player.setdefault(key, default)
+        return player
 
     def _prices(self, now: float) -> tuple[dict[str, float],
                                             float]:
@@ -340,15 +425,23 @@ class Floor:
             if player["icu_until"] > now and command not in (
                     "heal", "treatment", "discharge", "wallet",
                     "support", "tickets", "shop", "crypto",
-                    "forex", "stocks", "portfolio"):
+                    "forex", "stocks", "portfolio", "military",
+                    "bail", "lockdown", "patrol"):
                 return self._no(
                     command,
                     "🏥 You are in the ICU — games, trading, "
                     "heists, mining and work are locked while "
                     f"recovering ({int(player['icu_until'] - now)}s "
                     "left). Type .treatment to discharge.")
+            gate = self._gates(state, player, command, now)
+            if gate is not None:
+                self._save(tenant, state)
+                return gate
             out = handler(state, player, member, args, role=role,
                           now=now)
+            if out.get("ok") and command in _COOLDOWNS:
+                player["cooldowns"][command] = \
+                    now + _COOLDOWNS[command]
             if op_id and out.get("ok"):
                 state["receipts"][op_id] = {
                     k: out[k] for k in ("ok", "command", "reply",
@@ -910,10 +1003,33 @@ class Floor:
                             {"blocked_by": "vest"})
         loot = target["wallet"] // 10
         target["wallet"] -= loot
+        vault = {}
+        if len(args) > 1 and args[1].lower() == "vault":
+            crackers = int(player["forces"].get("safecracker") or 0)
+            if not crackers:
+                vault = {"attempted": False,
+                         "reason": "no safecrackers hired"}
+            elif target["safe"] <= 0:
+                vault = {"attempted": True, "cracked": False,
+                         "taken": 0}
+            else:
+                chance = min(0.90, crackers * 0.08 + min(
+                    0.30, (target["wallet"] + target["bank"]
+                           + target["safe"]) / 1e9))
+                cracked = self._roll("vault", member, name, now) \
+                    < chance
+                taken = min(target["safe"],
+                            crackers * 100_000) if cracked else 0
+                target["safe"] -= taken
+                loot += taken
+                vault = {"attempted": True, "chance": chance,
+                         "cracked": cracked, "taken": taken}
         player["wallet"] += loot
         return self._ok("rob", f"💸 Robbed @{name} ₦{loot:,} "
-                        "(bank/safe untouched)",
-                        {"loot": loot})
+                        "(bank untouched"
+                        + (f", vault +₦{vault.get('taken', 0):,})"
+                           if vault.get("cracked") else ")"),
+                        {"loot": loot, "vault": vault})
 
     def _gather(self, player, item, base, now, command):
         if not player["items"].get(item):
@@ -935,6 +1051,518 @@ class Floor:
     def _cmd_mine(self, state, player, member, args, *, role,
                   now):
         return self._gather(player, "pickaxe", 3000, now, "mine")
+
+    # ── military / lockdown / heist (wave2) ──────────────────
+    @staticmethod
+    def _fmt_left(seconds: float) -> str:
+        seconds = max(0, int(seconds))
+        if seconds >= 86400:
+            return f"{seconds // 86400}d {(seconds % 86400) // 3600}h"
+        if seconds >= 3600:
+            return f"{seconds // 3600}h {(seconds % 3600) // 60}m"
+        if seconds >= 60:
+            return f"{seconds // 60}m {seconds % 60}s"
+        return f"{seconds}s"
+
+    def _gates(self, state, player, command, now):
+        if command == "deposit" and \
+                player["deposit_blacklist_until"] > now:
+            return self._no(
+                command, "🚫 Bank deposit blacklist — FBI sanction, "
+                f"{self._fmt_left(player['deposit_blacklist_until'] - now)}"
+                " left.")
+        if player["jailed_until"] > now and command not in (
+                "bail", "support", "tickets", "wallet", "military",
+                "lockdown", "patrol", "heal", "treatment",
+                "discharge"):
+            return self._no(
+                command, "🔒 Cyber-jail — "
+                f"{self._fmt_left(player['jailed_until'] - now)} left. "
+                f".bail costs ₦{_BAIL:,} (ally can pay).")
+        lockdown = state.get("lockdown") or {}
+        if command in _LOCKDOWN_BLOCKED and \
+                float(lockdown.get("until") or 0) > now:
+            return self._no(
+                command, "🚨 Warden Martial Law lockdown — "
+                f"{self._fmt_left(float(lockdown['until']) - now)} "
+                "left. Rob/clash/heist/shoot/nuke barred.")
+        until = float(player["cooldowns"].get(command) or 0)
+        if command in _COOLDOWNS and until > now:
+            patrol = " Cyber Police patrolling." \
+                if self._patrolling(now) else ""
+            return self._no(
+                command, f"⏳ {command} cooldown — "
+                f"{self._fmt_left(until - now)} left.{patrol}")
+        return None
+
+    @staticmethod
+    def _patrolling(now: float) -> bool:
+        """Cyber Police patrol window: 10m every hour, public."""
+        return int(now) % 3600 < 600
+
+    def _strength(self, player) -> dict[str, Any]:
+        mult = 1.0 + 0.15 * int(player["armoury_level"])
+        breakdown, atk, dfn = {}, 0, 0
+        for unit, meta in UNITS.items():
+            n = int(player["forces"].get(unit) or 0)
+            if n:
+                breakdown[unit] = {"count": n,
+                                   "atk": n * meta["atk"],
+                                   "def": n * meta["def"]}
+                atk += n * meta["atk"]
+                dfn += n * meta["def"]
+        for item, meta in ARSENAL.items():
+            n = int(player["arsenal"].get(item) or 0)
+            if n:
+                breakdown[item] = {"count": n,
+                                   "atk": n * meta["atk"],
+                                   "def": n * meta["def"]}
+                atk += n * meta["atk"]
+                dfn += n * meta["def"]
+        gear_atk = int(player["items"].get("gun") or 0) * 50
+        gear_def = player["vest_hits"] * 20 \
+            + player["bodyguard_hits"] * 30
+        if gear_atk or gear_def:
+            breakdown["gear"] = {"atk": gear_atk, "def": gear_def}
+        attack = int((atk + gear_atk) * mult)
+        defense = int((dfn + gear_def) * mult)
+        return {"attack": attack, "defense": defense,
+                "total": attack + defense, "breakdown": breakdown,
+                "armoury_multiplier": mult,
+                "formula": "(units+arsenal+gear) x "
+                           f"{mult:.2f} armoury"}
+
+    def _upkeep_day(self, player) -> int:
+        return sum(int(player["forces"].get(u) or 0) * m["upkeep"]
+                   for u, m in UNITS.items())
+
+    def _collect_upkeep(self, player, now) -> dict[str, Any]:
+        """Daily upkeep wallet->bank; unpaid units desert, named."""
+        if not player["upkeep_last"]:
+            player["upkeep_last"] = now
+            return {"upkeep_paid": 0, "deserted": {}}
+        days = int((now - player["upkeep_last"]) // 86400)
+        if days <= 0:
+            return {"upkeep_paid": 0, "deserted": {}}
+        due = self._upkeep_day(player) * days
+        paid = min(due, player["wallet"] + player["bank"])
+        from_wallet = min(paid, player["wallet"])
+        player["wallet"] -= from_wallet
+        player["bank"] -= paid - from_wallet
+        deserted = {}
+        if paid < due and due:
+            ratio = paid / due
+            for unit in list(player["forces"]):
+                n = int(player["forces"][unit])
+                keep = int(n * ratio)
+                if keep < n:
+                    deserted[unit] = n - keep
+                    player["forces"][unit] = keep
+        player["upkeep_last"] += days * 86400
+        return {"upkeep_paid": paid, "upkeep_due": due,
+                "deserted": deserted}
+
+    def _cmd_military(self, state, player, member, args, *, role,
+                      now):
+        upkeep = self._collect_upkeep(player, now)
+        s = self._strength(player)
+        cash = player["wallet"] + player["bank"]
+        lines = ["🎖️ CITIZEN MILITARY HQ",
+                 f"💰 Available Cash (Wallet + Bank): ₦{cash:,}",
+                 "📊 DEPLOYED FORCES"]
+        for unit, meta in UNITS.items():
+            n = int(player["forces"].get(unit) or 0)
+            lines.append(f"{meta['icon']} {meta['name']}: "
+                         f"{n}/{meta['cap']} · ATK {meta['atk']} "
+                         f"DEF {meta['def']} · hire "
+                         f"₦{meta['price']:,} · upkeep "
+                         f"₦{meta['upkeep']:,}/day")
+        lvl = int(player["armoury_level"])
+        lines.append(f"🔫 Armoury: Level {lvl}/20 "
+                     f"({s['armoury_multiplier']:.2f}x)")
+        arsenal = " | ".join(
+            f"{m['icon']} {m['name']}: "
+            f"{int(player['arsenal'].get(k) or 0)}/{m['cap']}"
+            for k, m in ARSENAL.items())
+        lines.append(f"⚡ Sci-Fi Arsenal: {arsenal}")
+        lines.append(f"⚔️ Attack {s['attack']:,} · 🛡️ Defense "
+                     f"{s['defense']:,} · 🔥 Total {s['total']:,}")
+        lines.append(f"🧮 {s['formula']}")
+        rec = player["clash"]
+        lines.append(f"🏆 Clash W{rec['wins']} L{rec['losses']} · "
+                     f"looted ₦{rec['looted']:,} · lost "
+                     f"₦{rec['lost']:,}")
+        lines.append(f"💸 Upkeep ₦{self._upkeep_day(player):,}/day"
+                     + (f" · paid ₦{upkeep['upkeep_paid']:,}"
+                        if upkeep["upkeep_paid"] else ""))
+        if upkeep["deserted"]:
+            lines.append(f"🏃 Deserted (unpaid upkeep): "
+                         f"{upkeep['deserted']}")
+        lines.append("📌 .hire pmc 5 · .armoury upgrade · "
+                     ".clash @user · .rob @user vault · .bankheist")
+        rows = [{"id": f"floor:hire:{u}",
+                 "label": f"{m['icon']} Hire {m['name']}",
+                 "blurb": f"₦{m['price']:,} ATK{m['atk']} "
+                          f"DEF{m['def']} cap{m['cap']}"}
+                for u, m in UNITS.items()]
+        rows += [{"id": "floor:armoury", "label": "🔫 Armoury"},
+                 {"id": "floor:clash", "label": "⚔️ Clash"},
+                 {"id": "floor:bankheist", "label": "🏦 Bank Heist"}]
+        result = {"cash": cash, "forces": dict(player["forces"]),
+                  "arsenal": dict(player["arsenal"]),
+                  "armoury_level": lvl,
+                  "armoury_multiplier": s["armoury_multiplier"],
+                  "strength": s, "record": dict(rec),
+                  "upkeep_day": self._upkeep_day(player), **upkeep}
+        return self._ok("military", "\n".join(lines), result,
+                        menu=_menu("Military HQ", rows))
+
+    def _cmd_hire(self, state, player, member, args, *, role, now):
+        if not args:
+            return self._no("hire", ".hire bodyguard|militant|pmc|"
+                            "safecracker <count>")
+        unit = _UNIT_ALIASES.get(args[0].lower(), args[0].lower())
+        if unit not in UNITS:
+            return self._no("hire", f"unknown unit {args[0]} — "
+                            + ", ".join(UNITS))
+        count = _amount(args[1]) if len(args) > 1 else 1
+        meta = UNITS[unit]
+        have = int(player["forces"].get(unit) or 0)
+        if not count or count <= 0:
+            return self._no("hire", "count must be positive")
+        if have + count > meta["cap"]:
+            return self._no(
+                "hire", f"{meta['name']} cap {meta['cap']} — "
+                f"you hold {have}, can hire {meta['cap'] - have}")
+        cost = count * meta["price"]
+        if cost > player["wallet"] + player["bank"]:
+            return self._no("hire", f"₦{cost:,} needed, cash "
+                            f"₦{player['wallet'] + player['bank']:,}")
+        from_wallet = min(cost, player["wallet"])
+        player["wallet"] -= from_wallet
+        player["bank"] -= cost - from_wallet
+        player["forces"][unit] = have + count
+        if not player["upkeep_last"]:
+            player["upkeep_last"] = now
+        return self._ok(
+            "hire", f"{meta['icon']} Hired {count} {meta['name']} "
+            f"₦{cost:,} · {have + count}/{meta['cap']} · upkeep "
+            f"+₦{count * meta['upkeep']:,}/day",
+            {"unit": unit, "count": count, "cost": cost,
+             "forces": dict(player["forces"]),
+             "upkeep_day": self._upkeep_day(player)})
+
+    def _cmd_armoury(self, state, player, member, args, *, role,
+                     now):
+        verb = args[0].lower() if args else "status"
+        if verb == "upgrade":
+            lvl = int(player["armoury_level"])
+            if lvl >= 20:
+                return self._no("armoury",
+                                "armoury max Level 20/20 (4.00x)")
+            cost = int(50_000 * (1.35 ** lvl))
+            if cost > player["wallet"] + player["bank"]:
+                return self._no("armoury", f"upgrade ₦{cost:,}, "
+                                "cash short")
+            from_wallet = min(cost, player["wallet"])
+            player["wallet"] -= from_wallet
+            player["bank"] -= cost - from_wallet
+            player["armoury_level"] = lvl + 1
+            mult = 1.0 + 0.15 * (lvl + 1)
+            return self._ok(
+                "armoury", f"🔫 Armoury Level {lvl + 1}/20 "
+                f"({mult:.2f}x) · ₦{cost:,}",
+                {"armoury_level": lvl + 1,
+                 "armoury_multiplier": mult, "cost": cost})
+        if verb == "buy":
+            item = args[1].lower() if len(args) > 1 else ""
+            if item not in ARSENAL:
+                return self._no("armoury", "arsenal: "
+                                + ", ".join(ARSENAL))
+            count = _amount(args[2]) if len(args) > 2 else 1
+            meta = ARSENAL[item]
+            have = int(player["arsenal"].get(item) or 0)
+            if not count or count <= 0:
+                return self._no("armoury", "count positive")
+            if have + count > meta["cap"]:
+                return self._no(
+                    "armoury", f"{meta['name']} cap {meta['cap']} "
+                    f"— you hold {have}")
+            cost = count * meta["price"]
+            if cost > player["wallet"] + player["bank"]:
+                return self._no("armoury", f"₦{cost:,} needed")
+            from_wallet = min(cost, player["wallet"])
+            player["wallet"] -= from_wallet
+            player["bank"] -= cost - from_wallet
+            player["arsenal"][item] = have + count
+            return self._ok(
+                "armoury", f"{meta['icon']} {meta['name']} "
+                f"{have + count}/{meta['cap']} · ₦{cost:,}",
+                {"item": item, "count": count, "cost": cost,
+                 "arsenal": dict(player["arsenal"])})
+        return self._cmd_military(state, player, member, [],
+                                  role=role, now=now)
+
+    @staticmethod
+    def _roll(*parts) -> float:
+        digest = hashlib.sha256(
+            ":".join(str(p) for p in parts).encode()).hexdigest()
+        return int(digest[:12], 16) / float(16 ** 12)
+
+    def _casualties(self, player, rate: float) -> dict:
+        lost = {}
+        for unit in list(player["forces"]):
+            n = int(player["forces"][unit])
+            dead = int(n * rate)
+            if dead:
+                lost[unit] = dead
+                player["forces"][unit] = n - dead
+        return lost
+
+    def _cmd_clash(self, state, player, member, args, *, role, now):
+        name, target = self._target(state, args)
+        if target is None or name == member:
+            return self._no("clash", ".clash @member")
+        self._collect_upkeep(player, now)
+        self._collect_upkeep(target, now)
+        if target["in_bunker"] and target["bunker_hp"] > 0:
+            target["bunker_hp"] -= 1
+            return self._ok(
+                "clash", f"🛡️ @{name} sheltered in bunker — clash "
+                "blocked, bunker HP spent.",
+                {"blocked_by": "bunker", "won": False,
+                 "win_probability": 0.0, "loot": 0,
+                 "loot_cap": 0, "safecrack": {},
+                 "record": dict(player["clash"])})
+        atk = self._strength(player)
+        dfn = self._strength(target)
+        # bodyguards/vest already in defense breakdown; sequence:
+        # strength ratio -> transparent odds -> seeded roll.
+        a, d = atk["attack"], max(1, dfn["defense"])
+        prob = min(0.97, max(0.03, a / (a + d)))
+        roll = self._roll("clash", member, name, now)
+        won = roll < prob
+        loot_cap = 50_000 + sum(
+            int(player["forces"].get(u) or 0) * m["loot_cap"]
+            for u, m in UNITS.items())
+        loot = reimbursed = 0
+        safecrack: dict[str, Any] = {"attempted": False}
+        if won:
+            pool = target["wallet"] + target["bank"]
+            loot = min(loot_cap, pool // 4)
+            from_wallet = min(loot, target["wallet"])
+            target["wallet"] -= from_wallet
+            target["bank"] -= loot - from_wallet
+            crackers = int(player["forces"].get("safecracker") or 0)
+            if crackers and target["safe"] > 0:
+                net_worth = pool + target["safe"]
+                chance = min(0.90, crackers * 0.08
+                             + min(0.30, net_worth / 1e9))
+                cracked = self._roll("crack", member, name, now) \
+                    < chance
+                safecrack = {"attempted": True, "chance": chance,
+                             "cracked": cracked, "taken": 0}
+                if cracked:
+                    taken = min(target["safe"],
+                                loot_cap + crackers * 100_000)
+                    target["safe"] -= taken
+                    loot += taken
+                    safecrack["taken"] = taken
+            if loot and target["insurance_claims"] > 0:
+                reimbursed = int(loot * 0.8)
+                target["insurance_claims"] -= 1
+                target["wallet"] += reimbursed
+            player["wallet"] += loot
+            player["clash"]["wins"] += 1
+            player["clash"]["looted"] += loot
+            target["clash"]["losses"] += 1
+            target["clash"]["lost"] += loot - reimbursed
+            if d < a * 0.25:
+                target["icu_until"] = now + _ICU_SECONDS
+            casualties = {"attacker": self._casualties(player, 0.02),
+                          "defender": self._casualties(target, 0.10)}
+        else:
+            player["clash"]["losses"] += 1
+            target["clash"]["wins"] += 1
+            casualties = {"attacker": self._casualties(player, 0.10),
+                          "defender": self._casualties(target, 0.02)}
+        reply = (f"⚔️ CLASH @{name}: {'VICTORY' if won else 'DEFEAT'}"
+                 f" · ATK {a:,} vs DEF {d:,} · win odds "
+                 f"{prob * 100:.0f}% (roll {roll:.2f}) · loot "
+                 f"₦{loot:,} (cap ₦{loot_cap:,})"
+                 + (f" · insurance reimbursed ₦{reimbursed:,}"
+                    if reimbursed else "")
+                 + (f" · safe cracked +₦{safecrack.get('taken', 0):,}"
+                    if safecrack.get("cracked") else ""))
+        return self._ok("clash", reply, {
+            "won": won, "win_probability": prob, "roll": roll,
+            "attack": a, "defense": d, "loot": loot,
+            "loot_cap": loot_cap,
+            "insurance_reimbursed": reimbursed,
+            "safecrack": safecrack, "casualties": casualties,
+            "record": dict(player["clash"])})
+
+    def _cmd_bankheist(self, state, player, member, args, *, role,
+                       now):
+        if player["watchlist_until"] > now:
+            return self._no(
+                "bankheist", "👁️ FBI watchlist — heists barred, "
+                f"{self._fmt_left(player['watchlist_until'] - now)}"
+                " left.")
+        if player["ammo"] <= 0:
+            return self._no("bankheist",
+                            "need a gun — .buy gun first")
+        s = self._strength(player)
+        crackers = int(player["forces"].get("safecracker") or 0)
+        # Transparent fairness: every term named in the receipt.
+        bust = 0.35
+        terms = {"base": 0.35}
+        gear = -0.05 if player["vest_hits"] else 0.0
+        forces = -min(0.15, s["attack"] / 200_000)
+        crack = -min(0.10, crackers * 0.01)
+        patrol = 0.15 if self._patrolling(now) else 0.0
+        watch = 0.10 if player["busts"] else 0.0
+        terms.update({"vest": gear, "forces": forces,
+                      "safecrackers": crack, "patrol": patrol,
+                      "prior_busts": watch})
+        bust = min(0.80, max(0.05, bust + gear + forces + crack
+                             + patrol + watch))
+        roll = self._roll("heist", member, now,
+                          player["wallet"], player["busts"])
+        if roll >= bust:
+            loot = 200_000 + min(5_000_000, s["attack"] * 10) \
+                + crackers * 100_000
+            player["wallet"] += loot
+            return self._ok(
+                "bankheist",
+                f"🏦 BANK HEIST SUCCESS +₦{loot:,} · bust odds "
+                f"were {bust * 100:.0f}% (roll {roll:.2f})",
+                {"busted": False, "loot": loot,
+                 "bust_probability": bust, "roll": roll,
+                 "terms": terms})
+        # FBI bust sequence, graded fairness: first bust strips
+        # cash+weapons and freezes property; repeat bust while
+        # sanctioned strips property too. Every leg receipted.
+        player["busts"] += 1
+        repeat = player["busts"] > 1
+        forfeited = {"wallet": player["wallet"],
+                     "bank": player["bank"],
+                     "weapons": int(player["items"].get("gun") or 0),
+                     "ammo": player["ammo"],
+                     "land_plots": 0, "estates": 0,
+                     "property_frozen": not repeat}
+        player["wallet"] = 0
+        player["bank"] = 0
+        player["items"]["gun"] = 0
+        player["ammo"] = 0
+        if repeat:
+            forfeited["land_plots"] = sum(player["land"].values())
+            forfeited["estates"] = len(player["estates"])
+            player["land"] = {}
+            player["estates"] = []
+        player["frozen"] = not repeat
+        player["watchlist_until"] = now + 7 * 86400
+        player["deposit_blacklist_until"] = now + 86400
+        player["jailed_until"] = now + 1800
+        player["icu_until"] = now + _ICU_SECONDS
+        reply = ("🚨 FBI BUST — laser grid ambush at the vault!\n"
+                 f"💸 Forfeited wallet ₦{forfeited['wallet']:,} + "
+                 f"bank ₦{forfeited['bank']:,} + weapons "
+                 f"{forfeited['weapons']}"
+                 + (" + all properties stripped (repeat bust)"
+                    if repeat else
+                    " · properties frozen, not deleted (first bust)")
+                 + f"\n👁️ FBI watchlist 7d · 🚫 deposit blacklist "
+                 f"24h · 🔒 cyber-jail 30m (bail ₦{_BAIL:,}) · "
+                 f"🏥 ICU 20m · bust odds were {bust * 100:.0f}% "
+                 f"(roll {roll:.2f})")
+        return self._ok("bankheist", reply, {
+            "busted": True, "bust_probability": bust, "roll": roll,
+            "terms": terms, "forfeited": forfeited,
+            "watchlist_until": player["watchlist_until"],
+            "deposit_blacklist_until":
+                player["deposit_blacklist_until"],
+            "jailed_until": player["jailed_until"],
+            "icu_until": player["icu_until"], "bail": _BAIL})
+
+    def _cmd_bail(self, state, player, member, args, *, role, now):
+        target_name = args[0].lstrip("@") if args else member
+        target = self._player(state, target_name)
+        if target["jailed_until"] <= now:
+            return self._ok("bail", f"🔓 @{target_name} not jailed.",
+                            {"bailed": target_name, "bail": 0})
+        if player["wallet"] + player["bank"] < _BAIL:
+            return self._no("bail", f"bail ₦{_BAIL:,} — cash "
+                            f"₦{player['wallet'] + player['bank']:,}")
+        from_wallet = min(_BAIL, player["wallet"])
+        player["wallet"] -= from_wallet
+        player["bank"] -= _BAIL - from_wallet
+        target["jailed_until"] = 0.0
+        return self._ok(
+            "bail", f"🔓 @{target_name} bailed out · ₦{_BAIL:,} "
+            "(watchlist/blacklist/ICU still run their timers)",
+            {"bailed": target_name, "bail": _BAIL})
+
+    def _cmd_lockdown(self, state, player, member, args, *, role,
+                      now):
+        verb = args[0].lower() if args else "status"
+        lockdown = state.setdefault("lockdown", {})
+        until = float(lockdown.get("until") or 0)
+        if verb in ("on", "start", "declare"):
+            if role not in ("group_owner", "admin", "owner",
+                            "warden"):
+                return self._no(
+                    "lockdown", "🛡️ Warden authority required — "
+                    "group owner/admin declares Martial Law.")
+            minutes = _amount(args[1]) if len(args) > 1 else 60
+            if not minutes or minutes <= 0 or minutes > 1440:
+                return self._no("lockdown",
+                                ".lockdown on <minutes 1-1440>")
+            lockdown.update({"until": now + minutes * 60,
+                             "by": member, "declared": now})
+            return self._ok(
+                "lockdown", f"🚨 WARDEN MARTIAL LAW — lockdown "
+                f"{minutes}m. Rob/clash/heist/shoot/nuke barred.",
+                {"active": True, "remaining": minutes * 60,
+                 "until": lockdown["until"], "by": member})
+        if verb in ("off", "lift", "end"):
+            if role not in ("group_owner", "admin", "owner",
+                            "warden"):
+                return self._no("lockdown",
+                                "🛡️ Warden authority required.")
+            lockdown.update({"until": 0.0, "by": member})
+            return self._ok("lockdown",
+                            "✅ Martial Law lifted by Warden.",
+                            {"active": False, "remaining": 0})
+        active = until > now
+        return self._ok(
+            "lockdown",
+            ("🚨 Martial Law lockdown — "
+             f"{self._fmt_left(until - now)} left, declared by "
+             f"@{lockdown.get('by')}" if active
+             else "✅ No lockdown. Streets open."),
+            {"active": active,
+             "remaining": max(0.0, until - now),
+             "by": lockdown.get("by")})
+
+    def _cmd_patrol(self, state, player, member, args, *, role,
+                    now):
+        patrolling = self._patrolling(now)
+        into = int(now) % 3600
+        if patrolling:
+            left = 600 - into
+            reply = ("🚔 Cyber Police patrolling now — rob "
+                     f"cooldown 1m, heist bust odds +15%, "
+                     f"{self._fmt_left(left)} of patrol left.")
+        else:
+            left = 3600 - into
+            reply = ("🚔 Cyber Police off patrol — next window in "
+                     f"{self._fmt_left(left)} (10m every hour). "
+                     "Rob cooldown 1m still applies.")
+        return self._ok("patrol", reply,
+                        {"patrolling": patrolling,
+                         "seconds_left": left,
+                         "rob_cooldown": _COOLDOWNS["rob"]})
 
     # ── state-aware support ──────────────────────────────────
     def _state_snapshot(self, player) -> dict[str, Any]:
