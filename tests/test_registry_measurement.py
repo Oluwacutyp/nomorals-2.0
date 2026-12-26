@@ -106,8 +106,14 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # (1188, 58385a4e...) + places + septorch (1190, re-hashes
 # to the main pin 94cad078...) plus verify_fabric, 1191 names.
 # Needs-brain hash unchanged (declared False).
+# Planetary observatory adds exactly planetary_observatory: hash
+# recomputed from the verified 1194-name chain (1186 measured list
+# + card_arena/search_everything/places/septorch/verify_fabric/
+# route_place_chem/plain_word/team_os re-hashes to the main pin
+# 9a63853f...) plus that one name, 1195 names. Needs-brain hash
+# unchanged (declared False).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "9a63853fcc2450828603708eaccefa4ccc781bc5e07f3159e075c112111a48e3")
+    "2d4c6cfdc079fa0db8eccf5993f6d91f924aa47a3c982e22bff962f3a1718ae3")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 
