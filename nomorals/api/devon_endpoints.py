@@ -761,7 +761,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/consensus": "Consensus status/home/actions/stances/depths/list/latest/show/meter/verdicts/papers/dissent reads paged (?action=list&limit=2&offset=2 | ?action=verdicts&review_id=<id>&stance=no | ?action=stances; stored reviews only, reads create nothing and check no scholarly source, every verdict quotes its paper, unknown review 404, non-yes/no review meter 403, provenance named)",
     "POST /v1/devon/consensus": "Consensus ask + reads (JSON {action, query, question, review_id, depth, stance, limit, offset}; ask POST-only so a research question never rides a query string, ask retrieves from OpenAlex/Semantic Scholar/arXiv keyless, classifies and weighs each paper and stores the review, depth quick|deep, no papers/review 404, unwritable store 503, dead scholarly source 502)",
     "GET /v1/devon/world-render": "World-rendering kernel presets/plain words/living-world bridge/animate by id only (?action=render&preset=skyline&seed=3&format=ascii | ?action=ask&text=animate+bouncing+balls+24+frames | ?action=bridge&world=<slug>&format=ascii | ?action=animate&world=<slug>&frame_count=24 read-only; deterministic physics, hash receipts, replay; scene/snapshot payloads are POST-only and never ride a query string)",
-    "POST /v1/devon/world-render": "World-rendering kernel scene or living-world payload JSON ({action, scene:{entities,lights,camera,bounds,gravity,time,orbit_well,pendulum_anchor} | snapshot:{world,entities,events} for bridge or single-snapshot animate | snapshots:[...] for hash-chained frames/tick-sequence animate | world slug, preset, seed, steps, format, expected_frame_hash, expected_chain_hash, cols, rows, action=animate with animation_format animated_svg|ascii_filmstrip|json_manifest frame_count/stride/fps/loop}; unknown fields, float/bool integers, garbage loop, inapplicable params and over-budget work refuse named 400)",
+    "POST /v1/devon/world-render": "World-rendering kernel scene or living-world payload JSON ({action, scene:{entities,lights,camera,bounds,gravity,time,orbit_well,pendulum_anchor} | snapshot:{world,entities,events} for bridge or single-snapshot animate | snapshots:[...] for hash-chained frames/tick-sequence animate | world slug, preset, seed, steps, format, expected_frame_hash, expected_chain_hash, cols, rows, action=animate with animation_format animated_svg|ascii_filmstrip|json_manifest|gif (GIF89a base64)|png_sequence (PNG video manifest)|mp4 (provision_required, 501) frame_count/stride/fps/loop/pixel_width/pixel_height}; unknown fields, float/bool integers, garbage loop, inapplicable params and over-budget work refuse named 400)",
     "GET /v1/devon/video-brief": "Video-brief status/home/actions/sources/ref_kinds/list/latest/show/sections/key_points/limits reads paged (?action=list&limit=2&offset=2 | ?action=sections&brief_id=<id> | ?action=sources; stored briefs only, reads create nothing and fetch no transcript, every brief names its transcript source, unknown brief 404, stored non-brief 403, provenance named)",
     "POST /v1/devon/video-brief": "Video-brief parse/brief + reads (JSON {action, query, ref, brief_id, source, window_s, abstractive, limit, offset}; parse/brief POST-only so a YouTube link or local path never rides a query string, brief takes captions first with ASR fallback, sections aligned to transcript timestamps and stores the brief, source captions|asr, no file/brief/transcript 404, non-file path 403, unwritable store 503, dead acquisition rung 502)",
     "GET /v1/devon/shorts": "Shorts status/home/actions/niches/styles/footage/voices/platforms/jobs/latest/show/rungs reads paged (?action=jobs&limit=2&offset=2 | ?action=rungs&job_id=<id> | ?action=niches; stored jobs only, reads create nothing and render nothing, every rung named honestly, unknown job 404, job with no run yet 403, provenance named)",
@@ -8074,7 +8074,8 @@ class DevonEndpoints:
                    "cols", "rows", "snapshot", "snapshots",
                    "world", "expected_chain_hash",
                    "animation_format", "frame_count", "stride",
-                   "fps", "loop"}
+                   "fps", "loop", "pixel_width",
+                   "pixel_height"}
         unknown = sorted((set(params) | set(body)) - allowed)
         if unknown:
             raise HttpError(
@@ -8089,7 +8090,9 @@ class DevonEndpoints:
         for name, default in (("seed", 0), ("steps", -1),
                               ("cols", 72), ("rows", 24),
                               ("frame_count", None),
-                              ("stride", None), ("fps", None)):
+                              ("stride", None), ("fps", None),
+                              ("pixel_width", None),
+                              ("pixel_height", None)):
             raw = params.get(name)
             if raw in (None, ""):
                 numbers[name] = default
@@ -8156,12 +8159,14 @@ class DevonEndpoints:
             animation_format=strings["animation_format"],
             frame_count=numbers["frame_count"],
             stride=numbers["stride"], fps=numbers["fps"],
-            loop=loop)
+            loop=loop, pixel_width=numbers["pixel_width"],
+            pixel_height=numbers["pixel_height"])
         if not out.get("ok"):
-            status = {"bad_input": 400}.get(
-                str(out.get("error_kind")), 502)
-            code = "bad_input" if status == 400 \
-                else "world_render_failed"
+            status = {"bad_input": 400,
+                      "provision_required": 501}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind")) if status in (
+                400, 501) else "world_render_failed"
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "render failed")[:400])

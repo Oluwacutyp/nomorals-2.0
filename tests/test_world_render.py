@@ -1,7 +1,14 @@
 """World-rendering kernel: contracts, physics, renders, replay."""
 
+import base64
+import hashlib
 import math
+import struct
 import unittest
+import zlib
+from unittest import mock
+
+from nomorals.tools import world_render as kernel
 
 from nomorals.tools.world_render import (
     _candidate_pairs, _hash, build_preset, parse_ask,
@@ -805,7 +812,7 @@ class TestAnimationExport(unittest.TestCase):
         for kwargs, fragment in (
                 ({"frame_count": 65}, "frame_count"),
                 ({"fps": 0}, "fps"),
-                ({"animation_format": "gif"}, "animation_format"),
+                ({"animation_format": "webm"}, "animation_format"),
                 ({"frame_count": 64, "stride": 1000}, "work")):
             out = world_render(action="animate",
                                preset="skyline", **kwargs)
@@ -1136,6 +1143,286 @@ class TestAnimationExport(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(json_mod.loads(payload)["loop"])
 
+
+
+
+def _gif_lzw_decode(data, min_code_size=8):
+    """Independent GIF LZW decoder for roundtrip assertions."""
+    clear, eoi = 1 << min_code_size, (1 << min_code_size) + 1
+    codes = []
+    bit_buffer = bit_count = 0
+    # Codes widen as the dictionary grows; decode streaming so
+    # the width tracks decoder state exactly.
+    table = {i: bytes([i]) for i in range(clear)}
+    next_code = eoi + 1
+    code_size = min_code_size + 1
+    prev = None
+    out = bytearray()
+    pos = 0
+    while pos < len(data) or bit_count >= code_size:
+        while bit_count < code_size and pos < len(data):
+            bit_buffer |= data[pos] << bit_count
+            bit_count += 8
+            pos += 1
+        if bit_count < code_size:
+            break
+        code = bit_buffer & ((1 << code_size) - 1)
+        bit_buffer >>= code_size
+        bit_count -= code_size
+        codes.append(code)
+        if code == clear:
+            table = {i: bytes([i]) for i in range(clear)}
+            next_code = eoi + 1
+            code_size = min_code_size + 1
+            prev = None
+            continue
+        if code == eoi:
+            break
+        if prev is None:
+            entry = table[code]
+            out += entry
+            prev = entry
+            continue
+        if code in table:
+            entry = table[code]
+        elif code == next_code:
+            entry = prev + prev[:1]
+        else:
+            raise AssertionError(f"bad LZW code {code}")
+        out += entry
+        if next_code < 4096:
+            table[next_code] = prev + entry[:1]
+            next_code += 1
+            if next_code == (1 << code_size) \
+                    and code_size < 12:
+                code_size += 1
+        prev = entry
+    return bytes(out), codes
+
+
+def _parse_gif(blob):
+    assert blob[:6] == b"GIF89a", blob[:6]
+    assert blob[-1:] == b"\x3b", "missing GIF trailer"
+    width, height, packed = struct.unpack_from("<HHB", blob, 6)
+    pos = 13
+    palette = []
+    if packed & 0x80:
+        count = 2 ** ((packed & 0x07) + 1)
+        for i in range(count):
+            palette.append(tuple(blob[pos + i * 3:pos + i * 3 + 3]))
+        pos += count * 3
+    delays, frames, loop = [], [], None
+    while pos < len(blob):
+        marker = blob[pos]
+        pos += 1
+        if marker == 0x3B:
+            break
+        if marker == 0x21:  # extension
+            label = blob[pos]
+            pos += 1
+            blocks = []
+            while blob[pos]:
+                size = blob[pos]
+                blocks.append(blob[pos + 1:pos + 1 + size])
+                pos += 1 + size
+            pos += 1
+            if label == 0xF9:
+                delays.append(struct.unpack_from(
+                    "<H", blocks[0], 1)[0])
+            elif label == 0xFF and blocks[0] == b"NETSCAPE2.0":
+                loop = struct.unpack_from("<H", blocks[1], 1)[0]
+        elif marker == 0x2C:  # image descriptor
+            _x, _y, w, h, ipacked = struct.unpack_from(
+                "<HHHHB", blob, pos)
+            pos += 9
+            assert not ipacked & 0x80, "unexpected local palette"
+            min_code = blob[pos]
+            pos += 1
+            data = bytearray()
+            while blob[pos]:
+                size = blob[pos]
+                data += blob[pos + 1:pos + 1 + size]
+                pos += 1 + size
+            pos += 1
+            indices, _codes = _gif_lzw_decode(bytes(data), min_code)
+            assert len(indices) == w * h, (len(indices), w, h)
+            frames.append(indices)
+        else:
+            raise AssertionError(f"bad GIF marker {marker:#x}")
+    return {"width": width, "height": height, "palette": palette,
+            "delays": delays, "frames": frames, "loop": loop}
+
+
+class TestVideoGifExport(unittest.TestCase):
+    def test_gif89a_binary_deterministic_lzw_roundtrip(self):
+        kwargs = dict(action="animate", scene=BALL_SCENE,
+                      animation_format="gif", frame_count=4,
+                      stride=20, fps=10, pixel_width=160,
+                      pixel_height=120)
+        out = world_render(**kwargs)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["media_type"], "image/gif")
+        self.assertEqual(out["dimensions"], [160, 120])
+        self.assertEqual(out["frame_delay_cs"], 10)
+        self.assertEqual(out["quantization"], "exact")
+        blob = base64.b64decode(out["export_base64"])
+        self.assertEqual(out["export"]["data_base64"],
+                         out["export_base64"])
+        self.assertEqual(len(blob), out["export_bytes"])
+        self.assertEqual(hashlib.sha256(blob).hexdigest(),
+                         out["export_sha256"])
+        parsed = _parse_gif(blob)
+        self.assertEqual((parsed["width"], parsed["height"]),
+                         (160, 120))
+        self.assertEqual(parsed["loop"], 0)  # NETSCAPE forever
+        self.assertEqual(parsed["delays"], [10, 10, 10, 10])
+        self.assertEqual(len(parsed["frames"]), 4)
+        for indices, row in zip(parsed["frames"], out["frames"]):
+            rgb = b"".join(bytes(parsed["palette"][i])
+                           for i in indices)
+            self.assertEqual(
+                hashlib.sha256(rgb).hexdigest(),
+                row["raster_sha256"])
+        again = world_render(
+            **kwargs, expected_chain_hash=out["chain_hash"])
+        self.assertEqual(again["export_sha256"],
+                         out["export_sha256"])
+        self.assertTrue(again["chain_match"])
+
+    def test_gif_loop_off_and_fps_delay_floor(self):
+        out = world_render(
+            action="animate", scene=BALL_SCENE,
+            animation_format="gif", frame_count=2, stride=5,
+            fps=60, loop=False, pixel_width=64, pixel_height=48)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["frame_delay_cs"], 2)
+        parsed = _parse_gif(base64.b64decode(out["export_base64"]))
+        self.assertIsNone(parsed["loop"])
+        self.assertEqual(parsed["delays"], [2, 2])
+
+    def test_png_sequence_video_manifest(self):
+        kwargs = dict(action="animate", scene=BALL_SCENE,
+                      animation_format="png_sequence",
+                      frame_count=3, stride=20, fps=12,
+                      pixel_width=128, pixel_height=96)
+        out = world_render(**kwargs)
+        self.assertTrue(out["ok"], out)
+        manifest = out["export"]
+        self.assertEqual(manifest["format"],
+                         "world-render-video-manifest/1")
+        self.assertEqual(manifest["kind"], "png_frame_sequence")
+        self.assertEqual(manifest["mp4"]["status"],
+                         "provision_required")
+        self.assertEqual(out["dimensions"], [128, 96])
+        total = 0
+        for frame, row in zip(manifest["frames"], out["frames"]):
+            png = base64.b64decode(frame["data_base64"])
+            total += len(png)
+            self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(frame["filename"],
+                             f"frame_{frame['index']:03d}.png")
+            self.assertEqual(hashlib.sha256(png).hexdigest(),
+                             frame["sha256"])
+            self.assertEqual(frame["sha256"], row["png_sha256"])
+            # IHDR then IDAT: signature(8) len(4) type(4) data(13)
+            self.assertEqual(png[12:16], b"IHDR")
+            w, h, depth, color_type = struct.unpack_from(
+                ">IIBB", png, 16)
+            self.assertEqual((w, h, depth, color_type),
+                             (128, 96, 8, 2))
+            pos, idat = 8, bytearray()
+            while pos < len(png):
+                size = struct.unpack_from(">I", png, pos)[0]
+                kind = png[pos + 4:pos + 8]
+                if kind == b"IDAT":
+                    idat += png[pos + 8:pos + 8 + size]
+                pos += 12 + size
+            raw = zlib.decompress(bytes(idat))
+            self.assertEqual(len(raw), 96 * (1 + 128 * 3))
+            self.assertTrue(all(
+                raw[r * (1 + 128 * 3)] == 0 for r in range(96)))
+        self.assertEqual(total, out["export_bytes"])
+        again = world_render(**kwargs)
+        self.assertEqual(again["export_sha256"],
+                         out["export_sha256"])
+        self.assertEqual(again["manifest_sha256"],
+                         out["manifest_sha256"])
+
+    def test_mp4_provision_required_never_faked(self):
+        out = world_render(action="animate", preset="bouncing",
+                           animation_format="mp4")
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "provision_required")
+        self.assertIn("provision_required", out["error"])
+        self.assertIn("gif", out["error"])
+        self.assertNotIn("export", out)
+        plain = world_render(
+            action="ask", text="export bouncing balls as mp4")
+        self.assertFalse(plain["ok"])
+        self.assertEqual(plain["error_kind"],
+                         "provision_required")
+        described = world_render(action="describe")
+        self.assertEqual(described["mp4"]["status"],
+                         "provision_required")
+        self.assertIn("gif", described["animation_formats"])
+
+    def test_binary_budgets_refused_named(self):
+        for kwargs, fragment in (
+                ({"pixel_width": 641}, "pixel_width"),
+                ({"pixel_height": 15}, "pixel_height"),
+                ({"frame_count": 64, "pixel_width": 640,
+                  "pixel_height": 480}, "pixel budget"),
+                ({"fps": 61}, "fps")):
+            out = world_render(action="animate",
+                               preset="bouncing",
+                               animation_format="gif", **kwargs)
+            self.assertFalse(out["ok"], kwargs)
+            self.assertIn(fragment, out["error"])
+        with mock.patch.object(kernel, "MAX_ANIMATION_BYTES", 100):
+            for fmt in ("gif", "png_sequence"):
+                out = world_render(
+                    action="animate", scene=BALL_SCENE,
+                    animation_format=fmt, frame_count=2,
+                    pixel_width=64, pixel_height=48)
+                self.assertFalse(out["ok"], fmt)
+                self.assertIn("byte cap", out["error"])
+        with mock.patch.object(kernel, "MAX_RASTER_WORK", 10):
+            out = world_render(
+                action="animate", scene=BALL_SCENE,
+                animation_format="gif", frame_count=2,
+                pixel_width=64, pixel_height=48)
+            self.assertFalse(out["ok"])
+            self.assertIn("raster work", out["error"])
+
+    def test_plain_words_and_snapshots_gif(self):
+        parsed = parse_ask("export bouncing balls as gif")
+        self.assertEqual(parsed["action"], "animate")
+        self.assertEqual(parsed["animation_format"], "gif")
+        self.assertEqual(parsed["preset"], "bouncing")
+        out = world_render(
+            action="ask",
+            text="export bouncing balls as gif 3 frames 96x72")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["animation_format"], "gif")
+        self.assertEqual(out["dimensions"], [96, 72])
+        self.assertEqual(out["frame_count"], 3)
+        video = parse_ask("export skyline as video 4 frames")
+        self.assertEqual(video["animation_format"],
+                         "png_sequence")
+        snapshots = [_living_status(tick=45),
+                     _living_status(tick=46, rain=20.0)]
+        gif = world_render(
+            action="animate", snapshots=snapshots,
+            animation_format="gif", fps=4,
+            pixel_width=96, pixel_height=72)
+        self.assertTrue(gif["ok"], gif)
+        framed = world_render(action="frames",
+                              snapshots=snapshots, format="svg")
+        self.assertEqual(gif["chain_hash"], framed["chain_hash"])
+        parsed_gif = _parse_gif(
+            base64.b64decode(gif["export_base64"]))
+        self.assertEqual(len(parsed_gif["frames"]), 2)
+        self.assertEqual(parsed_gif["delays"], [25, 25])
 
 
 if __name__ == "__main__":

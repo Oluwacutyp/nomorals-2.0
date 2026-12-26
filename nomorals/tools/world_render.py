@@ -43,13 +43,21 @@ animation (animated SVG, ASCII filmstrip, or JSON manifest) from a
 scene/preset, one living snapshot/world simulated forward, or
 successive snapshots, with preset laws applied and hashed,
 incremental simulation, per-frame/chain hashes, and entity-step +
-pair-check + broadphase candidate-generation + export-byte budgets
-refused by name.
+pair-check + broadphase candidate-generation + export-byte
+budgets refused by name. Binary video
+export is real where stdlib can encode it: ``gif`` is a GIF89a
+file (rasterized indexed frames, LZW, NETSCAPE loop, fps frame
+delays) returned base64, and ``png_sequence`` is a video manifest
+of base64 PNG frames (zlib IDAT) with per-frame hashes. ``mp4``
+has no stdlib encoder, so it is refused as
+``provision_required`` naming the missing encoder — never a
+renamed GIF/PNG passed off as MP4.
 Plain words build procedural scenes from a seed: "render a bouncing
 ball scene", "make a solar system seed 7", "render a city skyline
 at night", "simulate rain over a skyline for 120 steps as ascii",
 "render my living world as ascii", "animate bouncing balls 24
-frames", "animate my living world 24 frames".
+frames", "animate my living world 24 frames", "export bouncing
+balls as gif".
 Caps refuse named, never clamp: entities/lights/steps, serialized
 scene size, unknown or mistyped fields at every object level, and a
 work budget (dynamic collision pair-steps) so no in-cap scene can
@@ -62,11 +70,15 @@ receipt: local-deterministic-simulation, never observation.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import math
 import random
 import re
+import struct
+import zlib
 from typing import Any
 
 __all__ = ["world_render", "register", "ACTIONS", "ENGINE_VERSION",
@@ -77,12 +89,19 @@ ENGINE_VERSION = "world-kernel/1"
 ACTIONS = ("describe", "validate", "simulate", "render",
            "replay", "ask", "bridge", "frames", "animate")
 ANIMATION_FORMATS = ("animated_svg", "ascii_filmstrip",
-                     "json_manifest")
+                     "json_manifest", "gif", "png_sequence",
+                     "mp4")
+BINARY_ANIMATION_FORMATS = ("gif", "png_sequence")
 MAX_ANIMATION_FRAMES = 64
 MAX_ANIMATION_WORK = 2_000_000
 MAX_ANIMATION_PAIR_CHECKS = 2_000_000
 MAX_ANIMATION_CANDIDATE_WORK = 8_000_000
 MAX_ANIMATION_BYTES = 2_000_000
+MIN_EXPORT_PIXELS_DIM = 16
+MAX_EXPORT_WIDTH = 640
+MAX_EXPORT_HEIGHT = 480
+MAX_EXPORT_TOTAL_PIXELS = 8_000_000
+MAX_RASTER_WORK = 32_000_000
 MAX_ENTITIES = 256
 MAX_LIGHTS = 32
 MAX_STEPS = 1000
@@ -2011,11 +2030,373 @@ def _animate_states(norm: dict[str, Any], laws: dict[str, Any],
     return states
 
 
+# --- Binary video export: GIF89a + PNG frame sequence --------------------
+# Pure stdlib. Frames rasterize through the same camera projection,
+# z-sort and diffuse shading as SVG, clipped to the pixel canvas
+# before any per-pixel loop. GIF is indexed color (exact palette
+# when the sequence uses <=256 colors, else deterministic RGB332
+# quantization, named in the receipt) with a real GIF LZW stream.
+# PNG frames are 8-bit truecolor, filter-0 scanlines, zlib IDAT.
+# MP4 is not faked: no stdlib H.264/AAC encoder exists, so the
+# mp4 format refuses as provision_required (see world_render).
+
+def _provision_mp4() -> dict[str, Any]:
+    return {"ok": False, "error_kind": "provision_required",
+            "error": "provision_required: mp4 export needs an "
+                     "H.264/AAC encoder provision (ffmpeg or "
+                     "equivalent), which stdlib does not provide; "
+                     "use animation_format=gif for a real "
+                     "animated GIF89a or png_sequence for a "
+                     "video manifest of PNG frames instead — "
+                     "no renamed container is passed off as mp4",
+            "provision_required": {
+                "format": "mp4",
+                "missing": "h264_aac_encoder",
+                "alternatives": ["gif", "png_sequence"]}}
+
+
+def _hex_rgb(color: str) -> tuple[int, int, int]:
+    rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return rgb[0], rgb[1], rgb[2]
+
+
+def _raster_boxes(scene: dict[str, Any], state: dict[str, Any],
+                  width: int, height: int) -> list[tuple]:
+    """Clipped pixel bounding boxes in z order, before looping."""
+    cam = scene["camera"]
+    scale_x = width / cam["width"]
+    scale_y = height / cam["height"]
+    boxes = []
+    for ent in sorted(state["entities"], key=lambda e: e["z"]):
+        sx, sy = _project(ent, cam)
+        cx, cy = sx * scale_x, sy * scale_y
+        if ent["shape"] == "none":
+            # Field entity (rain, sparks): a point, never a
+            # filled body, matching SVG/ascii rendering.
+            hx = hy = 1.0
+        else:
+            hx, hy = _half(ent)
+            hx = max(0.5, hx * cam["zoom"] * scale_x)
+            hy = max(0.5, hy * cam["zoom"] * scale_y)
+        # Rotation can swing a box corner out to the diagonal.
+        reach_x = math.hypot(hx, hy) if ent["shape"] == "box" \
+            and ent["rotation"] % 360 else hx
+        reach_y = math.hypot(hx, hy) if ent["shape"] == "box" \
+            and ent["rotation"] % 360 else hy
+        x0 = max(0, int(math.floor(cx - reach_x)))
+        x1 = min(width, int(math.ceil(cx + reach_x)) + 1)
+        y0 = max(0, int(math.floor(cy - reach_y)))
+        y1 = min(height, int(math.ceil(cy + reach_y)) + 1)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        fill = _hex_rgb(_shade(
+            ent["color"], _light_rgb(ent, scene["lights"])))
+        boxes.append((ent, cx, cy, hx, hy, x0, x1, y0, y1, fill))
+    return boxes
+
+
+def _raster_work(scenes_states: list[tuple], width: int,
+                 height: int) -> int:
+    work = 0
+    for scene, state in scenes_states:
+        for box in _raster_boxes(scene, state, width, height):
+            work += (box[6] - box[5]) * (box[8] - box[7])
+    return work
+
+
+def _rasterize(scene: dict[str, Any], state: dict[str, Any],
+               width: int, height: int) -> bytes:
+    """RGB bytes, row-major, width*height*3. Deterministic."""
+    bg = _hex_rgb(scene["camera"]["background"])
+    canvas = bytearray(bytes(bg) * (width * height))
+    for ent, cx, cy, hx, hy, x0, x1, y0, y1, fill in \
+            _raster_boxes(scene, state, width, height):
+        opacity = ent["opacity"]
+        if opacity <= 0:
+            continue
+        theta = math.radians(ent["rotation"])
+        cos_t, sin_t = math.cos(theta), math.sin(theta)
+        if opacity >= 1.0 and not (
+                ent["shape"] == "box"
+                and ent["rotation"] % 360):
+            fill_bytes = bytes(fill)
+            for yy in range(y0, y1):
+                dy = yy + 0.5 - cy
+                if ent["shape"] == "box":
+                    if abs(dy) > hy:
+                        continue
+                    reach = hx
+                else:
+                    frac = 1.0 - (dy / hy) ** 2
+                    if frac < 0:
+                        continue
+                    reach = hx * math.sqrt(frac)
+                sx0 = max(x0, math.ceil(cx - reach - 0.5))
+                sx1 = min(x1, math.floor(cx + reach - 0.5) + 1)
+                if sx1 <= sx0:
+                    continue
+                at = (yy * width + sx0) * 3
+                canvas[at:at + (sx1 - sx0) * 3] = \
+                    fill_bytes * (sx1 - sx0)
+            continue
+        for yy in range(y0, y1):
+            dy = yy + 0.5 - cy
+            row = yy * width * 3
+            for xx in range(x0, x1):
+                dx = xx + 0.5 - cx
+                if ent["shape"] == "box":
+                    lx = dx * cos_t + dy * sin_t
+                    ly = -dx * sin_t + dy * cos_t
+                    if abs(lx) > hx or abs(ly) > hy:
+                        continue
+                elif (dx / hx) ** 2 + (dy / hy) ** 2 > 1.0:
+                    continue
+                at = row + xx * 3
+                if opacity >= 1.0:
+                    canvas[at:at + 3] = bytes(fill)
+                else:
+                    for ch in range(3):
+                        canvas[at + ch] = round(
+                            fill[ch] * opacity
+                            + canvas[at + ch] * (1.0 - opacity))
+    return bytes(canvas)
+
+
+def _gif_lzw(indices: bytes) -> bytes:
+    """GIF LZW: min code size 8, clear=256, EOI=257, <=12 bits."""
+    clear, eoi = 256, 257
+    out = bytearray()
+    bit_buffer = 0
+    bit_count = 0
+
+    def emit(code: int, size: int) -> None:
+        nonlocal bit_buffer, bit_count
+        bit_buffer |= code << bit_count
+        bit_count += size
+        while bit_count >= 8:
+            out.append(bit_buffer & 0xFF)
+            bit_buffer >>= 8
+            bit_count -= 8
+
+    table: dict[int, int] = {}
+    next_code = eoi + 1
+    code_size = 9
+    emit(clear, code_size)
+    prefix = indices[0]
+    for symbol in indices[1:]:
+        key = (prefix << 8) | symbol
+        known = table.get(key)
+        if known is not None:
+            prefix = known
+            continue
+        emit(prefix, code_size)
+        if next_code < 4096:
+            table[key] = next_code
+            next_code += 1
+            # Decoder lags one entry: it must widen when the
+            # code just assigned no longer fits, because that
+            # code can be the next one emitted.
+            if next_code - 1 >= (1 << code_size) \
+                    and code_size < 12:
+                code_size += 1
+        else:
+            emit(clear, code_size)
+            table = {}
+            next_code = eoi + 1
+            code_size = 9
+        prefix = symbol
+    emit(prefix, code_size)
+    emit(eoi, code_size)
+    if bit_count:
+        out.append(bit_buffer & 0xFF)
+    return bytes(out)
+
+
+def _sub_blocks(data: bytes) -> bytes:
+    parts = bytearray()
+    for at in range(0, len(data), 255):
+        chunk = data[at:at + 255]
+        parts.append(len(chunk))
+        parts += chunk
+    parts.append(0)
+    return bytes(parts)
+
+
+def _encode_gif(rasters: list[bytes], width: int, height: int,
+                fps: int, loop: bool) -> tuple[bytes, dict]:
+    colors: set[tuple[int, int, int]] = set()
+    for raster in rasters:
+        colors.update(zip(raster[0::3], raster[1::3],
+                          raster[2::3]))
+        if len(colors) > 256:
+            break
+    if len(colors) <= 256:
+        quantization = "exact"
+        palette = sorted(colors)
+        index_of = {color: i for i, color in enumerate(palette)}
+    else:
+        quantization = "rgb332"
+        palette = [(((i >> 5) & 7) * 255 // 7,
+                    ((i >> 2) & 7) * 255 // 7,
+                    (i & 3) * 255 // 3) for i in range(256)]
+        index_of = {}
+    padded = palette + [(0, 0, 0)] * (256 - len(palette))
+    delay_cs = max(2, round(100 / fps))
+    parts = [b"GIF89a",
+             struct.pack("<HHBBB", width, height, 0xF7, 0, 0),
+             b"".join(bytes(color) for color in padded)]
+    if loop:
+        parts.append(b"\x21\xff\x0bNETSCAPE2.0\x03\x01"
+                     b"\x00\x00\x00")
+    for raster in rasters:
+        if quantization == "exact":
+            indices = bytes(map(
+                index_of.__getitem__,
+                zip(raster[0::3], raster[1::3], raster[2::3])))
+        else:
+            indices = bytes(
+                ((raster[at] >> 5) << 5)
+                | ((raster[at + 1] >> 5) << 2)
+                | (raster[at + 2] >> 6)
+                for at in range(0, len(raster), 3))
+        parts.append(b"\x21\xf9\x04\x00"
+                     + struct.pack("<H", delay_cs) + b"\x00\x00")
+        parts.append(b"\x2c" + struct.pack(
+            "<HHHHB", 0, 0, width, height, 0))
+        parts.append(bytes([8]) + _sub_blocks(_gif_lzw(indices)))
+    parts.append(b"\x3b")
+    meta = {"palette_size": len(palette),
+            "palette": ["#%02x%02x%02x" % color
+                        for color in palette],
+            "quantization": quantization,
+            "frame_delay_cs": delay_cs,
+            "loop_count": 0 if loop else 1,
+            "loop_forever": bool(loop)}
+    return b"".join(parts), meta
+
+
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    return (struct.pack(">I", len(data)) + kind + data
+            + struct.pack(">I",
+                          binascii.crc32(kind + data) & 0xFFFFFFFF))
+
+
+def _encode_png(raster: bytes, width: int, height: int) -> bytes:
+    stride = width * 3
+    raw = b"".join(b"\x00" + raster[row * stride:(row + 1) * stride]
+                   for row in range(height))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"IDAT", zlib.compress(raw, 6))
+            + _png_chunk(b"IEND", b""))
+
+
+def _binary_export(scenes_states: list[tuple], frame_rows: list,
+                   animation_format: str, *, fps: int, loop: bool,
+                   width: int, height: int) -> dict[str, Any]:
+    """GIF or PNG-sequence artifact, or a named budget refusal.
+
+    Mutates frame_rows with raster hashes (chain already fixed).
+    Returns export/media_type/export_bytes/export_sha256 plus
+    dimension fields, or an _bad refusal dict.
+    """
+    frame_count = len(scenes_states)
+    total_pixels = frame_count * width * height
+    if total_pixels > MAX_EXPORT_TOTAL_PIXELS:
+        return _bad(
+            f"export pixels {total_pixels} "
+            f"({frame_count} frames x {width}x{height}) exceeds "
+            f"pixel budget {MAX_EXPORT_TOTAL_PIXELS}; reduce "
+            "frames or pixel_width/pixel_height "
+            "(refused, never clamped)")
+    work = _raster_work(scenes_states, width, height)
+    if work > MAX_RASTER_WORK:
+        return _bad(
+            f"raster work {work} pixel-tests exceeds budget "
+            f"{MAX_RASTER_WORK}; reduce entities, frames, or "
+            "pixel dimensions (refused, never clamped)")
+    rasters = [_rasterize(scene, state, width, height)
+               for scene, state in scenes_states]
+    for row, raster in zip(frame_rows, rasters):
+        row["raster_sha256"] = hashlib.sha256(raster).hexdigest()
+        row["width"] = width
+        row["height"] = height
+    duration_s = round(frame_count / fps, 6)
+    if animation_format == "gif":
+        blob, meta = _encode_gif(rasters, width, height, fps, loop)
+        if len(blob) > MAX_ANIMATION_BYTES:
+            return _bad(
+                f"gif export {len(blob)} bytes exceeds byte cap "
+                f"{MAX_ANIMATION_BYTES}; reduce frames or pixel "
+                "dimensions (refused, never clamped)")
+        encoded = base64.b64encode(blob).decode()
+        export = {"format": "gif89a", "encoding": "base64",
+                  "media_type": "image/gif", "data_base64": encoded,
+                  "width": width, "height": height,
+                  "frame_count": frame_count, "fps": fps,
+                  **meta}
+        return {"export": export, "media_type": "image/gif",
+                "export_bytes": len(blob),
+                "export_sha256": hashlib.sha256(blob).hexdigest(),
+                "export_base64": encoded,
+                "width": width, "height": height,
+                "dimensions": [width, height],
+                "duration_s": duration_s,
+                "raster_work": work, **meta}
+    pngs = [_encode_png(raster, width, height)
+            for raster in rasters]
+    total_bytes = sum(len(png) for png in pngs)
+    if total_bytes > MAX_ANIMATION_BYTES:
+        return _bad(
+            f"png_sequence export {total_bytes} bytes exceeds "
+            f"byte cap {MAX_ANIMATION_BYTES}; reduce frames or "
+            "pixel dimensions (refused, never clamped)")
+    frames = []
+    for idx, (row, png) in enumerate(zip(frame_rows, pngs)):
+        row["png_sha256"] = hashlib.sha256(png).hexdigest()
+        row["png_bytes"] = len(png)
+        frames.append({
+            "index": idx,
+            "filename": f"frame_{idx:03d}.png",
+            "media_type": "image/png", "encoding": "base64",
+            "data_base64": base64.b64encode(png).decode(),
+            "bytes": len(png), "sha256": row["png_sha256"],
+            "width": width, "height": height,
+            "frame_hash": row.get("frame_hash"),
+            "chain_hash": row.get("chain_hash"),
+            "raster_sha256": row["raster_sha256"]})
+    export = {
+        "format": "world-render-video-manifest/1",
+        "kind": "png_frame_sequence",
+        "honest_name": "PNG frame sequence + video manifest; "
+                       "not an mp4 container",
+        "mp4": {"status": "provision_required",
+                "missing": "h264_aac_encoder"},
+        "fps": fps, "loop": loop, "frame_count": frame_count,
+        "width": width, "height": height,
+        "duration_s": duration_s,
+        "frame_delay_s": round(1 / fps, 6),
+        "frames": frames}
+    return {"export": export, "media_type": "application/json",
+            "export_bytes": total_bytes,
+            "export_sha256": hashlib.sha256(
+                b"".join(pngs)).hexdigest(),
+            "manifest_sha256": _hash([
+                {k: v for k, v in frame.items()
+                 if k != "data_base64"} for frame in frames]),
+            "width": width, "height": height,
+            "dimensions": [width, height],
+            "duration_s": duration_s, "raster_work": work}
+
+
+
 def _animate_scene(norm: dict[str, Any], *,
                    from_preset: bool, animation_format: str,
                    frame_count: int, stride: int, fps: int,
                    loop: bool, cols: int, rows: int,
-                   chain_context: dict[str, Any] | None = None) -> dict:
+                   chain_context: dict[str, Any] | None = None,
+                   pixel_width: int = 320,
+                   pixel_height: int = 240) -> dict:
     laws = _animation_laws(norm, from_preset=from_preset)
     if laws.get("ok") is False:
         return laws
@@ -2068,7 +2449,17 @@ def _animate_scene(norm: dict[str, Any], *,
             "prev_chain_hash": prev_chain, "chain_hash": chain,
             "contacts": state["contacts"]})
         prev_chain = chain
-    if animation_format == "animated_svg":
+    binary: dict[str, Any] = {}
+    if animation_format in BINARY_ANIMATION_FORMATS:
+        binary = _binary_export(
+            [(norm, state) for state in states], frame_rows,
+            animation_format, fps=fps, loop=loop,
+            width=pixel_width, height=pixel_height)
+        if binary.get("ok") is False:
+            return binary
+        export = binary["export"]
+        media_type = binary["media_type"]
+    elif animation_format == "animated_svg":
         export: Any = _animated_svg(norm, states, fps, loop)
         media_type = "image/svg+xml"
     elif animation_format == "ascii_filmstrip":
@@ -2085,9 +2476,17 @@ def _animate_scene(norm: dict[str, Any], *,
             "fps": fps, "loop": loop, "stride": stride,
             "frames": frame_rows}
         media_type = "application/json"
-    export_bytes = len(json.dumps(export, sort_keys=True,
-                                  default=str).encode()) \
-        if not isinstance(export, str) else len(export.encode())
+    if binary:
+        export_bytes = binary["export_bytes"]
+        export_sha256 = binary["export_sha256"]
+    else:
+        export_bytes = len(json.dumps(
+            export, sort_keys=True, default=str).encode()) \
+            if not isinstance(export, str) \
+            else len(export.encode())
+        export_sha256 = hashlib.sha256(
+            (export if isinstance(export, str) else json.dumps(
+                export, sort_keys=True)).encode()).hexdigest()
     if export_bytes > MAX_ANIMATION_BYTES:
         return _bad(
             f"animation export {export_bytes} bytes exceeds cap "
@@ -2097,9 +2496,10 @@ def _animate_scene(norm: dict[str, Any], *,
         "animation_format": animation_format,
         "media_type": media_type, "export": export,
         "export_bytes": export_bytes,
-        "export_sha256": hashlib.sha256(
-            (export if isinstance(export, str) else json.dumps(
-                export, sort_keys=True)).encode()).hexdigest(),
+        "export_sha256": export_sha256,
+        **{k: v for k, v in binary.items()
+           if k not in ("export", "media_type", "export_bytes",
+                        "export_sha256")},
         "fps": fps, "loop": loop, "stride": stride,
         "frame_count": frame_count, "frames": frame_rows,
         "chain_hash": prev_chain,
@@ -2111,6 +2511,9 @@ def _animate_scene(norm: dict[str, Any], *,
             "frame_count": frame_count, "stride": stride,
             "total_steps": total_steps,
             "fps": fps, "loop": loop, "work_entity_steps": work,
+            "pixel_width": pixel_width,
+            "pixel_height": pixel_height,
+            "export_sha256": export_sha256,
             "work_pair_checks": pair_checks,
             "work_candidate_checks": candidate_work,
             "work_pair_generation_checks": generation_work,
@@ -2129,7 +2532,8 @@ def _animate_scene(norm: dict[str, Any], *,
 
 def _animate_snapshots(snapshots: Any, *, animation_format: str,
                        fps: int, loop: bool, cols: int,
-                       rows: int) -> dict:
+                       rows: int, pixel_width: int = 320,
+                       pixel_height: int = 240) -> dict:
     # Reuse frames validation/chain, then export that exact
     # sequence. JSON format is the frame manifest; SVG/ascii are
     # rendered per snapshot scene through the bridge conversion.
@@ -2137,6 +2541,61 @@ def _animate_snapshots(snapshots: Any, *, animation_format: str,
     framed = _bridge_frames(snapshots, fmt, 0, cols, rows)
     if framed.get("ok") is False:
         return framed
+    if animation_format in BINARY_ANIMATION_FORMATS:
+        payloads = snapshots
+        if isinstance(payloads, str):
+            try:
+                payloads = json.loads(payloads)
+            except ValueError:
+                return _bad("snapshots must be a JSON list of "
+                            "living_world payloads")
+        if not isinstance(payloads, list):
+            return _bad("snapshots must be a list of "
+                        "living_world payloads")
+        scenes_states = []
+        for payload in payloads:
+            checked = normalize_living_snapshot(payload)
+            if checked.get("ok") is False:
+                return checked
+            converted = living_snapshot_to_scene(
+                checked["snapshot"])
+            valid = validate_scene(converted["scene"])
+            if valid.get("ok") is False:
+                return _bad("converted scene refused by kernel: "
+                            f"{valid['error']}")
+            norm = valid["scene"]
+            scenes_states.append(
+                (norm, _simulate_with_laws(norm, 0)))
+        frame_rows = [{
+            "index": f["index"], "tick": f["tick"],
+            "frame_hash": f["bridge_receipt"]["frame_hash"],
+            "prev_chain_hash": f["prev_chain_hash"],
+            "chain_hash": f["chain_hash"]}
+            for f in framed["frames"]]
+        binary = _binary_export(
+            scenes_states, frame_rows, animation_format,
+            fps=fps, loop=loop, width=pixel_width,
+            height=pixel_height)
+        if binary.get("ok") is False:
+            return binary
+        return {
+            "ok": True, "action": "animate",
+            "animation_format": animation_format,
+            "media_type": binary["media_type"],
+            "export": binary["export"],
+            "export_bytes": binary["export_bytes"],
+            "export_sha256": binary["export_sha256"],
+            **{k: v for k, v in binary.items()
+               if k not in ("export", "media_type",
+                            "export_bytes", "export_sha256")},
+            "fps": fps, "loop": loop,
+            "frame_count": framed["frame_count"],
+            "frames": frame_rows,
+            "chain_hash": framed["chain_hash"],
+            "world_id": framed["world_id"],
+            "proof": "local-deterministic-simulation",
+            "provenance": framed["provenance"],
+        }
     if animation_format == "json_manifest":
         export: Any = {
             "format": "world-render-animation-manifest/1",
@@ -2213,17 +2672,39 @@ def parse_ask(text: str) -> dict[str, Any]:
     if low in ("describe world kernel", "world kernel contracts",
                "what can world render do"):
         return {"action": "describe"}
-    if re.search(r"\banimat\w*\b", low):
+    if re.search(r"\banimat\w*\b", low) or re.search(
+            r"\bexport\b", low) or re.search(
+            r"\b(?:gif|mp4)\b", low) or re.search(
+            r"\bpng sequence\b", low) or re.search(
+            r"\bas video\b", low):
         animation_format = (
+            "mp4" if re.search(r"\bmp4\b", low) else
+            "gif" if re.search(r"\bgif\b", low) else
+            "png_sequence" if re.search(
+                r"\b(?:png|video)\b", low) else
             "ascii_filmstrip" if re.search(r"\bascii\b", low) else
             "json_manifest" if re.search(r"\bmanifest\b", low) else
             "animated_svg")
+        dims_match = re.search(r"\b(\d+)\s*x\s*(\d+)\b", low)
+        pixel_dims: dict[str, int] = {}
+        if dims_match:
+            if len(dims_match.group(1)) > 7 or len(
+                    dims_match.group(2)) > 7:
+                return _bad(
+                    f"pixel_width must be "
+                    f"{MIN_EXPORT_PIXELS_DIM}..{MAX_EXPORT_WIDTH} "
+                    f"and pixel_height "
+                    f"{MIN_EXPORT_PIXELS_DIM}..{MAX_EXPORT_HEIGHT}")
+            pixel_dims = {
+                "pixel_width": int(dims_match.group(1)),
+                "pixel_height": int(dims_match.group(2))}
         frames_match = re.search(r"\b(\d+)\s+frames?\b", low)
         fps_match = re.search(r"\b(\d+)\s*fps\b", low)
         stride_match = re.search(r"\bstride\s+(\d+)\b", low)
         common = {
             "action": "animate",
             "animation_format": animation_format,
+            **pixel_dims,
             "frame_count": int(frames_match.group(1))
             if frames_match else 24,
             "stride": int(stride_match.group(1))
@@ -2252,9 +2733,11 @@ def parse_ask(text: str) -> dict[str, Any]:
                 parsed_preset = name
                 break
         if parsed_preset is None:
-            return _bad("animate needs a preset or living world: "
-                        "'animate bouncing balls 24 frames' or "
-                        "'animate my living world 24 frames'")
+            return _bad("animate/export needs a preset or living "
+                        "world: 'animate bouncing balls 24 "
+                        "frames', 'animate my living world 24 "
+                        "frames', or 'export bouncing balls as "
+                        "gif'")
         seed_match = re.search(r"\bseed\s+(-?\d+)\b", low)
         if seed_match and len(seed_match.group(1).lstrip("-")) > 10:
             return _bad("seed must be a 32-bit integer")
@@ -2349,7 +2832,9 @@ def world_render(action: str = "describe", scene: Any = None,
                  frame_count: int | None = None,
                  stride: int | None = None,
                  fps: int | None = None, loop: bool = True,
-                 living: bool = False) -> dict[str, Any]:
+                 living: bool = False,
+                 pixel_width: int | None = None,
+                 pixel_height: int | None = None) -> dict[str, Any]:
     # steps=None (or -1 from tool/HTTP surfaces) means the action
     # default: 120 for scene actions, 0 for bridge/frames/animate
     # so a snapshot renders at its own tick state.
@@ -2369,7 +2854,8 @@ def world_render(action: str = "describe", scene: Any = None,
             ("snapshot", snapshot), ("snapshots", snapshots),
             ("expected_chain_hash", expected_chain_hash),
             ("frame_count", frame_count), ("stride", stride),
-            ("fps", fps))
+            ("fps", fps), ("pixel_width", pixel_width),
+            ("pixel_height", pixel_height))
             if value is not None and value != ""}
         return world_render(**{**parsed, **extra,
                                "cols": cols, "rows": rows})
@@ -2397,7 +2883,17 @@ def world_render(action: str = "describe", scene: Any = None,
                              MAX_ANIMATION_PAIR_CHECKS,
                          "animation_candidate_checks":
                              MAX_ANIMATION_CANDIDATE_WORK,
-                         "animation_bytes": MAX_ANIMATION_BYTES},
+                         "animation_bytes": MAX_ANIMATION_BYTES,
+                         "export_width": MAX_EXPORT_WIDTH,
+                         "export_height": MAX_EXPORT_HEIGHT,
+                         "export_total_pixels":
+                             MAX_EXPORT_TOTAL_PIXELS,
+                         "raster_work": MAX_RASTER_WORK},
+                "animation_formats": list(ANIMATION_FORMATS),
+                "mp4": {"status": "provision_required",
+                        "missing": "h264_aac_encoder",
+                        "alternatives": ["gif",
+                                         "png_sequence"]},
                 "living_world_module":
                     _living_world_module()[1],
                 "contracts": {
@@ -2433,13 +2929,19 @@ def world_render(action: str = "describe", scene: Any = None,
                                "simulated forward), or successive "
                                "snapshots (tick sequence) -> "
                                "animated_svg | ascii_filmstrip | "
-                               "json_manifest, preset laws applied "
-                               "and hashed, incremental simulation, "
+                               "json_manifest | gif (GIF89a "
+                               "base64, LZW, NETSCAPE loop, fps "
+                               "delays) | png_sequence (video "
+                               "manifest of PNG frames), preset "
+                               "laws applied and hashed, "
+                               "incremental simulation, "
                                "per-frame+chain hashes, entity-step "
                                "+ pair-check + candidate-generation "
-                               "+ export-byte budgets refused "
-                               "named, inapplicable "
-                               "parameters refused named",
+                               "+ pixel/raster/byte budgets "
+                               "refused named, inapplicable "
+                               "parameters refused named; mp4 is "
+                               "provision_required (no stdlib "
+                               "H.264 encoder), never faked",
                 },
                 "proof": "local-deterministic-simulation"}
     if isinstance(seed, bool) or not isinstance(seed, int) \
@@ -2457,8 +2959,11 @@ def world_render(action: str = "describe", scene: Any = None,
             return _bad(f"{label} must be {lo}..{hi}, got {value!r}")
     if action != "animate" and (frame_count is not None
                                 or stride is not None
-                                or fps is not None):
-        return _bad("frame_count/stride/fps only apply to "
+                                or fps is not None
+                                or pixel_width is not None
+                                or pixel_height is not None):
+        return _bad("frame_count/stride/fps/pixel_width/"
+                    "pixel_height only apply to "
                     f"action=animate, not action={action!r} "
                     "(refused, never silently ignored)")
     if action == "animate":
@@ -2466,6 +2971,19 @@ def world_render(action: str = "describe", scene: Any = None,
             return _bad(
                 f"animation_format must be one of "
                 f"{ANIMATION_FORMATS}, got {animation_format!r}")
+        if animation_format == "mp4":
+            return _provision_mp4()
+        pixel_w = 320 if pixel_width is None else pixel_width
+        pixel_h = 240 if pixel_height is None else pixel_height
+        for label, value, lo, hi in (
+                ("pixel_width", pixel_w,
+                 MIN_EXPORT_PIXELS_DIM, MAX_EXPORT_WIDTH),
+                ("pixel_height", pixel_h,
+                 MIN_EXPORT_PIXELS_DIM, MAX_EXPORT_HEIGHT)):
+            if isinstance(value, bool) or not isinstance(
+                    value, int) or not lo <= value <= hi:
+                return _bad(f"{label} must be {lo}..{hi}, "
+                            f"got {value!r}")
         if raw_steps not in (None, -1, 0):
             return _bad(
                 f"steps={raw_steps!r} does not apply to animate; "
@@ -2506,7 +3024,8 @@ def world_render(action: str = "describe", scene: Any = None,
                     "tick (refused, never silently ignored)")
             out = _animate_snapshots(
                 snapshots, animation_format=animation_format,
-                fps=fps_value, loop=loop, cols=cols, rows=rows)
+                fps=fps_value, loop=loop, cols=cols, rows=rows,
+                pixel_width=pixel_w, pixel_height=pixel_h)
         elif snapshot is not None or world_slug or living:
             frame_value = 24 if frame_count is None else frame_count
             stride_value = 5 if stride is None else stride
@@ -2540,6 +3059,7 @@ def world_render(action: str = "describe", scene: Any = None,
                 animation_format=animation_format,
                 frame_count=frame_value, stride=stride_value,
                 fps=fps_value, loop=loop, cols=cols, rows=rows,
+                pixel_width=pixel_w, pixel_height=pixel_h,
                 chain_context={
                     "source": "living_world",
                     "world_id": snap["id"], "tick": snap["tick"],
@@ -2598,7 +3118,8 @@ def world_render(action: str = "describe", scene: Any = None,
                 checked["scene"], from_preset=bool(preset),
                 animation_format=animation_format,
                 frame_count=frame_value, stride=stride_value,
-                fps=fps_value, loop=loop, cols=cols, rows=rows)
+                fps=fps_value, loop=loop, cols=cols, rows=rows,
+                pixel_width=pixel_w, pixel_height=pixel_h)
         if out.get("ok") and expected_chain_hash:
             out["chain_match"] = \
                 expected_chain_hash == out["chain_hash"]
@@ -2702,7 +3223,12 @@ def register(registry: Any) -> None:
             "world id when that organ is in tree) into kernel "
             "scenes with annotations and hash-chained frame "
             "receipts. Animate exports animated SVG/ascii "
-            "filmstrip/JSON manifest under work+byte budgets. "
+            "filmstrip/JSON manifest/GIF89a (base64)/PNG "
+            "frame-sequence video manifest under frames/fps/"
+            "pixel/byte/work budgets; mp4 is "
+            "provision_required (no stdlib H.264 encoder), "
+            "never faked. Plain words: 'export bouncing balls "
+            "as gif'. "
             "Actions: describe|validate|simulate|"
             "render|replay|ask|bridge|frames|animate. Local "
             "deterministic simulation, never observation."),
@@ -2729,7 +3255,9 @@ def register(registry: Any) -> None:
                         "world.chain_receipt",
                         "render.animated_svg",
                         "render.ascii_filmstrip",
-                        "render.animation_manifest"],
+                        "render.animation_manifest",
+                        "render.gif", "render.png_sequence",
+                        "render.video_manifest"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -2759,14 +3287,20 @@ def register(registry: Any) -> None:
             "expected_chain_hash": "str — frames/animate chain "
                                    "replay check hash",
             "animation_format": "str — animated_svg|"
-                                "ascii_filmstrip|json_manifest",
+                                "ascii_filmstrip|json_manifest|"
+                                "gif|png_sequence|mp4 "
+                                "(provision_required)",
             "frame_count": "int — animation frames 1..64 "
                            "(0 = default 24; animate only)",
             "stride": "int — physics steps between frames "
                       "(0 = default 5; animate only)",
             "fps": "int — animation frames per second 1..60 "
                    "(0 = default 12; animate only)",
-            "loop": "bool — loop animated SVG",
+            "loop": "bool — loop animated SVG/GIF",
+            "pixel_width": "int — gif/png width 16..640 "
+                           "(0 = default 320; animate only)",
+            "pixel_height": "int — gif/png height 16..480 "
+                            "(0 = default 240; animate only)",
         },
         examples=["render a bouncing ball scene",
                   "make a solar system seed 7",
@@ -2774,7 +3308,8 @@ def register(registry: Any) -> None:
                   "render my living world as ascii",
                   "bridge living world snapshot",
                   "animate bouncing balls 24 frames",
-                  "animate my living world 24 frames"],
+                  "animate my living world 24 frames",
+                  "export bouncing balls as gif"],
     )
     def world_render_tool(
             action: str = "describe", scene: str = "",
@@ -2787,7 +3322,9 @@ def register(registry: Any) -> None:
             expected_chain_hash: str = "",
             animation_format: str = "animated_svg",
             frame_count: int = 0, stride: int = 0,
-            fps: int = 0, loop: bool = True) -> dict[str, Any]:
+            fps: int = 0, loop: bool = True,
+            pixel_width: int = 0,
+            pixel_height: int = 0) -> dict[str, Any]:
         return world_render(
             action=action, scene=scene or None, preset=preset,
             seed=seed, steps=steps, format=format, text=text,
@@ -2798,4 +3335,5 @@ def register(registry: Any) -> None:
             animation_format=animation_format,
             frame_count=frame_count or None,
             stride=stride or None, fps=fps or None,
-            loop=loop)
+            loop=loop, pixel_width=pixel_width or None,
+            pixel_height=pixel_height or None)
