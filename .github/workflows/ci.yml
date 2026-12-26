@@ -22,10 +22,14 @@ on:
 permissions:
   contents: read
 
-# A newer push to a PR branch cancels its older run. Every push to main
-# gets its own run, so each state of main is checked to the end.
+# One shared group for main (ci-main): the running main suite completes
+# and only the newest queued main state survives — GitHub replaces the
+# pending run in a group — so superseded wave commits never each queue a
+# full suite behind the merge train. A newer push to a PR branch cancels
+# its older run (per-PR group, unchanged). Manual dispatch gets its own
+# group so it never displaces a main or PR run.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

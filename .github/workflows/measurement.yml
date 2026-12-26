@@ -24,6 +24,8 @@ on:
       - tests/test_tools.py
       - tests/registry_census.py
       - .github/workflows/measurement.yml
+      - .github/workflows/ci.yml
+      - tests/test_ci_concurrency.py
       - .github/workflows/shared-measurement.yml
   pull_request:
     branches: [main]
@@ -46,14 +48,23 @@ on:
       - tests/test_tools.py
       - tests/registry_census.py
       - .github/workflows/measurement.yml
+      - .github/workflows/ci.yml
+      - tests/test_ci_concurrency.py
       - .github/workflows/shared-measurement.yml
 
 permissions:
   contents: read
 
+# Measurement is the short exact-head gate; it must not queue behind
+# duplicates of itself. Same-repo PR and branch-dispatch runs for one
+# head branch share a group keyed repo:branch (fork PRs key on the
+# fork repo, so they never collide with same-repo branches), and
+# superseded duplicates cancel. Dispatch on main and push-to-main get
+# their own groups: push runs coalesce and are never cancelled in
+# progress — only the pending slot is replaced by the newest main.
 concurrency:
-  group: registry-measurement-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: registry-measurement-${{ (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && format('{0}:{1}', github.repository, github.ref_name)) || format('{0}:{1}:{2}', github.event_name, github.repository, github.ref_name) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}
 
 jobs:
   measure:
