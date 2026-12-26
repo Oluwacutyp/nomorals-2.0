@@ -41,11 +41,16 @@ def resolve_public_page(
     included. Only a page whose status is ``public`` resolves; the
     first public page with that slug wins when slugs collide.
     """
-    ref = (ref or "").strip()
-    if not ref or "/" in ref:
+    if not isinstance(store, PublicPageStore):
+        raise TypeError("resolve_public_page expects a PublicPageStore")
+    if not isinstance(ref, str):
+        return None
+    ref = ref.strip()
+    if not ref or "/" in ref or "\\" in ref:
         return None
     for page in store.pages.values():
-        if page.slug == ref and page.status == "public":
+        if (page.slug == ref and page.status == "public"
+                and page.owner_approved):
             return page
     return None
 
@@ -57,6 +62,8 @@ def render_public_page(page: PublicPage) -> str:
     blank lines. No scripts, no styles, no attributes of any kind —
     the API's Content-Security-Policy allows nothing at all.
     """
+    if not isinstance(page, PublicPage):
+        raise TypeError("render_public_page expects a PublicPage")
     title = html.escape(page.title)
     pack = html.escape(page.pack)
     created = html.escape(page.created.isoformat())

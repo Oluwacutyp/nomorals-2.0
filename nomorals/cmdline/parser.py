@@ -1483,11 +1483,11 @@ def _build_cmd_extensions_33(sub: Any, _shared: dict[str, Any]) -> None:
 def _build_cmd_publicface_34(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: publicface."""
     publicface_p = sub.add_parser("publicface", aliases=CLI_ALIASES["publicface"],
-        help="publishing gate: status, list, draft, approve, publish, unpublish, remove, scan",
-        description=("nm publicface status · list · public · show <id>\n"
+        help="publishing gate: status, home, actions, packs, list, draft, approve, publish, unpublish, remove, scan",
+        description=("nm publicface status · home · actions · packs · list · public · show <id>\n"
                      "nm publicface draft <pack> --title T --text C\n"
                      "nm publicface approve|publish <id> --approve · unpublish <id> · remove <id>\n"
-                     "nm publicface scan <text>\n"
+                     "nm publicface scan <text> · list --limit N --offset N\n"
                      "The console twin of /publicface, over the same brain tool. "
                      "Publishing needs --approve (the owner's explicit approval) "
                      "and no private-data markers. status probes whether the "
@@ -1504,6 +1504,12 @@ def _build_cmd_publicface_34(sub: Any, _shared: dict[str, Any]) -> None:
                               help="page content (draft)")
     publicface_p.add_argument("--approve", action="store_true",
                               help="approve: the owner's explicit approval")
+    publicface_p.add_argument("--limit", dest="publicface_limit",
+                              type=int, default=None,
+                              help="list page size (default: whole list)")
+    publicface_p.add_argument("--offset", dest="publicface_offset",
+                              type=int, default=None,
+                              help="list offset (default 0)")
     publicface_p.add_argument("--json", action="store_true",
                               help="emit JSON instead of prose")
 

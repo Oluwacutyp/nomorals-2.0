@@ -172,10 +172,16 @@ def publish_episode(episode: Episode, owner_approved: bool = False):
 
     if not isinstance(episode, Episode):
         raise TypeError("publish_episode() expects an Episode")
-    if not episode.script_text.strip():
+    if not isinstance(episode.script_text, str) or (
+            not episode.script_text.strip()):
         raise ValueError("cannot publish an episode with an empty script")
+    if not isinstance(episode.title, str) or not episode.title.strip():
+        raise ValueError("cannot publish an episode with no title")
     page = PublicPage(
         title=episode.title, content=episode.script_text,
         pack="show", slug=f"show-{episode.id}", status="draft",
     )
-    return publish(page, owner_approved=bool(owner_approved))
+    # Wave 220: pass the approval through exactly — bool("false")
+    # used to launder a string into the owner's approval; the
+    # gate now refuses a non-boolean.
+    return publish(page, owner_approved=owner_approved)

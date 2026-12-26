@@ -59,12 +59,13 @@ def show_store(context: Any) -> Any:
 
 
 def _publicface_store(context: Any) -> Any:
-    from ..publicface.publish import PublicPageStore
+    # Wave 220: the same resolved-home seam as every other
+    # publicface surface (context > NM_HOME > ~/.nomorals) — a
+    # missing/blank home no longer records into a throwaway
+    # in-memory store the /p/ route can never serve.
+    from .publicface import publicface_store
 
-    home = shows_home(context)
-    if home is None:
-        return PublicPageStore()
-    return PublicPageStore(str(home / "data" / "publicface.json"))
+    return publicface_store(context)
 
 
 def _record_publicface_page(context: Any, page: Any) -> None:

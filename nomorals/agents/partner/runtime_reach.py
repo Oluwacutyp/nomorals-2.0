@@ -6598,11 +6598,13 @@ class RuntimeReachMixin:
                 f"{platform_label(platform)}.")
 
     def _publicface_store(self) -> Any:
-        """PublicPageStore on the durable home path (E-6 public-face wiring)."""
-        from ...publicface.publish import PublicPageStore
+        """PublicPageStore on the resolved home (wave 220: the
+        same explicit > context > NM_HOME > ~/.nomorals seam the
+        brain tool, CLI and endpoint use — a blank/garbage home
+        never becomes a relative or in-memory store)."""
+        from ...tools.publicface import publicface_store
 
-        path = self.context.settings.home_path / "data" / "publicface.json"
-        return PublicPageStore(str(path))
+        return publicface_store(self.context)
 
     def _record_publicface_page(self, page: Any) -> None:
         """Persist a published page so the /p/ route serves it.
@@ -6629,8 +6631,13 @@ class RuntimeReachMixin:
             store.remove(existing.id)
 
     def _resolve_publicface(self, store: Any, ref: str) -> Any:
-        """Exact id, else unique id-prefix, else None."""
-        ref = (ref or "").strip()
+        """Exact id, else unique id-prefix, else None.
+
+        An empty ref resolves nothing (wave 220: it used to
+        prefix-match the only page)."""
+        if not isinstance(ref, str) or not ref.strip():
+            return None
+        ref = ref.strip()
         if ref in store.pages:
             return store.pages[ref]
         matches = [p for pid, p in store.pages.items()
@@ -6638,58 +6645,32 @@ class RuntimeReachMixin:
         return matches[0] if len(matches) == 1 else None
 
     def _control_publicface(self, tail: str, *, chat_key: str = "") -> str:
-        """Public face: /publicface status|list|draft|approve|publish|unpublish|remove|show|scan|public.
+        """Public face: /publicface status|home|actions|packs|list|draft|approve|publish|unpublish|remove|show|scan|public.
 
-        The MORE_TO_ADD gap 10 organ (nomorals/publicface/publish.py)
-        had no durable surface at all — its only production importer,
-        publish_episode in shows/composer.py, itself has no production
-        callers, and the gate keeps pages in memory only. This is its
-        surface. Owner-only: the kind is absent from PUBLIC_COMMANDS,
-        so caller_may_run denies non-owners before this runs.
-        Approving IS the approval — drafting never publishes, and the
-        gate still refuses content carrying private-data markers. The
-        link a published page gets (/p/<slug>) resolves only while
-        the API server runs — ``status`` probes it and says so, and
-        an approve while the server is down says the page is stored
-        public, not live. ``status``/``publish`` delegate to the same
-        ``run_publicface`` the brain tool and ``nm publicface`` run.
+        Wave 220: every verb delegates to the same
+        ``run_publicface``/``publicface_query`` the brain tool,
+        ``nm publicface`` CLI and ``/v1/devon/publicface``
+        endpoint drive — no second gate, store or wording here.
+        Owner-only: the kind is absent from PUBLIC_COMMANDS, so
+        caller_may_run denies non-owners before this runs.
+        Approving IS the approval — drafting never publishes, and
+        the gate still refuses content carrying private-data
+        markers. The link a published page gets (/p/<slug>)
+        resolves only while the API server runs — ``status``
+        probes it and says so, and an approve while the server
+        is down says the page is stored public, not live.
         """
-        from ...publicface.publish import PublicPage, publish, unpublish
-        from ...tools.publicface import (
-            _probe_public_page,
-            run_publicface,
-        )
+        from ...tools.publicface import run_publicface
 
-        usage = ("usage: /publicface status | list | draft <pack> | <title> | "
-                 "<content> | approve <id> | publish <id> | unpublish <id> | remove <id> "
-                 "| show <id> | scan <text> | public")
-        parts = (tail or "").strip().split(None, 1)
+        usage = ("usage: /publicface status | home | actions | packs "
+                 "| list | draft <pack> | <title> | <content> | "
+                 "approve <id> | publish <id> | unpublish <id> | "
+                 "remove <id> | show <id> | scan <text> | public")
+        if not isinstance(tail, str):
+            return usage
+        parts = tail.strip().split(None, 1)
         verb = parts[0].lower() if parts else "list"
         rest = parts[1] if len(parts) > 1 else ""
-        if verb == "status":
-            return run_publicface(self.context, action="status")
-        if verb == "publish":
-            # Same gate as approve, same wording as the tool.
-            return run_publicface(self.context, action="publish",
-                                  target=rest, approve=True)
-        if verb == "public":
-            return run_publicface(self.context, action="public")
-        if verb == "scan":
-            return run_publicface(self.context, action="scan",
-                                  target=rest)
-        store = self._publicface_store()
-        if verb in ("list", ""):
-            if not store.pages:
-                return ("no pages yet — /publicface draft <pack> | <title> "
-                        "| <content> records one.")
-            lines = [f"pages ({len(store.pages)}):"]
-            for page in store.pages.values():
-                line = (f"  {page.id}: {page.title} ({page.pack}) — "
-                        f"{page.status}")
-                if page.status == "public":
-                    line += f" — /p/{page.slug}"
-                lines.append(line)
-            return "\n".join(lines)
         if verb == "draft":
             fields = [f.strip() for f in rest.split("|", 2)]
             pack = fields[0] if fields else ""
@@ -6698,66 +6679,21 @@ class RuntimeReachMixin:
             if not pack or not title or not content:
                 return ("usage: /publicface draft <pack> | <title> | "
                         "<content>")
-            try:
-                page = store.add(PublicPage(
-                    title=title, content=content, pack=pack))
-            except ValueError as exc:
-                return str(exc)
-            return (f"draft recorded: {page.id}: {page.title} "
-                    f"({page.pack}) — approve it with "
-                    f"/publicface approve {page.id}")
-        if verb == "show":
-            page = self._resolve_publicface(store, rest)
-            if page is None:
-                return (f"no page matching {rest.strip()!r} — "
-                        "/publicface list shows ids.")
-            body = page.content
-            if len(body) > 1000:
-                body = body[:1000] + f"\n… ({len(page.content)} chars total)"
-            lines = [
-                f"{page.title} ({page.pack}) — {page.id}",
-                f"  status: {page.status} · slug: {page.slug} · "
-                f"created: {page.created.isoformat()}",
-            ]
-            if page.status == "public":
-                lines.append(f"  link: /p/{page.slug}")
-            lines.append("  " + body.replace("\n", "\n  "))
-            return "\n".join(lines)
-        if verb == "approve":
-            page = self._resolve_publicface(store, rest)
-            if page is None:
-                return (f"no page matching {rest.strip()!r} — "
-                        "/publicface list shows ids.")
-            result = publish(page, owner_approved=True)
-            store.put(page)
-            if not result.published:
-                return (f"left as draft: {page.title} — {result.reason}")
-            reachable, where = _probe_public_page(self.context, page.slug)
-            if reachable:
-                return (f"published: {page.title} — live at /p/{page.slug} "
-                        f"(verified reachable on {where}).")
-            return (f"published: {page.title} — stored as public at "
-                    f"/p/{page.slug}, but the API server is NOT reachable "
-                    f"right now — start it with `nm serve` for the link "
-                    f"to resolve.")
-        if verb == "unpublish":
-            page = self._resolve_publicface(store, rest)
-            if page is None:
-                return (f"no page matching {rest.strip()!r} — "
-                        "/publicface list shows ids.")
-            unpublish(page)
-            store.put(page)
-            return f"back to draft: {page.title}"
-        if verb == "remove":
-            page = self._resolve_publicface(store, rest)
-            if page is None:
-                return (f"no page matching {rest.strip()!r} — "
-                        "/publicface list shows ids.")
-            if page.status == "public":
-                return (f"cannot remove {page.title} while it is public — "
-                        f"/publicface unpublish {page.id} first.")
-            store.remove(page.id)
-            return f"removed draft: {page.title}"
+            return run_publicface(
+                self.context, action="draft", target=pack,
+                title=title, text=content)
+        if verb in ("status", "home", "actions", "packs", "list",
+                    "public", "scan"):
+            return run_publicface(
+                self.context, action=verb, target=rest)
+        if verb in ("approve", "publish"):
+            # The verb itself is the owner's approval in chat.
+            return run_publicface(
+                self.context, action=verb, target=rest,
+                approve=True)
+        if verb in ("unpublish", "remove", "show"):
+            return run_publicface(
+                self.context, action=verb, target=rest)
         return usage
 
     def _control_account(self, tail: str, *, chat_key: str = "") -> str:

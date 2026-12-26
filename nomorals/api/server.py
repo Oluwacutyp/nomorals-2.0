@@ -2058,18 +2058,15 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 # /pair precedent). Drafts, unpublished, unknown and
                 # removed slugs all answer 404, identically — no oracle
                 # for guessing slugs. A broken store is a 503, not a 500.
-                from ..publicface.publish import PublicPageStore
                 from ..publicface.serve import serve_public_page
+                from ..tools.publicface import publicface_store
 
-                settings = getattr(server.context, "settings", None)
-                home = getattr(settings, "home", "") or ""
-                home = home or str(getattr(settings, "home_path", "") or "")
                 try:
-                    store = (
-                        PublicPageStore(
-                            os.path.join(home, "data", "publicface.json"))
-                        if home else PublicPageStore()
-                    )
+                    # Wave 220: resolved home (context > NM_HOME >
+                    # ~/.nomorals); a blank/garbage home used to
+                    # serve from an empty in-memory store, so
+                    # every public page 404ed silently.
+                    store = publicface_store(server.context)
                     status, payload = serve_public_page(
                         store, parsed.path[len("/p/"):])
                 except Exception:  # noqa: BLE001 - a broken store is a 503, not a 500
