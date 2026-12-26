@@ -18,6 +18,20 @@ evidence hash), fixture proof never counts as live, dissent is
 never silently dropped, a stale heartbeat names its successor
 need instead of pretending presence, and secret-bearing input is
 refused without echo. Caps refuse by name, never clamp.
+
+Successor layer (stacked on the society organ): dispatch, watch
+and seal receipts. Dispatch is receipt-only unless a sender
+callable is injected in-process -- a sender named in input data
+is refused, and the tool/HTTP surface never injects one, so it
+never sends. New-layer booleans are strict (``type(x) is bool``;
+``"true"``/``1`` refuse at the organ, string conversion happens
+only at the tool/HTTP boundary). Recipients/contacts are masked
+in receipts and message bodies are hashed, never echoed.
+Dedupe keys plus a cooldown suppress repeat dispatch/watch
+alerts. Sealed receipts carry an unkeyed SHA-256 hash: that is
+consistency evidence only, never authenticity, and ``verify``
+flags any receipt claiming otherwise. Ack and watch are never
+a fix; fixture proof never counts as live.
 """
 
 from __future__ import annotations
@@ -35,12 +49,18 @@ MAX_POSITIONS = 200
 MAX_VOTES = 200
 MAX_DECISIONS = 500
 MAX_ITEMS = 200
+MAX_PRIORS = 500
+MAX_COOLDOWN_S = 86400
+DEFAULT_COOLDOWN_S = 900
 MAX_TEXT = 20000
 STALE_AFTER_S = 900
 
 _ACTIONS = ("status", "roster", "claim", "heartbeat", "handover",
             "debate", "roles", "vote", "decision_log", "escalate",
-            "verify")
+            "dispatch", "watch", "seal", "verify")
+_SEALED_KINDS = ("dispatch", "watch", "seal")
+_HASH_NOTE = ("unkeyed SHA-256 is consistency evidence only, "
+              "not authenticity")
 _SECRET = re.compile(
     r"(ghp_|github_pat_|sk-[A-Za-z0-9]|xox[bap]-|AKIA[0-9A-Z]{16}|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
@@ -421,6 +441,293 @@ def _escalate(issue: str, severity: str, owner: str, acked: Any,
                       "with evidence_hash")})
 
 
+def _strict_bool(value: Any, name: str,
+                 default: bool) -> tuple[bool, dict | None]:
+    if value is None:
+        return default, None
+    if type(value) is bool:
+        return value, None
+    return default, _err(
+        "bad_input", f"{name} must be a strict bool, "
+                     f"not {type(value).__name__}")
+
+
+def _boundary_bool(value: Any) -> Any:
+    """Tool/HTTP boundary: exact true/false strings become bool.
+
+    Anything else passes through untouched so the organ's
+    strict-bool check refuses it by name.
+    """
+    if value in ("", None):
+        return None
+    if isinstance(value, str) and value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    return value
+
+
+def _mask(value: str) -> str:
+    text = value.strip()
+    if "@" in text:
+        local, _, domain = text.partition("@")
+        head = local[:1] or "*"
+        return f"{head}***@{domain}" if domain else f"{head}***"
+    if len(text) <= 2:
+        return "***"
+    return f"{text[:1]}***{text[-1:]}"
+
+
+def _cooldown(value: Any) -> tuple[int, dict | None]:
+    if value in (None, ""):
+        return DEFAULT_COOLDOWN_S, None
+    if type(value) is bool:
+        return 0, _err("bad_input", "cooldown_s must be an integer")
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        return 0, _err("bad_input", "cooldown_s must be an integer")
+    if isinstance(value, float) and value != seconds:
+        return 0, _err("bad_input", "cooldown_s must be whole seconds")
+    if seconds < 0 or seconds > MAX_COOLDOWN_S:
+        return 0, _err("refused",
+                       f"cooldown_s {seconds} outside "
+                       f"0..{MAX_COOLDOWN_S} (refused, not clamped)")
+    return seconds, None
+
+
+def _prior_suppression(raw: Any, dedupe_key: str,
+                       cooldown_s: int,
+                       name: str) -> tuple[dict | None, dict | None]:
+    try:
+        rows = _parse(raw, [])
+    except (ValueError, TypeError):
+        return None, _err("bad_input", f"{name} must be JSON list")
+    if not isinstance(rows, list):
+        return None, _err("bad_input", f"{name} must be a list")
+    bad = _cap(name, rows, MAX_PRIORS)
+    if bad:
+        return None, bad
+    for row in rows:
+        if not isinstance(row, dict):
+            return None, _err("bad_input",
+                              f"each {name} entry must be an object")
+        age = row.get("age_s")
+        if type(age) is bool or not isinstance(age, (int, float)) \
+                or age < 0:
+            return None, _err(
+                "bad_input",
+                f"each {name} entry needs numeric age_s >= 0")
+        if str(row.get("dedupe_key") or "") == dedupe_key \
+                and age < cooldown_s:
+            return {"dedupe_key": dedupe_key, "age_s": age,
+                    "cooldown_s": cooldown_s,
+                    "retry_after_s": cooldown_s - age}, None
+    return None, None
+
+
+def _sealed_fields() -> dict[str, Any]:
+    return {"sealed": True, "hash_kind": "unkeyed_sha256",
+            "authenticity": False, "hash_note": _HASH_NOTE,
+            "receipt_only": True, "ack_is_fix": False,
+            "watch_is_fix": False, "fixed": False,
+            "live": False, "fixture": False,
+            "fixture_counts_as_live": False}
+
+
+def _dispatch(lane: str, recipient: str, message: str,
+              dedupe_key: str, cooldown_raw: Any,
+              priors_raw: Any, dry_run_raw: Any,
+              ack_raw: Any, sender: Any) -> dict[str, Any]:
+    if not lane.strip() or not recipient.strip() \
+            or not message.strip():
+        return _err("bad_input",
+                    "dispatch needs lane, recipient and message")
+    if len(message) > MAX_TEXT:
+        return _err("refused",
+                    f"message cap exceeded: {len(message)} > "
+                    f"{MAX_TEXT} (refused, not clamped)")
+    dry_run, bad = _strict_bool(dry_run_raw, "dry_run", True)
+    if bad:
+        return bad
+    ack, bad = _strict_bool(ack_raw, "acknowledged", False)
+    if bad:
+        return bad
+    if sender is not None and not callable(sender):
+        return _err("refused",
+                    "sender must be an injected callable; a "
+                    "sender named in input is refused")
+    cooldown_s, bad = _cooldown(cooldown_raw)
+    if bad:
+        return bad
+    key = dedupe_key.strip() or _hash(
+        {"lane": lane, "masked_recipient": _mask(recipient),
+         "message_hash": _hash(message)})
+    suppressed, bad = _prior_suppression(
+        priors_raw, key, cooldown_s, "prior_dispatches")
+    if bad:
+        return bad
+    sent = attempted = failed = False
+    failure = None
+    if suppressed is None and not dry_run and callable(sender):
+        attempted = True
+        try:
+            result = sender({"lane": lane, "recipient": recipient,
+                             "message": message,
+                             "dedupe_key": key})
+        except Exception:  # sender errors never echo into receipts
+            failed, failure = True, "sender_raised"
+        else:
+            raw_sent = (result.get("sent")
+                        if isinstance(result, dict) else result)
+            if type(raw_sent) is bool:
+                sent = raw_sent
+                failed = not sent
+                failure = None if sent else "sender_declined"
+            else:
+                failed, failure = True, "sender_result_not_strict_bool"
+    body = _sealed_fields()
+    body.update({
+        "lane": lane, "masked_recipient": _mask(recipient),
+        "recipient_masked": True, "message_hash": _hash(message),
+        "message_chars": len(message), "dedupe_key": key,
+        "cooldown_s": cooldown_s,
+        "duplicate_suppressed": suppressed is not None,
+        "suppression": suppressed, "dry_run": dry_run,
+        "acknowledged": ack, "sender_injected": callable(sender),
+        "send_attempted": attempted, "sent": sent,
+        "send_failed": failed, "failure": failure,
+        "receipt_only": not attempted,
+        "next": ("suppressed inside cooldown; do not resend"
+                 if suppressed else
+                 "sent via injected sender; ack/watch is not a fix"
+                 if sent else
+                 "receipt only: inject a sender in-process and "
+                 "set dry_run=False to send; nothing was sent")})
+    return _receipt("dispatch", body)
+
+
+def _watch(lane: str, member: str, contact: str, age_raw: Any,
+           ack_raw: Any, proof_raw: Any, dedupe_key: str,
+           cooldown_raw: Any, priors_raw: Any) -> dict[str, Any]:
+    if not lane.strip() or not member.strip():
+        return _err("bad_input", "watch needs lane and member")
+    ack, bad = _strict_bool(ack_raw, "acknowledged", False)
+    if bad:
+        return bad
+    if type(age_raw) is bool:
+        return _err("bad_input", "heartbeat_age_s must be numeric")
+    try:
+        age = float(age_raw) if age_raw not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        return _err("bad_input", "heartbeat_age_s must be numeric")
+    if age < 0:
+        return _err("bad_input", "heartbeat_age_s cannot be negative")
+    try:
+        proof = _parse(proof_raw, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "proof must be JSON object")
+    if not isinstance(proof, dict):
+        return _err("bad_input", "proof must be an object")
+    kind = str(proof.get("kind") or "none").lower()
+    if kind not in ("none", "fixture", "live"):
+        return _err("bad_input", "proof.kind none|fixture|live")
+    cooldown_s, bad = _cooldown(cooldown_raw)
+    if bad:
+        return bad
+    key = dedupe_key.strip() or _hash(
+        {"lane": lane, "member": member, "watch": True})
+    suppressed, bad = _prior_suppression(
+        priors_raw, key, cooldown_s, "prior_watches")
+    if bad:
+        return bad
+    stale = age > STALE_AFTER_S
+    fixed = kind == "live" and bool(proof.get("evidence_hash"))
+    body = _sealed_fields()
+    body.update({
+        "lane": lane, "member": member,
+        "masked_contact": _mask(contact) if contact.strip() else None,
+        "contact_masked": True, "heartbeat_age_s": age,
+        "stale_after_s": STALE_AFTER_S, "stale": stale,
+        "alert_due": stale and suppressed is None,
+        "duplicate_suppressed": suppressed is not None,
+        "suppression": suppressed, "dedupe_key": key,
+        "cooldown_s": cooldown_s, "acknowledged": ack,
+        "watch_registered": True, "live_polling": False,
+        "fixed": fixed, "live": fixed,
+        "fixture": kind == "fixture",
+        "next": ("fixed on live proof; log the decision" if fixed
+                 else "alert suppressed inside cooldown; watch "
+                      "and ack are not a fix" if suppressed
+                 else "stale: dispatch to a successor; watching "
+                      "is not fixing" if stale
+                 else "watching by receipt only; no live polling "
+                      "is claimed")})
+    return _receipt("watch", body)
+
+
+def _receipt_problems(r: dict[str, Any]) -> list[str]:
+    expect = _hash({k: v for k, v in r.items()
+                    if k not in ("ok", "action", "receipt_hash")})
+    problems = []
+    if expect != r.get("receipt_hash"):
+        problems.append("receipt_hash mismatch: tampered or stale")
+    if r.get("fixture") and r.get("live"):
+        problems.append("critical: fixture claimed as live")
+    if r.get("ack_is_fix"):
+        problems.append("critical: ack claimed as fix")
+    if r.get("watch_is_fix"):
+        problems.append("critical: watch claimed as fix")
+    if r.get("fixed") and not r.get("live"):
+        problems.append("critical: fixed without live proof")
+    if r.get("silent_drops"):
+        problems.append("silent drops present")
+    if r.get("authenticity") is True:
+        problems.append("critical: unkeyed SHA-256 claimed as "
+                        "authenticity; it is consistency only")
+    if r.get("kind") in _SEALED_KINDS and not r.get("sealed"):
+        problems.append("dispatch/watch/seal receipt not sealed")
+    if r.get("kind") == "dispatch" and r.get("sent") \
+            and not r.get("sender_injected"):
+        problems.append("critical: sent claimed without an "
+                        "injected sender")
+    if r.get("duplicate_suppressed") and r.get("sent"):
+        problems.append("critical: suppressed duplicate claimed sent")
+    if "recipient" in r or "contact" in r:
+        problems.append("critical: unmasked recipient/contact "
+                        "in receipt")
+    return problems
+
+
+def _seal(receipt_raw: Any) -> dict[str, Any]:
+    try:
+        r = _parse(receipt_raw, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be JSON object")
+    if not isinstance(r, dict) or not r.get("receipt_hash"):
+        return _err("bad_input", "receipt with receipt_hash required")
+    problems = _receipt_problems(r)
+    if problems:
+        body = _sealed_fields()
+        body.update({"sealed": False, "verified": False,
+                     "problems": problems, "sealed_receipt": None,
+                     "next": "refusing to seal an inconsistent "
+                             "receipt; re-derive it at the source"})
+        return _receipt("seal", body)
+    sealed = dict(r)
+    sealed.update({"sealed": True, "hash_kind": "unkeyed_sha256",
+                   "authenticity": False, "hash_note": _HASH_NOTE,
+                   "sealed_from_hash": r["receipt_hash"]})
+    sealed["receipt_hash"] = _hash(
+        {k: v for k, v in sealed.items()
+         if k not in ("ok", "action", "receipt_hash")})
+    body = _sealed_fields()
+    body.update({"verified": True, "problems": [],
+                 "sealed_receipt": sealed,
+                 "sealed_from_hash": r["receipt_hash"],
+                 "next": "verify the sealed receipt; its hash "
+                         "proves consistency, not authenticity"})
+    return _receipt("seal", body)
+
+
 def _verify(receipt_raw: Any) -> dict[str, Any]:
     try:
         r = _parse(receipt_raw, {})
@@ -430,21 +737,13 @@ def _verify(receipt_raw: Any) -> dict[str, Any]:
         return _err("bad_input", "receipt with receipt_hash required")
     expect = _hash({k: v for k, v in r.items()
                     if k not in ("ok", "action", "receipt_hash")})
-    problems = []
-    if expect != r["receipt_hash"]:
-        problems.append("receipt_hash mismatch: tampered or stale")
-    if r.get("fixture") and r.get("live"):
-        problems.append("critical: fixture claimed as live")
-    if r.get("ack_is_fix"):
-        problems.append("critical: ack claimed as fix")
-    if r.get("fixed") and not r.get("live"):
-        problems.append("critical: fixed without live proof")
-    if r.get("silent_drops"):
-        problems.append("silent drops present")
+    problems = _receipt_problems(r)
     return _receipt("verify", {
         "verified": not problems, "problems": problems,
         "receipt_kind": r.get("kind"),
-        "hash_rederived": expect})
+        "hash_rederived": expect,
+        "hash_kind": "unkeyed_sha256", "authenticity": False,
+        "consistency_only": True, "hash_note": _HASH_NOTE})
 
 
 _PLAIN = (("roster", "roster"), ("who is on the team", "roster"),
@@ -453,7 +752,10 @@ _PLAIN = (("roster", "roster"), ("who is on the team", "roster"),
           ("debate", "debate"), ("rotate breaker", "roles"),
           ("roles", "roles"), ("vote", "vote"),
           ("decision log", "decision_log"),
-          ("escalate", "escalate"), ("verify", "verify"),
+          ("escalate", "escalate"), ("dispatch", "dispatch"),
+          ("watch this lane", "watch"), ("watch", "watch"),
+          ("seal this receipt", "seal"), ("seal", "seal"),
+          ("verify", "verify"),
           ("status", "status"))
 
 
@@ -470,12 +772,23 @@ def agent_society(action: str = "status", query: str = "",
                   decisions: Any = None, entry: Any = None,
                   issue: str = "", severity: str = "",
                   owner: str = "", proof: Any = None,
-                  receipt: Any = None) -> dict[str, Any]:
+                  receipt: Any = None, recipient: str = "",
+                  contact: str = "", message: str = "",
+                  dedupe_key: str = "", cooldown_s: Any = None,
+                  prior_dispatches: Any = None,
+                  prior_watches: Any = None,
+                  dry_run: Any = None,
+                  sender: Any = None) -> dict[str, Any]:
     """Agent-society receipts; plain words via ``query``."""
+    # sender is deliberately excluded: it is an injected
+    # callable, never input data, and must not be serialized.
     blob = json.dumps([query, members, lane, claimant, files,
                        existing_claims, state, topic, positions,
                        proposal, votes, decisions, entry, issue,
-                       proof], ensure_ascii=False, default=str)
+                       proof, recipient, contact, message,
+                       dedupe_key, prior_dispatches,
+                       prior_watches, receipt],
+                      ensure_ascii=False, default=str)
     if _SECRET.search(blob):
         return _err("refused",
                     "secret-bearing input refused, not echoed")
@@ -496,10 +809,19 @@ def agent_society(action: str = "status", query: str = "",
                       "fixture never counts as live",
                       "dissent never silently dropped",
                       "breaker rotates; no single-function cages",
-                      "stale heartbeat names successor need"],
+                      "stale heartbeat names successor need",
+                      "dispatch sends only via an injected "
+                      "sender; tool/HTTP dispatch is receipt-only",
+                      "watch is never a fix and claims no live "
+                      "polling",
+                      "unkeyed SHA-256 is consistency, not "
+                      "authenticity",
+                      "recipients masked; dedupe/cooldown "
+                      "suppress repeats"],
             "caps": {"members": MAX_MEMBERS, "claims": MAX_CLAIMS,
                      "positions": MAX_POSITIONS,
-                     "decisions": MAX_DECISIONS}})
+                     "decisions": MAX_DECISIONS,
+                     "priors": MAX_PRIORS}})
     if act == "roster":
         return _roster(members)
     if act == "claim":
@@ -520,6 +842,16 @@ def agent_society(action: str = "status", query: str = "",
     if act == "escalate":
         return _escalate(issue or topic, severity, owner,
                          acknowledged, proof)
+    if act == "dispatch":
+        return _dispatch(lane, recipient, message, dedupe_key,
+                         cooldown_s, prior_dispatches, dry_run,
+                         acknowledged, sender)
+    if act == "watch":
+        return _watch(lane, member or claimant or owner, contact,
+                      heartbeat_age_s, acknowledged, proof,
+                      dedupe_key, cooldown_s, prior_watches)
+    if act == "seal":
+        return _seal(receipt)
     if act == "verify":
         return _verify(receipt)
     return _err("bad_input", f"unknown action {act!r}; "
@@ -539,12 +871,21 @@ def register(registry: Any) -> None:
             "dissent preserved, breaker role rotation (nobody "
             "only breaker), quorum votes with dissenters named, "
             "hash-chained decision log, escalation where ack is "
-            "never a fix and fixture never counts as live, and "
-            "receipt verification. Distinct from team_os. Plain "
-            "words: 'team roster', 'claim this lane', 'rotate "
-            "breaker', 'vote on this', 'decision log'. Actions: "
-            "status, roster, claim, heartbeat, handover, debate, "
-            "roles, vote, decision_log, escalate, verify."),
+            "never a fix and fixture never counts as live, "
+            "dispatch/watch/seal receipts (dispatch is "
+            "receipt-only here: sending needs a sender callable "
+            "injected in-process, never named in input; "
+            "recipients masked, dedupe/cooldown suppress "
+            "repeats, strict bools, sealed unkeyed SHA-256 is "
+            "consistency not authenticity, ack/watch never a "
+            "fix), and receipt verification. Distinct from "
+            "team_os. Plain words: 'team roster', 'claim this "
+            "lane', 'rotate breaker', 'vote on this', 'decision "
+            "log', 'dispatch', 'watch this lane', 'seal this "
+            "receipt'. Actions: status, roster, claim, "
+            "heartbeat, handover, debate, roles, vote, "
+            "decision_log, escalate, dispatch, watch, seal, "
+            "verify."),
         capability=Capability.VERIFY_RUN,
         action_capabilities={name: Capability.VERIFY_RUN
                              for name in _ACTIONS},
@@ -560,7 +901,7 @@ def register(registry: Any) -> None:
         parameters={
             "action": "str — status|roster|claim|heartbeat|"
                       "handover|debate|roles|vote|decision_log|"
-                      "escalate|verify",
+                      "escalate|dispatch|watch|seal|verify",
             "query": "str — plain words",
             "members": "JSON [{name, roles, capabilities, load, "
                        "heartbeat_age_s}]",
@@ -571,9 +912,18 @@ def register(registry: Any) -> None:
             "votes": "JSON [{member, choice: yes|no|abstain}]",
             "decisions": "JSON hash-chained decision entries",
             "entry": "JSON {decision, dissent}",
+            "recipient": "str — masked in dispatch receipts",
+            "message": "str — hashed in receipts, never echoed",
+            "dedupe_key": "str — derived when omitted",
+            "cooldown_s": "int seconds 0..86400",
+            "prior_dispatches": "JSON [{dedupe_key, age_s}]",
+            "prior_watches": "JSON [{dedupe_key, age_s}]",
+            "dry_run": "strict bool (default true; dispatch "
+                       "via tool/HTTP is always receipt-only)",
         },
         examples=["team roster", "claim this lane",
-                  "rotate breaker", "decision log"],
+                  "rotate breaker", "decision log",
+                  "watch this lane", "seal this receipt"],
     )
     def agent_society_tool(action: str = "status", query: str = "",
                            members: str = "", lane: str = "",
@@ -592,7 +942,15 @@ def register(registry: Any) -> None:
                            entry: str = "", issue: str = "",
                            severity: str = "", owner: str = "",
                            proof: str = "",
-                           receipt: str = "") -> dict[str, Any]:
+                           receipt: str = "",
+                           recipient: str = "",
+                           contact: str = "",
+                           message: str = "",
+                           dedupe_key: str = "",
+                           cooldown_s: str = "",
+                           prior_dispatches: str = "",
+                           prior_watches: str = "",
+                           dry_run: str = "") -> dict[str, Any]:
         return agent_society(
             action=action, query=query, members=members, lane=lane,
             claimant=claimant, files=files,
@@ -600,9 +958,18 @@ def register(registry: Any) -> None:
             heartbeat_age_s=heartbeat_age_s,
             from_member=from_member, to_member=to_member,
             state=state, open_items=open_items,
-            acknowledged=acknowledged, topic=topic,
+            topic=topic,
             positions=positions, current_breaker=current_breaker,
             proposal=proposal, votes=votes, quorum=quorum,
             decisions=decisions, entry=entry, issue=issue,
             severity=severity, owner=owner, proof=proof,
-            receipt=receipt)
+            receipt=receipt, recipient=recipient,
+            contact=contact, message=message,
+            dedupe_key=dedupe_key,
+            cooldown_s=cooldown_s or None,
+            prior_dispatches=prior_dispatches,
+            prior_watches=prior_watches,
+            dry_run=_boundary_bool(dry_run),
+            acknowledged=_boundary_bool(acknowledged)
+            if action.strip().lower() in ("dispatch", "watch")
+            else acknowledged)

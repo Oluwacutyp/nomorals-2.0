@@ -12,12 +12,12 @@ shard records its executed-vs-collected counts.
 
 - **Date:** 2026-12-24, wave-76 working tree
 - **Test files:** 3,164 (`tests/test_*.py`)
-- **Test functions:** 61,720 test functions (`def test_` in
+- **Test functions:** 61,735 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,964,097 non-blank, non-comment lines across 7,330 files (1,995,606 lines in `nomorals/` across 4,123 files)
+- **Python in repo :** 2,964,642 non-blank, non-comment lines across 7,330 files (1,995,964 lines in `nomorals/` across 4,123 files)
 - **Tool census:** 1189 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1189 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -317,8 +317,8 @@ executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 61,720 test functions / 3,164 test files; commands 1016
+Census 61,735 test functions / 3,164 test files; commands 1016
 (566 public), parity missing 0.
 
 
-Agent-society team OS (`agent_society`, GET/POST `/v1/devon/agent-society`): roster/claim/heartbeat/handover/debate/roles-rotate-breaker/vote/decision_log/escalate/verify receipts, distinct from `team_os` (PR #52). Ack is never a fix, fixture never counts as live, dissent is preserved, breaker rotates so nobody is caged in one function. Census 1189, declared needs_brain=False, graph dimensions author-declared.
+Agent-society team OS (`agent_society`, GET/POST `/v1/devon/agent-society`): roster/claim/heartbeat/handover/debate/roles-rotate-breaker/vote/decision_log/escalate receipts plus the successor dispatch/watch/seal layer and verify, distinct from `team_os` (PR #52). Ack and watch are never a fix, fixture never counts as live, dissent is preserved, breaker rotates so nobody is caged in one function. Dispatch is receipt-only unless a sender callable is injected in-process (tool/HTTP never injects one and a sender named in input is refused); recipients/contacts are masked, message bodies hashed not echoed, dedupe keys with cooldown suppress repeats, new-layer booleans are strict, and sealed receipts carry unkeyed SHA-256 as consistency evidence only, never authenticity. Census unchanged at 1189, declared needs_brain=False, graph dimensions author-declared.

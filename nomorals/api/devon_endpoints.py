@@ -722,8 +722,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
-    "GET /v1/devon/agent-society": "Agent-society team OS status/roster/claim/heartbeat/handover/debate/roles/vote/decision_log/escalate/verify (?action=status | ?q=team+roster; ack is never a fix, fixture never live, dissent preserved, breaker rotates)",
-    "POST /v1/devon/agent-society": "Agent-society receipts (JSON {action, members, lane, claimant, files, existing_claims, positions, votes, quorum, decisions, entry, issue, severity, owner, proof, receipt}; caps refused named, secrets refused without echo)",
+    "GET /v1/devon/agent-society": "Agent-society team OS status/roster/claim/heartbeat/handover/debate/roles/vote/decision_log/escalate/dispatch/watch/seal/verify (?action=status | ?q=team+roster; ack/watch never a fix, fixture never live, dissent preserved, breaker rotates, dispatch receipt-only over HTTP)",
+    "POST /v1/devon/agent-society": "Agent-society receipts (JSON {action, members, lane, claimant, files, existing_claims, positions, votes, quorum, decisions, entry, issue, severity, owner, proof, receipt, recipient, contact, message, dedupe_key, cooldown_s, prior_dispatches, prior_watches, dry_run, acknowledged}; dispatch is receipt-only over HTTP -- sending needs a sender injected in-process, never named in input; recipients masked, dedupe/cooldown suppress repeats, strict bools, sealed unkeyed SHA-256 is consistency not authenticity; caps refused named, secrets refused without echo)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2777,8 +2777,25 @@ class DevonEndpoints:
         from nomorals.tools import agent_society as society_tool
 
         # GET plain-word/status/roster reads; POST JSON carries
-        # members/claims/positions/votes/decisions. Caps and
-        # secret refusal live in the organ, never clamped here.
+        # members/claims/positions/votes/decisions and the
+        # dispatch/watch/seal fields. Caps and secret refusal
+        # live in the organ, never clamped here. No sender is
+        # ever injected over HTTP, so dispatch here is always
+        # receipt-only; a sender named in the body is ignored
+        # as data and never called.
+        def _society_bool(value):
+            # Boundary conversion only: exact true/false strings
+            # become real bools; anything else passes through so
+            # the organ's strict-bool check refuses it. JSON
+            # bools in the body arrive here as "True"/"False"
+            # via str(v) below and convert the same way.
+            if value in (None, ""):
+                return None
+            if isinstance(value, str) and \
+                    value.lower() in ("true", "false"):
+                return value.lower() == "true"
+            return value
+
         params = dict(request.query)
         body: dict = {}
         if request.handler.command == "POST":
@@ -2799,7 +2816,7 @@ class DevonEndpoints:
             to_member=(params.get("to_member") or "").strip(),
             state=(params.get("state") or "").strip(),
             open_items=body.get("open_items") or "",
-            acknowledged=params.get("acknowledged") or "",
+            acknowledged=_society_bool(params.get("acknowledged")),
             topic=(params.get("topic") or "").strip(),
             positions=body.get("positions") or "",
             current_breaker=(params.get("current_breaker") or "").strip(),
@@ -2812,7 +2829,15 @@ class DevonEndpoints:
             severity=(params.get("severity") or "").strip(),
             owner=(params.get("owner") or "").strip(),
             proof=body.get("proof") or "",
-            receipt=body.get("receipt") or "")
+            receipt=body.get("receipt") or "",
+            recipient=(params.get("recipient") or "").strip(),
+            contact=(params.get("contact") or "").strip(),
+            message=str(params.get("message") or ""),
+            dedupe_key=(params.get("dedupe_key") or "").strip(),
+            cooldown_s=params.get("cooldown_s") or None,
+            prior_dispatches=body.get("prior_dispatches") or "",
+            prior_watches=body.get("prior_watches") or "",
+            dry_run=_society_bool(params.get("dry_run")))
         if not out.get("ok"):
             status = {"bad_input": 400, "refused": 403}.get(
                 str(out.get("error_kind")), 502)
