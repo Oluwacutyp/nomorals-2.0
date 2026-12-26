@@ -573,6 +573,16 @@ bulk, attribution carried in every row.
   null counts/deltas never zero-filled, fixture !=
   live, ack/watch != fixed, receipt-only, GET pure-
   read, delivery POST-only preserved.
+- ``transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery``
+  — delivery-of-audit-watch + verify over PR #739
+  audit-watch receipts: summary-only handoff to a
+  caller-injected sender under strict-bool authorize
+  (plan-only named with no sender, non-True authorize
+  or non-callable sender), dirty watch advisory never
+  gates, verify re-derives refusing forged claims,
+  inline payloads and sent-without-sender-hash,
+  external_send_claimed/fixed_claimed always False,
+  fixture != live, ack/watch != fixed, receipt-only.
 """
 
 from __future__ import annotations
@@ -694,6 +704,14 @@ ACTIONS = ("status", "sources", "geocode", "reverse", "places",
            "delivery_audit_watch_delivery_audit_watch_"
            "delivery_audit_watch_delivery_audit_watch_"
            "delivery_audit_watch",
+           "transit_reroute_watch_delivery_audit_watch_de"
+           "livery_audit_watch_delivery_audit_watch_deliv"
+           "ery_audit_watch_delivery_audit_watch_delivery"
+           "_audit_watch_delivery_audit_watch_delivery_au"
+           "dit_watch_delivery_audit_watch_delivery_audit"
+           "_watch_delivery_audit_watch_delivery_audit_wa"
+           "tch_delivery_audit_watch_delivery_audit_watch"
+           "_delivery",
            "isochrone",
            "reachable", "element", "compound",
            "formula", "molar_mass", "constants", "convert",
@@ -1168,6 +1186,21 @@ _SOURCES = {
         "refuse named, fixture!=live ack/watch!=fixed, "
         "MEM_READ GET pure-read, receipt-only, no "
         "sender, no external send claimed"),
+    "transit_reroute_watch_delivery_audit_watch_de"
+    "livery_audit_watch_delivery_audit_watch_deliv"
+    "ery_audit_watch_delivery_audit_watch_delivery"
+    "_audit_watch_delivery_audit_watch_delivery_au"
+    "dit_watch_delivery_audit_watch_delivery_audit"
+    "_watch_delivery_audit_watch_delivery_audit_wa"
+    "tch_delivery_audit_watch_delivery_audit_watch"
+    "_delivery": (
+        "summary-only delivery of a hash-verified "
+        "PR #739 audit-watch receipt to a caller-"
+        "injected sender under strict-bool authorize; "
+        "plan-only named with no sender/non-True/"
+        "non-callable, dirty watch advisory never "
+        "gates, verify re-derives, NET_OUT, "
+        "receipt-only, no external send claimed"),
 }
 _PROFILES = {"car": "routed-car", "driving": "routed-car",
              "foot": "routed-foot", "walking": "routed-foot",
@@ -45882,6 +45915,336 @@ def _transit_d724_delivery_audit_watch(
         audit_as_of_epoch, now)
 
 
+
+# --- PR #739 audit-watch delivery + verify ---
+# Summary-only delivery of a hash-verified PR #739
+# audit-watch receipt to a caller-injected sender,
+# plus pure-read verify of the delivery receipt.
+# Only authorize is True with a callable sender hands
+# anything off; no sender, a non-True authorize, or a
+# non-callable sender is plan-only named, never a
+# send. A dirty watch (findings, rung_down, fixture)
+# is advisory named and never gates delivery. The
+# summary carries no inline snapshot/spec/receipt.
+# external_send_claimed and fixed_claimed are always
+# False: ack/watch is never fixed, fixture never
+# live, receipt-only, no external send claimed.
+_D739_ACTION = _D724_ACTION + "_delivery"
+_D739_KIND = _D739_ACTION + "_receipt"
+D739_DELIVERY_STATES = (
+    "plan_only_named", "handed_to_sender_seam_named",
+    "sender_refused_named")
+_D739_INLINE_KEYS = frozenset((
+    "snapshot", "spec", "receipt", "audit_watch_receipt",
+    "audit_watch_result", "payload", "target", "targets",
+    "delivery_targets", "previous_hash", "events"))
+_D739_FORGED_KEYS = (
+    "external_send_claimed", "fixed_claimed",
+    "live_delivery_claimed", "ack_means_fixed_named",
+    "watch_means_fixed_named", "fixture_as_live_claimed")
+
+
+def _d739_prov(note: str) -> dict[str, Any]:
+    return {"organ": "route_place_chem",
+            "action": _D739_ACTION,
+            "source": _SOURCES[_D739_ACTION],
+            "note": note}
+
+
+def _d739_receipt_hash(receipt: dict) -> str:
+    return _canonical_hash({
+        "audit_watch_receipt_hash":
+            receipt.get("audit_watch_receipt_hash"),
+        "summary": receipt.get("summary"),
+        "summary_hash": receipt.get("summary_hash"),
+        "event_names": receipt.get("event_names"),
+        "authorized": receipt.get("authorized"),
+        "delivery_state_named":
+            receipt.get("delivery_state_named"),
+        "plan_only_reason_named":
+            receipt.get("plan_only_reason_named"),
+        "sender_called_named":
+            receipt.get("sender_called_named"),
+        "sender_receipt_hash":
+            receipt.get("sender_receipt_hash"),
+        "sender_status_named":
+            receipt.get("sender_status_named"),
+        "dirty_advisory_named":
+            receipt.get("dirty_advisory_named"),
+        "external_send_claimed":
+            receipt.get("external_send_claimed"),
+        "fixed_claimed": receipt.get("fixed_claimed")})
+
+
+def _d739_summary(snapshot: dict, event_names) -> dict:
+    counts = snapshot.get(
+        "counts_present_or_null_named") or {}
+    return {
+        "event_names": list(event_names or []),
+        "verdict": snapshot.get("verdict"),
+        "finding_codes": list(
+            snapshot.get("finding_codes") or []),
+        "receipt_count": snapshot.get("receipt_count"),
+        "channels": snapshot.get("channels"),
+        "acked_channels": snapshot.get("acked_channels"),
+        "ack_rate": snapshot.get("ack_rate"),
+        "dead_letters": snapshot.get("dead_letters"),
+        "rung_down_named": bool(
+            snapshot.get("rung_down_named")),
+        "fixture_as_live_named": bool(
+            snapshot.get("fixture_as_live_named")),
+        "counts_present_or_null_named": {
+            field: counts.get(field)
+            for field in _D724_COUNT_FIELDS}}
+
+
+def _d739_verify(obj):
+    guard = _d724_secret_guard((("delivery_receipt", obj),))
+    if guard:
+        return guard
+    receipt = _audit_receipt_of(obj)
+    if not isinstance(receipt, dict) or not receipt.get(
+            "receipt_hash"):
+        return _bad(
+            "delivery_receipt carries no receipt_hash "
+            "(verify refused named)")
+    if receipt.get("kind") != _D739_KIND:
+        return _bad(
+            f"delivery_receipt kind must be {_D739_KIND} "
+            "(a receipt from another seam does not "
+            "verify here; refused named)")
+    errors = []
+    forged = any(
+        (isinstance(obj, dict) and obj.get(key)) or
+        receipt.get(key)
+        for key in _D739_FORGED_KEYS)
+    if forged:
+        errors.append("forged_claim_refused_named")
+    inline = sorted(
+        (set(receipt) & _D739_INLINE_KEYS) |
+        (set(receipt.get("summary") or {})
+         if isinstance(receipt.get("summary"), dict)
+         else set()) & _D739_INLINE_KEYS)
+    if inline:
+        errors.append("inline_payload_refused_named")
+    if _d739_receipt_hash(receipt) != receipt["receipt_hash"]:
+        errors.append("receipt_hash_mismatch_named")
+    summary = receipt.get("summary")
+    if not isinstance(summary, dict) or \
+            _canonical_hash(summary) != receipt.get(
+                "summary_hash"):
+        errors.append("summary_hash_mismatch_named")
+    state = receipt.get("delivery_state_named")
+    if state not in D739_DELIVERY_STATES:
+        errors.append("delivery_state_unknown_named")
+    sent_claimed = bool(
+        receipt.get("sender_called_named") or
+        state == "handed_to_sender_seam_named" or
+        receipt.get("sender_status_named") == "ack")
+    if sent_claimed and not (
+            isinstance(receipt.get("sender_receipt_hash"),
+                       str) and
+            receipt["sender_receipt_hash"]):
+        errors.append("sent_without_sender_hash_refused_named")
+    if state == "plan_only_named" and receipt.get(
+            "sender_called_named"):
+        errors.append("plan_only_sender_called_refused_named")
+    if not isinstance(receipt.get("authorized"), bool):
+        errors.append("authorized_not_strict_bool_named")
+    verified = not errors
+    return {
+        "ok": True, "action": _D739_ACTION,
+        "mode_named": "verify",
+        "verification": {
+            "receipt_hash_verified": verified,
+            "verify_pure_read_named": True,
+            "sender_called_named": False,
+            "forged_claim_refused_named": forged,
+            "inline_payload_refused_named": bool(inline),
+            "errors_named": errors,
+            "supplied_receipt_hash":
+                receipt.get("receipt_hash")},
+        "summary": summary if isinstance(summary, dict)
+        else None,
+        "external_send_claimed": False,
+        "fixed_claimed": False,
+        "ack_means_fixed_named": False,
+        "watch_means_fixed_named": False,
+        "fixture_never_live_named": True,
+        "live_delivery_claimed": False,
+        "sender_called_named": False,
+        "receipt_only_named": True,
+        "provenance": _d739_prov(
+            "verify re-derives summary and receipt "
+            "hashes pure-read; forged claims, inline "
+            "payloads and sent-without-sender-hash "
+            "refused named")}
+
+
+def _transit_d739_audit_watch_delivery(
+        audit_watch_receipt, delivery_receipt,
+        authorize, sender, now):
+    """Delivery-of-audit-watch + verify over PR #739
+    audit-watch receipts, one NET_OUT action."""
+    def present(value):
+        return value not in (None, "")
+    if present(delivery_receipt) and not present(
+            audit_watch_receipt):
+        obj, error = _parse_audit_input(
+            "delivery_receipt", delivery_receipt)
+        if error:
+            return error
+        return _d739_verify(obj)
+    if not present(audit_watch_receipt):
+        return _bad(
+            "audit_watch_receipt is required: PR #739 "
+            "audit-watch result/receipt to deliver "
+            "summary-only (or delivery_receipt alone "
+            "to verify)")
+    obj, error = _parse_audit_input(
+        "audit_watch_receipt", audit_watch_receipt)
+    if error:
+        return error
+    guard = _d724_secret_guard(
+        (("audit_watch_receipt", obj),))
+    if guard:
+        return guard
+    snapshot, watch_receipt, error_kind = \
+        _d724_snapshot_of(obj)
+    if error_kind or not isinstance(watch_receipt, dict) \
+            or watch_receipt.get("kind") != \
+            _D724_WATCH_KIND:
+        return _bad(
+            "audit_watch_receipt is not a hash-verified "
+            "PR #739 audit-watch receipt "
+            f"({error_kind or 'kind_mismatch'}; refused "
+            "named, sender not called, nothing "
+            "delivered)")
+    event_names = list(watch_receipt.get("event_names")
+                       or [])
+    summary = _d739_summary(snapshot, event_names)
+    summary_hash = _canonical_hash(summary)
+    dirty = []
+    if summary["finding_codes"]:
+        dirty.append("findings_present_advisory_named")
+    if summary["verdict"] not in (None, "clean"):
+        dirty.append("verdict_not_clean_advisory_named")
+    if summary["rung_down_named"]:
+        dirty.append("rung_down_advisory_named")
+    if summary["fixture_as_live_named"]:
+        dirty.append("fixture_as_live_advisory_named")
+    if "fixture_as_live" in event_names:
+        dirty.append("fixture_event_advisory_named")
+    authorized = authorize is True
+    plan_reason = None
+    if sender is None:
+        plan_reason = "no_sender_injected_plan_only_named"
+    elif not authorized:
+        plan_reason = (
+            "authorize_not_strict_true_plan_only_named")
+    elif not callable(sender):
+        plan_reason = "sender_not_callable_plan_only_named"
+    sender_called = False
+    sender_status = None
+    sender_hash = None
+    fixture_sender = bool(
+        getattr(sender, "sender_kind", None) ==
+        "fixture_sender_labelled")
+    if plan_reason is not None:
+        state = "plan_only_named"
+    else:
+        envelope = {
+            "kind": _D739_KIND + "_envelope",
+            "action": _D739_ACTION,
+            "summary_only_named": True,
+            "summary": summary,
+            "summary_hash": summary_hash,
+            "audit_watch_receipt_hash":
+                watch_receipt["receipt_hash"],
+            "event_names": event_names,
+            "dirty_advisory_named": dirty,
+            "external_send_claimed": False,
+            "fixed_claimed": False}
+        sender_called = True
+        try:
+            answer = sender(envelope)
+        except Exception as exc:  # sender seam refusal
+            state = "sender_refused_named"
+            sender_status = "sender_exception_named"
+            sender_hash = _canonical_hash({
+                "summary_hash": summary_hash,
+                "status": sender_status,
+                "error_type_named": type(exc).__name__})
+        else:
+            if isinstance(answer, dict) and answer.get(
+                    "status") in ("ack", "nack",
+                                   "accepted", "refused"):
+                sender_status = answer["status"]
+            else:
+                sender_status = "answer_unlabelled_named"
+            state = ("handed_to_sender_seam_named"
+                     if sender_status in ("ack", "accepted")
+                     else "sender_refused_named")
+            sender_hash = _canonical_hash({
+                "summary_hash": summary_hash,
+                "status": sender_status,
+                "sender_kind_named": str(getattr(
+                    sender, "sender_kind",
+                    "injected_sender_unlabelled"))})
+    receipt = {
+        "receipt_version": 1, "kind": _D739_KIND,
+        "audit_watch_receipt_hash":
+            watch_receipt["receipt_hash"],
+        "summary": summary, "summary_hash": summary_hash,
+        "event_names": event_names,
+        "authorized": authorized,
+        "delivery_state_named": state,
+        "plan_only_reason_named": plan_reason,
+        "sender_called_named": sender_called,
+        "sender_receipt_hash": sender_hash,
+        "sender_status_named": sender_status,
+        "dirty_advisory_named": dirty,
+        "external_send_claimed": False,
+        "fixed_claimed": False}
+    receipt["receipt_hash"] = _d739_receipt_hash(receipt)
+    return {
+        "ok": True, "action": _D739_ACTION,
+        "mode_named": "delivery",
+        "delivery_state_named": state,
+        "plan_only_named": state == "plan_only_named",
+        "plan_only_reason_named": plan_reason,
+        "summary_only_named": True,
+        "summary": summary, "summary_hash": summary_hash,
+        "event_names": event_names,
+        "dirty_advisory_named": dirty,
+        "dirty_watch_gates_delivery_named": False,
+        "authorized_named": authorized,
+        "sender_called_named": sender_called,
+        "sender_status_named": sender_status,
+        "sender_receipt_hash": sender_hash,
+        "fixture_sender_named": fixture_sender,
+        "fixture_never_live_named": True,
+        "external_send_claimed": False,
+        "fixed_claimed": False,
+        "ack_means_fixed_named": False,
+        "watch_means_fixed_named": False,
+        "live_delivery_claimed": False,
+        "receipt_only_named": True,
+        "receipt": receipt,
+        "coverage_note": (
+            "summary-only delivery of a hash-verified "
+            "PR #739 audit-watch receipt to an injected "
+            "sender under strict-bool authorize; "
+            "plan-only named with no sender, non-True "
+            "authorize or non-callable sender; dirty "
+            "watch advisory never gates; ack/watch "
+            "never fixed, fixture never live, no "
+            "external send claimed"),
+        "provenance": _d739_prov(
+            "summary-only audit-watch delivery via "
+            "injected sender seam only; receipt-only")}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -45917,6 +46280,16 @@ def parse_ask(text: str) -> dict[str, Any]:
                        ("bike", "bike"), ("cycl", "bike")):
         if word in low:
             profile = prof
+    m = re.search(
+        r"(?:deliver|verify)\s+(?:transit\s+)?"
+        r"(?:audit[-\s]watch\s+delivery\s+){12}"
+        r"audit[-\s]watch\s+summary"
+        r"(?:\s+(?:receipts?|delivery))?$",
+        t, re.I)
+    if m:
+        # PR #739 delivery-of-audit-watch + verify
+        # plain words: summary-only, mode by params.
+        return {"action": _D739_ACTION}
     m = re.search(
         r"(?:watch|monitor|audit|verify)\s+(?:transit\s+)?"
         r"(?:audit[-\s]watch\s+delivery\s+){12}"
@@ -47146,6 +47519,13 @@ def route_place_chem(action: str = "status", query: str = "",
                     "receipt_only_mem_read_get_pure_read_"
                     "present_or_null_deltas_never_"
                     "zero_filled_no_external_send",
+                _D739_ACTION:
+                    list(D739_DELIVERY_STATES),
+                _D739_ACTION + "_semantics_named":
+                    "summary_only_delivery_plan_only_"
+                    "named_dirty_advisory_never_gates_"
+                    "verify_rederives_net_out_no_"
+                    "external_send_claimed",
                 "provenance": {"organ": "route_place_chem",
                                "action": "status",
                                "retrieved_at": now}}
@@ -47561,6 +47941,10 @@ def route_place_chem(action: str = "status", query: str = "",
             audit_watch_ack_rate_drop,
             audit_watch_dead_letter_growth,
             audit_watch_finding_severities, now)
+    if action == _D739_ACTION:
+        return _transit_d739_audit_watch_delivery(
+            audit_watch_receipt, delivery_receipt,
+            authorize, sender, now)
     lim = _int("limit", limit, 1, MAX_LIMIT)
     if isinstance(lim, dict):
         return lim
@@ -48321,6 +48705,15 @@ def register(registry: Any) -> None:
             "thresholds, present-or-null deltas never "
             "zero-filled, fixture!=live ack/watch!=fixed, "
             "receipt-only, GET pure-read, no sender) "
+            "audit-watch delivery audit-watch delivery "
+            "audit-watch delivery audit-watch delivery "
+            "audit-watch delivery audit-watch delivery "
+            "audit-watch delivery summary-only delivery "
+            "+ verify over PR #739 audit-watch receipts "
+            "(strict-bool authorize, injected sender "
+            "only, plan-only named, dirty advisory "
+            "never gates, NET_OUT, receipt-only, no "
+            "external send claimed) "
             "(Transitous MOTIS "
             "GTFS+GTFS-RT, keyless; alerts composed from v6 "
             "stoptimes attachments, empty never proof none "
@@ -48579,6 +48972,14 @@ def register(registry: Any) -> None:
                       "delivery_audit_watch_delivery_audit_watch_"
                       "delivery_audit_watch_delivery_audit_watch_"
                       "delivery_audit_watch|"
+                      "transit_reroute_watch_delivery_audit_watch_de"
+                      "livery_audit_watch_delivery_audit_watch_deliv"
+                      "ery_audit_watch_delivery_audit_watch_delivery"
+                      "_audit_watch_delivery_audit_watch_delivery_au"
+                      "dit_watch_delivery_audit_watch_delivery_audit"
+                      "_watch_delivery_audit_watch_delivery_audit_wa"
+                      "tch_delivery_audit_watch_delivery_audit_watch"
+                      "_delivery|"
                       "isochrone|"
             "reachable|element|"
             "compound|formula|molar_mass|constants|convert|"
@@ -48729,6 +49130,7 @@ def register(registry: Any) -> None:
                 Capability.NET_OUT,
             "transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch":
                 Capability.MEM_READ,
+            _D739_ACTION: Capability.NET_OUT,
             "isochrone": Capability.NET_OUT,
             "reachable": Capability.NET_OUT,
             "element": Capability.MEM_READ,
@@ -48862,6 +49264,7 @@ def register(registry: Any) -> None:
                         "geo.transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
                         "geo.transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
                         "geo.transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
+                        "geo." + _D739_ACTION,
                         "geo.isochrone", "geo.reachability",
                         "chem.element", "chem.compound",
                         "science.constant", "science.conversion"],
@@ -49149,6 +49552,10 @@ def register(registry: Any) -> None:
                   "watch audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit receipts",
                   "audit audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery receipts",
                   "watch audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery receipts",
+                  "deliver " + "audit watch delivery " * 12
+                  + "audit watch summary",
+                  "verify " + "audit watch delivery " * 12
+                  + "audit watch summary",
                   "vehicles near 52.52, 13.405",
                   "isochrone 15,30 minutes walk from "
                   "52.52, 13.405",

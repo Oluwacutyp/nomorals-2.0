@@ -1,3 +1,17 @@
+# Transit delivery-of-audit-watch + verify over PR #739 (stacked on PR #739)
+Stacked on PR #739 (head a0a2d23b03519eb52f73688c8034fdc30f696323), which added the delivery audit + audit-watch + verify action on `route_place_chem`, actions 66 -> 67, MEM_READ, census 1188 unchanged. This successor adds one NET_OUT action, actions 67 -> 68, census 1188 unchanged (1188/83), no new tool: delivery-of-audit-watch + verify over PR #739 audit-watch receipts.
+
+## Modes
+Delivery mode (`audit_watch_receipt`, `authorize`, injected `sender`) hash-verifies the PR #739 audit-watch receipt exactly as issued (spec, previous_hash, snapshot and event_names under unkeyed sha256; audit-kind and wrong-seam receipts refused named, sender not called) and hands a summary-only envelope to the injected sender only when `authorize is True` and the sender is callable. The summary carries event names, verdict, finding codes, receipt/channel/ack/dead-letter counts, rung-down and fixture flags, and present-or-null counts never zero-filled; it carries no inline snapshot, spec, receipt, events or target. With no sender, a non-True authorize (including truthy non-booleans), or a non-callable sender the result is plan-only named with the reason named, the sender is not called, and nothing is claimed sent. Endpoint calls inject no sender, so endpoint delivery is plan-only named; GET is plan-only/verify pure-read and delivery POST-only is preserved.
+Verify mode (`delivery_receipt` alone) is a pure read: summary and receipt hashes are re-derived, kind is checked against this layer, and forged claims (external_send_claimed, fixed_claimed, live delivery, ack/watch-as-fixed), inline payloads (snapshot/spec/receipt/events/target keys in receipt or summary), plan-only-with-sender-called, non-strict-bool authorized, and sent-without-sender-hash receipts are refused named. No sender is consulted in verify.
+
+## Dirty watch, fixture, fixed
+A dirty watch (findings present, verdict not clean, rung_down, fixture-as-live) is advisory named in the result, receipt and envelope and never gates delivery. `external_send_claimed` and `fixed_claimed` are always False in result, envelope and receipt; an ack from the sender seam is never fixed, watch is never fixed, and a labelled fixture sender is named fixture and never live. Sender nack/exception is sender_refused named with a sender receipt hash over status (and exception type only, never its message); handed_to_sender_seam_named proves only the seam answered, not far-side receipt.
+
+## Refusals, secrets, counts and evidence
+Secret-shaped payloads are refused named by path only, never echoed, and missing input refuses named. Test counts in README and docs/SUITE_RUNTIME.md are delta-derived (+14) and CI-unproven until exact-head measurement runs; queued is not green. Ceilings never raise and are never blindly re-recorded. Merge condition: the PR #739 stack lands, rebase and recount on the then-current base, exact-head registry measurement green (or recorded pre-existing exceptions) on the exact final head, and Striker Breaker plus Merlin seam clear on that exact head; no merge, delete, close or cancel is requested by this slice.
+
+## Predecessor layer (PR #739, for context)
 # Transit delivery audit + audit-watch + verify over PR #724 (stacked on PR #724)
 
 ## Semantics
