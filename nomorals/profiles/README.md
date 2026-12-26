@@ -21,7 +21,18 @@ preferences adapt.
   crashes the turn), true-label department learning on
   switch/update/delete.
 - `tools.py` — registry tool + CLI surface (`profiles`,
-  `profiles_department`; coordinator wires `register`).
+  `profiles_department`; coordinator wires `register`), delegating
+  to the composed query with legacy shapes rebuilt.
+- `query.py` — composed parity query (wave 230): `profiles_query`,
+  23 actions (status/home/actions/list/search/show/active/export/
+  capabilities/doctor/health/metrics/learning/lanes/department/qa
+  reads paged, creating nothing; create/update/set/delete/switch/
+  switch_many/import POST-only) behind `GET/POST
+  /v1/devon/profiles`, with the brain `profile` tool, `nm profile`
+  CLI and `/profile` chat board (Telegram + WhatsApp) delegating.
+  Validation before the store; ambiguous refs named; corrupt store
+  quarantined by name, corrupt roster/settings/chat-db named and
+  left untouched; owner-context scoping fail-closed.
 - `department.py` — corporation organ: specialists registry,
   PriorityLaneExecutor lanes (per-key FIFO, reserved owner lane,
   aging, backpressure; `NM_PROFILES_WORKERS`, `0` = unlimited),
@@ -32,6 +43,10 @@ preferences adapt.
 ```sh
 python -m nomorals.profiles demo
 python -m nomorals.profiles.tools list --home /tmp/nm-home
+/profile list            # chat (Telegram + WhatsApp)
+/profile status
+/profile switch devon
+nm profile list          # CLI twin
 ```
 
 Owner sovereignty: built-ins always exist and refuse deletion;

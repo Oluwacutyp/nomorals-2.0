@@ -15967,7 +15967,11 @@ class PartnerRuntime(
         if kind == "profile" and (command.tail or arg or "").strip().split(
                 maxsplit=1)[0:1] and (command.tail or arg).strip().split(
                 maxsplit=1)[0].lower() in (
-                "list", "show", "switch", "create", "delete"):
+                "list", "show", "switch", "create", "delete",
+                "status", "search", "active", "update", "set",
+                "home", "actions", "export", "capabilities",
+                "doctor", "health", "metrics", "learning",
+                "lanes", "department", "qa"):
             # profile-runtime: switchable per-person profile verbs;
             # bare /profile keeps the env-tune meaning below.
             return self._control_profile(command.tail or arg, chat_key=chat_key)

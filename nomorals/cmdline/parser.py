@@ -3951,7 +3951,12 @@ def _build_cmd_profile_93(sub: Any, _shared: dict[str, Any]) -> None:
         help="switchable per-person profile (same service as chat /profile)")
     profile_p.add_argument("profile_action", nargs="?", default="list",
                            choices=["list", "show", "switch", "create",
-                                    "delete", "status", "runtime",
+                                    "delete", "status", "search",
+                                    "active", "update", "set", "home",
+                                    "actions", "export",
+                                    "capabilities", "metrics",
+                                    "learning", "lanes",
+                                    "department", "qa", "runtime",
                                     "env", "tune", "meanings", "gaps",
                                     "doctor", "health", "capability"],
                            help="Action to perform (runtime/env/tune = "

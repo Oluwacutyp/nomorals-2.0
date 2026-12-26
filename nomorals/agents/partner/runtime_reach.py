@@ -5970,84 +5970,178 @@ class RuntimeReachMixin:
         return str(out.get("error") or "life failed")
 
     def _control_profile(self, tail: str, *, chat_key: str = "") -> str:
-        """Profiles: /profile list|show|switch|create|delete.
+        """Profiles: /profile list|show|switch|create|delete + parity.
 
-        The active profile is PER CHAT (stored alongside the per-chat
-        profile in ``chat_profiles.active_profile_id``); a chat with
-        nothing stored runs as the owner. ``switch`` refuses an
-        unknown id instead of silently landing on owner. ``create``
-        makes a custom profile, or a member profile when given
-        ``kind=member person_id=<id>`` (its settings merge into that
-        member's family ``profile.json`` — the profile stays a view).
+        Wave 230: every verb delegates to the one composed
+        ``profiles_query``; legacy text shapes are rebuilt here,
+        and plain-words parity verbs (status/search/active/
+        update/set/home/actions/export/capabilities/doctor/
+        health/metrics/learning/lanes/department/qa) speak the
+        same query on Telegram and WhatsApp.  The active profile
+        is PER CHAT; a chat with nothing stored runs as the
+        owner.  ``switch`` refuses an unknown or ambiguous ref
+        instead of silently landing on owner.  ``create`` makes
+        a custom profile, or a member profile when given
+        ``kind=member person_id=<id>``.  Capability is identical
+        across profiles — preferences and sizing only.
         Owner-only: the kind is absent from PUBLIC_COMMANDS, so
         caller_may_run denies non-owners before this runs.
         """
-        from ...profiles.service import (
-            ProfileService, render_profile, render_profiles)
+        from ...profiles.query import profiles_query
 
-        usage = ("usage: /profile list | show [id] | switch <id> "
-                 "| create <name> [kind=custom|member] [person_id=<id>] "
-                 "[locale=..] [timezone=..] [provider=..] "
-                 "[verbosity=..] [fallback=a,b] | delete <id>")
+        usage = ("usage: /profile list [kind] | show [id] | "
+                 "switch <id> | create <name> [kind=custom|member] "
+                 "[person_id=<id>] [locale=..] [timezone=..] "
+                 "[provider=..] [verbosity=..] [fallback=a,b] | "
+                 "update <id> [name=..] [locale=..] [provider=..] "
+                 "... | set <id> <field> <value> | delete <id> | "
+                 "status | search <words> | active | actions")
         parts = (tail or "").strip().split(None, 1)
-        verb = parts[0].lower() if parts else "list"
+        verb = parts[0].lower().replace("-", "_") if parts else "list"
         rest = parts[1] if len(parts) > 1 else ""
+        kv_fields = {"kind", "person_id", "locale", "timezone",
+                     "provider", "verbosity", "fallback", "name"}
+
+        def run(qaction: str, **fields: Any) -> dict[str, Any]:
+            return profiles_query(
+                qaction, context=self.context, limit=1_000_000,
+                **fields)
+
+        def failed(out: dict[str, Any], ref: str = "") -> str:
+            if out.get("error_kind") == "not_found" and verb in (
+                    "show", "switch", "delete"):
+                return f"no profile {ref!r} — /profile list."
+            error = str(out.get("error") or "profiles failed")
+            if out.get("error_kind") == "bad_input":
+                return f"{error}\n{usage}"
+            return error
+
+        def parse_kv(tokens: list[str]) -> dict[str, Any] | None:
+            kwargs: dict[str, Any] = {}
+            for token in tokens:
+                if "=" not in token:
+                    continue
+                key, _, value = token.partition("=")
+                key = key.strip().lower()
+                if key not in kv_fields:
+                    return None
+                kwargs[key] = value.strip()
+            if "fallback" in kwargs:
+                kwargs["fallback_chain"] = [
+                    c.strip() for c in
+                    str(kwargs.pop("fallback")).split(",")
+                    if c.strip()]
+            return kwargs
+
         try:
-            svc = ProfileService(context=self.context)
-        except Exception as exc:  # noqa: BLE001 - profiles never break chat
-            return f"profiles unavailable: {exc}"
-        try:
-            active = svc.active_profile_id(chat_key)
             if verb in ("list", ""):
-                return render_profiles(svc.list_profiles(),
-                                       active_id=active)
+                fields: dict[str, Any] = {"chat_key": chat_key}
+                token = rest.strip()
+                if token:
+                    if token.lower() in ("owner", "member",
+                                         "devon", "custom"):
+                        fields["kind"] = token.lower()
+                    else:
+                        return usage
+                out = run("list", **fields)
+                return str(out.get("reply") or "") \
+                    if out.get("ok") else failed(out)
             if verb == "show":
-                pid = rest.strip().split()[0] if rest.strip() else ""
-                if pid:
-                    profile = svc.get_profile(pid)
-                else:
-                    # bare /profile show: the chat's active profile
-                    profile = svc.active_profile(chat_key)
-                if profile is None:
-                    return (f"no profile {pid!r} — /profile list.")
-                return render_profile(profile, active=profile.id == active)
+                tokens = rest.strip().split()
+                if len(tokens) > 1:
+                    return usage
+                pid = tokens[0] if tokens else ""
+                out = run("show", ref=pid or None,
+                          chat_key=chat_key)
+                return str(out.get("reply") or "") \
+                    if out.get("ok") else failed(out, pid)
             if verb == "switch":
-                pid = rest.strip().split()[0] if rest.strip() else ""
-                if not pid:
+                tokens = rest.strip().split()
+                if len(tokens) != 1:
                     return "usage: /profile switch <id>"
-                profile = svc.switch(chat_key, pid)
-                return (f"this chat now runs as {profile.name} "
-                        f"({profile.id}).\n"
-                        + render_profile(profile, active=True))
+                pid = tokens[0]
+                out = run("switch", ref=pid, chat_key=chat_key)
+                if not out.get("ok"):
+                    return failed(out, pid)
+                profile = out["profile"]
+                return (f"this chat now runs as {profile['name']} "
+                        f"({profile['id']}).\n"
+                        + str(out.get("reply") or ""))
             if verb == "create":
-                fields = rest.strip().split()
-                if not fields:
+                tokens = rest.strip().split()
+                if not tokens:
                     return "usage: /profile create <name> [key=value ...]"
-                name = fields[0]
-                kwargs: dict[str, Any] = {}
-                for field in fields[1:]:
-                    if "=" in field:
-                        key, _, value = field.partition("=")
-                        kwargs[key.strip().lower()] = value.strip()
-                if "fallback" in kwargs:
-                    kwargs["fallback_chain"] = [
-                        c.strip() for c in str(kwargs.pop("fallback")).split(",")
-                        if c.strip()]
-                profile = svc.create_profile(name, **kwargs)
-                return (f"created {profile.name} ({profile.id}).\n"
-                        + render_profile(profile))
+                kwargs = parse_kv(tokens[1:])
+                if kwargs is None:
+                    return usage
+                out = run("create", name=tokens[0], **kwargs)
+                if not out.get("ok"):
+                    return failed(out)
+                profile = out["profile"]
+                return (f"created {profile['name']} "
+                        f"({profile['id']}).\n"
+                        + str(out.get("reply") or ""))
+            if verb == "update":
+                tokens = rest.strip().split()
+                if len(tokens) < 2:
+                    return usage
+                kwargs = parse_kv(tokens[1:])
+                if kwargs is None or not kwargs:
+                    return usage
+                out = run("update", ref=tokens[0], **kwargs)
+                return str(out.get("reply") or "") \
+                    if out.get("ok") else failed(out, tokens[0])
+            if verb == "set":
+                tokens = rest.strip().split(None, 2)
+                if len(tokens) < 3:
+                    return usage
+                value: Any = tokens[2]
+                if tokens[1].lower() == "fallback_chain":
+                    value = [c.strip() for c in value.split(",")
+                             if c.strip()]
+                out = run("set", ref=tokens[0], field=tokens[1],
+                          value=value)
+                return str(out.get("reply") or "") \
+                    if out.get("ok") else failed(out, tokens[0])
             if verb == "delete":
-                pid = rest.strip().split()[0] if rest.strip() else ""
-                if not pid:
+                tokens = rest.strip().split()
+                if len(tokens) != 1:
                     return "usage: /profile delete <id>"
-                if svc.delete_profile(pid):
-                    return f"deleted profile {pid}."
-                return f"no profile {pid!r} — /profile list."
+                pid = tokens[0]
+                out = run("delete", ref=pid, confirm=True)
+                if not out.get("ok"):
+                    return failed(out, pid)
+                return f"deleted profile {out['deleted']}."
+            if verb == "search":
+                if not rest.strip():
+                    return "usage: /profile search <words>"
+                out = run("search", query=rest.strip(),
+                          chat_key=chat_key)
+                return str(out.get("reply") or "") \
+                    if out.get("ok") else failed(out)
+            if verb in ("status", "active"):
+                if rest.strip():
+                    return usage
+                out = run(verb, chat_key=chat_key)
+                return str(out.get("reply") or "") \
+                    if out.get("ok") else failed(out)
+            if verb in ("home", "actions", "export",
+                        "capabilities", "doctor", "health",
+                        "metrics", "learning", "lanes",
+                        "department", "qa"):
+                fields = {}
+                if rest.strip():
+                    if verb in ("actions", "capabilities",
+                                "department"):
+                        fields["query"] = rest.strip()
+                    else:
+                        return usage
+                out = run(verb, **fields)
+                return str(out.get("reply") or "") \
+                    if out.get("ok") else failed(out)
             return usage
-        except (ValueError, KeyError) as exc:
-            return f"{exc}\n{usage}"
         except Exception as exc:  # noqa: BLE001 - profiles never break chat
-            return f"profiles failed: {exc}"
+            return f"profiles failed: {type(exc).__name__}"
 
     def _control_prefs(self, tail: str, *, chat_key: str = "") -> str:
         """Preferences: /prefs list|show|like|dislike|rank|signals|learn.

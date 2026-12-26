@@ -79,6 +79,8 @@ SPECIALISTS: dict[str, dict[str, str]] = {
               "responsibility": 'Switchable per-person profiles — the runtime\'s "who is speaking" view'},
     "tools": {"module": "nomorals.profiles.tools",
               "responsibility": "registry tool + CLI surface: profile verbs, true-label learning"},
+    "query": {"module": "nomorals.profiles.query",
+              "responsibility": "composed parity query: paged reads, POST-only writes, validation before touch, ambiguous refs named"},
     "pipeline_lanes": {"module": "nomorals.profiles.department",
                        "responsibility": "parallel batch lanes, "
                                          "per-key ordering, error "
@@ -184,6 +186,13 @@ def resolve_workers(workers: int | None = None, *,
     work itself.  Capability is invariant: every profile runs the
     same domain pipeline; only width adapts.
     """
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise ValueError("workers must be an integer")
+    if items is not None and (isinstance(items, bool)
+                              or not isinstance(items, int)
+                              or items < 0):
+        raise ValueError("items must be a non-negative integer")
     chosen: int | None = workers
     if chosen is None:
         raw = (os.environ.get("NM_PROFILES_WORKERS") or "").strip()
@@ -336,7 +345,12 @@ def health() -> dict[str, Any]:
         "specialists": SPECIALISTS,
         "state": 'the durable profile store file (atomic writes) plus the shared department-learning journal; capability invariants hold on every profile',
         "surface": ["python -m nomorals.profiles "
-                    "[demo|doctor|health|json]"],
+                    "[demo|doctor|health|json]",
+                    "GET/POST /v1/devon/profiles",
+                    "/profile list|show|switch|create|update|"
+                    "search|status|actions (Telegram + WhatsApp)",
+                    "nm profile list|show|switch|create|update|"
+                    "search|status|actions"],
         "metrics": metrics(),
         "learning": learning_stats().get("shared", {}),
         "lanes": {**lane_stats(),

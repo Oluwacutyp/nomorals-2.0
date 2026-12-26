@@ -597,6 +597,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/goals", "devon_goals"),
     ("GET", "/v1/devon/preferences", "devon_preferences"),
     ("POST", "/v1/devon/preferences", "devon_preferences"),
+    ("GET", "/v1/devon/profiles", "devon_profiles"),
+    ("POST", "/v1/devon/profiles", "devon_profiles"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -810,6 +812,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/goals": "Goals add/update/complete/checkin/class/define_class/remove_class/set_status/delete + reads (JSON {action, query, ref, title, description, goal_class, class_id, status, kind, tags, priority, progress, note, notes, target_date, clear_target_date, milestone_templates, include_archived, within_days, confirm, user_id, limit, offset}; writes POST-only so a title or note never rides a query string, delete needs confirm=true, limit 0 refused and never widened while progress/target_date 0 is real, garbage types, bare-string tags and fields that do not belong to the action named, symlinked database 403, corrupt database 503 left untouched, organ failure 502)",
     "GET /v1/devon/preferences": "Preferences status/home/actions/list/search/show/weights/signals/adapters/capabilities/config/health/metrics/learning/department/qa/doctor reads paged (?action=list&limit=2&offset=2 | ?action=search&query=<words> | ?action=show&domain=music | ?action=weights&domain=music&axis=genre; owner-context, person_id scopes the rows, reads create nothing, missing store reads empty not-ready, unknown domain/axis 404, ambiguous prefix 403, weights learned from explicit signals only starting at zero, provenance the preferences organ, no filesystem path or person id echoed)",
     "POST /v1/devon/preferences": "Preferences like/dislike/record/rank/reader_rank/score/learn/clear/batch_record/batch_rank + reads (JSON {action, query, domain, axis, value, item, candidates, entries, batch, approve, source, confirm, mode, weight, include_zero, person_id, limit, offset}; writes POST-only so an item or candidate never rides a query string, record needs an explicit approve boolean and clear needs confirm=true, limit 0 refused and never widened while reader weight 0 is real, garbage types, bare-string lists and fields that do not belong to the action named, symlinked store 403, corrupt store 503 quarantined by name (JSON) or left untouched (SQLite), organ failure 502)",
+    "GET /v1/devon/profiles": "Profiles status/home/actions/list/search/show/active/export/capabilities/doctor/health/metrics/learning/lanes/department/qa reads paged (?action=list&limit=2&offset=2 | ?action=search&query=<words> | ?action=show&ref=<id-or-unique-prefix-or-name-part> | ?action=list&kind=custom; owner-context, reads create nothing, missing store reads built-ins not-ready, unknown profile 404, ambiguous ref 403, capability identical across profiles — preferences and sizing only, provenance the profiles organ, no filesystem path, chat key or person id echoed)",
+    "POST /v1/devon/profiles": "Profiles create/update/set/delete/switch/switch_many/import + reads (JSON {action, query, ref, name, kind, person_id, locale, timezone, provider, verbosity, fallback_chain, field, value, chat_key, switches, rows, replace, confirm, limit, offset}; writes POST-only so a name, setting or chat key never rides a query string, delete needs confirm=true, limit 0 refused and never widened, garbage types, bare-string lists and fields that do not belong to the action named, symlinked store/roster/chat database 403, corrupt store 503 quarantined by name, organ failure 502)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -11066,6 +11070,106 @@ class DevonEndpoints:
         return 200, "application/json", _json_bytes(
             _preferences_public(out))
 
+    def h_devon_profiles(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 230: composed profiles query; GET reads only
+        # (status/home/actions/list/search/show/active/export/
+        # capabilities/doctor/health/metrics/learning/lanes/
+        # department/qa), create/update/set/delete/switch/
+        # switch_many/import POST-only so a name, setting or
+        # chat key never rides a query string. Owner-context;
+        # store = <home>/data/profiles.json + family roster +
+        # <home>/data/nomorals.db chat switches, with home =
+        # NM_HOME (legacy NOMORALS_HOME honoured, blank never
+        # cwd) or ~/.nomorals. Validation before the store;
+        # reads create nothing; filesystem paths, chat keys and
+        # person ids never leave the endpoint. Capability is
+        # identical across profiles — preferences/sizing only.
+        from types import SimpleNamespace
+        from nomorals.profiles.query import (
+            profiles_is_write, profiles_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "ref", "name", "kind",
+                   "person_id", "locale", "timezone", "provider",
+                   "verbosity", "fallback_chain", "field", "value",
+                   "chat_key", "switches", "rows", "replace",
+                   "confirm", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post:
+            for name_ in ("name", "person_id", "locale",
+                          "timezone", "provider", "verbosity",
+                          "fallback_chain", "field", "value",
+                          "chat_key", "switches", "rows",
+                          "replace", "confirm"):
+                if name_ in src:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} is POST-only and never rides "
+                        "a query string")
+            if profiles_is_write(action):
+                raise HttpError(
+                    400, "bad_input",
+                    f"profiles {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("query", "ref", "name", "kind", "person_id",
+                      "locale", "timezone", "provider",
+                      "verbosity", "fallback_chain", "field",
+                      "value", "chat_key", "switches", "rows",
+                      "replace", "confirm"):
+            if name_ in src:
+                fields[name_] = src.get(name_)
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = profiles_query(action=action, context=context,
+                             **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "profiles_failed"),
+                            str(out.get("error")
+                                or "profiles failed")[:400])
+        return 200, "application/json", _json_bytes(
+            _profiles_public(out))
+
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 193: composed hashcrack query; GET reads only
         # (status/home/actions/algorithms/modes/corpus — the
@@ -11670,6 +11774,28 @@ def _preferences_public(value: Any) -> Any:
         return out
     if isinstance(value, list):
         return [_preferences_public(item) for item in value]
+    return value
+
+
+def _profiles_public(value: Any) -> Any:
+    """Endpoint view of a profiles answer: person ids, chat
+    keys and filesystem paths stay on the owner's surfaces;
+    profile names/settings travel."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("person_id", "chat_key", "home", "path"):
+                continue
+            if key in ("reply", "text") and isinstance(item, str):
+                out[key] = re.sub(
+                    r"/(?:[\w.\-]+/){2,}[\w.\-]*",
+                    lambda m: m.group(0).rsplit("/", 1)[-1],
+                    item)
+            else:
+                out[key] = _profiles_public(item)
+        return out
+    if isinstance(value, list):
+        return [_profiles_public(item) for item in value]
     return value
 
 
