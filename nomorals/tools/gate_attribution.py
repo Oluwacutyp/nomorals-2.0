@@ -62,6 +62,18 @@ and burn-down counts; and carries the same SHA-256 receipt discipline.
 Paydown exit codes: 0 no expired or new-failure-blocked debt, 2 either
 present, 3 invalid input.
 
+Every non-retiring entry — in particular every ``keep`` gate — also
+carries a concrete ``repair_lane``: the owning seat, a deterministic
+root-cause class derived from the gate name and ledger reason (an
+unmatched gate is honestly ``unclassified_standing_failure``, never
+guessed into a known class), the evidence that must exist before the
+entry may retire, the exact local verification command for that gate
+plus the exact-head check-run that must pass, the successor branch
+name to build the repair on, and the blocking condition that keeps
+the entry in ``keep`` until then.  A lane is a plan, not a claim: its
+status is ``planned_not_started``, pending/missing/skipped evidence
+never retires debt, and ``auto_delete`` stays false.
+
 Exit codes: 0 clear (with or without recorded debt), 2 blocked,
 3 invalid input.  Snapshots may be a bare list, ``{"check_runs": [...]}``,
 the helper-wrapped ``{"data": {"check_runs": [...]}}``, or ``gh api
@@ -82,7 +94,7 @@ from typing import Any
 
 SCHEMA = "gate-attribution/v1"
 LEDGER_SCHEMA = "gate-debt/v1"
-PAYDOWN_SCHEMA = "gate-debt-paydown/v1"
+PAYDOWN_SCHEMA = "gate-debt-paydown/v2"
 
 FAIL_CONCLUSIONS = {"failure", "timed_out", "action_required", "startup_failure"}
 PASS_CONCLUSIONS = {"success", "neutral"}
@@ -350,6 +362,168 @@ def _lane_id(owner: str, gate: str) -> str:
     return "paydown-" + "-".join(part for part in slug.split("-") if part)
 
 
+
+# Root-cause classes for repair lanes, matched in order against the
+# gate name plus the ledger reason (both lower-cased).  Each class
+# names the gate's own exact local verification command — the same
+# command the shared CI workflow runs for that gate — and the
+# class-specific evidence a repair must produce.  Order matters: a
+# shard carrying both E101 debt and a timeout is its own class, and
+# the specific gate jobs outrank the generic shard class.
+REPAIR_CLASSES = (
+    (
+        ("layering",),
+        "layering_contract_violation",
+        "python3 -m pytest tests/test_layering.py",
+        (
+            "layering violation list on the successor head diffed against "
+            "the base list, showing the standing violations removed and "
+            "no new violation added",
+        ),
+    ),
+    (
+        ("lint-ratchet", "ruff"),
+        "lint_ratchet_ceiling_debt",
+        "python3 -m nomorals.tools.ruff_ratchet",
+        (
+            "ruff finding counts per code at or below the recorded "
+            "ceilings, with ceilings only ever lowered, never raised",
+        ),
+    ),
+    (
+        ("secret-scan", "secret scan"),
+        "secret_scan_allowlist_adjudication",
+        "python3 -m nomorals.tools.secret_scan",
+        (
+            "hash-allowlist adjudication record for every excused hit, "
+            "with no secret pattern weakened or removed to go green",
+        ),
+    ),
+    (
+        ("e101", "bare-except", "bare except"),
+        "error_scan_bare_except_e101",
+        "python3 -m nomorals.tools.error_scan nomorals/",
+        (
+            "error-scan report with zero E101 bare-except findings "
+            "outside the vendored trees",
+        ),
+    ),
+)
+REPAIR_TIMEOUT_EVIDENCE = (
+    "shard runtime inside the 90-minute suite cap with executed-vs-"
+    "collected counts matching, on the exact successor head",
+)
+REPAIR_FALLBACK_COMMAND = (
+    "python3 -m nomorals.tools.gate_attribution paydown "
+    "--debt docs/gate-debt.json --head head-checks.json "
+    "--base base-checks.json --out docs/gate-debt-paydown.json"
+)
+
+
+def _repair_lane(entry, classification, keep_reason, head_state, base_state):
+    """Concrete repair plan for one non-retiring debt gate.
+
+    Deterministic in (gate, owner, reason, classification, keep_reason,
+    head/base state, review_by): the same ledger and snapshots always
+    produce the same lane, branch and receipt.  ``retire_now`` gates
+    get no lane — proven passing needs a reviewed deletion, not a
+    repair.  Pending, missing, skipped or unknown head evidence keeps
+    the blocking condition evidence-shaped: the lane may prepare the
+    repair, but nothing retires until a completed passing head
+    check-run for the exact gate exists.
+    """
+    if classification == "retire_now":
+        return None
+    gate, owner = entry["gate"], entry["owner"]
+    haystack = f"{gate} {entry['reason']}".lower()
+    root_cause = "unclassified_standing_failure"
+    basis = "no_known_class_matched_gate_or_reason"
+    command = REPAIR_FALLBACK_COMMAND
+    class_evidence: tuple[str, ...] = (
+        "gate-specific root-cause evidence naming why the gate is red, "
+        "recorded before any repair is claimed",
+    )
+    for keywords, name, gate_command, evidence in REPAIR_CLASSES:
+        if any(keyword in haystack for keyword in keywords):
+            root_cause, basis = name, "gate_name_and_ledger_reason"
+            command, class_evidence = gate_command, evidence
+            break
+    if root_cause == "error_scan_bare_except_e101" and "timed out" in haystack:
+        root_cause = "error_scan_bare_except_e101_and_shard_timeout"
+        class_evidence = class_evidence + REPAIR_TIMEOUT_EVIDENCE
+    lane_id = _lane_id(owner, gate)
+    evidence_needed = [
+        f"completed passing head check-run for {gate!r} on the exact "
+        "successor head (pending, missing, skipped or unknown never "
+        "retires the entry)",
+        f"fresh base check-run snapshot for {gate!r} proving the failure "
+        "was pre-existing, or that the base has since been fixed",
+        *class_evidence,
+        "reviewed PR deleting the ledger entry only after the passing "
+        "head evidence exists; auto_delete remains false",
+    ]
+    if classification == "blocked_by_new_failure":
+        blocking = (
+            "blocked_by_new_failure: head fails where base passed, so "
+            "debt does not cover it; fix the head regression before any "
+            "paydown or renewal"
+        )
+    elif keep_reason == "evidence_pending":
+        blocking = (
+            f"blocked_on_evidence: head state is {head_state or 'missing'} "
+            f"and base state is {base_state or 'missing'}; the entry stays "
+            "keep and cannot retire until a completed passing head "
+            f"check-run exists, and the lane must land or renew by "
+            f"{entry['review_by']}"
+        )
+    elif keep_reason == "unattributed_failure":
+        blocking = (
+            "blocked_on_base_evidence: head fails with no usable base "
+            "evidence, so the failure is unattributed and debt cannot "
+            f"cover it; prove pre-existing or fix it by {entry['review_by']}"
+        )
+    elif keep_reason == "skipped_masking_failure":
+        blocking = (
+            "blocked_on_unskipped_run: the gate is skipped over a failing "
+            "base, which masks rather than fixes; an unskipped completed "
+            f"passing run is required by {entry['review_by']}"
+        )
+    elif classification in ("expired", "expiring_soon"):
+        blocking = (
+            f"blocked_on_review_date: review_by {entry['review_by']} is "
+            f"{'passed' if classification == 'expired' else 'inside the warning window'}; "
+            "re-prove or repair, then renew or delete in a reviewed PR"
+        )
+    else:
+        blocking = (
+            "blocked_until_repair_lands: still failing pre-existing; "
+            "recorded debt covers the gate only until "
+            f"{entry['review_by']}, and retirement needs the gate proven "
+            "passing on the exact successor head"
+        )
+    return {
+        "lane_id": lane_id,
+        "status": "planned_not_started",
+        "owner": owner,
+        "gate": gate,
+        "classification": classification,
+        "keep_reason": keep_reason,
+        "root_cause_class": root_cause,
+        "root_cause_basis": basis,
+        "evidence_needed": evidence_needed,
+        "verification_command": command,
+        "verification_run": (
+            f"dispatch the ci workflow on the successor branch exact head "
+            f"and require check-run {gate!r} to complete with conclusion "
+            "success; queued or pending is not green"
+        ),
+        "successor_branch": "anu/" + lane_id.replace("paydown-", "gate-repair-", 1),
+        "blocking_condition": blocking,
+        "review_by": entry["review_by"],
+        "auto_delete": False,
+    }
+
+
 def paydown(
     ledger_entries: list[dict[str, Any]],
     head_runs: list[dict[str, Any]],
@@ -436,6 +610,13 @@ def paydown(
                     "gate": gate,
                     "action": action,
                 },
+                "repair_lane": _repair_lane(
+                    entry,
+                    classification,
+                    keep_reason if classification == "keep" else None,
+                    head_state,
+                    base_state,
+                ),
             }
         )
     plan_entries.sort(
@@ -471,6 +652,14 @@ def paydown(
         load["earliest_review_by"] = min(load["earliest_review_by"], entry["review_by"])
         if entry["classification"] != "retire_now":
             load["remaining_after_retire"] += 1
+    lanes = [e["repair_lane"] for e in plan_entries if e["repair_lane"]]
+    by_root_cause: dict[str, int] = {}
+    by_lane_owner: dict[str, int] = {}
+    for lane in lanes:
+        by_root_cause[lane["root_cause_class"]] = (
+            by_root_cause.get(lane["root_cause_class"], 0) + 1
+        )
+        by_lane_owner[lane["owner"]] = by_lane_owner.get(lane["owner"], 0) + 1
     blocked = bool(counts["expired"] or counts["blocked_by_new_failure"])
     report: dict[str, Any] = {
         "schema": PAYDOWN_SCHEMA,
@@ -488,6 +677,13 @@ def paydown(
             "counts": counts,
         },
         "owner_load": [owner_load[name] for name in sorted(owner_load)],
+        "repair_lanes": {
+            "total": len(lanes),
+            "keep_total": counts["keep"],
+            "by_root_cause_class": dict(sorted(by_root_cause.items())),
+            "by_owner": dict(sorted(by_lane_owner.items())),
+            "branches": sorted(lane["successor_branch"] for lane in lanes),
+        },
         "plan": plan_entries,
     }
     canonical = json.dumps(report, sort_keys=True, separators=(",", ":"))
@@ -517,6 +713,17 @@ def render_paydown_markdown(report: dict[str, Any]) -> str:
             f"{entry['base_state'] or 'missing'} | {entry['review_by']} | "
             f"`{entry['successor_lane']['lane_id']}` ({entry['action']}) |"
         )
+    lanes = [e["repair_lane"] for e in report["plan"] if e.get("repair_lane")]
+    if lanes:
+        lines += ["", "Repair lanes (planned, not started; auto-delete: never):"]
+        for lane in lanes:
+            lines.append(
+                f"- `{lane['gate']}` owner `{lane['owner']}` "
+                f"root-cause `{lane['root_cause_class']}` branch "
+                f"`{lane['successor_branch']}` verify "
+                f"`{lane['verification_command']}` — "
+                f"{lane['blocking_condition']}"
+            )
     lines += ["", "Owner load:"]
     for load in report["owner_load"]:
         lines.append(
