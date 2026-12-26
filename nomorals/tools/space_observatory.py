@@ -206,7 +206,9 @@ on every row, rung-down named, never invented:
   "secondary differential electron flux",
   "secondary electron flux 3 day",
   "secondary differential electron flux 3 day",
-  "secondary xray flares 7 day".
+  "secondary xray flares 7 day",
+  "sentry impacts", "scout neocp",
+  "sunspot report".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -271,6 +273,8 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "electron_flux_secondary_3day",
            "differential_electron_flux_secondary_3day",
            "xray_flares_7day_secondary",
+           "sentry_impacts", "scout_neocp",
+           "sunspot_report",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -641,6 +645,30 @@ _SOURCES = {
         "and maximum flux derived here, labelled "
         "derived; secondary cross-check, not "
         "primary",
+    "sentry_impacts":
+        "NASA/JPL Sentry impact-monitoring table "
+        "(keyless): designation, diameter, impact "
+        "probability and Palermo scales as "
+        "published, nulls stay null; ordering by "
+        "impact probability and maxima derived "
+        "here, labelled derived; a published "
+        "probability is not a predicted impact",
+    "scout_neocp":
+        "NASA/JPL Scout NEOCP candidate table "
+        "(keyless): object name, NEO/PHA scores, "
+        "rating and close-approach distance as "
+        "published, null rating/vInf/caDist stay "
+        "null; ordering and score maxima derived "
+        "here, labelled derived; candidates are "
+        "unconfirmed, not catalogued asteroids",
+    "sunspot_report":
+        "NOAA SWPC sunspot report (keyless): "
+        "observatory, region, location, area and "
+        "spot/magnetic class as published, nulls "
+        "stay null; region/observatory lists and "
+        "maximum area derived here, labelled "
+        "derived; station reports, not a "
+        "consolidated region catalog",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -784,6 +812,13 @@ _RUNGS = {
     "xray_flares_7day_secondary":
         "services.swpc.noaa.gov/json/goes/secondary/"
         "xray-flares-7-day.json",
+    "sentry_impacts":
+        "ssd-api.jpl.nasa.gov/sentry.api",
+    "scout_neocp":
+        "ssd-api.jpl.nasa.gov/scout.api",
+    "sunspot_report":
+        "services.swpc.noaa.gov/json/"
+        "sunspot_report.json",
 }
 
 
@@ -7859,6 +7894,194 @@ def _xray_flares_7day_secondary(limit, fetch, now, evidence):
 
 
 
+def _sentry_impacts(limit, fetch, now, evidence):
+    data = fetch("https://ssd-api.jpl.nasa.gov/sentry.api")
+    raw_rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(raw_rows, list) or not raw_rows:
+        raise ValueError("sentry impacts rung returned no table")
+    rows = []
+    skipped_malformed = 0
+    for raw in raw_rows:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("des"), str):
+            skipped_malformed += 1
+            continue
+        n_imp = raw.get("n_imp")
+        rows.append({
+            "des": raw["des"],
+            "fullname": raw.get("fullname")
+                if isinstance(raw.get("fullname"), str) else None,
+            "id": raw.get("id")
+                if isinstance(raw.get("id"), str) else None,
+            "diameter": _to_float(raw.get("diameter")),
+            "h": _to_float(raw.get("h")),
+            "ip": _to_float(raw.get("ip")),
+            "ps_cum": _to_float(raw.get("ps_cum")),
+            "ps_max": _to_float(raw.get("ps_max")),
+            "ts_max": _to_float(raw.get("ts_max")),
+            "v_inf": _to_float(raw.get("v_inf")),
+            "n_imp": n_imp if isinstance(n_imp, int)
+                and not isinstance(n_imp, bool) else None,
+            "range": raw.get("range")
+                if isinstance(raw.get("range"), str) else None,
+            "last_obs": raw.get("last_obs")
+                if isinstance(raw.get("last_obs"), str) else None,
+            "provenance": _prov(
+                "sentry_impacts", now, evidence)})
+    if not rows:
+        raise ValueError("sentry impacts rung returned no table")
+    rows.sort(key=lambda r: (r["ip"] is not None, r["ip"] or 0.0),
+              reverse=True)
+    page = rows[:limit]
+    ips = [r["ip"] for r in rows if r["ip"] is not None]
+    ps = [r["ps_cum"] for r in rows if r["ps_cum"] is not None]
+    return {
+        "ok": True, "action": "sentry_impacts",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "ordering_derived": "ip_descending",
+        "max_ip_derived": max(ips) if ips else None,
+        "max_ps_cum_derived": max(ps) if ps else None,
+        "rows": page,
+        "note": "NASA/JPL Sentry impact-monitoring table as "
+                "published; null and non-numeric fields stay "
+                "null; ordering by impact probability and "
+                "maxima are derived here and labelled derived; "
+                "a published probability is not a predicted "
+                "impact",
+        "provenance": _prov("sentry_impacts", now, evidence)}
+
+
+def _scout_neocp(limit, fetch, now, evidence):
+    data = fetch("https://ssd-api.jpl.nasa.gov/scout.api")
+    raw_rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(raw_rows, list) or not raw_rows:
+        raise ValueError("scout neocp rung returned no table")
+    rows = []
+    skipped_malformed = 0
+    for raw in raw_rows:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("objectName"), str):
+            skipped_malformed += 1
+            continue
+        def _int_or_none(key):
+            v = raw.get(key)
+            return v if isinstance(v, int) \
+                and not isinstance(v, bool) else None
+        rows.append({
+            "objectName": raw["objectName"],
+            "neoScore": _int_or_none("neoScore"),
+            "phaScore": _int_or_none("phaScore"),
+            "rating": _int_or_none("rating"),
+            "nObs": _int_or_none("nObs"),
+            "H": _to_float(raw.get("H")),
+            "Vmag": _to_float(raw.get("Vmag")),
+            "caDist": _to_float(raw.get("caDist")),
+            "moid": _to_float(raw.get("moid")),
+            "arc": _to_float(raw.get("arc")),
+            "elong": _to_float(raw.get("elong")),
+            "rate": _to_float(raw.get("rate")),
+            "vInf": _to_float(raw.get("vInf")),
+            "ra": raw.get("ra")
+                if isinstance(raw.get("ra"), str) else None,
+            "dec": raw.get("dec")
+                if isinstance(raw.get("dec"), str) else None,
+            "lastRun": raw.get("lastRun")
+                if isinstance(raw.get("lastRun"), str) else None,
+            "tEphem": raw.get("tEphem")
+                if isinstance(raw.get("tEphem"), str) else None,
+            "provenance": _prov("scout_neocp", now, evidence)})
+    if not rows:
+        raise ValueError("scout neocp rung returned no table")
+    rows.sort(key=lambda r: (r["neoScore"] or 0,
+                             r["phaScore"] or 0), reverse=True)
+    page = rows[:limit]
+    neo = [r["neoScore"] for r in rows if r["neoScore"] is not None]
+    pha = [r["phaScore"] for r in rows if r["phaScore"] is not None]
+    return {
+        "ok": True, "action": "scout_neocp",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "ordering_derived": "neo_score_then_pha_score_descending",
+        "max_neo_score_derived": max(neo) if neo else None,
+        "max_pha_score_derived": max(pha) if pha else None,
+        "rows": page,
+        "note": "NASA/JPL Scout NEOCP candidate table as "
+                "published; null rating, vInf and caDist stay "
+                "null; ordering and score maxima are derived "
+                "here and labelled derived; candidates are "
+                "unconfirmed, not catalogued asteroids",
+        "provenance": _prov("scout_neocp", now, evidence)}
+
+
+def _sunspot_report(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/"
+        "sunspot_report.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError("sunspot report rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("time_tag"), str):
+            skipped_malformed += 1
+            continue
+        def _int_or_none(key):
+            v = raw.get(key)
+            return v if isinstance(v, int) \
+                and not isinstance(v, bool) else None
+        rows.append({
+            "time_tag": raw["time_tag"],
+            "observatory": raw.get("Observatory")
+                if isinstance(raw.get("Observatory"), str) else None,
+            "region": _int_or_none("Region"),
+            "latitude": _to_float(raw.get("Latitude")),
+            "longitude": _to_float(raw.get("Longitude")),
+            "location": raw.get("Location")
+                if isinstance(raw.get("Location"), str) else None,
+            "area": _to_float(raw.get("Area")),
+            "numspot": _int_or_none("Numspot"),
+            "spotclass": raw.get("Spotclass")
+                if isinstance(raw.get("Spotclass"), str) else None,
+            "magclass": raw.get("Magclass")
+                if isinstance(raw.get("Magclass"), str) else None,
+            "quality": _int_or_none("Quality"),
+            "type": raw.get("Type")
+                if isinstance(raw.get("Type"), str) else None,
+            "provenance": _prov(
+                "sunspot_report", now, evidence)})
+    if not rows:
+        raise ValueError("sunspot report rung returned no rows")
+    rows.sort(key=lambda r: r["time_tag"], reverse=True)
+    page = rows[:limit]
+    areas = [r["area"] for r in rows if r["area"] is not None]
+    return {
+        "ok": True, "action": "sunspot_report",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[0] if page else None,
+        "regions_derived": sorted({
+            r["region"] for r in rows if r["region"] is not None}),
+        "observatories_derived": sorted({
+            r["observatory"] for r in rows if r["observatory"]}),
+        "max_area_derived": max(areas) if areas else None,
+        "rows": page,
+        "note": "NOAA SWPC sunspot station reports as "
+                "published; null and non-numeric fields stay "
+                "null; region and observatory lists and "
+                "maximum area are derived here and labelled "
+                "derived; station reports are not a "
+                "consolidated region catalog",
+        "provenance": _prov("sunspot_report", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -7932,6 +8155,27 @@ def parse_ask(text: str) -> dict[str, Any]:
         return {"action": "close_approach_detail",
                 "query": m.group(1).strip(), "days": 366,
                 "max_dist_au": 0.5}
+    if re.search(r"\b(sentry impacts|sentry impact "
+                 r"monitoring)\b", low):
+        out = {"action": "sentry_impacts", "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(scout neocp|neocp scout|"
+                 r"scout candidates)\b", low):
+        out = {"action": "scout_neocp", "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(sunspot report|sunspot reports)\b",
+                 low):
+        out = {"action": "sunspot_report", "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
     if re.search(r"\b(secondary electron flux 3 day|"
                  r"electron flux secondary 3 day)\b", low):
         out = {"action": "electron_flux_secondary_3day",
@@ -8629,6 +8873,12 @@ def space_observatory(
                              MAX_LIMIT,
                          "xray_flares_7day_secondary_page_cap":
                              MAX_LIMIT,
+                         "sentry_impacts_page_cap":
+                             MAX_LIMIT,
+                         "scout_neocp_page_cap":
+                             MAX_LIMIT,
+                         "sunspot_report_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -9165,6 +9415,15 @@ def space_observatory(
         if action == "xray_flares_7day_secondary":
             return _xray_flares_7day_secondary(
                 limit_v, fetch, now, evidence)
+        if action == "sentry_impacts":
+            return _sentry_impacts(
+                limit_v, fetch, now, evidence)
+        if action == "scout_neocp":
+            return _scout_neocp(
+                limit_v, fetch, now, evidence)
+        if action == "sunspot_report":
+            return _sunspot_report(
+                limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -9328,6 +9587,15 @@ def space_observatory(
                 ("xray_flares_7day_secondary",
                  lambda: _xray_flares_7day_secondary(
                      5, fetch, now, evidence)),
+                ("sentry_impacts",
+                 lambda: _sentry_impacts(
+                     5, fetch, now, evidence)),
+                ("scout_neocp",
+                 lambda: _scout_neocp(
+                     5, fetch, now, evidence)),
+                ("sunspot_report",
+                 lambda: _sunspot_report(
+                     5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -9485,7 +9753,11 @@ def register(registry: Any) -> None:
             "secondary differential electron flux "
             "3-day series as published (NOAA SWPC), "
             "GOES secondary 7-day X-ray flare events "
-            "as published (NOAA SWPC), "
+            "as published (NOAA SWPC), NASA/JPL Sentry "
+            "impact-monitoring table as published, "
+            "NASA/JPL Scout NEOCP candidate table as "
+            "published, NOAA SWPC sunspot station "
+            "reports as published, "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -9544,6 +9816,8 @@ def register(registry: Any) -> None:
             "'secondary electron flux 3 day', "
             "'secondary differential electron flux 3 day', "
             "'secondary xray flares 7 day', "
+            "'sentry impacts', 'scout neocp', "
+            "'sunspot report', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -9580,6 +9854,8 @@ def register(registry: Any) -> None:
             "electron_flux_secondary_3day|"
             "differential_electron_flux_secondary_3day|"
             "xray_flares_7day_secondary|"
+            "sentry_impacts|scout_neocp|"
+            "sunspot_report|"
             "ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
@@ -9652,6 +9928,9 @@ def register(registry: Any) -> None:
             "electron_flux_secondary_3day": Capability.NET_OUT,
             "differential_electron_flux_secondary_3day": Capability.NET_OUT,
             "xray_flares_7day_secondary": Capability.NET_OUT,
+            "sentry_impacts": Capability.NET_OUT,
+            "scout_neocp": Capability.NET_OUT,
+            "sunspot_report": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -9715,7 +9994,10 @@ def register(registry: Any) -> None:
                         "space.differential_electron_flux_secondary",
                         "space.electron_flux_secondary_3day",
                         "space.differential_electron_flux_secondary_3day",
-                        "space.xray_flares_7day_secondary"],
+                        "space.xray_flares_7day_secondary",
+                        "space.sentry_impacts",
+                        "space.scout_neocp",
+                        "space.sunspot_report"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -9761,7 +10043,9 @@ def register(registry: Any) -> None:
                       "differential_electron_flux_secondary|"
                       "electron_flux_secondary_3day|"
                       "differential_electron_flux_secondary_3day|"
-                      "xray_flares_7day_secondary|ask",
+                      "xray_flares_7day_secondary|"
+                      "sentry_impacts|scout_neocp|"
+                      "sunspot_report|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"

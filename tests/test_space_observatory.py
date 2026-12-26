@@ -898,6 +898,61 @@ XRAY_FLARES_7DAY_SECONDARY = [
     "malformed",
 ]
 
+SENTRY_IMPACTS = {"count": "3", "data": [
+    {"des": "2011 TO", "fullname": "(2011 TO)",
+     "id": "bK11T00O", "diameter": "0.018", "h": "26.32",
+     "ip": "2.952e-06", "ps_cum": "-6.15", "ps_max": "-6.15",
+     "ts_max": "0", "v_inf": "8.55", "n_imp": 1,
+     "range": "2064-2064", "last_obs": "2013-01-12"},
+    {"des": "2026 XM12", "fullname": "(2026 XM12)",
+     "id": "bK26X12M", "diameter": "0.01", "h": "27.60",
+     "ip": "0.000271777564", "ps_cum": "-5.17",
+     "ps_max": "-5.53", "ts_max": "0",
+     "v_inf": "3.99313734024785", "n_imp": 85,
+     "range": "2065-2126", "last_obs": "2026-12-21"},
+    {"des": "2099 ZZ", "fullname": None, "id": None,
+     "diameter": None, "h": None, "ip": None,
+     "ps_cum": None, "ps_max": None, "ts_max": None,
+     "v_inf": None, "n_imp": "many", "range": None,
+     "last_obs": None},
+    "malformed",
+]}
+SCOUT_NEOCP = {"count": "2", "data": [
+    {"objectName": "A11LmaH", "neoScore": 100,
+     "phaScore": 0, "rating": 1, "nObs": 4, "H": "27.3",
+     "Vmag": "27.3", "caDist": "0.12", "moid": "0.0003",
+     "arc": "0.60", "elong": "35", "rate": "0.4",
+     "vInf": "12.8", "ra": "19:22", "dec": "-57",
+     "lastRun": "2026-12-21 18:25",
+     "tEphem": "2026-12-26 09:30"},
+    {"objectName": "v21dec6", "neoScore": 100,
+     "phaScore": 23, "rating": None, "nObs": 2,
+     "H": "19.0", "Vmag": "20.7", "caDist": None,
+     "moid": "0.2", "arc": "0.05", "elong": "46",
+     "rate": "2.3", "vInf": None, "ra": "21:41",
+     "dec": "-24", "lastRun": "2026-12-21 19:26",
+     "tEphem": "2026-12-26 09:30"},
+    "malformed",
+]}
+SUNSPOT_REPORT = [
+    {"time_tag": "2026-12-26T07:13:00",
+     "Observatory": "SVI", "Region": 4597, "Latitude": -9,
+     "Longitude": 38, "Location": "S09E38", "Area": 40,
+     "Numspot": 1, "Spotclass": "Hax", "Magclass": "A",
+     "Quality": 2, "Type": "spt"},
+    {"time_tag": "2026-11-26T16:35:00",
+     "Observatory": "HOL", "Region": 4581, "Latitude": -7,
+     "Longitude": -62, "Location": "S07W62", "Area": 0,
+     "Numspot": 1, "Spotclass": "Axx", "Magclass": "A",
+     "Quality": 3, "Type": "spt"},
+    {"time_tag": "2026-12-25T00:00:00",
+     "Observatory": None, "Region": None, "Latitude": None,
+     "Longitude": None, "Location": None, "Area": None,
+     "Numspot": None, "Spotclass": None, "Magclass": None,
+     "Quality": None, "Type": None},
+    "malformed",
+]
+
 def fetch(url):
     if "secondary/integral-electrons-3-day" in url:
         return ELECTRON_FLUX_SECONDARY_3DAY
@@ -905,6 +960,12 @@ def fetch(url):
         return DIFFERENTIAL_ELECTRON_SECONDARY_3DAY
     if "secondary/xray-flares-7-day" in url:
         return XRAY_FLARES_7DAY_SECONDARY
+    if "ssd-api.jpl.nasa.gov/sentry.api" in url:
+        return SENTRY_IMPACTS
+    if "ssd-api.jpl.nasa.gov/scout.api" in url:
+        return SCOUT_NEOCP
+    if "services.swpc.noaa.gov/json/sunspot_report" in url:
+        return SUNSPOT_REPORT
     if "celestrak.org" in url and "GROUP=" in url:
         return SAT_GROUP
     if "secondary/magnetometers-3-day" in url:
@@ -3058,6 +3119,146 @@ class SpaceObservatorySuccessor13Tests(unittest.TestCase):
             self.assertIn(action, sources["sources"])
             self.assertIn("services.swpc.noaa.gov",
                           sources["rungs"][action])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+
+
+class SpaceObservatorySuccessor21Tests(unittest.TestCase):
+    """Sentry impacts, Scout NEOCP, sunspot report.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 through the organ fetch from
+    ssd-api.jpl.nasa.gov/sentry.api,
+    ssd-api.jpl.nasa.gov/scout.api and
+    services.swpc.noaa.gov/json/sunspot_report.json;
+    injected evidence must read injected_fixture,
+    never live. Same tool, same hosts, no keys,
+    census delta zero. Primary/secondary GOES
+    xrays-3-day and differential-protons-3-day
+    exceed the sealed 1MB rung cap live and are
+    not claimed; cap not raised. LL2
+    launch_windows intermittent 429 debt named in
+    the PR packet, no UUID guessed.
+    """
+
+    def test_sentry_impacts(self):
+        out = call("sentry_impacts", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["rows"][0]["des"], "2026 XM12")
+        self.assertEqual(out["max_ip_derived"],
+                         0.000271777564)
+        self.assertEqual(out["max_ps_cum_derived"], -5.17)
+        self.assertIn("not a predicted", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        full = call("sentry_impacts", limit=3)
+        self.assertIsNone(full["rows"][2]["ip"])
+        self.assertIsNone(full["rows"][2]["n_imp"])
+
+    def test_scout_neocp(self):
+        out = call("scout_neocp", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 2)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["rows"][0]["objectName"],
+                         "v21dec6")
+        self.assertIsNone(out["rows"][0]["rating"])
+        self.assertIsNone(out["rows"][0]["caDist"])
+        self.assertIsNone(out["rows"][0]["vInf"])
+        self.assertEqual(out["max_neo_score_derived"], 100)
+        self.assertEqual(out["max_pha_score_derived"], 23)
+        self.assertIn("unconfirmed", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_sunspot_report(self):
+        out = call("sunspot_report", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["latest"]["observatory"], "SVI")
+        self.assertEqual(out["latest"]["region"], 4597)
+        self.assertEqual(out["max_area_derived"], 40.0)
+        self.assertEqual(out["regions_derived"],
+                         [4581, 4597])
+        self.assertEqual(out["observatories_derived"],
+                         ["HOL", "SVI"])
+        self.assertIn("not a", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        full = call("sunspot_report", limit=3)
+        self.assertIsNone(full["rows"][1]["region"])
+        self.assertIsNone(full["rows"][1]["area"])
+
+    def test_successor21_caps_guard(self):
+        self.assertFalse(call(
+            "sentry_impacts", limit=26)["ok"])
+        self.assertFalse(call(
+            "scout_neocp", limit=0)["ok"])
+        self.assertFalse(call(
+            "sunspot_report", limit=True)["ok"])
+
+    def test_ask_parity_successor21(self):
+        self.assertEqual(
+            parse_ask("sentry impacts 5 rows"),
+            {"action": "sentry_impacts", "limit": 5})
+        self.assertEqual(
+            parse_ask("scout neocp"),
+            {"action": "scout_neocp", "limit": 10})
+        self.assertEqual(
+            parse_ask("sunspot report"),
+            {"action": "sunspot_report", "limit": 10})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("secondary xray flares 7 day")
+            ["action"], "xray_flares_7day_secondary")
+        self.assertEqual(
+            parse_ask("solar regions")["action"],
+            "solar_regions")
+        self.assertEqual(
+            parse_ask("asteroids near earth")["action"],
+            "neo")
+        out = call("ask", text="sentry impacts")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor21_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("sentry_impacts", "scout_neocp",
+                     "sunspot_report",
+                     "xray_flares_7day_secondary"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("sentry_impacts", "scout_neocp",
+                       "sunspot_report"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(
+            status["caps"]["sentry_impacts_page_cap"], 25)
+        sources = call("sources")
+        for action in ("sentry_impacts", "scout_neocp",
+                       "sunspot_report"):
+            self.assertIn(action, sources["sources"])
+        self.assertIn("ssd-api.jpl.nasa.gov",
+                      sources["rungs"]["sentry_impacts"])
+        self.assertIn("ssd-api.jpl.nasa.gov",
+                      sources["rungs"]["scout_neocp"])
+        self.assertIn("services.swpc.noaa.gov",
+                      sources["rungs"]["sunspot_report"])
         self.assertEqual(
             sorted(sources["allowed_hosts"]),
             ["api.wheretheiss.at", "celestrak.org",
