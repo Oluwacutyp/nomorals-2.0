@@ -585,8 +585,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
-    "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), transit itineraries/stops/departures/alerts/vehicles/trip/reroute/reroute-watch (caller-owned previous receipt JSON, named change events, receipt-only delivery) (Transitous MOTIS GTFS+GTFS-RT; alerts composed from v6 stoptimes, empty never proof none exist; vehicles are segments not GPS), isochrone/reachable (sampled-grid local hull over OSRM table), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=transit_route&origin=Berlin+Hauptbahnhof&destination=Alexanderplatz&depart_at=2026-12-28T10:00:00Z | ?action=transit_departures&q=Alexanderplatz | ?action=transit_alerts&q=Amsterdam+Centraal | ?action=transit_alerts&latitude=52.52&longitude=13.405&radius_m=1000 | ?action=transit_vehicles&latitude=52.52&longitude=13.405&radius_m=1000&minutes=15 | ?action=transit_trip&trip_id=TRIP_ID | ?action=transit_reroute&origin=Berlin+Hauptbahnhof&destination=Alexanderplatz&depart_at=2026-12-28T10:00:00Z&cancelled_routes=S5&delay_threshold_s=300 | ?action=transit_reroute_watch&origin=Berlin+Hauptbahnhof&destination=Alexanderplatz&depart_at=2026-12-28T10:00:00Z&depart_window_end=2026-12-28T12:00:00Z&watched_routes=S5&watch_delay_minutes=10&arrival_slip_minutes=5&alert_severity_threshold=WARNING&previous=RECEIPT_JSON | ?action=isochrone&latitude=52.52&longitude=13.405&contours=15,30&profile=foot | ?action=reachable&category=pharmacy&latitude=6.52&longitude=3.38&minutes=15&profile=foot | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
-    "POST /v1/devon/route-place-chem": "Routing/places/transit/isochrone/chemistry/constants (JSON {action, q, text, latitude, longitude, category, radius_m, limit, profile, points, origins, destinations, origin, destination, formula, value, from_unit, to_unit, zoom, depart_at, stop_id, minutes, contours, modes, grid, route_name, trip_id, cancelled_trips, cancelled_routes, cancelled_stops, delay_threshold_s, alert_severities, alert_effects, exclude_disrupted, depart_window_end, watched_routes, watched_trips, watch_delay_minutes, arrival_slip_minutes, alert_severity_threshold, previous (watch receipt/snapshot as JSON string or object)})",
+    "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), transit itineraries/stops/departures/alerts/vehicles/trip/reroute/reroute-watch (caller-owned previous receipt JSON, named change events, receipt-only delivery) + watch-delivery seam (hash-verified watch events encoded telegram/whatsapp/http/file, strict authorize, no built-in sender so endpoint proof is encoded only, dedupe/hash-chained receipts) (Transitous MOTIS GTFS+GTFS-RT; alerts composed from v6 stoptimes, empty never proof none exist; vehicles are segments not GPS), isochrone/reachable (sampled-grid local hull over OSRM table), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=transit_route&origin=Berlin+Hauptbahnhof&destination=Alexanderplatz&depart_at=2026-12-28T10:00:00Z | ?action=transit_departures&q=Alexanderplatz | ?action=transit_alerts&q=Amsterdam+Centraal | ?action=transit_alerts&latitude=52.52&longitude=13.405&radius_m=1000 | ?action=transit_vehicles&latitude=52.52&longitude=13.405&radius_m=1000&minutes=15 | ?action=transit_trip&trip_id=TRIP_ID | ?action=transit_reroute&origin=Berlin+Hauptbahnhof&destination=Alexanderplatz&depart_at=2026-12-28T10:00:00Z&cancelled_routes=S5&delay_threshold_s=300 | ?action=transit_reroute_watch&origin=Berlin+Hauptbahnhof&destination=Alexanderplatz&depart_at=2026-12-28T10:00:00Z&depart_window_end=2026-12-28T12:00:00Z&watched_routes=S5&watch_delay_minutes=10&arrival_slip_minutes=5&alert_severity_threshold=WARNING&previous=RECEIPT_JSON | ?action=transit_reroute_watch_delivery&watch_result=WATCH_JSON&authorize=true&delivery_channels=telegram&delivery_targets=%7B%22telegram%22%3A%22%40channel%22%7D&quiet_events=no_change&max_attempts=3&retry_base_s=60&delivery_attempt=1&prior_delivery=PRIOR_JSON | ?action=isochrone&latitude=52.52&longitude=13.405&contours=15,30&profile=foot | ?action=reachable&category=pharmacy&latitude=6.52&longitude=3.38&minutes=15&profile=foot | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
+    "POST /v1/devon/route-place-chem": "Routing/places/transit/isochrone/chemistry/constants (JSON {action, q, text, latitude, longitude, category, radius_m, limit, profile, points, origins, destinations, origin, destination, formula, value, from_unit, to_unit, zoom, depart_at, stop_id, minutes, contours, modes, grid, route_name, trip_id, cancelled_trips, cancelled_routes, cancelled_stops, delay_threshold_s, alert_severities, alert_effects, exclude_disrupted, depart_window_end, watched_routes, watched_trips, watch_delay_minutes, arrival_slip_minutes, alert_severity_threshold, previous (watch receipt/snapshot as JSON string or object), watch_result (watch result/receipt JSON), authorize (strict true/false), delivery_channels, delivery_targets (JSON object), quiet_events, deliver_events, max_attempts, retry_base_s, delivery_attempt, prior_delivery (JSON); delivery endpoint has no injected sender, proof encoded only})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2487,7 +2487,28 @@ class DevonEndpoints:
 
         params = dict(request.query)
         if request.handler.command == "POST":
-            params.update({k: str(v) for k, v in request.json().items()})
+            # Objects/arrays travel as JSON text, never as a
+            # Python repr; booleans as true/false text so the
+            # strict authorize parse below sees a real bool.
+            params.update({
+                k: v if isinstance(v, str)
+                else json.dumps(v)
+                if isinstance(v, (dict, list))
+                else str(v).lower()
+                if isinstance(v, bool) else str(v)
+                for k, v in request.json().items()})
+
+        def _authorize():
+            raw = (params.get("authorize") or "").strip()
+            if raw == "":
+                return False
+            if raw.lower() == "true":
+                return True
+            if raw.lower() == "false":
+                return False
+            # Anything else travels through untouched so the
+            # organ refuses it named as non-boolean.
+            return raw
 
         def _num(name, cast, default):
             raw = params.get(name)
@@ -2558,7 +2579,25 @@ class DevonEndpoints:
             alert_severity_threshold=(
                 params.get("alert_severity_threshold")
                 or "WARNING").strip(),
-            previous=(params.get("previous") or "").strip())
+            previous=(params.get("previous") or "").strip(),
+            watch_result=(params.get("watch_result")
+                          or "").strip(),
+            authorize=_authorize(),
+            delivery_channels=(
+                params.get("delivery_channels") or "").strip(),
+            delivery_targets=(
+                params.get("delivery_targets") or "").strip(),
+            quiet_events=(
+                params.get("quiet_events")
+                if params.get("quiet_events") is not None
+                else "no_change"),
+            deliver_events=(
+                params.get("deliver_events") or "").strip(),
+            max_attempts=_num("max_attempts", int, 3),
+            retry_base_s=_num("retry_base_s", int, 60),
+            delivery_attempt=_num("delivery_attempt", int, 1),
+            prior_delivery=(
+                params.get("prior_delivery") or "").strip())
         if not out.get("ok"):
             status = 400 if out.get("error_kind") == "bad_input" else 502
             code = "bad_input" if status == 400 else "route_place_chem_failed"

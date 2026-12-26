@@ -1441,7 +1441,7 @@ class TestTransitRerouteWatch(unittest.TestCase):
         status = call(action="status")
         self.assertIn("transit_reroute_watch",
                       status["actions"])
-        self.assertEqual(len(status["actions"]), 26)
+        self.assertEqual(len(status["actions"]), 27)
         self.assertIn("watched_cancelled",
                       status["watch_events"])
         self.assertEqual(
@@ -1461,6 +1461,422 @@ class TestTransitRerouteWatch(unittest.TestCase):
         organ = pathlib.Path(
             "nomorals/tools/route_place_chem.py").read_text()
         self.assertIn("geo.transit_reroute_watch", organ)
+
+
+class _FixtureSender:
+    """Labelled fixture sender: records envelopes, answers
+    per channel. It is not a real telegram/whatsapp/http/file
+    sender and no test claims external delivery from it."""
+    sender_kind = "fixture_sender_labelled"
+
+    def __init__(self, answers=None):
+        self.answers = answers or {}
+        self.envelopes = []
+
+    def __call__(self, envelope):
+        self.envelopes.append(envelope)
+        answer = self.answers.get(envelope["channel"],
+                                  {"status": "ack"})
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class TestTransitWatchDelivery(unittest.TestCase):
+    def watch(self, state="base", **kw):
+        kw.setdefault("action", "transit_reroute_watch")
+        kw.setdefault(
+            "points", "52.5251,13.3694;52.5200,13.4050")
+        kw.setdefault("depart_at", "2026-12-28T10:00:00Z")
+        kw.setdefault("fetch", _watch_fetch(state))
+        return call(**kw)
+
+    def changed(self):
+        import json as _json
+        first = self.watch(watched_routes="U2",
+                           alert_severities="SEVERE")
+        second = self.watch(
+            "u2_cancelled", watched_routes="U2",
+            alert_severities="SEVERE",
+            previous=_json.dumps(first["receipt"]))
+        self.assertTrue(second["ok"], second)
+        self.assertIn("watched_cancelled",
+                      second["event_names"])
+        return second
+
+    def deliver(self, watch_result, **kw):
+        kw.setdefault(
+            "action", "transit_reroute_watch_delivery")
+        if "watch_result" not in kw:
+            kw["watch_result"] = watch_result
+        kw.setdefault("delivery_channels", "telegram")
+        kw.setdefault("delivery_targets",
+                      {"telegram": "@transit_watch"})
+        return call(**kw)
+
+    def test_encode_only_and_strict_authorize(self):
+        changed = self.changed()
+        sender = _FixtureSender()
+        # authorize defaults False: encoded, sender untouched
+        out = self.deliver(changed, sender=sender)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(
+            out["delivery_state"],
+            "encoded_not_authorized_named")
+        self.assertEqual(sender.envelopes, [])
+        row = out["channels"][0]
+        self.assertEqual(row["proof_level"], "encoded")
+        self.assertIn("watched_cancelled", row["payload"])
+        self.assertFalse(out["external_send_claimed"])
+        self.assertFalse(out["live_delivery_claimed"])
+        self.assertFalse(out["scheduler_claimed"])
+        self.assertFalse(out["persistence_claimed"])
+        # authorized but no sender injected: still encoded
+        out = self.deliver(changed, authorize=True)
+        self.assertEqual(
+            out["delivery_state"],
+            "encoded_no_sender_injected_named")
+        self.assertEqual(out["channels"][0]["proof_level"],
+                         "encoded")
+        # strict bool: truthy accidents refused named
+        for bad in ("true", 1, "yes", None):
+            refused = self.deliver(
+                changed, authorize=bad, sender=sender)
+            self.assertFalse(refused["ok"], bad)
+            self.assertIn("strict boolean",
+                          refused["error"])
+        self.assertEqual(sender.envelopes, [])
+
+    def test_proof_levels_partial_and_retry_plan(self):
+        changed = self.changed()
+        sender = _FixtureSender({
+            "telegram": {"status": "ack",
+                         "provider_id": "msg-1"},
+            "whatsapp": {"status": "received"},
+            "http": {"status": "accepted"},
+            "file": {"status": "nack",
+                     "error": "disk full named",
+                     "retryable": True}})
+        out = self.deliver(
+            changed, authorize=True, sender=sender,
+            delivery_channels="telegram,whatsapp,http,file",
+            delivery_targets={
+                "telegram": "@transit_watch",
+                "whatsapp": "+491701234567",
+                "http": "https://hooks.example.com/watch",
+                "file": "outbox/watch.txt"},
+            clock=lambda: 1_800_000_000.0,
+            retry_base_s=60, max_attempts=3,
+            delivery_attempt=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["delivery_state"],
+                         "partial_delivery_named")
+        self.assertTrue(out["partial_delivery_named"])
+        self.assertEqual(out["sender_kind_named"],
+                         "fixture_sender_labelled")
+        proofs = {row["channel"]: row["proof_level"]
+                  for row in out["channels"]}
+        self.assertEqual(proofs, {
+            "telegram": "acked", "whatsapp": "received",
+            "http": "handed_off", "file": "encoded"})
+        self.assertEqual(
+            out["proof_levels"],
+            ["encoded", "handed_off", "received", "acked"])
+        nack = [row for row in out["channels"]
+                if row["channel"] == "file"][0]
+        self.assertEqual(nack["status"], "sender_nack_named")
+        plan = nack["retry_plan"]
+        self.assertEqual(plan["next_attempt"], 3)
+        self.assertEqual(plan["delay_s"], 120)
+        self.assertEqual(plan["not_before_epoch"],
+                         1_800_000_120.0)
+        self.assertEqual(plan["clock_source_named"],
+                         "injected_clock")
+        self.assertFalse(plan["scheduler_claimed"])
+        # envelope carried the raw target; rows mask it
+        self.assertEqual(
+            sender.envelopes[1]["target"], "+491701234567")
+        wa = [row for row in out["channels"]
+              if row["channel"] == "whatsapp"][0]
+        self.assertNotIn("7012345", wa["target_masked"])
+        # retries exhausted at the cap, named
+        sender2 = _FixtureSender({
+            "telegram": {"status": "nack",
+                         "error": "down", "retryable": True}})
+        out2 = self.deliver(
+            changed, authorize=True, sender=sender2,
+            delivery_attempt=3, max_attempts=3)
+        row2 = out2["channels"][0]
+        self.assertTrue(row2["retries_exhausted_named"])
+        self.assertIsNone(row2["retry_plan"])
+        # sender exception and garbage answers are nacks
+        for answer in (RuntimeError("boom"),
+                       {"status": "maybe"}, "ok"):
+            sender3 = _FixtureSender({"telegram": answer})
+            out3 = self.deliver(
+                changed, authorize=True, sender=sender3)
+            self.assertEqual(
+                out3["channels"][0]["status"],
+                "sender_nack_named")
+            self.assertEqual(
+                out3["channels"][0]["proof_level"],
+                "encoded")
+
+    def test_dedupe_and_hash_chain(self):
+        import json as _json
+        changed = self.changed()
+        sender = _FixtureSender()
+        first = self.deliver(changed, authorize=True,
+                             sender=sender)
+        self.assertEqual(first["channels"][0]["proof_level"],
+                         "acked")
+        receipt = first["receipt"]
+        self.assertIsNone(
+            receipt["previous_delivery_hash"])
+        self.assertEqual(
+            receipt["delivered_dedupe_keys"],
+            [first["channels"][0]["dedupe_key"]])
+        # same event+receipt+channel+target: duplicate named,
+        # sender not called again, chain head carried
+        sender2 = _FixtureSender()
+        second = self.deliver(
+            changed, authorize=True, sender=sender2,
+            prior_delivery=_json.dumps(first))
+        row = second["channels"][0]
+        self.assertEqual(row["status"],
+                         "duplicate_suppressed_named")
+        self.assertEqual(sender2.envelopes, [])
+        self.assertEqual(
+            second["receipt"]["previous_delivery_hash"],
+            receipt["receipt_hash"])
+        # a nacked prior does not dedupe a real retry
+        nack_sender = _FixtureSender({
+            "telegram": {"status": "nack", "error": "down",
+                         "retryable": True}})
+        nacked = self.deliver(changed, authorize=True,
+                              sender=nack_sender)
+        retry = self.deliver(
+            changed, authorize=True, sender=_FixtureSender(),
+            prior_delivery=_json.dumps(nacked),
+            delivery_attempt=2)
+        self.assertEqual(
+            retry["channels"][0]["proof_level"], "acked")
+        # tampered prior receipt refused named
+        forged = _json.loads(_json.dumps(first))
+        forged["receipt"]["event_names"] = ["no_change"]
+        refused = self.deliver(
+            changed, authorize=True, sender=_FixtureSender(),
+            prior_delivery=_json.dumps(forged))
+        self.assertFalse(refused["ok"])
+        self.assertIn("hash mismatch", refused["error"])
+
+    def test_quiet_no_change_suppression_receipted(self):
+        import json as _json
+        first = self.watch(watched_routes="U2")
+        second = self.watch(
+            watched_routes="U2",
+            previous=_json.dumps(first["receipt"]))
+        self.assertEqual(second["event_names"], ["no_change"])
+        sender = _FixtureSender()
+        out = self.deliver(second, authorize=True,
+                           sender=sender)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["delivery_state"],
+                         "suppressed_quiet_named")
+        self.assertEqual(out["suppressed_event_names"],
+                         ["no_change"])
+        self.assertTrue(out["suppression_receipted_named"])
+        self.assertEqual(
+            out["receipt"]["suppressed_event_names"],
+            ["no_change"])
+        self.assertEqual(sender.envelopes, [])
+        self.assertEqual(
+            out["channels"][0]["status"],
+            "suppressed_quiet_named")
+        # quiet explicitly cleared: no_change is deliverable
+        out2 = self.deliver(second, authorize=True,
+                            sender=sender, quiet_events="")
+        self.assertEqual(
+            out2["channels"][0]["proof_level"], "acked")
+        self.assertEqual(len(sender.envelopes), 1)
+
+    def test_secret_shaped_payload_refused(self):
+        import copy
+        changed = self.changed()
+        sender = _FixtureSender()
+        poisoned = copy.deepcopy(changed)
+        poisoned["events"][0]["note"] = (
+            "token=supersecretvalue123")
+        refused = self.deliver(poisoned, authorize=True,
+                               sender=sender)
+        self.assertFalse(refused["ok"])
+        self.assertIn("secret-shaped", refused["error"])
+        self.assertNotIn("supersecretvalue123",
+                         refused["error"])
+        self.assertEqual(sender.envelopes, [])
+        # credential-bearing targets refused named
+        for channels, targets in (
+                ("http", {"http": "https://user:pw@"
+                                  "hooks.example.com/x"}),
+                ("http", {"http": "https://hooks.example."
+                                  "com/x?token=abc123"}),
+                ("telegram", {"telegram":
+                              "123456789:AAEabcdefghijklmnopqrstuvwxyz0123"})):
+            refused = self.deliver(
+                changed, authorize=True, sender=sender,
+                delivery_channels=channels,
+                delivery_targets=targets)
+            self.assertFalse(refused["ok"], targets)
+        self.assertEqual(sender.envelopes, [])
+
+    def test_channel_target_and_caps_refuse(self):
+        changed = self.changed()
+        base = dict(authorize=True, sender=_FixtureSender())
+        cases = [
+            dict(delivery_channels="sms",
+                 delivery_targets={"sms": "+491701234567"}),
+            dict(delivery_channels=""),
+            dict(delivery_channels="telegram,telegram"),
+            dict(delivery_targets={}),
+            dict(delivery_targets={"whatsapp":
+                                   "+491701234567"}),
+            dict(delivery_channels="whatsapp",
+                 delivery_targets={"whatsapp": "not-a-phone"}),
+            dict(delivery_channels="http",
+                 delivery_targets={
+                     "http": "http://hooks.example.com/x"}),
+            dict(delivery_channels="file",
+                 delivery_targets={"file": "../escape.txt"}),
+            dict(delivery_channels="file",
+                 delivery_targets={"file": "/abs/path.txt"}),
+            dict(max_attempts=6), dict(max_attempts=0),
+            dict(retry_base_s=3601),
+            dict(delivery_attempt=4, max_attempts=3),
+            dict(quiet_events="exploded"),
+            dict(deliver_events="exploded"),
+            dict(watch_result="not json"),
+            dict(watch_result={"nope": 1}),
+        ]
+        for kw in cases:
+            merged = dict(base)
+            merged.update(kw)
+            watch = merged.pop("watch_result", changed)
+            out = self.deliver(watch, **merged)
+            self.assertFalse(out["ok"], kw)
+
+    def test_renderers_per_channel(self):
+        import json as _json
+        changed = self.changed()
+        out = self.deliver(
+            changed, authorize=False,
+            delivery_channels="telegram,whatsapp,http,file",
+            delivery_targets={
+                "telegram": "@transit_watch",
+                "whatsapp": "+491701234567",
+                "http": "https://hooks.example.com/watch",
+                "file": "outbox/watch.txt"})
+        self.assertTrue(out["ok"], out)
+        payloads = {row["channel"]: row["payload"]
+                    for row in out["channels"]}
+        self.assertTrue(
+            payloads["telegram"].startswith("*Transit watch:"))
+        self.assertIn("watched_cancelled",
+                      payloads["whatsapp"])
+        envelope = _json.loads(payloads["http"])
+        self.assertEqual(
+            envelope["kind"],
+            "transit_reroute_watch_delivery")
+        self.assertEqual(envelope["watch_receipt_hash"],
+                         changed["receipt"]["receipt_hash"])
+        self.assertIn("watch_receipt_hash:",
+                      payloads["file"])
+        for row in out["channels"]:
+            self.assertIn("provenance", row)
+            self.assertLessEqual(
+                row["payload_chars"], 65_536)
+
+    def test_tampered_watch_and_event_mismatch_refused(self):
+        import copy
+        import json as _json
+        changed = self.changed()
+        forged = copy.deepcopy(changed)
+        forged["receipt"]["snapshot"]["best"]["label"] = "ZZ"
+        refused = self.deliver(forged, authorize=True,
+                               sender=_FixtureSender())
+        self.assertFalse(refused["ok"])
+        self.assertIn("hash mismatch", refused["error"])
+        mismatched = copy.deepcopy(changed)
+        mismatched["events"] = list(
+            reversed(mismatched["events"]))
+        if [e["event"] for e in mismatched["events"]] != \
+                changed["event_names"]:
+            refused = self.deliver(
+                mismatched, authorize=True,
+                sender=_FixtureSender())
+            self.assertFalse(refused["ok"])
+        # bare receipt: names only, detail absent named
+        out = self.deliver(
+            _json.dumps(changed["receipt"]), authorize=False)
+        self.assertTrue(out["ok"], out)
+        self.assertIn("detail absent named",
+                      out["channels"][0]["payload"])
+
+    def test_plain_words_status_and_docs(self):
+        parsed = parse_ask("deliver watch alerts to telegram")
+        self.assertEqual(
+            parsed["action"],
+            "transit_reroute_watch_delivery")
+        self.assertEqual(parsed["delivery_channels"],
+                         "telegram")
+        parsed = parse_ask(
+            "send transit watch update via whatsapp")
+        self.assertEqual(parsed["delivery_channels"],
+                         "whatsapp")
+        status = call(action="status")
+        self.assertIn("transit_reroute_watch_delivery",
+                      status["actions"])
+        self.assertEqual(len(status["actions"]), 27)
+        self.assertEqual(status["delivery_channels"],
+                         ["telegram", "whatsapp", "http",
+                          "file"])
+        self.assertEqual(
+            status["delivery_proof_levels"],
+            ["encoded", "handed_off", "received", "acked"])
+        self.assertIn(
+            "transit_reroute_watch_delivery",
+            call(action="sources")["sources"])
+        # plain words compose: ask + explicit watch/authorize/
+        # targets/sender travelling alongside
+        changed = self.changed()
+        sender = _FixtureSender()
+        out = call(
+            action="ask",
+            text="deliver watch alerts to telegram",
+            watch_result=changed, authorize=True,
+            delivery_targets={"telegram": "@transit_watch"},
+            sender=sender)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(
+            out["channels"][0]["proof_level"], "acked")
+        self.assertEqual(out["sender_kind_named"],
+                         "fixture_sender_labelled")
+        import pathlib
+        docs = pathlib.Path(
+            "docs/TRANSIT_WATCH_DELIVERY.md").read_bytes()
+        self.assertGreater(len(docs), 10_000)
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("transit_reroute_watch_delivery",
+                      endpoint)
+        for param in ("watch_result", "authorize",
+                      "delivery_channels",
+                      "delivery_targets", "quiet_events",
+                      "prior_delivery"):
+            self.assertIn(param, endpoint)
+        organ = pathlib.Path(
+            "nomorals/tools/route_place_chem.py").read_text()
+        self.assertIn("geo.transit_reroute_watch_delivery",
+                      organ)
 
 
 if __name__ == "__main__":
