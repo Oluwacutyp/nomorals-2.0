@@ -10,8 +10,10 @@ Design:
 - service_list: every connector + its callable actions (discovered live)
 - service_call: connector + action + params -> real method call
 - service_status: health check with self-heal attempt
-- Money-movement actions require the finance capability (owner-only);
-  read actions need network. The brain sees the filtered list.
+- Classification is default-deny: only explicitly read-shaped
+  actions run without the finance capability; every other action
+  (money movement, mutation, or a verb nobody has classified yet)
+  is owner-only. The brain sees the filtered list.
 - Failures are honest: unknown connector/action, auth missing, or
   service errors all return structured errors, never fake success.
 """
@@ -25,69 +27,148 @@ from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
-# Lifecycle / internal methods never exposed as actions.
+# Lifecycle / internal methods never exposed as actions. The
+# inherited base-connector actions (``provision`` creates things and
+# hands back secrets, ``select_account`` pins the credential,
+# ``request_human`` pauses for a human step, ``connect_url`` mints
+# an OAuth authorize URL) are lifecycle too, not callable actions.
 _LIFECYCLE = {
     "connect", "disconnect", "status", "test_connection",
     "resume_checkpoint", "begin_link",
+    "provision", "select_account", "request_human", "connect_url",
 }
 
-# Actions that move money or mutate critical state: owner-only.
-# Matched as whole name tokens, never substrings: substring matching
-# both missed real mutations (``book_flight``, ``delete_event``,
-# ``cancel_orders`` contain no money verb) and gated innocent reads
-# (``list_orders``, ``get_payment_methods`` contain "order"/"pay").
-_SENSITIVE_VERBS = frozenset({
-    # Money movement.
-    "send", "transfer", "withdraw", "deposit", "trade", "order",
-    "buy", "sell", "pay", "charge", "refund", "payout",
-    "checkout", "purchase", "subscribe", "unsubscribe",
-    # Booking / destructive / mutating actions on a connected
-    # account. Creating, updating or deleting state on the owner's
-    # external accounts is owner-only, same as moving money.
-    "book", "cancel", "create", "update", "edit", "delete",
-    "remove", "destroy", "terminate", "revoke", "close",
+# Default-deny classification. A verb allowlist of *sensitive*
+# actions fails open: every mutating/money action whose verb nobody
+# listed yet (``open_position``, ``confirm_payment_intent``,
+# ``merge_pull_request``, ``post_tweet``, ``s3_upload``,
+# ``make_call``, ``initialize_transaction`` ...) skipped the finance
+# gate entirely, including with no capabilities at all. So the
+# allowlist is inverted: only an explicitly read-shaped action is
+# non-sensitive, and everything else -- known mutation, unknown
+# verb, concatenated name (``bookflight``), empty name -- is
+# owner-only until a human classifies it as a read.
+#
+# A read is either an exact known read action name, or a name whose
+# first token is a read verb and whose remaining tokens carry no
+# mutating verb (so ``list_orders`` / ``get_payment_methods`` /
+# ``list_open_orders`` / ``list_transfer_events`` stay reads, while
+# ``get_or_create_account`` / ``search_and_delete`` /
+# ``check_and_mark`` do not sneak through on a read prefix).
+_READ_VERBS = frozenset({
+    "get", "list", "search", "fetch", "read", "view", "show",
+    "find", "lookup", "query", "describe", "check", "count",
+    "summarize", "verify", "parse", "format", "normalize",
+    "resolve", "recognize", "estimate", "calculate", "preview",
+    "inspect", "browse", "ping", "can", "is", "has",
 })
+
+# Exact read actions whose names carry no read verb. Audited
+# against the connector inventory; secret-bearing lookalikes
+# (``healthy_proxies`` returns proxy auth, ``account_id`` is the
+# vault username, ``connected_accounts`` lists usernames/scopes,
+# ``stream_url`` / ``authorize_url`` hand out usable URLs) are
+# deliberately absent and stay owner-only.
+_READ_ACTIONS = frozenset({
+    "balance", "can_provision", "capabilities", "container_status",
+    "deals", "deals_history", "feed_status", "goldenswing_status",
+    "health_check", "history", "now_playing", "orders_history",
+    "playlist_tracks", "s3_list", "token_health", "user_tracks",
+})
+
+# Mutating verbs that veto a read prefix. Nouns that merely name
+# the thing read (``order``, ``payment``, ``transfer`` in
+# ``list_transfer_events``, ``open`` in ``list_open_orders``,
+# ``post`` in ``get_post``, ``book`` in ``get_book``) are not
+# here; the veto is for a second verb doing work. A mutation
+# verb in first position needs no veto: it is not a read verb,
+# so default-deny already gates it.
+_MUTATING_TOKENS = frozenset({
+    "add", "answer", "cancel", "confirm", "contact", "create",
+    "delete", "deposit", "destroy", "download", "edit", "export",
+    "finalize", "fund", "generate", "initialize", "initiate",
+    "leave", "login", "mark", "merge", "move", "place",
+    "publish", "purge", "push", "remove", "reveal", "revoke",
+    "send", "set", "submit", "sync", "terminate", "trash",
+    "unlink", "update", "upload", "withdraw",
+})
+
+# Per-connector sensitive registry: read-shaped names that are
+# owner-only on a specific connector because the "read" returns
+# secret material. ``proxypool.get_proxy`` returns a proxy URL
+# with auth, same shape as ``healthy_proxies``.
+_SENSITIVE_BY_CONNECTOR: dict[str, frozenset[str]] = {
+    "proxypool": frozenset({"get_proxy", "healthy_proxies"}),
+}
 
 
 def _action_tokens(action: str) -> list[str]:
     """Split an action name into lowercase word tokens.
 
     Handles snake_case, kebab-case and camelCase so ``bookFlight``
-    and ``book_flight`` classify identically.
+    and ``book_flight`` classify identically. A concatenated name
+    (``bookflight``) stays one unknown token, which default-deny
+    treats as sensitive rather than guessing where words split.
     """
     import re
 
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(action or ""))
-    return [t for t in re.split(r"[^A-Za-z]+", spaced.lower()) if t]
+    return [t for t in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if t]
 
 
-def _is_sensitive(action: str) -> bool:
-    return any(t in _SENSITIVE_VERBS for t in _action_tokens(action))
+def _is_read(action: str, connector: str = "") -> bool:
+    tokens = _action_tokens(action)
+    if not tokens:
+        return False
+    name = "_".join(tokens)
+    if name in _SENSITIVE_BY_CONNECTOR.get(str(connector or ""), ()):
+        return False
+    if name in _READ_ACTIONS:
+        return True
+    if tokens[0] not in _READ_VERBS:
+        return False
+    return not any(t in _MUTATING_TOKENS for t in tokens[1:])
+
+
+def _is_sensitive(action: str, connector: str = "") -> bool:
+    """True unless the action is explicitly read-shaped.
+
+    Default-deny: an action nobody has classified as a read is
+    owner-only, so a new connector method can never reach a
+    restricted context by having an unlisted verb.
+    """
+    return not _is_read(action, connector)
 
 
 def _finance_granted(context: Any) -> bool:
     """True only when the context visibly grants finance.
 
-    Fail-closed: no context, no capabilities object, a grant check
-    that raises, or an unrecognised grant shape all refuse. The
-    real AgentContext always carries a CapabilitySet (owner turns
-    carry the full grant), so a missing grant means the call did
-    not arrive through an owner-scoped turn and must not move
-    money or mutate a connected account.
+    Fail-closed and shape-strict: no context, a ``capabilities``
+    property that raises, no capabilities object, anything that is
+    not a real :class:`CapabilitySet` (a dict like
+    ``{"finance": False}``, a set, a list, or a string like
+    ``"notfinance"`` whose containment check would substring-match),
+    a grant check that raises, or a grant check returning anything
+    other than the literal ``True`` (``"false"``, ``1``) all
+    refuse. The real AgentContext always carries a CapabilitySet
+    (owner turns carry the full grant), so a missing or malformed
+    grant means the call did not arrive through an owner-scoped
+    turn and must not move money or mutate a connected account.
     """
-    caps = getattr(context, "capabilities", None)
+    try:
+        caps = getattr(context, "capabilities", None)
+    except Exception:  # noqa: BLE001 - fail closed
+        return False
     if caps is None:
         return False
-    from ..core.policy import Capability
-
-    grants = getattr(caps, "grants", None)
-    if callable(grants):
-        try:
-            return bool(grants(Capability.FINANCE))
-        except Exception:  # noqa: BLE001 - fail closed
-            return False
     try:
-        return Capability.FINANCE in caps or "*" in caps
+        from ..core.policy import Capability, CapabilitySet
+    except Exception:  # noqa: BLE001 - fail closed
+        return False
+    if not isinstance(caps, CapabilitySet):
+        return False
+    try:
+        return caps.grants(Capability.FINANCE) is True
     except Exception:  # noqa: BLE001 - fail closed
         return False
 
@@ -111,7 +192,7 @@ def _discover_actions(connector_id: str) -> list[dict[str, Any]]:
         actions.append({
             "action": name,
             "params": params,
-            "sensitive": _is_sensitive(name),
+            "sensitive": _is_sensitive(name, connector_id),
             "doc": (inspect.getdoc(member) or "")[:200],
         })
     return sorted(actions, key=lambda a: a["action"])
@@ -166,9 +247,10 @@ def register(registry: Any) -> None:
         description=(
             "Call an action on a service connector. Args: connector "
             "(e.g. 'github', 'binance', 'mono'), action (from service_list), "
-            "params (dict of action arguments). Read actions run directly; "
-            "money-movement actions need the finance capability and may "
-            "require confirmation. Returns the real service result or an "
+            "params (dict of action arguments). Explicitly read-shaped "
+            "actions run directly; every other action needs the finance "
+            "capability (owner-only) and may require confirmation. "
+            "Returns the real service result or an "
             "honest error — never fake data."
         ),
         capability="net.out",
@@ -204,7 +286,8 @@ def register(registry: Any) -> None:
             }
         # Capability check: sensitive actions need finance
         # (owner-only), fail-closed when no grant is visible.
-        if _is_sensitive(action) and not _finance_granted(context):
+        if _is_sensitive(action, connector) \
+                and not _finance_granted(context):
             return {
                 "ok": False,
                 "error_code": "finance_capability_required",

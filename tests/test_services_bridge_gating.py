@@ -4,6 +4,17 @@ Regression cover for the 6b scout D5 defect: substring verb matching
 missed ``book_flight`` / ``delete_event`` / ``cancel_orders``, and a
 context with no capabilities object skipped the finance check
 entirely (fail-open on money movement).
+
+Second regression (post-merge Breaker audit of the first fix): a
+sensitive-verb allowlist still failed open for every mutating/money
+action whose verb was unlisted (``open_position``,
+``merge_pull_request``, ``post_tweet`` ... executed with no
+capabilities), the grant-shape fallback returned True for
+``{"finance": False}`` / ``"notfinance"`` / a ``grants()`` returning
+``"false"``, and a raising ``capabilities`` property crashed the
+call. Classification is now default-deny (explicit read allowlist),
+the grant must be a real CapabilitySet whose ``grants(...) is
+True``, and every failure shape is a structured refusal.
 """
 
 from nomorals.core.policy import Capability, CapabilitySet
@@ -37,6 +48,72 @@ def _service_call(context):
     return registry.tools["service_call"]
 
 
+# Real connector actions that bypassed the verb allowlist, named
+# with their connector. Every one must be sensitive and refused
+# with no capabilities before any connector lookup/execution.
+_BYPASS_ACTIONS = (
+    ("exness", "open_position"),
+    ("mt5_bridge", "open_position"),
+    ("stripe", "confirm_payment_intent"),
+    ("stripe", "finalize_invoice"),
+    ("virtualcards", "fund_card"),
+    ("virtualcards", "block_card"),
+    ("virtualcards", "unblock_card"),
+    ("virtualcards", "reveal_card"),
+    ("github", "merge_pull_request"),
+    ("github", "push_code"),
+    ("github", "add_deploy_key"),
+    ("github", "comment_issue"),
+    ("github", "set_issue_labels"),
+    ("x", "post_tweet"),
+    ("instagram", "publish_media"),
+    ("instagram", "publish_image"),
+    ("dropbox", "upload"),
+    ("drive", "upload"),
+    ("drive", "trash"),
+    ("aws", "s3_upload"),
+    ("spotify", "add_tracks"),
+    ("spotify", "play"),
+    ("spotify", "pause"),
+    ("trello", "move_card"),
+    ("twilio", "make_call"),
+    ("telegram", "set_webhook"),
+    ("telegram", "leave_chat"),
+    ("mono", "unlink_account"),
+    ("paystack", "initialize_transaction"),
+    ("paystack", "initiate_transfer"),
+    ("jumia", "submit_feed"),
+    # Inherited base-connector actions.
+    ("github", "provision"),
+    ("github", "select_account"),
+    ("github", "request_human"),
+    ("github", "connect_url"),
+    # Same-shape mutations beyond the audit list.
+    ("binance", "place_order"),
+    ("exness", "modify_order"),
+    ("exness", "close_all_positions"),
+    ("gmail", "send_message"),
+    ("twilio", "send_sms"),
+    ("drive", "download"),
+    ("drive", "export_file"),
+    ("aws", "s3_download"),
+    ("leonardo", "generate_image"),
+    ("mono", "sync_data"),
+    ("plaid", "sync_transactions"),
+    ("dropbox", "authorize_url"),
+    ("spotify", "authorize_url"),
+    ("proxypool", "healthy_proxies"),
+    ("proxypool", "get_proxy"),
+    ("jiji", "login"),
+    ("jiji", "contact_seller"),
+    ("jumia", "mark_ready_to_ship"),
+    ("webhooks", "check_and_mark"),
+    ("duffel", "request_order_change"),
+    ("plaid", "sandbox_public_token"),
+    ("mono", "reauthorise"),
+)
+
+
 def test_mutating_actions_are_sensitive():
     for action in (
         "book_flight", "delete_event", "create_event",
@@ -47,13 +124,57 @@ def test_mutating_actions_are_sensitive():
         assert services._is_sensitive(action), action
 
 
+def test_bypass_actions_are_sensitive():
+    for connector, action in _BYPASS_ACTIONS:
+        assert services._is_sensitive(action, connector), (
+            connector, action)
+
+
+def test_unknown_and_concatenated_actions_are_sensitive():
+    # Default-deny: a verb nobody classified, a concatenated name,
+    # and an empty name are owner-only, never read by default.
+    for action in (
+        "frobnicate_widget", "bookflight", "sendmoney",
+        "confirm_booking", "make_payment", "openposition",
+        "", "   ",
+    ):
+        assert services._is_sensitive(action), action
+
+
+def test_read_prefix_does_not_cover_mutation():
+    for action in (
+        "get_or_create_account", "search_and_delete",
+        "list_and_purge", "check_and_mark", "verify_and_submit",
+        "get_and_send_report",
+    ):
+        assert services._is_sensitive(action), action
+
+
 def test_read_actions_are_not_sensitive():
     for action in (
         "list_orders", "get_payment_methods", "list_books",
         "get_bookmarks", "search_flights", "list_events",
-        "get_balance", "list_repos",
+        "get_balance", "list_repos", "get_public_repo",
+        "list_public_repos", "get_me", "get_payment_intent",
+        "list_open_orders", "list_transfer_events",
+        "query_database", "summarize_transactions",
+        "verify_transaction", "verify_webhook_signature",
+        "read_history", "lookup_number", "search_offers",
+        "get_ticker_24h", "list_s3_buckets", "list_ec2_instances",
+        "balance", "s3_list", "now_playing", "capabilities",
+        "can_provision", "health_check", "token_health",
+        "container_status", "feed_status", "orders_history",
+        "deals", "playlist_tracks", "user_tracks",
     ):
         assert not services._is_sensitive(action), action
+
+
+def test_inherited_actions_are_lifecycle_not_exposed():
+    for action in (
+        "provision", "select_account", "request_human",
+        "connect_url",
+    ):
+        assert action in services._LIFECYCLE, action
 
 
 def test_finance_granted_fails_closed_without_caps():
@@ -70,8 +191,19 @@ def test_finance_granted_accepts_owner_grants():
     assert services._finance_granted(_Ctx(CapabilitySet.all())) is True
     assert services._finance_granted(
         _Ctx(CapabilitySet.of(Capability.FINANCE))) is True
-    assert services._finance_granted(_Ctx({"finance"})) is True
-    assert services._finance_granted(_Ctx({"*"})) is True
+
+
+def test_finance_granted_refuses_malformed_grant_shapes():
+    # Only a real CapabilitySet grants. Dict/set/list/str shapes
+    # refuse even when a containment check would say yes:
+    # {"finance": False} contains the key, "notfinance" contains
+    # the substring.
+    for caps in (
+        {"finance": False}, {"*": False}, {"finance": True},
+        {"finance"}, {"*"}, ["finance"], ("finance",),
+        "finance", "notfinance", "*", b"finance", 42, True,
+    ):
+        assert services._finance_granted(_Ctx(caps)) is False, caps
 
 
 def test_finance_granted_refuses_broken_grant():
@@ -79,8 +211,33 @@ def test_finance_granted_refuses_broken_grant():
         def grants(self, _capability):
             raise RuntimeError("grant store down")
 
+    class _StringFalse:
+        def grants(self, _capability):
+            return "false"
+
+    class _Truthy:
+        def grants(self, _capability):
+            return 1
+
     assert services._finance_granted(_Ctx(_Broken())) is False
+    assert services._finance_granted(_Ctx(_StringFalse())) is False
+    assert services._finance_granted(_Ctx(_Truthy())) is False
     assert services._finance_granted(_Ctx(42)) is False
+
+
+def test_finance_granted_refuses_raising_capabilities():
+    class _RaisingCtx:
+        @property
+        def capabilities(self):
+            raise RuntimeError("context store down")
+
+    assert services._finance_granted(_RaisingCtx()) is False
+    # The call shape is a structured refusal, not a crash.
+    call = _service_call(_RaisingCtx())
+    out = call(connector="exness", action="open_position",
+               params={"confirmed": True})
+    assert out["ok"] is False
+    assert out["error_code"] == "finance_capability_required"
 
 
 def test_book_flight_refused_without_caps():
@@ -90,6 +247,34 @@ def test_book_flight_refused_without_caps():
     out = call(connector="duffel", action="book_flight", params={})
     assert out["ok"] is False
     assert out["error_code"] == "finance_capability_required"
+
+
+def test_bypass_actions_refused_without_caps_before_lookup():
+    # No capabilities: every named bypass action is refused at the
+    # gate. Connector names are the real ones; refusal before
+    # lookup/execution is what error_code proves (a lookup or
+    # execution failure would carry a different shape).
+    call = _service_call(_Ctx(None))
+    for connector, action in _BYPASS_ACTIONS:
+        out = call(connector=connector, action=action,
+                   params={"confirmed": True})
+        assert out["ok"] is False, (connector, action, out)
+        assert out["error_code"] == "finance_capability_required", (
+            connector, action, out)
+
+
+def test_bypass_actions_refused_with_net_out_only():
+    call = _service_call(_Ctx(CapabilitySet.of(Capability.NET_OUT)))
+    for connector, action in (
+        ("exness", "open_position"),
+        ("github", "merge_pull_request"),
+        ("stripe", "confirm_payment_intent"),
+        ("virtualcards", "fund_card"),
+    ):
+        out = call(connector=connector, action=action, params={})
+        assert out["ok"] is False, (connector, action, out)
+        assert out["error_code"] == "finance_capability_required", (
+            connector, action, out)
 
 
 def test_delete_event_refused_with_net_out_only():
@@ -105,6 +290,13 @@ def test_sensitive_action_passes_gate_with_finance():
     out = call(connector="nope", action="book_flight", params={})
     # Gate passed; the refusal is now about the connector, proving
     # the finance check did not block an owner-scoped call.
+    assert out["ok"] is False
+    assert "finance" not in out["error"]
+
+
+def test_bypass_action_passes_gate_with_finance():
+    call = _service_call(_Ctx(CapabilitySet.all()))
+    out = call(connector="nope", action="open_position", params={})
     assert out["ok"] is False
     assert "finance" not in out["error"]
 
