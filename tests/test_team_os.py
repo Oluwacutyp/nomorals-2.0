@@ -2946,6 +2946,176 @@ class TeamOSTests(unittest.TestCase):
             endpoint)
 
 
+    def _remediation_audit(self, path, **kw):
+        kw.setdefault("now", self.now + 7200)
+        return team_os(
+            action="delivery_ack_remediation_audit",
+            path=path, **kw)
+
+    def test_ack_remediation_audit_dead_letter_named(self):
+        path, _envelope = self._dead_letter_board()
+        out = self._remediation_audit(path)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"],
+                         "remediation_audit_warning", out)
+        kinds = {row["kind"] for row in out["findings"]}
+        self.assertIn("dead_letters_awaiting_remediation",
+                      kinds)
+        self.assertTrue(kinds & {
+            "blocking_remediation_steps_remaining",
+            "remediation_steps_remaining"}, kinds)
+        for row in out["findings"]:
+            self.assertIn(
+                row["kind"], out["finding_kinds_vocabulary"])
+        self.assertFalse(out["fixed_claimed"])
+        self.assertIn(out["remediation_audit_hash"],
+                      out["digest_markdown"])
+        # Pure read: dead letter intact, nothing executed.
+        dead = team_os(action="delivery_dead_letters",
+                       path=path, now=self.now)
+        self.assertEqual(dead["count"], 1)
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_ack_remediation_audit"))
+        plain = team_os(
+            action="plain",
+            query="sync ack remediation audit",
+            path=path, now=self.now + 7200)
+        self.assertTrue(plain["ok"], plain)
+        self.assertEqual(
+            plain["remediation_audit_hash"],
+            out["remediation_audit_hash"])
+
+    def test_ack_remediation_audit_execution_receipt(self):
+        path, envelope = self._dead_letter_board()
+        ack = self._ack_envelope("merlin", envelope)
+        execution = self._execute(
+            path,
+            delivery_sender=lambda p: {
+                "accepted": True, "receipt_id": "fx"},
+            delivery_ack_waiter=lambda req: ack,
+            ack_timeout_seconds=10, max_attempts=1,
+            delivery_sleeper=lambda s: None)
+        self.assertTrue(execution["ok"], execution)
+        out = self._remediation_audit(
+            path, execution=execution)
+        self.assertTrue(out["ok"], out)
+        kinds = {row["kind"] for row in out["findings"]}
+        self.assertIn("fixture_execution_not_live", kinds)
+        self.assertNotIn("execution_receipt_hash_mismatch",
+                         kinds)
+        self.assertNotIn("execution_post_audit_drift", kinds)
+        forged = {**execution, "fixed_claimed": True}
+        out = self._remediation_audit(path, execution=forged)
+        self.assertEqual(out["verdict"],
+                         "remediation_audit_alert", out)
+        kinds = {row["kind"] for row in out["findings"]}
+        self.assertIn("execution_receipt_hash_mismatch",
+                      kinds)
+        self.assertIn("execution_fixed_claimed", kinds)
+        bad = self._remediation_audit(
+            path, execution={"schema": "nope"})
+        self.assertFalse(bad["ok"])
+
+    def test_ack_remediation_audit_skipped_still_dead(self):
+        path, _envelope = self._dead_letter_board()
+        execution = self._execute(path)  # no seam: skips
+        self.assertTrue(execution["ok"], execution)
+        out = self._remediation_audit(
+            path, execution=execution)
+        kinds = {row["kind"] for row in out["findings"]}
+        self.assertIn("skipped_step_still_dead_lettered",
+                      kinds, out["findings"])
+        self.assertIn("dead_letters_awaiting_remediation",
+                      kinds)
+        self.assertFalse(out["fixed_claimed"])
+
+    def test_ack_remediation_watch_cleared_named(self):
+        path, envelope = self._dead_letter_board()
+        before = self._remediation_audit(path)
+        ack = self._ack_envelope("merlin", envelope)
+
+        def live_sender(packet):
+            return {"accepted": True, "receipt_id": "live-1"}
+        live_sender.evidence_class = "live"
+
+        def live_waiter(request):
+            return ack
+        live_waiter.evidence_class = "live"
+        execution = self._execute(
+            path,
+            delivery_sender={"file": live_sender},
+            delivery_ack_waiter={"file": live_waiter},
+            ack_timeout_seconds=10, max_attempts=1,
+            delivery_sleeper=lambda s: None)
+        self.assertTrue(execution["ok"], execution)
+        watch = team_os(
+            action="delivery_ack_remediation_watch",
+            previous=before, path=path,
+            now=self.now + 7200)
+        self.assertTrue(watch["ok"], watch)
+        events = {row["event"] for row in watch["events"]}
+        self.assertIn("dead_letters_decreased_named", events,
+                      watch["events"])
+        self.assertIn("finding_cleared_named", events)
+        for row in watch["events"]:
+            self.assertIn(row["event"],
+                          watch["event_vocabulary"])
+        self.assertFalse(watch["fixed_claimed"])
+        self.assertIn("cleared != fixed",
+                      watch["proof_note"])
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_ack_remediation_watch"))
+        plain = team_os(
+            action="plain",
+            query="sync ack remediation watch",
+            previous=before, path=path,
+            now=self.now + 7200)
+        self.assertTrue(plain["ok"], plain)
+        self.assertEqual(plain["watch_hash"],
+                         watch["watch_hash"])
+
+    def test_ack_remediation_watch_tamper_secret(self):
+        path, _envelope = self._dead_letter_board()
+        before = self._remediation_audit(path)
+        forged = {**before, "verdict": "remediation_audit_ok",
+                  "findings": []}
+        watch = team_os(
+            action="delivery_ack_remediation_watch",
+            previous=forged, path=path, now=self.now + 7200)
+        self.assertFalse(watch["ok"], watch)
+        self.assertEqual(watch["error_kind"], "conflict")
+        secret = "ghp_" + "A" * 36
+        leaky = {**before, "note": secret}
+        watch = team_os(
+            action="delivery_ack_remediation_watch",
+            previous=leaky, path=path, now=self.now + 7200)
+        self.assertFalse(watch["ok"])
+        self.assertNotIn(secret, json.dumps(watch))
+        missing = team_os(
+            action="delivery_ack_remediation_watch",
+            path=path, now=self.now)
+        self.assertFalse(missing["ok"])
+
+    def test_ack_remediation_audit_watch_endpoint(self):
+        path, _envelope = self._dead_letter_board()
+        out = self._remediation_audit(path)
+        watch = team_os(
+            action="delivery_ack_remediation_watch",
+            previous=out, path=path, now=self.now + 7200)
+        self.assertTrue(watch["ok"], watch)
+        self.assertEqual(watch["events"], [])
+        self.assertIn(watch["verdict"], (
+            "remediation_watch_warning",
+            "remediation_watch_ok"))
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("delivery_ack_remediation_audit",
+                      endpoint)
+        self.assertIn("delivery_ack_remediation_watch",
+                      endpoint)
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 

@@ -96,6 +96,20 @@ default ``~/.nomorals/team_os.json``):
   carries a post-execution re-audit and fixed is never
   claimed. ``delivery_ack_remediation_execute_verify``
   re-derives the receipt and current audit, naming drift.
+- ack remediation audit/watch:
+  ``delivery_ack_remediation_audit`` is a pure read
+  re-deriving the ack audit and remediation plan from
+  current state and checking any supplied execution
+  receipt against it (hash, outcome vocabulary,
+  fixed_claimed, post-audit drift, executed/skipped steps
+  still dead-lettered, fixture ack not live) in a closed
+  finding vocabulary. ``delivery_ack_remediation_watch``
+  diffs a caller-owned previous remediation-audit receipt
+  (hash-verified; secret-shaped refused without echo)
+  against the audit re-derived now under identical params,
+  naming closed-vocabulary events. Neither executes,
+  sends, mutates or saves; a cleared finding is named,
+  never claimed fixed, and ack != fixed.
 
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
@@ -6049,6 +6063,463 @@ def _delivery_ack_remediation_execute_verify(state, params,
                           "nothing, and ack != fixed"}
 
 
+# -------------------------------------- ack remediation audit/watch
+# Audit/watch successors to remediation execution. Audit is a
+# pure read re-deriving the ack audit and remediation plan
+# from current state and, when an execution receipt is
+# supplied, checking it against current state: receipt hash,
+# outcome vocabulary, fixed_claimed, post-execution audit
+# drift, executed/skipped steps whose dead letters remain,
+# fixture ack named not live. Watch diffs a caller-owned
+# previous remediation-audit receipt (hash-verified, secret-
+# shaped refused without echo) against the audit re-derived
+# now under the previous params, naming closed-vocabulary
+# events. Neither executes, sends, mutates or saves; a
+# finding clearing is named, never claimed fixed, and an
+# ack is evidence, never the finding fixed.
+
+REMEDIATION_AUDIT_SCHEMA = \
+    "team-os-delivery-ack-remediation-audit/1"
+REMEDIATION_WATCH_SCHEMA = \
+    "team-os-delivery-ack-remediation-watch/1"
+_REMEDIATION_AUDIT_SEVERITIES = ("critical", "warning", "info")
+_REMEDIATION_AUDIT_FINDING_SEVERITY = {
+    "execution_receipt_hash_mismatch": "critical",
+    "execution_fixed_claimed": "critical",
+    "execution_outcome_vocabulary_mismatch": "critical",
+    "execution_post_audit_drift": "warning",
+    "executed_step_still_dead_lettered": "warning",
+    "skipped_step_still_dead_lettered": "warning",
+    "fixture_execution_not_live": "warning",
+    "blocking_remediation_steps_remaining": "warning",
+    "remediation_steps_remaining": "info",
+    "dead_letters_awaiting_remediation": "warning",
+    "ack_evidence_not_fixed": "info",
+}
+_REMEDIATION_WATCH_EVENTS = (
+    "finding_appeared", "finding_cleared_named",
+    "verdict_changed", "steps_increased",
+    "steps_decreased_named", "dead_letters_increased",
+    "dead_letters_decreased_named",
+    "blocking_steps_appeared", "blocking_steps_cleared_named")
+
+
+def _remediation_audit_core(state, params, now):
+    audit = _delivery_ack_audit(state, params, now)
+    plan = _delivery_ack_remediation_plan(state, params, now)
+    delivery = _delivery_state(state)
+    dead = delivery["dead_letters"]
+    findings = []
+
+    def add(kind, detail, key=None, recipient=None,
+            channel=None):
+        findings.append({
+            "kind": kind,
+            "severity":
+                _REMEDIATION_AUDIT_FINDING_SEVERITY[kind],
+            "delivery_key": _audit_detail(key) or None,
+            "recipient": _audit_detail(recipient) or None,
+            "channel": _audit_detail(channel) or None,
+            "detail": _audit_detail(detail)})
+
+    if plan["summary"]["blocking_steps"]:
+        add("blocking_remediation_steps_remaining",
+            f"{plan['summary']['blocking_steps']} blocking "
+            "remediation step(s) remain; audit executes "
+            "none of them")
+    elif plan["summary"]["steps"]:
+        add("remediation_steps_remaining",
+            f"{plan['summary']['steps']} remediation "
+            "step(s) remain; audit executes none of them")
+    if dead:
+        add("dead_letters_awaiting_remediation",
+            f"{len(dead)} dead letter(s) await triage/"
+            "replay under strict authorization with an "
+            "injected sender; audit retries nothing")
+    supplied = params.get("execution")
+    execution_hash = None
+    if supplied is not None:
+        supplied = _object_param(supplied, "execution")
+        secret = _secret_shaped(supplied)
+        if secret:
+            raise TeamOSError(
+                f"secret-shaped execution receipt refused "
+                f"({secret})", "unauthorized")
+        if not isinstance(supplied, dict) or supplied.get(
+                "schema") != REMEDIATION_EXECUTE_SCHEMA:
+            raise TeamOSError(
+                f"execution must be a "
+                f"{REMEDIATION_EXECUTE_SCHEMA} object from "
+                "delivery_ack_remediation_execute")
+        execution_hash = supplied.get("execution_hash")
+        core_fields = ("schema", "executed_at", "plan_hash",
+                       "plan_verdict", "audit_hash_before",
+                       "params", "summary", "outcomes",
+                       "verdict", "post_audit_hash",
+                       "fixed_claimed")
+        supplied_core = {field: supplied.get(field)
+                         for field in core_fields}
+        try:
+            self_hash_ok = execution_hash == \
+                _hash(supplied_core)
+        except (TypeError, ValueError):
+            self_hash_ok = False
+        if not self_hash_ok:
+            add("execution_receipt_hash_mismatch",
+                "supplied execution receipt does not "
+                "hash-verify; its outcomes are not trusted")
+        if supplied.get("fixed_claimed") is not False:
+            add("execution_fixed_claimed",
+                "execution receipt claims fixed; an ack is "
+                "evidence, never the finding fixed")
+        outcomes = supplied.get("outcomes")
+        if not isinstance(outcomes, list) or any(
+                not isinstance(row, dict)
+                or row.get("outcome") not in _EXECUTE_OUTCOMES
+                for row in outcomes):
+            add("execution_outcome_vocabulary_mismatch",
+                "execution outcomes leave the closed "
+                "vocabulary; named, not interpreted")
+            outcomes = outcomes if isinstance(
+                outcomes, list) else []
+        executed_at = supplied.get("executed_at")
+        recorded = (supplied.get("params") or {}).get(
+            "audit_params") or {}
+        if isinstance(executed_at, (int, float)) and not \
+                isinstance(executed_at, bool) and isinstance(
+                recorded, dict):
+            replay_params = {
+                "recipient": recorded.get("recipient") or "",
+                "channel": recorded.get("channel") or "",
+                "envelope_hash":
+                    recorded.get("envelope_hash") or "",
+                "sequence": recorded.get("sequence") or 0,
+                "ack_timeout_seconds":
+                    recorded.get("ack_timeout_seconds") or 0,
+                "stale_after_seconds":
+                    recorded.get("stale_after_seconds") or 0,
+                "recipients":
+                    recorded.get("expected_targets") or []}
+            at_execution = _delivery_ack_audit(
+                state, replay_params, float(executed_at))
+            if at_execution["audit_hash"] != supplied.get(
+                    "post_audit_hash"):
+                add("execution_post_audit_drift",
+                    "current state no longer re-derives the "
+                    "execution post-audit at its recorded "
+                    "time; state changed since execution")
+        ack_evidence = False
+        for row in outcomes:
+            if not isinstance(row, dict):
+                continue
+            outcome = row.get("outcome")
+            key = row.get("delivery_key")
+            if outcome == "executed_fixture_ack_not_live":
+                add("fixture_execution_not_live",
+                    "fixture ack during execution is not "
+                    "live delivery", key,
+                    row.get("recipient"), row.get("channel"))
+            if outcome in (
+                    "executed_ack_verified_delivered",
+                    "executed_ack_received_not_applied"):
+                ack_evidence = True
+            if key and key in dead and str(
+                    outcome or "").startswith("executed_"):
+                add("executed_step_still_dead_lettered",
+                    "executed step's dead letter is present "
+                    "again/still; re-audit before claiming "
+                    "remediation", key, row.get("recipient"),
+                    row.get("channel"))
+            if key and key in dead and str(
+                    outcome or "").startswith("skipped_"):
+                add("skipped_step_still_dead_lettered",
+                    "skipped step was not faked and its dead "
+                    "letter remains for a later authorized "
+                    "execution", key, row.get("recipient"),
+                    row.get("channel"))
+        if ack_evidence:
+            add("ack_evidence_not_fixed",
+                "ack evidence was recorded during "
+                "execution; fixed requires this re-audit "
+                "to clear, not the ack alone")
+    findings.sort(key=lambda f: (
+        _REMEDIATION_AUDIT_SEVERITIES.index(f["severity"]),
+        f["kind"], str(f["delivery_key"] or ""), f["detail"]))
+    severity_counts = {sev: 0 for sev in
+                       _REMEDIATION_AUDIT_SEVERITIES}
+    for finding in findings:
+        severity_counts[finding["severity"]] += 1
+    if severity_counts["critical"]:
+        verdict = "remediation_audit_alert"
+    elif severity_counts["warning"]:
+        verdict = "remediation_audit_warning"
+    else:
+        verdict = "remediation_audit_ok"
+    core = {
+        "schema": REMEDIATION_AUDIT_SCHEMA,
+        "audited_at": now,
+        "params": {"audit_params": audit["params"],
+                   "max_steps": plan["params"]["max_steps"],
+                   "execution_hash": execution_hash},
+        "audit_hash": audit["audit_hash"],
+        "audit_verdict": audit["verdict"],
+        "plan_hash": plan["plan_hash"],
+        "plan_verdict": plan["verdict"],
+        "summary": {
+            "audit_findings": len(audit["findings"]),
+            "steps": plan["summary"]["steps"],
+            "blocking_steps":
+                plan["summary"]["blocking_steps"],
+            "authorization_steps":
+                plan["summary"]["authorization_steps"],
+            "dead_letters": len(dead),
+            "records": len(delivery["records"]),
+            "severity_counts": severity_counts,
+            "finding_kinds": sorted(
+                {f["kind"] for f in findings})},
+        "findings": findings, "verdict": verdict,
+        "fixed_claimed": False}
+    return core
+
+
+def _delivery_ack_remediation_audit(state, params, now):
+    core = _remediation_audit_core(state, params, now)
+    audit_hash = _hash(core)
+    lines = ["# Team sync ack remediation audit", "",
+             f"- verdict: `{core['verdict']}`",
+             f"- steps: {core['summary']['steps']}  "
+             f"blocking: {core['summary']['blocking_steps']}  "
+             f"dead_letters: {core['summary']['dead_letters']}",
+             f"- remediation_audit_hash: `{audit_hash}`", ""]
+    for finding in core["findings"][:50]:
+        lines.append(
+            "- [{sev}] {kind} {who}: {detail}".format(
+                sev=finding["severity"],
+                kind=finding["kind"],
+                who=html.escape(
+                    str(finding["recipient"] or "-"))
+                .replace("|", "\\|"),
+                detail=html.escape(finding["detail"])
+                .replace("|", "\\|").replace("\n", " ")))
+    if len(core["findings"]) > 50:
+        lines.append(f"- ... {len(core['findings']) - 50} "
+                     "more findings in JSON")
+    lines.append("")
+    lines.append("Audit is a pure read: it executes, sends, "
+                 "mutates and saves nothing; fixture != "
+                 "live, handed_off != delivered, ack != "
+                 "fixed.")
+    return {**core, "remediation_audit_hash": audit_hash,
+            "digest_markdown": "\n".join(lines),
+            "severities": list(_REMEDIATION_AUDIT_SEVERITIES),
+            "finding_kinds_vocabulary": list(
+                _REMEDIATION_AUDIT_FINDING_SEVERITY),
+            "proof_note": "remediation audit re-derives "
+                          "audit + plan from current state "
+                          "and checks any supplied execution "
+                          "receipt against it; it upgrades "
+                          "no proof and fixed is never "
+                          "claimed"}
+
+
+def _delivery_ack_remediation_watch(state, params, now):
+    previous = _object_param(params.get("previous"),
+                             "previous")
+    if previous is None:
+        raise TeamOSError(
+            f"previous must be a {REMEDIATION_AUDIT_SCHEMA} "
+            "object from delivery_ack_remediation_audit")
+    secret = _secret_shaped(previous)
+    if secret:
+        raise TeamOSError(
+            f"secret-shaped previous audit refused "
+            f"({secret})", "unauthorized")
+    if not isinstance(previous, dict) or previous.get(
+            "schema") != REMEDIATION_AUDIT_SCHEMA:
+        raise TeamOSError(
+            f"previous must be a {REMEDIATION_AUDIT_SCHEMA} "
+            "object from delivery_ack_remediation_audit")
+    core_fields = ("schema", "audited_at", "params",
+                   "audit_hash", "audit_verdict", "plan_hash",
+                   "plan_verdict", "summary", "findings",
+                   "verdict", "fixed_claimed")
+    previous_core = {field: previous.get(field)
+                     for field in core_fields}
+    try:
+        self_hash_ok = previous.get(
+            "remediation_audit_hash") == _hash(previous_core)
+    except (TypeError, ValueError):
+        self_hash_ok = False
+    if not self_hash_ok:
+        raise TeamOSError(
+            "previous remediation audit does not "
+            "hash-verify; watch refuses to diff untrusted "
+            "receipts", "conflict")
+    recorded = previous.get("params") or {}
+    audit_params = recorded.get("audit_params") or {}
+    if not isinstance(recorded, dict) or not isinstance(
+            audit_params, dict):
+        raise TeamOSError("previous audit params malformed")
+    # Re-derive now under the previous params (execution
+    # receipt check included only if supplied again), so
+    # events name state change, not parameter change.
+    current_params = {
+        "recipient": audit_params.get("recipient") or "",
+        "channel": audit_params.get("channel") or "",
+        "envelope_hash":
+            audit_params.get("envelope_hash") or "",
+        "sequence": audit_params.get("sequence") or 0,
+        "ack_timeout_seconds":
+            audit_params.get("ack_timeout_seconds") or 0,
+        "stale_after_seconds":
+            audit_params.get("stale_after_seconds") or 0,
+        "recipients": audit_params.get("expected_targets")
+        or [],
+        "max_steps": recorded.get("max_steps") or 0,
+        "execution": params.get("execution")}
+    current = _remediation_audit_core(
+        state, current_params, now)
+    current_hash = _hash(current)
+
+    def finding_keys(rows):
+        return {(row.get("kind"), row.get("delivery_key"),
+                 row.get("recipient"), row.get("channel"))
+                for row in rows or []
+                if isinstance(row, dict)}
+
+    before_keys = finding_keys(previous.get("findings"))
+    after_keys = finding_keys(current["findings"])
+    events = []
+    for kind, key, recipient, channel in sorted(
+            after_keys - before_keys,
+            key=lambda item: tuple(str(x or "")
+                                   for x in item)):
+        events.append({
+            "event": "finding_appeared", "kind": kind,
+            "delivery_key": key, "recipient": recipient,
+            "channel": channel,
+            "detail": "finding present now, absent in the "
+                      "previous audit"})
+    for kind, key, recipient, channel in sorted(
+            before_keys - after_keys,
+            key=lambda item: tuple(str(x or "")
+                                   for x in item)):
+        events.append({
+            "event": "finding_cleared_named", "kind": kind,
+            "delivery_key": key, "recipient": recipient,
+            "channel": channel,
+            "detail": "finding absent now; cleared is "
+                      "named, never claimed fixed by watch"})
+    prev_summary = previous.get("summary") or {}
+    summary = current["summary"]
+    if previous.get("verdict") != current["verdict"]:
+        events.append({
+            "event": "verdict_changed", "kind": None,
+            "delivery_key": None, "recipient": None,
+            "channel": None,
+            "detail": f"{previous.get('verdict')} -> "
+                      f"{current['verdict']}"})
+    for field, up, down in (
+            ("steps", "steps_increased",
+             "steps_decreased_named"),
+            ("dead_letters", "dead_letters_increased",
+             "dead_letters_decreased_named")):
+        before_n = prev_summary.get(field) or 0
+        after_n = summary.get(field) or 0
+        if after_n > before_n:
+            events.append({
+                "event": up, "kind": None,
+                "delivery_key": None, "recipient": None,
+                "channel": None,
+                "detail": f"{field} {before_n} -> {after_n}"})
+        elif after_n < before_n:
+            events.append({
+                "event": down, "kind": None,
+                "delivery_key": None, "recipient": None,
+                "channel": None,
+                "detail": f"{field} {before_n} -> {after_n}; "
+                          "decrease named, not a fixed "
+                          "claim"})
+    before_blocking = prev_summary.get("blocking_steps") or 0
+    after_blocking = summary.get("blocking_steps") or 0
+    if after_blocking and not before_blocking:
+        events.append({
+            "event": "blocking_steps_appeared", "kind": None,
+            "delivery_key": None, "recipient": None,
+            "channel": None,
+            "detail": f"blocking_steps 0 -> "
+                      f"{after_blocking}"})
+    elif before_blocking and not after_blocking:
+        events.append({
+            "event": "blocking_steps_cleared_named",
+            "kind": None, "delivery_key": None,
+            "recipient": None, "channel": None,
+            "detail": f"blocking_steps {before_blocking} "
+                      "-> 0; cleared named, not fixed"})
+    if current["verdict"] == "remediation_audit_alert" or \
+            any(e["event"] in ("finding_appeared",
+                               "blocking_steps_appeared")
+                for e in events):
+        verdict = "remediation_watch_alert"
+    elif current["verdict"] == "remediation_audit_warning" \
+            or events:
+        verdict = "remediation_watch_warning"
+    else:
+        verdict = "remediation_watch_ok"
+    core = {
+        "schema": REMEDIATION_WATCH_SCHEMA,
+        "watched_at": now,
+        "previous_audited_at": previous.get("audited_at"),
+        "previous_remediation_audit_hash":
+            previous.get("remediation_audit_hash"),
+        "current_remediation_audit_hash": current_hash,
+        "previous_verdict": previous.get("verdict"),
+        "current_verdict": current["verdict"],
+        "summary": {
+            "events": len(events),
+            "event_counts": {
+                name: sum(1 for e in events
+                          if e["event"] == name)
+                for name in _REMEDIATION_WATCH_EVENTS
+                if any(e["event"] == name for e in events)},
+            "steps": summary["steps"],
+            "blocking_steps": summary["blocking_steps"],
+            "dead_letters": summary["dead_letters"]},
+        "events": events, "verdict": verdict,
+        "fixed_claimed": False}
+    watch_hash = _hash(core)
+    lines = ["# Team sync ack remediation watch", "",
+             f"- verdict: `{verdict}`",
+             f"- events: {len(events)}",
+             f"- watch_hash: `{watch_hash}`", ""]
+    for event in events[:50]:
+        lines.append(
+            "- {event} {kind}: {detail}".format(
+                event=event["event"],
+                kind=event["kind"] or "-",
+                detail=html.escape(event["detail"])
+                .replace("|", "\\|").replace("\n", " ")))
+    if len(events) > 50:
+        lines.append(f"- ... {len(events) - 50} more "
+                     "events in JSON")
+    lines.append("")
+    lines.append("Watch is a pure read over a caller-owned "
+                 "previous audit receipt: it executes, "
+                 "sends, mutates and saves nothing; a "
+                 "cleared finding is named, never claimed "
+                 "fixed, and ack != fixed.")
+    return {**core, "watch_hash": watch_hash,
+            "current_audit": {
+                **current,
+                "remediation_audit_hash": current_hash},
+            "digest_markdown": "\n".join(lines),
+            "event_vocabulary": list(_REMEDIATION_WATCH_EVENTS),
+            "proof_note": "watch diffs hash-verified audit "
+                          "receipts under identical params; "
+                          "fixture != live, ack != fixed, "
+                          "cleared != fixed"}
+
+
 _LEGACY_STATES = {
     "open": "active", "in_progress": "active", "active": "active",
     "claimed": "active", "waiting": "blocked", "blocked": "blocked",
@@ -6334,6 +6805,14 @@ _PLAIN = (
     (re.compile(r"^(?:verify sync ack remediation execution|"
                 r"verify ack remediation execution)$"),
      "delivery_ack_remediation_execute_verify", {}),
+    (re.compile(r"^(?:sync ack remediation audit|"
+                r"ack remediation audit|"
+                r"delivery ack remediation audit)$"),
+     "delivery_ack_remediation_audit", {}),
+    (re.compile(r"^(?:sync ack remediation watch|"
+                r"ack remediation watch|"
+                r"watch sync ack remediation)$"),
+     "delivery_ack_remediation_watch", {}),
     # Plain words can never authorize a send: this routes to the
     # delivery action, which refuses without strict-boolean
     # authorization and an injected sender seam.
@@ -6388,6 +6867,7 @@ def _plain(query: str) -> tuple[str, dict[str, Any]]:
         "'sync dead letters', 'plan sync delivery', 'sync ack audit', "
         "'sync ack remediation plan', "
         "'execute sync ack remediation', "
+        "'sync ack remediation audit', "
         "'claim <title> for <member>', "
         "'heartbeat <lane> by <member>', "
         "'block <lane> on ci by <member>: <detail>', "
@@ -6428,7 +6908,9 @@ TRANSPORT_READ_ACTIONS = ("transport_status",
                           "delivery_ack_audit_verify",
                           "delivery_ack_remediation_plan",
                           "delivery_ack_remediation_verify",
-                          "delivery_ack_remediation_execute_verify")
+                          "delivery_ack_remediation_execute_verify",
+                          "delivery_ack_remediation_audit",
+                          "delivery_ack_remediation_watch")
 _TRANSPORT_READS = {
     "transport_status": _transport_status,
     "transport_retry_plan": _transport_retry_plan,
@@ -6445,6 +6927,10 @@ _TRANSPORT_READS = {
         _delivery_ack_remediation_verify,
     "delivery_ack_remediation_execute_verify":
         _delivery_ack_remediation_execute_verify,
+    "delivery_ack_remediation_audit":
+        _delivery_ack_remediation_audit,
+    "delivery_ack_remediation_watch":
+        _delivery_ack_remediation_watch,
 }
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
                 "decisions") + TRANSPORT_READ_ACTIONS
@@ -6497,7 +6983,7 @@ def team_os(action: str = "snapshot", query: str = "",
             delivery_key: str = "", envelope_hash: str = "",
             stale_after_seconds: int = 0, audit: Any = None,
             remediation: Any = None, max_steps: int = 0,
-            execution: Any = None,
+            execution: Any = None, previous: Any = None,
             delivery_sender: Any = None,
             delivery_ack_waiter: Any = None,
             delivery_clock: Any = None,
@@ -6561,6 +7047,14 @@ def team_os(action: str = "snapshot", query: str = "",
                       "delivery_ack_remediation_execute",
                   "verify_ack_remediation_execution":
                       "delivery_ack_remediation_execute_verify",
+                  "ack_remediation_audit":
+                      "delivery_ack_remediation_audit",
+                  "sync_ack_remediation_audit":
+                      "delivery_ack_remediation_audit",
+                  "ack_remediation_watch":
+                      "delivery_ack_remediation_watch",
+                  "sync_ack_remediation_watch":
+                      "delivery_ack_remediation_watch",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
         moment = _now(now)
@@ -6604,6 +7098,7 @@ def team_os(action: str = "snapshot", query: str = "",
                   "remediation": remediation,
                   "max_steps": max_steps,
                   "execution": execution,
+                  "previous": previous,
                   # Injected seams are Python-caller only; they
                   # never ride JSON, receipts, or the endpoint.
                   "_delivery_sender": delivery_sender,
@@ -6728,7 +7223,14 @@ def register(registry: Any) -> None:
             "hash-verified first, other steps skipped named "
             "with entries intact, HTTP skips for lack of a "
             "seam, ack is evidence never the finding fixed, "
-            "post-execution re-audit in the receipt), and "
+            "post-execution re-audit in the receipt), ack "
+            "remediation audit/watch pure reads (audit "
+            "re-derives audit+plan and checks a supplied "
+            "execution receipt against current state; watch "
+            "diffs a hash-verified caller-owned previous "
+            "audit receipt under identical params, cleared "
+            "findings named never claimed fixed, ack is "
+            "evidence never the finding fixed), and "
             "legacy claim "
             "migration (import/sync/migration require a named member "
             "known to the board unless dry_run). "
@@ -6741,7 +7243,8 @@ def register(registry: Any) -> None:
             "snapshot', 'sync transport status', 'sync "
             "delivery status', 'sync dead letters', "
             "'sync ack audit', 'sync ack remediation plan', "
-            "'execute sync ack remediation'. "
+            "'execute sync ack remediation', "
+            "'sync ack remediation audit'. "
             "It "
             "coordinates claims and emits work; it does not execute "
             "lanes or merge PRs."
@@ -6775,6 +7278,10 @@ def register(registry: Any) -> None:
                 Capability.DB_WRITE,
             "delivery_ack_remediation_execute_verify":
                 Capability.DB_READ,
+            "delivery_ack_remediation_audit":
+                Capability.DB_READ,
+            "delivery_ack_remediation_watch":
+                Capability.DB_READ,
         },        needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
         metadata={"graph": {
@@ -6795,7 +7302,9 @@ def register(registry: Any) -> None:
                         "team.dead-letter",
                         "team.ack-audit",
                         "team.ack-remediation-plan",
-                        "team.ack-remediation-execution"],
+                        "team.ack-remediation-execution",
+                        "team.ack-remediation-audit",
+                        "team.ack-remediation-watch"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -6820,7 +7329,9 @@ def register(registry: Any) -> None:
                       "delivery_ack_audit_verify|"
                       "delivery_ack_remediation_plan|"
                       "delivery_ack_remediation_verify|"
-                      "delivery_ack_remediation_execute_verify "
+                      "delivery_ack_remediation_execute_verify|"
+                      "delivery_ack_remediation_audit|"
+                      "delivery_ack_remediation_watch "
                       "(pure reads) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
@@ -6928,6 +7439,11 @@ def register(registry: Any) -> None:
                          "remediation execution receipt "
                          "(delivery_ack_remediation_"
                          "execute_verify re-derives it)",
+            "previous": "object|JSON — caller-owned "
+                        "previous ack remediation audit "
+                        "receipt (delivery_ack_"
+                        "remediation_watch diffs it, "
+                        "hash-verified)",
         },
         examples=["status board", "who is idle", "export board",
                   "diff board", "sync board dry run",
@@ -6937,6 +7453,8 @@ def register(registry: Any) -> None:
                   "sync ack audit",
                   "sync ack remediation plan",
                   "execute sync ack remediation",
+                  "sync ack remediation audit",
+                  "sync ack remediation watch",
                   "render board as markdown",
                   "render board as html",
                   "claim ci queue audit for Striker",
@@ -6983,7 +7501,8 @@ def register(registry: Any) -> None:
                      audit: Any = None,
                      remediation: Any = None,
                      max_steps: int = 0,
-                     execution: Any = None) -> dict[str, Any]:
+                     execution: Any = None,
+                     previous: Any = None) -> dict[str, Any]:
         return team_os(            action=action, query=query, member=member, lane=lane,
             title=title, department=department,
             departments=departments, files=files,
@@ -7014,4 +7533,5 @@ def register(registry: Any) -> None:
             envelope_hash=envelope_hash,
             stale_after_seconds=stale_after_seconds,
             audit=audit, remediation=remediation,
-            max_steps=max_steps, execution=execution)
+            max_steps=max_steps, execution=execution,
+            previous=previous)
