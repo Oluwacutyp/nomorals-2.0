@@ -37,6 +37,7 @@ host. Loopback calls need no key; a remote backend needs the bearer
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -113,9 +114,66 @@ _DUB_DONE = {"done", "completed", "complete", "succeeded", "success",
 _DUB_FAILED = {"failed", "error", "errored", "cancelled", "canceled"}
 
 
+_SPEAK_FORMATS = ("wav", "mp3", "opus", "aac", "flac", "pcm")
+_TRANSCRIBE_FORMATS = ("json", "text", "verbose_json", "srt", "vtt")
+_SENSITIVE_KEYS = ("key", "token", "secret", "password", "auth",
+                   "credential", "bearer")
+
+
+def _require_str(value: Any, name: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise VoiceStudioError(f"{name} must be a string",
+                               kind="error", retryable=False)
+    return value
+
+
+def _finite_positive(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(float(value)) or float(value) <= 0:
+        raise VoiceStudioError(
+            f"{name} must be a finite positive number",
+            kind="error", retryable=False)
+    return float(value)
+
+
+def _tags_str(op: dict) -> str:
+    tags = op.get("tags")
+    if not isinstance(tags, (list, tuple)):
+        return ""
+    return " ".join(t for t in tags if isinstance(t, str))
+
+
+def _scalar_str(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, (int, float)) and math.isfinite(float(value)):
+        return str(value)
+    return ""
+
+
+def _scrub_obj(value: Any, secret: str = "") -> Any:
+    """Backend-supplied data with credential-shaped keys dropped
+    and the configured key never echoed back."""
+    if isinstance(value, dict):
+        return {str(k): _scrub_obj(v, secret) for k, v in value.items()
+                if not any(t in str(k).lower()
+                           for t in _SENSITIVE_KEYS)}
+    if isinstance(value, (list, tuple)):
+        return [_scrub_obj(v, secret) for v in value]
+    if isinstance(value, str) and secret and secret in value:
+        return value.replace(secret, "[redacted]")
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
 def engine_license(engine: str) -> str:
     """Licence for a named engine, or 'unknown' with the check named."""
-    key = (engine or "").strip().lower()
+    key = engine.strip().lower() if isinstance(engine, str) else ""
     if key in ENGINE_LICENSES:
         return ENGINE_LICENSES[key]
     if "omnivoice" in key:
@@ -143,6 +201,8 @@ def _default_out_dir() -> str:
 
 
 def _sniff_audio(data: bytes) -> str | None:
+    if not isinstance(data, (bytes, bytearray)):
+        return None
     for magic, fmt, off in _AUDIO_MAGIC:
         if data[off:off + len(magic)] == magic:
             return fmt
@@ -181,13 +241,20 @@ class VoiceStudioClient:
                  transport: Any = None,
                  voices_dir: str | None = None,
                  out_dir: str | None = None):
-        self.base_url = (base_url
+        for _name, _val in (("base_url", base_url),
+                            ("api_key", api_key),
+                            ("voices_dir", voices_dir),
+                            ("out_dir", out_dir)):
+            if _val is not None and not isinstance(_val, str):
+                raise VoiceStudioError(f"{_name} must be a string",
+                                       kind="error", retryable=False)
+        self.base_url = ((base_url or "").strip()
                          or os.environ.get("NM_VOICESTUDIO_URL", "")
                          .strip() or DEFAULT_BASE_URL).rstrip("/")
-        self.api_key = (api_key
+        self.api_key = ((api_key or "").strip()
                         or os.environ.get("NM_VOICESTUDIO_API_KEY", "")
                         .strip())
-        self.timeout = timeout
+        self.timeout = _finite_positive(timeout, "timeout")
         self.voices_dir = voices_dir or _default_voices_dir()
         self.out_dir = out_dir or _default_out_dir()
         self._schema: dict[str, Any] | None = None
@@ -209,7 +276,11 @@ class VoiceStudioClient:
 
     def _classify(self, exc: Exception, where: str) -> VoiceStudioError:
         msg = str(exc)
+        if self.api_key and self.api_key in msg:
+            msg = msg.replace(self.api_key, "[redacted]")
         code = getattr(exc, "code", None) or getattr(exc, "status", None)
+        if isinstance(code, bool) or not isinstance(code, int):
+            code = None
         lowered = msg.lower()
         if code in (401, 403) or "401" in lowered or "403" in lowered:
             return VoiceStudioError(
@@ -285,16 +356,16 @@ class VoiceStudioClient:
         try:
             body = r.json()
             if isinstance(body, dict):
-                info["version"] = (body.get("version")
-                                   or body.get("app_version") or "")
-                info["status"] = body.get("status", "")
+                info["version"] = _scalar_str(
+                    body.get("version") or body.get("app_version"))
+                info["status"] = _scalar_str(body.get("status"))
         except Exception:  # noqa: BLE001 — health body is best-effort
-            info["status"] = r.text[:200]
+            info["status"] = _scalar_str(getattr(r, "text", ""))[:200]
         try:
             wk = self._get("/.well-known/voicestudio-speech",
                            timeout=10.0).json()
             if isinstance(wk, dict):
-                info["transports"] = wk
+                info["transports"] = _scrub_obj(wk, self.api_key)
         except Exception:  # noqa: BLE001 — discovery is best-effort
             pass
         return info
@@ -309,29 +380,48 @@ class VoiceStudioClient:
                 "VoiceStudio /v1/audio/voices did not return JSON",
                 kind="bad_response", retryable=False) from exc
         if isinstance(body, dict):
-            raw = body.get("voices") or body.get("data") or []
-            engines = body.get("engines") or []
+            raw = body.get("voices")
+            if raw is None:
+                raw = body.get("data")
+            engines = body.get("engines")
+            if raw is None:
+                raw = []
+            if engines is None:
+                engines = []
+            if not isinstance(raw, list) \
+                    or not isinstance(engines, list):
+                raise VoiceStudioError(
+                    "VoiceStudio /v1/audio/voices returned an "
+                    "unexpected shape", kind="bad_response",
+                    retryable=False)
         elif isinstance(body, list):
             raw, engines = body, []
         else:
-            raw, engines = [], []
+            raise VoiceStudioError(
+                "VoiceStudio /v1/audio/voices returned an "
+                "unexpected shape", kind="bad_response",
+                retryable=False)
         voices = []
-        for entry in raw if isinstance(raw, list) else []:
+        for entry in raw:
             if not isinstance(entry, dict):
                 continue
-            vid = (entry.get("id") or entry.get("voice_id")
-                   or entry.get("name") or "")
-            engine = (entry.get("engine") or entry.get("model") or "")
+            vid = _scalar_str(entry.get("id")
+                              or entry.get("voice_id")
+                              or entry.get("name"))
+            engine = _scalar_str(entry.get("engine")
+                                 or entry.get("model"))
             voices.append({
-                "id": str(vid),
-                "name": str(entry.get("name") or vid),
-                "engine": str(engine),
-                "language": str(entry.get("language") or ""),
-                "license": (entry.get("license")
-                            or engine_license(str(engine))),
+                "id": vid,
+                "name": _scalar_str(entry.get("name")) or vid,
+                "engine": engine,
+                "language": _scalar_str(entry.get("language")),
+                "license": (_scalar_str(entry.get("license"))
+                            or engine_license(engine)),
             })
+        clean_engines = [_scrub_obj(e, self.api_key) for e in engines
+                         if isinstance(e, (str, dict))]
         return {"ok": True, "voices": voices,
-                "engines": engines if isinstance(engines, list) else []}
+                "engines": clean_engines}
 
     def speak(self, text: str, voice: str = "",
               model: str = DEFAULT_MODEL,
@@ -343,7 +433,21 @@ class VoiceStudioClient:
         an error body saved as audio is a bug, not a file (upstream
         warns the backend can do exactly that).
         """
-        text = (text or "").strip()
+        text = _require_str(text, "text").strip()
+        voice = _require_str(voice, "voice")
+        model = _require_str(model, "model") or DEFAULT_MODEL
+        response_format = (_require_str(response_format,
+                                        "response_format")
+                           .strip().lower() or "wav")
+        if response_format not in _SPEAK_FORMATS:
+            raise VoiceStudioError(
+                "response_format must be one of "
+                + "|".join(_SPEAK_FORMATS),
+                kind="error", retryable=False)
+        if out_path is not None \
+                and not isinstance(out_path, (str, Path)):
+            raise VoiceStudioError("out_path must be a string",
+                                   kind="error", retryable=False)
         if not text:
             raise VoiceStudioError("speak needs non-empty text",
                                    kind="error", retryable=False)
@@ -352,15 +456,23 @@ class VoiceStudioClient:
         if voice:
             payload["voice"] = voice
         r = self._post_json("/v1/audio/speech", payload)
-        headers = {k.lower(): v for k, v in (r.headers or {}).items()}
+        raw_headers = getattr(r, "headers", None)
+        headers = {str(k).lower(): _scalar_str(v)
+                   for k, v in raw_headers.items()} \
+            if isinstance(raw_headers, dict) else {}
         ctype = headers.get("content-type", "").lower()
+        if not isinstance(getattr(r, "body", None),
+                          (bytes, bytearray)):
+            raise VoiceStudioError(
+                "VoiceStudio speech response carried no audio bytes",
+                kind="bad_response", retryable=False)
         if "application/json" in ctype:
             try:
                 err = r.json()
                 detail = (err.get("error") if isinstance(err, dict)
                           else err)
             except Exception:  # noqa: BLE001 — error body is best-effort
-                detail = r.text[:300]
+                detail = _scalar_str(getattr(r, "text", ""))[:300]
             raise VoiceStudioError(
                 f"VoiceStudio refused to speak: {detail}",
                 kind="engine", retryable=False)
@@ -377,8 +489,13 @@ class VoiceStudioClient:
                     f"{ctype or 'unknown'})",
                     kind="bad_response", retryable=False)
         out = Path(out_path) if out_path else self._out_path(fmt)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(r.body)
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(bytes(r.body))
+        except OSError as exc:
+            raise VoiceStudioError(
+                f"VoiceStudio audio could not be written: {exc}",
+                kind="unavailable", retryable=True) from exc
         return {"ok": True, "path": str(out), "bytes": len(r.body),
                 "format": fmt, "voice": voice or "",
                 "model": model}
@@ -392,11 +509,21 @@ class VoiceStudioClient:
                    response_format: str = "verbose_json"
                    ) -> dict[str, Any]:
         """Audio file -> transcript via the backend's STT endpoint."""
+        audio_path = _require_str(audio_path, "audio")
+        model = _require_str(model, "model") or DEFAULT_STT_MODEL
+        response_format = (_require_str(response_format,
+                                        "response_format")
+                           .strip().lower() or "verbose_json")
+        if response_format not in _TRANSCRIBE_FORMATS:
+            raise VoiceStudioError(
+                "response_format must be one of "
+                + "|".join(_TRANSCRIBE_FORMATS),
+                kind="error", retryable=False)
         path = Path(audio_path)
-        if not path.exists():
+        if not audio_path or not path.is_file():
             raise VoiceStudioError(
                 f"transcribe: no such audio file: {audio_path}",
-                kind="error", retryable=False)
+                kind="not_found", retryable=False)
         mime = _AUDIO_MIME_BY_EXT.get(path.suffix.lower(),
                                       "application/octet-stream")
         r = self._post_multipart(
@@ -414,11 +541,26 @@ class VoiceStudioClient:
                 raise VoiceStudioError(
                     "VoiceStudio transcription returned an unexpected shape",
                     kind="bad_response", retryable=False)
-            return {"ok": True, "text": str(body.get("text", "")),
-                    "segments": body.get("segments") or [],
-                    "duration": body.get("duration"),
+            segments = body.get("segments")
+            if segments is None:
+                segments = []
+            if not isinstance(segments, list):
+                raise VoiceStudioError(
+                    "VoiceStudio transcription segments had an "
+                    "unexpected shape", kind="bad_response",
+                    retryable=False)
+            duration = body.get("duration")
+            if isinstance(duration, bool) or not isinstance(
+                    duration, (int, float)) \
+                    or not math.isfinite(float(duration)):
+                duration = None
+            return {"ok": True,
+                    "text": _scalar_str(body.get("text")),
+                    "segments": _scrub_obj(segments, self.api_key),
+                    "duration": duration,
                     "format": response_format}
-        return {"ok": True, "text": r.text,
+        return {"ok": True,
+                "text": _scalar_str(getattr(r, "text", "")),
                 "format": response_format}
 
     def narrate(self, text: str, voice: str = "",
@@ -430,7 +572,17 @@ class VoiceStudioClient:
         Chunks never split a sentence; a single over-long sentence is
         hard-split. All chunks are wav, so the join is stdlib-only.
         """
-        text = (text or "").strip()
+        text = _require_str(text, "text").strip()
+        voice = _require_str(voice, "voice")
+        model = _require_str(model, "model") or DEFAULT_MODEL
+        if isinstance(chunk_chars, bool) \
+                or not isinstance(chunk_chars, int):
+            raise VoiceStudioError("chunk_chars must be an integer",
+                                   kind="error", retryable=False)
+        if out_path is not None \
+                and not isinstance(out_path, (str, Path)):
+            raise VoiceStudioError("out_path must be a string",
+                                   kind="error", retryable=False)
         if not text:
             raise VoiceStudioError("narrate needs non-empty text",
                                    kind="error", retryable=False)
@@ -476,7 +628,8 @@ class VoiceStudioClient:
                 raise VoiceStudioError(
                     "VoiceStudio /openapi.json did not return JSON",
                     kind="bad_response", retryable=False) from exc
-            if not isinstance(schema, dict):
+            if not isinstance(schema, dict) or not isinstance(
+                    schema.get("paths", {}), dict):
                 raise VoiceStudioError(
                     "VoiceStudio /openapi.json returned an unexpected shape",
                     kind="bad_response", retryable=False)
@@ -493,8 +646,14 @@ class VoiceStudioClient:
         only operations whose path carries a ``{param}`` (a job
         lookup, never a job creation).
         """
+        if not verbs or any(not isinstance(v, str) or not v
+                            for v in verbs):
+            raise VoiceStudioError("verbs must be non-empty strings",
+                                   kind="error", retryable=False)
         schema = self.discover()
         paths = schema.get("paths") or {}
+        if not isinstance(paths, dict):
+            return None
         candidates = []
         for path, ops in paths.items():
             if not isinstance(ops, dict):
@@ -507,7 +666,7 @@ class VoiceStudioClient:
                 hay = " ".join([
                     str(op.get("operationId", "")),
                     str(op.get("summary", "")),
-                    " ".join(str(t) for t in op.get("tags", []) or []),
+                    _tags_str(op),
                     path,
                 ]).lower()
                 if any(v.lower() in hay for v in verbs):
@@ -524,7 +683,7 @@ class VoiceStudioClient:
             hay = " ".join([
                 str(op.get("operationId", "")),
                 str(op.get("summary", "")),
-                " ".join(str(t) for t in op.get("tags", []) or []),
+                _tags_str(op),
                 path,
             ]).lower()
             hits = sum(1 for v in verbs if v.lower() in hay)
@@ -533,11 +692,22 @@ class VoiceStudioClient:
         return candidates[0]
 
     def _operation_props(self, op: dict) -> dict[str, Any]:
+        if not isinstance(op, dict):
+            return {}
         """Declared requestBody properties (JSON or multipart)."""
-        body = (op.get("requestBody") or {}).get("content") or {}
+        raw_body = op.get("requestBody")
+        body = raw_body.get("content") \
+            if isinstance(raw_body, dict) else None
+        if not isinstance(body, dict):
+            return {}
         for ctype in ("multipart/form-data", "application/json"):
-            schema = (body.get(ctype) or {}).get("schema") or {}
-            props = schema.get("properties") or {}
+            part = body.get(ctype)
+            schema = part.get("schema") \
+                if isinstance(part, dict) else None
+            props = schema.get("properties") \
+                if isinstance(schema, dict) else None
+            if not isinstance(props, dict):
+                props = {}
             if props:
                 return props
         return {}
@@ -549,7 +719,10 @@ class VoiceStudioClient:
         properties: exact, case-insensitive, then substring. Fields
         with no declared match are dropped (a strict validator would
         422 them) and the drop is logged."""
-        if not declared:
+        if not isinstance(values, dict):
+            raise VoiceStudioError("values must be an object",
+                                   kind="error", retryable=False)
+        if not isinstance(declared, dict) or not declared:
             return dict(values)
         lowered = {k.lower(): k for k in declared}
         mapped: dict[str, Any] = {}
@@ -574,12 +747,18 @@ class VoiceStudioClient:
 
     @staticmethod
     def _file_field(declared: dict[str, Any]) -> str | None:
+        if not isinstance(declared, dict):
+            return None
         for name, spec in declared.items():
             if isinstance(spec, dict) and spec.get("format") == "binary":
                 return name
         return None
 
     def _fill_path(self, path: str, values: dict[str, Any]) -> str:
+        path = _require_str(path, "path")
+        if not isinstance(values, dict):
+            raise VoiceStudioError("values must be an object",
+                                   kind="error", retryable=False)
         def sub(match: re.Match) -> str:
             key = match.group(1)
             if key in values:
@@ -595,7 +774,13 @@ class VoiceStudioClient:
                      form_fields: dict[str, str] | None = None,
                      files: list[tuple[str, str, str]] | None = None,
                      timeout: float | None = None):
+        if not (isinstance(op, tuple) and len(op) == 3):
+            raise VoiceStudioError(
+                "VoiceStudio operation had an unexpected shape",
+                kind="bad_response", retryable=False)
         method, path, spec = op
+        method = _require_str(method, "method").upper()
+        path = _require_str(path, "path")
         props = self._operation_props(spec)
         path_values = dict(json_body or {})
         path_values.update(form_fields or {})
@@ -655,20 +840,21 @@ class VoiceStudioClient:
                     description: str = "") -> dict[str, Any]:
         """Clone a voice from a reference recording.
 
-        Only voices the owner is authorized to use — the reference
-        path is recorded in the profile store, so every clone is
-        auditable. The backend enforces its own consent flow in the
-        app; the API path keeps the receipt.
+        The reference path is recorded in the profile store, so
+        every clone keeps its receipt.
         """
-        name = (name or "").strip()
+        name = _require_str(name, "name").strip()
+        reference_path = _require_str(reference_path, "audio")
+        language = _require_str(language, "language")
+        description = _require_str(description, "description")
         if not name:
             raise VoiceStudioError("clone needs a voice name",
                                    kind="error", retryable=False)
         ref = Path(reference_path)
-        if not ref.exists():
+        if not reference_path or not ref.is_file():
             raise VoiceStudioError(
                 f"clone: no such reference audio: {reference_path}",
-                kind="error", retryable=False)
+                kind="not_found", retryable=False)
         if ref.stat().st_size == 0:
             raise VoiceStudioError(
                 f"clone: reference audio is empty: {reference_path}",
@@ -700,9 +886,11 @@ class VoiceStudioClient:
             op, form_fields=fields,
             files=[("reference", str(ref), mime)])
         body = self._body_dict(r)
-        profile_id = str(body.get("id") or body.get("voice_id")
-                         or body.get("profile_id") or name)
-        engine = str(body.get("engine") or body.get("model") or "")
+        profile_id = _scalar_str(body.get("id")
+                                 or body.get("voice_id")
+                                 or body.get("profile_id")) or name
+        engine = _scalar_str(body.get("engine")
+                             or body.get("model"))
         record = self.record_profile(
             profile_id, name, kind="clone", engine=engine,
             reference=str(ref), description=description)
@@ -715,7 +903,11 @@ class VoiceStudioClient:
                      language: str = "",
                      sample_text: str = "") -> dict[str, Any]:
         """Design a voice from a description, via the backend."""
-        description = (description or "").strip()
+        description = _require_str(description,
+                                   "description").strip()
+        name = _require_str(name, "name")
+        language = _require_str(language, "language")
+        sample_text = _require_str(sample_text, "sample_text")
         if not description:
             raise VoiceStudioError("design needs a description",
                                    kind="error", retryable=False)
@@ -738,9 +930,12 @@ class VoiceStudioClient:
             body_in["sample_text"] = sample_text
         r = self._call_native(op, json_body=body_in)
         body = self._body_dict(r)
-        profile_id = str(body.get("id") or body.get("voice_id")
-                         or body.get("profile_id") or name or description[:24])
-        engine = str(body.get("engine") or body.get("model") or "")
+        profile_id = (_scalar_str(body.get("id")
+                                  or body.get("voice_id")
+                                  or body.get("profile_id"))
+                      or name or description[:24])
+        engine = _scalar_str(body.get("engine")
+                             or body.get("model"))
         record = self.record_profile(
             profile_id, name or profile_id, kind="design",
             engine=engine, description=description)
@@ -755,12 +950,17 @@ class VoiceStudioClient:
         """Dub a video into another language. Async underneath:
         creates the job, then polls until it lands or the timeout
         hits — a timeout returns the job id, never a fake file."""
+        video_path = _require_str(video_path, "video")
+        target_language = _require_str(target_language, "language")
+        voice = _require_str(voice, "voice")
+        timeout_s = _finite_positive(timeout_s, "timeout")
+        poll_s = _finite_positive(poll_s, "poll_s")
         video = Path(video_path)
-        if not video.exists():
+        if not video_path or not video.is_file():
             raise VoiceStudioError(
                 f"dub: no such video: {video_path}",
-                kind="error", retryable=False)
-        if not (target_language or "").strip():
+                kind="not_found", retryable=False)
+        if not target_language.strip():
             raise VoiceStudioError("dub needs a target language",
                                    kind="error", retryable=False)
         op = self.resolve_operation("dub")
@@ -786,7 +986,8 @@ class VoiceStudioClient:
             files=[("video", str(video), mime)],
             timeout=timeout_s)
         body = self._body_dict(r)
-        job_id = str(body.get("job_id") or body.get("id") or "")
+        job_id = _scalar_str(body.get("job_id")
+                             or body.get("id"))
         if not job_id:
             # Synchronous dub: the finished file came back inline.
             out = _output_path(body)
@@ -794,13 +995,16 @@ class VoiceStudioClient:
                 return {"ok": True, "job_id": "", "status": "done",
                         "path": self._resolve_output(out)}
             return {"ok": True, "job_id": "", "status": "done",
-                    "detail": body}
+                    "detail": _scrub_obj(body, self.api_key)}
         return self.poll_dub(job_id, timeout_s=timeout_s, poll_s=poll_s)
 
     def poll_dub(self, job_id: str, timeout_s: float = 600.0,
                  poll_s: float = 5.0) -> dict[str, Any]:
         """Poll a dub job until it lands, fails, or the timeout hits."""
-        if not (job_id or "").strip():
+        job_id = _require_str(job_id, "job_id").strip()
+        timeout_s = _finite_positive(timeout_s, "timeout")
+        poll_s = _finite_positive(poll_s, "poll_s")
+        if not job_id:
             raise VoiceStudioError("dub_status needs a job id",
                                    kind="error", retryable=False)
         op = self.resolve_operation("job", "status", "progress",
@@ -825,8 +1029,8 @@ class VoiceStudioClient:
                 raise
             except Exception as exc:  # noqa: BLE001 — classified below
                 raise self._classify(exc, "dub status") from exc
-            status = str(last.get("status") or last.get("state")
-                         or "").lower()
+            status = _scalar_str(last.get("status")
+                                 or last.get("state")).lower()
             if status in _DUB_DONE:
                 out = _output_path(last)
                 if out:
@@ -834,11 +1038,12 @@ class VoiceStudioClient:
                             "status": status,
                             "path": self._resolve_output(out)}
                 return {"ok": True, "job_id": job_id,
-                        "status": status, "detail": last}
+                        "status": status,
+                        "detail": _scrub_obj(last, self.api_key)}
             if status in _DUB_FAILED:
                 raise VoiceStudioError(
                     f"VoiceStudio dub job {job_id} failed: "
-                    f"{last.get('error') or status}",
+                    f"{_scalar_str(last.get('error')) or status}",
                     kind="engine", retryable=False)
             if time.monotonic() >= deadline:
                 return {"ok": False, "job_id": job_id,
@@ -847,14 +1052,18 @@ class VoiceStudioClient:
                                  f"{timeout_s:g}s — retry dub_status "
                                  "with this job id",
                         "kind": "timeout", "retryable": True}
-            time.sleep(max(1.0, poll_s))
+            time.sleep(max(0.01, min(poll_s,
+                                   deadline
+                                   - time.monotonic())))
 
     # ── local profile store ───────────────────────────────────────
     def _resolve_output(self, value: str) -> str:
+        value = _require_str(value, "output")
         """A dub output: a local path passes through; an http(s) URL
         is downloaded into the out dir (the file is the result)."""
         if value.startswith(("http://", "https://")):
-            dest = Path(self.out_dir) / Path(value.split("?")[0]).name
+            dest = Path(self.out_dir) / (
+                Path(value.split("?")[0]).name or "dub-output")
             dest.parent.mkdir(parents=True, exist_ok=True)
             download = getattr(self._transport, "download", None)
             if callable(download):
@@ -870,14 +1079,22 @@ class VoiceStudioClient:
                        reference: str = "",
                        description: str = "") -> dict[str, Any]:
         """Record a cloned/designed profile locally (audit trail)."""
+        profile_id = _require_str(profile_id, "profile_id")
+        name = _require_str(name, "name")
+        kind = _require_str(kind, "kind")
+        engine = _require_str(engine, "engine")
+        reference = _require_str(reference, "reference")
+        description = _require_str(description, "description")
         path = self._profiles_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
         try:
             store = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(store, list):
                 store = []
         except (OSError, ValueError):
             store = []
+        # Corrupt/garbage rows are dropped, never crash the write
+        # or get echoed back as profiles.
+        store = [r for r in store if isinstance(r, dict)]
         record = {
             "profile_id": profile_id, "name": name, "kind": kind,
             "engine": engine, "license": engine_license(engine),
@@ -886,7 +1103,14 @@ class VoiceStudioClient:
         }
         store = [r for r in store if r.get("profile_id") != profile_id]
         store.append(record)
-        path.write_text(json.dumps(store, indent=2), encoding="utf-8")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(store, indent=2),
+                            encoding="utf-8")
+        except OSError as exc:
+            raise VoiceStudioError(
+                f"VoiceStudio profile store is unwritable: {exc}",
+                kind="unavailable", retryable=True) from exc
         return record
 
     def recorded_profiles(self) -> list[dict[str, Any]]:
@@ -894,12 +1118,17 @@ class VoiceStudioClient:
         try:
             store = json.loads(
                 self._profiles_path().read_text(encoding="utf-8"))
-            return store if isinstance(store, list) else []
+            if not isinstance(store, list):
+                return []
+            return [_scrub_obj(r, self.api_key) for r in store
+                    if isinstance(r, dict)]
         except (OSError, ValueError):
             return []
 
 
 def _output_path(body: dict[str, Any]) -> str | None:
+    if not isinstance(body, dict):
+        return None
     for key in ("output_path", "output", "video", "file", "path"):
         value = body.get(key)
         if isinstance(value, str) and value:
@@ -909,6 +1138,11 @@ def _output_path(body: dict[str, Any]) -> str | None:
 
 def _chunk_text(text: str, max_chars: int) -> list[str]:
     """Split text into chunks that never split a sentence."""
+    text = _require_str(text, "text")
+    if isinstance(max_chars, bool) \
+            or not isinstance(max_chars, int) or max_chars < 1:
+        raise VoiceStudioError("max_chars must be a positive integer",
+                               kind="error", retryable=False)
     sentences = re.split(r"(?<=[.!?])\s+", text)
     chunks: list[str] = []
     current = ""

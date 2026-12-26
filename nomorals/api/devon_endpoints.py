@@ -537,6 +537,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/paper-reader", "devon_paper_reader"),
     ("GET", "/v1/devon/paper-record", "devon_paper_record"),
     ("POST", "/v1/devon/paper-record", "devon_paper_record"),
+    ("GET", "/v1/devon/voicestudio", "devon_voicestudio"),
+    ("POST", "/v1/devon/voicestudio", "devon_voicestudio"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -746,6 +748,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
     "POST /v1/devon/paper-record": "Paper-record record/search/watch/unwatch/check_feeds + reads (JSON {action, query, record_id, topic, limit, offset}; content actions POST-only so a title, DOI or topic never rides a query string, record fetches the full Semantic Scholar record, stores it and names the influential citations, search pages with a probe row, check_feeds reports only never-seen papers, no paper/record/feed 404, titleless stored row 403, unwritable store 503, dead paper source 502)",
+    "GET /v1/devon/voicestudio": "VoiceStudio status/home/actions/formats/licenses/voices/recorded/dub_status reads paged (?action=voices&limit=2&offset=2 | ?action=recorded | ?action=dub_status&job_id=<id>; local backend health + profiles + recorded receipts, catalogue reads touch nothing, API key never echoed, provenance named)",
+    "POST /v1/devon/voicestudio": "VoiceStudio speak/transcribe/clone/design/dub/narrate + reads (JSON {action, query, text, voice, model, response_format, audio, video, language, name, description, sample_text, out, job_id, timeout, limit, offset}; content actions POST-only so text, a description, a sample or a file path never rides a query string, base URL environment-only, missing file 404, auth/unexposed operation 403, down backend/unwritable store 503, backend failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -8027,6 +8031,94 @@ class DevonEndpoints:
                                 or "paper_record_failed"),
                             str(out.get("error")
                                 or "paper record failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_voicestudio(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 200: composed VoiceStudio query; GET reads only
+        # (status/home/actions/formats/licenses/voices/recorded/
+        # dub_status), speak/transcribe/clone/design/dub/narrate
+        # POST-only so text, a description, a sample or a file
+        # path never rides a query string. The backend base URL
+        # stays environment-only; validation runs before the
+        # client, backend or any file is touched.
+        from nomorals.tools.voicestudio import (
+            voicestudio_is_write, voicestudio_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "text", "voice", "model",
+                   "response_format", "audio", "video", "language",
+                   "name", "description", "sample_text", "out",
+                   "job_id", "timeout", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and voicestudio_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"voicestudio {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "job_id", "limit",
+                                         "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+        raw_timeout = src.get("timeout")
+        if isinstance(raw_timeout, bool):
+            raise HttpError(400, "bad_input",
+                            "timeout must be a number")
+        try:
+            fields["timeout"] = float(raw_timeout) \
+                if raw_timeout not in (None, "") else 0
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "timeout must be a number") from None
+        for name_ in ("query", "text", "voice", "model",
+                      "response_format", "audio", "video",
+                      "language", "name", "description",
+                      "sample_text", "out", "job_id"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        out = voicestudio_query(action=action, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "voicestudio_failed"),
+                            str(out.get("error")
+                                or "voice studio failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
