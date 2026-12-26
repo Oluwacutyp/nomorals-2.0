@@ -83,6 +83,31 @@ on every row, rung-down named, never invented:
   instants by Sun-longitude bisection and perihelion/aphelion
   by Earth-distance extremum scan in a bounded window, current
   astronomical season both hemispheres. Hours-class, named.
+- ``people_in_space`` — Launch Library 2 astronauts currently
+  in space (``in_space=true``): agency, status/type,
+  nationality, flight/landing counts, cumulative time in space
+  and EVA time when published (duration parsed, raw preserved,
+  unparseable named null). Page cap and truncation named;
+  anonymous tier is rate-limited, rung-down named.
+- ``stations`` — Launch Library 2 space stations: status,
+  type, founded/deorbited, owners, active expeditions when
+  published, description truncated named. Active stations
+  first; nulls never filled.
+- ``conjunctions`` — local close-approach scan of planet pairs,
+  planet-Moon and planet-Sun over a bounded window (sampled,
+  minima refined by ternary search, of-date frames): closest
+  separation/time, kind thresholds named, observer alt-az and
+  darkness at closest approach, closest-in-window always
+  reported even when no event clears the threshold. Inherited
+  ephemeris accuracy named; not an almanac.
+- ``observing_plan`` — local ranked tonight plan for an
+  observer point: next astronomical-night window in 36h
+  (white nights / polar regimes named, darkest window used),
+  planets + Moon + bright stars + bright Messier + major
+  constellations scored transparently (best altitude in the
+  window, brightness proxy, Moon-interference penalty; every
+  component published). Weather, light pollution and horizon
+  obstruction are not assessed, named.
 - ``launch_detail`` — one Launch Library 2 launch by UUID:
   rocket configuration, mission description, pad coordinates,
   probability/weather/hold fields when the rung publishes them,
@@ -98,6 +123,10 @@ on every row, rung-down named, never invented:
   6.45, 3.39", "deep sky tonight at 6.45, 3.39", "messier 31",
   "andromeda galaxy", "sunrise at 6.45, 3.39", "day length at
   6.45, 3.39", "next solstice", "when is the equinox",
+  "who is in space", "people in space", "space stations",
+  "conjunctions next 90 days", "jupiter conjunctions",
+  "observing plan at 6.45, 3.39",
+  "what can i see tonight at 6.45, 3.39",
   "asteroids near earth next 14 days", "space weather",
   "exoplanets for TRAPPIST-1", "sky brief at 6.45, 3.39".
 
@@ -132,7 +161,9 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "solar", "exoplanet", "sky_brief", "satellite",
            "moon", "meteors", "launch_detail", "planets",
            "eclipses", "stars", "constellations", "deep_sky",
-           "sun", "seasons", "ask")
+           "sun", "seasons", "people_in_space", "stations",
+           "conjunctions", "observing_plan", "ask")
+MAX_CONJUNCTION_DAYS = 366
 MAX_LIMIT = 25
 MAX_QUERY = 200
 MAX_NEO_DAYS = 60
@@ -213,6 +244,21 @@ _SOURCES = {
     "seasons": "local Sun-longitude bisection + Earth-"
                "distance extremum scan (no network; "
                "hours-class, not an almanac)",
+    "people_in_space": "Launch Library 2 astronauts "
+                       "in_space=true (thespacedevs, "
+                       "keyless; anonymous tier is "
+                       "rate-limited)",
+    "stations": "Launch Library 2 space stations "
+                "(thespacedevs, keyless; anonymous tier "
+                "is rate-limited)",
+    "conjunctions": "local planet/Moon/Sun close-approach "
+                    "scan over the Keplerian planet + "
+                    "truncated-Meeus moon series "
+                    "(no network; accuracy named)",
+    "observing_plan": "local composition over planets/moon/"
+                      "stars/deep_sky/constellations + "
+                      "Sun-darkness window (no network; "
+                      "ranking heuristic published)",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -240,6 +286,11 @@ _RUNGS = {
     "deep_sky": None,
     "sun": None,
     "seasons": None,
+    "people_in_space": "ll.thespacedevs.com/2.2.0/astronaut/"
+                       "?in_space=true",
+    "stations": "ll.thespacedevs.com/2.2.0/spacestation/",
+    "conjunctions": None,
+    "observing_plan": None,
 }
 
 
@@ -2909,6 +2960,744 @@ def _seasons(kind_filter: str, days: int, limit: int,
     }
 
 
+# ------------------------------------------- people / stations (LL2)
+#
+# Launch Library 2 is already an allowlisted rung host for
+# launches/launch_detail; these actions add no new host. The
+# anonymous tier is rate-limited: a 429 surfaces as rung_failed
+# through the dispatcher, never as an invented crew list. Field
+# shapes are parsed defensively (status/type/agency may be
+# objects or strings across LL2 versions; nationality may be a
+# string, a list of strings, or a list of objects) and unpublished
+# fields stay null, named, never filled.
+
+def _name_of(value: Any) -> str | None:
+    if isinstance(value, dict):
+        name = value.get("name")
+        return name if isinstance(name, str) and name else None
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _str_list(value: Any) -> list:
+    out = []
+    if isinstance(value, str) and value.strip():
+        out.append(value.strip())
+    elif isinstance(value, list):
+        for item in value:
+            name = _name_of(item)
+            if name and name not in out:
+                out.append(name)
+    return out
+
+
+def _duration_days(value: Any) -> float | None:
+    """Parse an LL2 duration to days, or None (raw preserved).
+
+    Accepts ISO-8601 durations (``P123DT4H5M6S``, ``P1Y2M3D``),
+    Django/DRF timedelta strings (``123 days, 4:05:06``), and
+    plain seconds. Years/months use 365.25/30.44-day means and
+    the result is labelled approximate by callers.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return round(float(value) / 86400.0, 2)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    m = re.fullmatch(
+        r"P(?:(\d+(?:\.\d+)?)Y)?(?:(\d+(?:\.\d+)?)M)?"
+        r"(?:(\d+(?:\.\d+)?)W)?(?:(\d+(?:\.\d+)?)D)?"
+        r"(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?"
+        r"(?:(\d+(?:\.\d+)?)S)?)?", text)
+    if m and any(m.groups()):
+        years, months, weeks, days, hours, minutes, seconds = (
+            float(g) if g else 0.0 for g in m.groups())
+        return round(years * 365.25 + months * 30.44
+                     + weeks * 7.0 + days + hours / 24.0
+                     + minutes / 1440.0 + seconds / 86400.0, 2)
+    m = re.fullmatch(
+        r"(?:(\d+) days?, )?(\d+):(\d{2}):(\d{2})"
+        r"(?:\.\d+)?", text)
+    if m:
+        days = int(m.group(1) or 0)
+        return round(days + int(m.group(2)) / 24.0
+                     + int(m.group(3)) / 1440.0
+                     + int(m.group(4)) / 86400.0, 2)
+    return None
+
+
+def _truncated(value: Any, cap: int) -> dict | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    return {"text": text[:cap], "full_chars": len(text),
+            "truncated_named": len(text) > cap}
+
+
+def _people_in_space(query: str, limit: int, fetch: Callable,
+                     now: float, evidence: str) -> dict:
+    qs = urllib.parse.urlencode(
+        {"in_space": "true", "limit": MAX_LIMIT})
+    data = fetch("https://ll.thespacedevs.com/2.2.0/astronaut/"
+                 f"?{qs}")
+    if not isinstance(data, dict) \
+            or not isinstance(data.get("results"), list):
+        raise ValueError("people-in-space rung returned no "
+                         "results list")
+    needle = query.strip().lower()
+    rows = []
+    skipped_nameless = 0
+    anomalies = 0
+    for item in data["results"]:
+        if not isinstance(item, dict) or not item.get("name"):
+            skipped_nameless += 1
+            continue
+        if item.get("in_space") is False:
+            anomalies += 1
+        agency = item.get("agency")
+        row = {
+            "name": item.get("name"),
+            "agency": _name_of(agency),
+            "agency_abbrev": (agency.get("abbrev")
+                              if isinstance(agency, dict)
+                              else None),
+            "status": _name_of(item.get("status")),
+            "type": _name_of(item.get("type")),
+            "nationality": _str_list(item.get("nationality")),
+            "in_space_as_published": item.get("in_space"),
+            "flights_count": _to_float(
+                item.get("flights_count")),
+            "landings_count": _to_float(
+                item.get("landings_count")),
+            "first_flight_utc": item.get("first_flight"),
+            "last_flight_utc": item.get("last_flight"),
+            "time_in_space_raw": item.get("time_in_space"),
+            "time_in_space_days_approx": _duration_days(
+                item.get("time_in_space")),
+            "eva_time_raw": item.get("eva_time"),
+            "eva_time_days_approx": _duration_days(
+                item.get("eva_time")),
+            "bio": _truncated(item.get("bio"), 300),
+            "wiki": item.get("wiki"),
+            "provenance": _prov("people_in_space", now,
+                                evidence),
+        }
+        if needle and needle not in " ".join(
+                str(row[k] or "") for k in
+                ("name", "agency", "status", "type")).lower() \
+                and needle not in " ".join(
+                    row["nationality"]).lower():
+            continue
+        rows.append(row)
+    total = data.get("count")
+    matched = len(rows)
+    rows = rows[:limit]
+    return {
+        "ok": True, "action": "people_in_space",
+        "query": query or None,
+        "count": len(rows), "matched_in_page": matched,
+        "total_in_space_as_published": total,
+        "page_cap": MAX_LIMIT,
+        "more_named": (isinstance(total, int)
+                       and total > len(rows)),
+        "truncation_note": (
+            "rung page cap is 25 and the published total "
+            "exceeds the rows returned; the remainder is "
+            "named here, not silently dropped"
+            if isinstance(total, int) and total > MAX_LIMIT
+            else None),
+        "zero_results_named": len(rows) == 0,
+        "skipped_nameless_rows": skipped_nameless,
+        "in_space_false_anomalies_in_page": anomalies,
+        "anomaly_note": (
+            "rows published with in_space=false inside an "
+            "in_space=true page are kept and counted, never "
+            "silently corrected" if anomalies else None),
+        "people": rows,
+        "note": "null fields are unpublished by the rung, "
+                "never filled; cumulative durations are "
+                "parsed from the published raw value "
+                "(years/months at mean lengths, approximate); "
+                "the in_space flag is as published by the "
+                "rung and not independently verified (the "
+                "rung has published historical/non-crew "
+                "entries with the flag set); query filters "
+                "the fetched page only",
+        "provenance": _prov("people_in_space", now, evidence),
+    }
+
+
+def _stations(query: str, limit: int, fetch: Callable,
+              now: float, evidence: str) -> dict:
+    qs = urllib.parse.urlencode({"limit": MAX_LIMIT})
+    data = fetch("https://ll.thespacedevs.com/2.2.0/"
+                 f"spacestation/?{qs}")
+    if not isinstance(data, dict) \
+            or not isinstance(data.get("results"), list):
+        raise ValueError("stations rung returned no results "
+                         "list")
+    needle = query.strip().lower()
+    rows = []
+    skipped_nameless = 0
+    for item in data["results"]:
+        if not isinstance(item, dict) or not item.get("name"):
+            skipped_nameless += 1
+            continue
+        expeditions = item.get("active_expeditions")
+        if isinstance(expeditions, list):
+            expedition_names = _str_list(expeditions)
+            expedition_count = len(expeditions)
+        elif isinstance(expeditions, int) \
+                and not isinstance(expeditions, bool):
+            expedition_names = []
+            expedition_count = expeditions
+        else:
+            expedition_names = []
+            expedition_count = None
+        owners = _str_list(item.get("owners"))
+        row = {
+            "name": item.get("name"),
+            "status": _name_of(item.get("status")),
+            "type": _name_of(item.get("type")),
+            "founded_utc": item.get("founded"),
+            "deorbited_utc": item.get("deorbited"),
+            "orbit": _name_of(item.get("orbit")),
+            "owners": owners,
+            "active_expeditions_count": expedition_count,
+            "active_expeditions": expedition_names,
+            "description": _truncated(
+                item.get("description"), 500),
+            "provenance": _prov("stations", now, evidence),
+        }
+        row["active_as_published"] = bool(
+            row["deorbited_utc"] is None
+            and (row["status"] or "").lower()
+            not in ("deorbited", "destroyed", "retired"))
+        if needle and needle not in " ".join(
+                [str(row[k] or "") for k in
+                 ("name", "status", "type")]
+                + owners).lower():
+            continue
+        rows.append(row)
+    # Active first, then earliest founded; unpublished dates last.
+    rows.sort(key=lambda r: (
+        not r["active_as_published"],
+        r["founded_utc"] or "9999"))
+    total = data.get("count")
+    matched = len(rows)
+    rows = rows[:limit]
+    return {
+        "ok": True, "action": "stations",
+        "query": query or None,
+        "count": len(rows), "matched_in_page": matched,
+        "total_stations_as_published": total,
+        "page_cap": MAX_LIMIT,
+        "more_named": (isinstance(total, int)
+                       and total > len(rows)),
+        "truncation_note": (
+            "rung page cap is 25 and the published total "
+            "exceeds the rows returned; sorting/filtering "
+            "covers the fetched page only, named here"
+            if isinstance(total, int) and total > MAX_LIMIT
+            else None),
+        "zero_results_named": len(rows) == 0,
+        "skipped_nameless_rows": skipped_nameless,
+        "stations": rows,
+        "note": "active_as_published is derived from the "
+                "published status/deorbited fields (rule "
+                "named, not a rung field); null fields are "
+                "unpublished, never filled; query filters "
+                "the fetched page only",
+        "provenance": _prov("stations", now, evidence),
+    }
+
+
+# ------------------------------------------------------- conjunctions
+#
+# Close approaches computed from the same local series as the
+# planets/moon/sun actions, rotated into a consistent of-date
+# frame (planet ecliptic longitude gets the precession correction
+# the sun action already applies; without it planet-Moon
+# separations would carry a ~0.36 deg frame error in 2026).
+# Sampling + ternary refinement finds minima; it is not an
+# almanac and inherited accuracy is named in every output.
+
+_CONJUNCTION_THRESHOLDS = {"planet_planet": 5.0,
+                           "planet_moon": 10.0,
+                           "planet_sun": 5.0}
+
+
+def _body_positions(when: datetime) -> dict:
+    """Of-date RA/Dec (rad) for planets + Moon + Sun."""
+    ex, ey, ez = _heliocentric_ecliptic_au("Earth", when)
+    precession = _precession_longitude_deg(when)
+    out = {}
+    for name in PLANET_NAMES:
+        px, py, pz = _heliocentric_ecliptic_au(name, when)
+        gx, gy, gz = px - ex, py - ey, pz - ez
+        dist = math.sqrt(gx * gx + gy * gy + gz * gz)
+        lon = (math.degrees(math.atan2(gy, gx))
+               + precession) % 360.0
+        lat = math.degrees(math.asin(gz / dist))
+        out[name] = _ecliptic_to_ra_dec(lon, lat, when)
+    moon = moon_state(when)
+    out["Moon"] = (moon["_ra_rad"], moon["_dec_rad"])
+    sun = _sun_state_of_date(when)
+    out["Sun"] = (sun["_ra_rad"], sun["_dec_rad"])
+    return out
+
+
+def _pair_kind(a: str, b: str) -> str:
+    if "Moon" in (a, b):
+        return "planet_moon"
+    if "Sun" in (a, b):
+        return "planet_sun"
+    return "planet_planet"
+
+
+def _conjunctions(kind_filter: str, days: int, limit: int,
+                  sort: str, lat: float | None,
+                  lon: float | None, now: float) -> dict:
+    start = datetime.fromtimestamp(now, timezone.utc)
+    end = start + timedelta(days=days)
+    step_hours = 6 if days <= 120 else 12
+    bodies = list(PLANET_NAMES) + ["Moon", "Sun"]
+    if kind_filter in ("", "planet", "moon", "sun"):
+        pairs = [(a, b) for i, a in enumerate(bodies)
+                 for b in bodies[i + 1:]
+                 if not (a == "Moon" and b == "Sun")]
+        if kind_filter == "planet":
+            pairs = [p for p in pairs
+                     if _pair_kind(*p) == "planet_planet"]
+        elif kind_filter == "moon":
+            pairs = [p for p in pairs
+                     if _pair_kind(*p) == "planet_moon"]
+        elif kind_filter == "sun":
+            pairs = [p for p in pairs
+                     if _pair_kind(*p) == "planet_sun"]
+    else:
+        focus = kind_filter.title()
+        pairs = [(focus, other) for other in bodies
+                 if other != focus]
+    samples = []
+    when = start
+    while when <= end:
+        samples.append((when, _body_positions(when)))
+        when += timedelta(hours=step_hours)
+    if samples[-1][0] < end:
+        samples.append((end, _body_positions(end)))
+
+    def single(name: str, at: datetime) -> tuple:
+        if name == "Moon":
+            moon = moon_state(at)
+            return moon["_ra_rad"], moon["_dec_rad"]
+        if name == "Sun":
+            sun = _sun_state_of_date(at)
+            return sun["_ra_rad"], sun["_dec_rad"]
+        ex, ey, ez = _heliocentric_ecliptic_au("Earth", at)
+        px, py, pz = _heliocentric_ecliptic_au(name, at)
+        gx, gy, gz = px - ex, py - ey, pz - ez
+        dist = math.sqrt(gx * gx + gy * gy + gz * gz)
+        lon = (math.degrees(math.atan2(gy, gx))
+               + _precession_longitude_deg(at)) % 360.0
+        lat = math.degrees(math.asin(gz / dist))
+        return _ecliptic_to_ra_dec(lon, lat, at)
+
+    def separation(pair: tuple, at: datetime) -> float:
+        ra1, dec1 = single(pair[0], at)
+        ra2, dec2 = single(pair[1], at)
+        return _angular_separation_deg(ra1, dec1, ra2, dec2)
+
+    def refine(pair: tuple, lo: datetime,
+               hi: datetime) -> tuple:
+        for _ in range(40):
+            m1 = lo + (hi - lo) / 3
+            m2 = hi - (hi - lo) / 3
+            if separation(pair, m1) < separation(pair, m2):
+                hi = m2
+            else:
+                lo = m1
+        at = lo + (hi - lo) / 2
+        return at, separation(pair, at)
+
+    events = []
+    closest = None
+    for pair in pairs:
+        series = [
+            (t, _angular_separation_deg(
+                pos[pair[0]][0], pos[pair[0]][1],
+                pos[pair[1]][0], pos[pair[1]][1]))
+            for t, pos in samples]
+        kind = _pair_kind(*pair)
+        threshold = _CONJUNCTION_THRESHOLDS[kind]
+        pair_events = []
+        for i in range(1, len(series) - 1):
+            if series[i][1] <= series[i - 1][1] \
+                    and series[i][1] <= series[i + 1][1]:
+                at, sep = refine(pair, series[i - 1][0],
+                                 series[i + 1][0])
+                if start <= at <= end:
+                    pair_events.append((at, sep))
+        # Window-edge minima count too, refined on the edge
+        # bracket, so a conjunction at the boundary is not lost.
+        for edge in (0, len(series) - 1):
+            neighbour = 1 if edge == 0 else len(series) - 2
+            if series[edge][1] <= series[neighbour][1]:
+                lo = min(series[edge][0], series[neighbour][0])
+                hi = max(series[edge][0], series[neighbour][0])
+                at, sep = refine(pair, lo, hi)
+                if start <= at <= end:
+                    pair_events.append((at, sep))
+        pair_events.sort(key=lambda e: e[1])
+        deduped = []
+        for at, sep in pair_events:
+            if any(abs((at - kept[0]).total_seconds())
+                   < 2 * 86400 for kept in deduped):
+                continue
+            deduped.append((at, sep))
+        for at, sep in deduped:
+            candidate = (sep, at, pair, kind)
+            if closest is None or sep < closest[0]:
+                closest = candidate
+            if sep <= threshold:
+                events.append(candidate)
+    events.sort(key=lambda e: e[0] if sort == "dist" else e[1])
+
+    def row_for(sep: float, at: datetime, pair: tuple,
+                kind: str) -> dict:
+        positions = _body_positions(at)
+        row: dict[str, Any] = {
+            "bodies": list(pair), "kind": kind,
+            "closest_utc_approx": at.strftime(
+                "%Y-%m-%dT%H:%M:%SZ"),
+            "days_from_now": round(
+                (at - start).total_seconds() / 86400.0, 2),
+            "separation_deg_approx": round(sep, 2),
+            "threshold_deg": _CONJUNCTION_THRESHOLDS[kind],
+            "within_threshold": (
+                sep <= _CONJUNCTION_THRESHOLDS[kind]),
+            "at_window_edge": bool(
+                (at - start).total_seconds()
+                < step_hours * 3600
+                or (end - at).total_seconds()
+                < step_hours * 3600),
+            "visibility_note": (
+                "solar conjunction: lost in solar glare, "
+                "not an observing target"
+                if kind == "planet_sun" else
+                "Moon pairing: lunar glare and phase decide "
+                "visibility; see moon action"
+                if kind == "planet_moon" else
+                "planet pairing: horizon and darkness at "
+                "closest approach decide visibility"),
+            "provenance": _prov(
+                "conjunctions", now, "local_computed",
+                rung=None, network="none claimed"),
+        }
+        if lat is not None:
+            sun_view = _alt_az(positions["Sun"][0],
+                               positions["Sun"][1], at,
+                               lat, lon)
+            row["observer"] = {
+                "latitude": lat, "longitude": lon,
+                "bodies": {
+                    name: _alt_az(positions[name][0],
+                                  positions[name][1], at,
+                                  lat, lon)
+                    for name in pair},
+                "sun_elevation_deg":
+                    sun_view["elevation_deg"],
+                "darkness": _darkness(
+                    sun_view["elevation_deg"]),
+            }
+        return row
+
+    total = len(events)
+    rows = [row_for(sep, at, pair, kind)
+            for sep, at, pair, kind in events[:limit]]
+    return {
+        "ok": True, "action": "conjunctions",
+        "at_utc": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "window_days": days, "kind_filter": kind_filter or None,
+        "sort": sort, "scan_step_hours": step_hours,
+        "thresholds_deg": dict(_CONJUNCTION_THRESHOLDS),
+        "count": len(rows), "total_events": total,
+        "more_named": total > len(rows),
+        "zero_results_named": total == 0,
+        "zero_note": ("no close approach clears its kind "
+                      "threshold in the window; the closest "
+                      "approach found is reported below, not "
+                      "hidden" if total == 0 else None),
+        "closest_approach_in_window": (
+            row_for(closest[0], closest[1], closest[2],
+                    closest[3]) if closest else None),
+        "conjunctions": rows,
+        "model_note": "local scan (6h steps to 120d, 12h "
+                      "beyond) + ternary refinement over the "
+                      "Keplerian planet series, truncated-"
+                      "Meeus moon and Keplerian Sun in a "
+                      "consistent of-date frame; planet "
+                      "positions arcminute-to-fraction-of-"
+                      "degree, Moon ~degree, so separations "
+                      "and closest times are approximate "
+                      "(Moon pairings hours-class); Moon-Sun "
+                      "pairings are the eclipses action, "
+                      "excluded here; minima at the window "
+                      "edge are flagged at_window_edge (true "
+                      "closest may lie just outside); not "
+                      "an almanac, no "
+                      "network rung",
+        "provenance": _prov("conjunctions", now,
+                            "local_computed", rung=None,
+                            network="none claimed"),
+    }
+
+
+# ----------------------------------------------------- observing plan
+#
+# Ranked tonight plan composed from the local catalogs/series.
+# The score is a published heuristic, never a measurement: every
+# component is in the row so the ranking can be argued with.
+# Planet magnitudes are typical values (they vary with phase and
+# distance), labelled approximate; weather, light pollution and
+# horizon obstruction are not assessed, named in output.
+
+_PLANET_TYPICAL_MAG = {"Mercury": 0.0, "Venus": -4.0,
+                       "Mars": 0.0, "Jupiter": -2.0,
+                       "Saturn": 0.5, "Uranus": 5.7,
+                       "Neptune": 7.8}
+_PLAN_KINDS = ("planet", "moon", "star", "deep_sky",
+               "constellation")
+
+
+def _darkness_window(start: datetime, lat: float,
+                     lon: float) -> dict:
+    """Next astronomical-night window in 36h, or darkest span."""
+    step = timedelta(minutes=10)
+    samples = []
+    when = start
+    horizon = start + timedelta(hours=36)
+    while when <= horizon:
+        samples.append((when, _sun_elevation_deg(when, lat, lon)))
+        when += step
+    night = [(t, e) for t, e in samples if e < -18.0]
+    if night:
+        # First contiguous run of astronomical night.
+        run_start = night[0][0]
+        run_end = night[0][0]
+        for t, _e in night[1:]:
+            if t - run_end > step * 1.5:
+                break
+            run_end = t
+        return {
+            "kind": "astronomical_night",
+            "start_utc_approx": run_start.strftime(
+                "%Y-%m-%dT%H:%M:%SZ"),
+            "end_utc_approx": run_end.strftime(
+                "%Y-%m-%dT%H:%M:%SZ"),
+            "duration_hours_approx": round(
+                (run_end - run_start).total_seconds() / 3600.0,
+                2),
+            "already_in_progress": run_start <= start,
+            "_start": run_start, "_end": run_end,
+        }
+    # First local minimum (tonight), not the global minimum
+    # 36h out, so the plan is for the coming night.
+    darkest_t, darkest_e = min(samples, key=lambda s: s[1])
+    for i in range(1, len(samples) - 1):
+        if samples[i][1] <= samples[i - 1][1] \
+                and samples[i][1] <= samples[i + 1][1]:
+            darkest_t, darkest_e = samples[i]
+            break
+    win_start = max(start, darkest_t - timedelta(hours=1))
+    win_end = min(horizon, darkest_t + timedelta(hours=1))
+    return {
+        "kind": "no_astronomical_night_darkest_window",
+        "start_utc_approx": win_start.strftime(
+            "%Y-%m-%dT%H:%M:%SZ"),
+        "end_utc_approx": win_end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "duration_hours_approx": round(
+            (win_end - win_start).total_seconds() / 3600.0, 2),
+        "darkest_sun_elevation_deg": round(darkest_e, 2),
+        "darkness_at_darkest": _darkness(darkest_e),
+        "regime_note": "Sun never reaches -18 deg in the next "
+                       "36h at this point (white nights / "
+                       "polar day); the darkest 2h span is "
+                       "used and named, faint targets will "
+                       "wash out",
+        "_start": win_start, "_end": win_end,
+    }
+
+
+def _observing_plan(kind_filter: str, limit: int, lat: float,
+                    lon: float, now: float) -> dict:
+    start = datetime.fromtimestamp(now, timezone.utc)
+    window = _darkness_window(start, lat, lon)
+    win_start, win_end = window.pop("_start"), window.pop("_end")
+    mid = win_start + (win_end - win_start) / 2
+    positions = _body_positions(mid)
+    moon = moon_state(mid)
+    moon_ra, moon_dec = positions["Moon"]
+    candidates = []
+
+    def add(target: str, kind: str, detail: str,
+            ra_rad: float, dec_rad: float,
+            magnitude: float | None, magnitude_note: str,
+            class_bonus: float) -> None:
+        if kind_filter and kind != kind_filter:
+            return
+        best = None
+        when = win_start
+        while when <= win_end:
+            view = _alt_az(ra_rad, dec_rad, when, lat, lon)
+            if best is None \
+                    or view["elevation_deg"] > best[1][
+                        "elevation_deg"]:
+                best = (when, view)
+            when += timedelta(minutes=30)
+        best_when, best_view = best
+        if best_view["elevation_deg"] <= 10.0:
+            return
+        altitude_score = min(
+            best_view["elevation_deg"], 60.0) / 60.0 * 40.0
+        if magnitude is None:
+            brightness_score = 10.0
+        else:
+            brightness_score = max(
+                0.0, min(1.0, (7.0 - magnitude) / 7.0)) * 35.0
+        moon_sep = _angular_separation_deg(
+            ra_rad, dec_rad, moon_ra, moon_dec)
+        if kind == "moon":
+            moon_penalty = 0.0
+        else:
+            factor = 2.0 if kind == "deep_sky" else 1.0
+            moon_penalty = (
+                moon["illumination_fraction"]
+                * max(0.0, 1.0 - moon_sep / 90.0)
+                * 20.0 * factor)
+        score = (altitude_score + brightness_score
+                 + class_bonus - moon_penalty)
+        candidates.append({
+            "target": target, "kind": kind, "detail": detail,
+            "magnitude_approx": magnitude,
+            "magnitude_note": magnitude_note,
+            "best_at_utc_approx": best_when.strftime(
+                "%Y-%m-%dT%H:%M:%SZ"),
+            "best_elevation_deg": best_view["elevation_deg"],
+            "azimuth_deg_at_best": best_view["azimuth_deg"],
+            "direction_at_best": best_view["direction"],
+            "moon_separation_deg_approx": round(moon_sep, 1),
+            "score_approx": round(score, 1),
+            "score_components": {
+                "altitude_0_40": round(altitude_score, 1),
+                "brightness_0_35": round(brightness_score, 1),
+                "class_bonus": class_bonus,
+                "moon_penalty": round(-moon_penalty, 1),
+            },
+            "provenance": _prov(
+                "observing_plan", now, "local_computed",
+                rung=None, network="none claimed"),
+        })
+
+    for name in PLANET_NAMES:
+        ra_rad, dec_rad = positions[name]
+        state = planet_state(name, mid)
+        add(name, "planet",
+            f"{state['kind']}; elongation "
+            f"{state['elongation_deg']} deg "
+            f"{state['elongation_side']}; "
+            f"{state['visibility_class']}",
+            ra_rad, dec_rad, _PLANET_TYPICAL_MAG[name],
+            "typical magnitude; actual varies with phase/"
+            "distance, not computed here", 5.0)
+    add("Moon", "moon",
+        f"{moon['phase_name']}, "
+        f"{moon['illumination_percent']}% illuminated, "
+        f"{moon['distance_km']} km",
+        moon_ra, moon_dec, None,
+        "no magnitude claimed; brightness score is a fixed "
+        "mid value, phase/illumination in detail", 5.0)
+    for (name, constellation, ra_h, dec_deg, magnitude,
+         spectral, _dist, _var) in _BRIGHT_STARS:
+        ra_rad, dec_rad = _precess_j2000(
+            math.radians(ra_h * 15.0), math.radians(dec_deg),
+            mid)
+        add(name, "star", f"{constellation}; {spectral}",
+            ra_rad, dec_rad, magnitude,
+            "catalog magnitude (variable stars vary)", 5.0)
+    for (designation, name, kind, constellation, ra_h,
+         dec_deg, magnitude, size_arcmin,
+         _dist) in _DEEP_SKY:
+        ra_rad, dec_rad = _precess_j2000(
+            math.radians(ra_h * 15.0), math.radians(dec_deg),
+            mid)
+        add(designation + (f" {name}" if name else ""),
+            "deep_sky",
+            f"{kind} in {constellation}; "
+            f"~{size_arcmin} arcmin",
+            ra_rad, dec_rad, magnitude,
+            "catalog approximate magnitude", 0.0)
+    for (name, abbr, ra_h, dec_deg, _area,
+         brightest) in _CONSTELLATIONS:
+        ra_rad, dec_rad = _precess_j2000(
+            math.radians(ra_h * 15.0), math.radians(dec_deg),
+            mid)
+        add(name, "constellation",
+            f"{abbr}; centre point, brightest {brightest}; "
+            "constellation spans many degrees around centre",
+            ra_rad, dec_rad, 2.5,
+            "pseudo-magnitude for ranking only; a "
+            "constellation has no single magnitude", -5.0)
+    candidates.sort(key=lambda r: -r["score_approx"])
+    total = len(candidates)
+    rows = candidates[:limit]
+    return {
+        "ok": True, "action": "observing_plan",
+        "at_utc": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "observer": {"latitude": lat, "longitude": lon},
+        "kind_filter": kind_filter or None,
+        "darkness_window": window,
+        "window_mid_utc_approx": mid.strftime(
+            "%Y-%m-%dT%H:%M:%SZ"),
+        "moon_at_window_mid": {
+            "phase_name": moon["phase_name"],
+            "illumination_percent":
+                moon["illumination_percent"],
+            "distance_km": moon["distance_km"],
+        },
+        "elevation_threshold_deg": 10.0,
+        "count": len(rows),
+        "total_above_threshold": total,
+        "more_named": total > len(rows),
+        "zero_results_named": total == 0,
+        "zero_note": ("no catalog target clears 10 deg "
+                      "elevation in the darkness window at "
+                      "this point; absence is about geometry/"
+                      "catalog scope, not the sky being empty"
+                      if total == 0 else None),
+        "targets": rows,
+        "model_note": "local heuristic ranking, every score "
+                      "component published: altitude (best "
+                      "in window, 30-min samples) + "
+                      "brightness proxy (catalog magnitudes; "
+                      "planet typical magnitudes) + class "
+                      "bonus - Moon-interference penalty "
+                      "(illumination x separation, doubled "
+                      "for deep-sky); positions at window "
+                      "mid from the Keplerian/truncated-"
+                      "Meeus series and precessed catalogs; "
+                      "weather, light pollution, horizon "
+                      "obstruction and refraction not "
+                      "assessed; no network rung",
+        "provenance": _prov("observing_plan", now,
+                            "local_computed", rung=None,
+                            network="none claimed"),
+    }
+
+
 # ------------------------------------------------------------------ ask
 
 def parse_ask(text: str) -> dict[str, Any]:
@@ -2927,6 +3716,48 @@ def parse_ask(text: str) -> dict[str, Any]:
                  "longitude": float(coord.group(2))}
     if re.search(r"\b(sky brief|space brief)\b", low):
         return {"action": "sky_brief", **point}
+    if re.search(r"\b(people in space|who is in space|"
+                 r"astronauts in space|humans in space|"
+                 r"crew in space)\b", low):
+        return {"action": "people_in_space"}
+    if re.search(r"\b(space stations|stations in orbit|"
+                 r"list stations)\b", low):
+        return {"action": "stations"}
+    if re.search(r"\bconjunctions?\b", low):
+        out = {"action": "conjunctions", "days": 90, **point}
+        for planet in PLANET_NAMES:
+            if re.search(r"\b" + planet.lower() + r"\b", low):
+                out["query"] = planet.lower()
+                break
+        else:
+            if re.search(r"\bmoon\b", low):
+                out["query"] = "moon"
+            elif re.search(r"\bsun\b", low):
+                out["query"] = "sun"
+            elif re.search(r"\bplanets?\b", low):
+                out["query"] = "planet"
+        if "closest" in low:
+            out["sort"] = "dist"
+        m = re.search(r"(?:next|for)\s+(\d+)\s+days?", low)
+        if m:
+            out["days"] = int(m.group(1))
+        return out
+    if re.search(r"\b(observing plan|observing tonight|"
+                 r"what can i see tonight|"
+                 r"what is visible tonight|"
+                 r"best targets tonight|"
+                 r"targets tonight)\b", low):
+        out = {"action": "observing_plan", **point}
+        for kind in ("deep sky", "constellations", "planets",
+                     "stars", "moon"):
+            if kind in low:
+                out["query"] = {
+                    "deep sky": "deep_sky",
+                    "constellations": "constellation",
+                    "planets": "planet", "stars": "star",
+                    "moon": "moon"}[kind]
+                break
+        return out
     m = re.search(r"launch detail\s+([0-9a-fA-F-]{36})\b", low)
     if m:
         return {"action": "launch_detail",
@@ -3080,7 +3911,10 @@ def parse_ask(text: str) -> dict[str, Any]:
                 "'constellations tonight at 6.45, 3.39', "
                 "'deep sky tonight at 6.45, 3.39', 'messier "
                 "31', 'sunrise at 6.45, 3.39', 'next "
-                "solstice', 'asteroids near earth next 14 "
+                "solstice', 'who is in space', 'space "
+                "stations', 'conjunctions next 90 days', "
+                "'observing plan at 6.45, 3.39', "
+                "'asteroids near earth next 14 "
                 "days', 'space weather', 'exoplanets for "
                 "TRAPPIST-1', 'sky brief at 6.45, 3.39'")
 
@@ -3136,6 +3970,10 @@ def space_observatory(
                          "deep_sky_catalog": "36 of 110",
                          "season_days":
                              f"1..{MAX_SEASON_DAYS}",
+                         "conjunction_days":
+                             f"1..{MAX_CONJUNCTION_DAYS}",
+                         "observing_plan_kinds":
+                             list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
                          "min_elevation_deg": "0..80",
                          "max_dist_au": "0.001..0.5",
@@ -3157,7 +3995,8 @@ def space_observatory(
                     "status", "sources", "moon", "meteors",
                     "planets", "eclipses", "stars",
                     "constellations", "deep_sky", "sun",
-                    "seasons"],
+                    "seasons", "conjunctions",
+                    "observing_plan"],
                 "keys_required": "none; every rung keyless"}
     limit_v = _int("limit", limit, 1, MAX_LIMIT)
     if isinstance(limit_v, dict):
@@ -3309,6 +4148,56 @@ def space_observatory(
                             "'perihelion' or 'aphelion', got "
                             f"{query!r}")
             return _seasons(kind_filter, days_v, limit_v, now)
+        if action in ("people_in_space", "stations"):
+            if query and (not isinstance(query, str)
+                          or len(query.strip()) > MAX_QUERY):
+                return _bad(f"query must be a string "
+                            f"<= {MAX_QUERY} chars")
+            handler = (_people_in_space
+                       if action == "people_in_space"
+                       else _stations)
+            return handler(query or "", limit_v, fetch, now,
+                           evidence)
+        if action == "conjunctions":
+            point = _point(latitude, longitude, required=False)
+            if isinstance(point, dict):
+                return point
+            days_v = _int("days", days, 1, MAX_CONJUNCTION_DAYS)
+            if isinstance(days_v, dict):
+                return days_v
+            if sort not in ("date", "dist"):
+                return _bad(f"sort must be 'date' or 'dist', "
+                            f"got {sort!r}")
+            kind_filter = (query or "").strip().lower() \
+                if isinstance(query, str) else None
+            allowed = ("", "planet", "moon", "sun") + tuple(
+                name.lower() for name in PLANET_NAMES)
+            if kind_filter not in allowed:
+                return _bad(
+                    "conjunctions query must be '', 'planet', "
+                    "'moon', 'sun' or a planet name, got "
+                    f"{query!r}")
+            return _conjunctions(kind_filter, days_v, limit_v,
+                                 sort, point[0], point[1], now)
+        if action == "observing_plan":
+            point = _point(latitude, longitude, required=True)
+            if isinstance(point, dict):
+                return _bad(
+                    "observing_plan needs an observer point: "
+                    + point["error"])
+            kind_filter = (query or "").strip().lower() \
+                if isinstance(query, str) else None
+            kind_filter = {"planets": "planet",
+                           "stars": "star",
+                           "constellations": "constellation",
+                           "deep sky": "deep_sky"}.get(
+                               kind_filter, kind_filter)
+            if kind_filter not in ("",) + _PLAN_KINDS:
+                return _bad(
+                    "observing_plan query must be '' or one "
+                    f"of {_PLAN_KINDS}, got {query!r}")
+            return _observing_plan(kind_filter, limit_v,
+                                   point[0], point[1], now)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -3381,6 +4270,18 @@ def space_observatory(
                 "", 10, point[0], point[1], now)
             brief["sun"] = _sun(point[0], point[1], now)
             brief["seasons"] = _seasons("", 400, 5, now)
+            brief["conjunctions"] = _conjunctions(
+                "", 60, 3, "date", point[0], point[1], now)
+            if point[0] is not None:
+                brief["observing_plan"] = _observing_plan(
+                    "", 5, point[0], point[1], now)
+            else:
+                brief["observing_plan"] = {
+                    "ok": False,
+                    "error_kind": "bad_input",
+                    "error": "observing_plan lane needs an "
+                             "observer point; none given, "
+                             "lane named not faked"}
             brief["provenance"] = _prov("sky_brief", now, evidence)
             return brief
     except Exception as exc:  # noqa: BLE001 - rung named, not faked
@@ -3413,6 +4314,9 @@ def register(registry: Any) -> None:
             "catalog, local Sun position with sunrise/"
             "sunset/twilight/day-length, astronomical season "
             "calendar (equinox/solstice/perihelion/aphelion), "
+            "people currently in space and space stations "
+            "(Launch Library 2), planet/Moon/Sun conjunction "
+            "scan, ranked observing plan for tonight, "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -3426,12 +4330,16 @@ def register(registry: Any) -> None:
             "orion', 'constellations tonight at 6.45, 3.39', "
             "'deep sky tonight at 6.45, 3.39', 'messier 31', "
             "'sunrise at 6.45, 3.39', 'next solstice', "
+            "'who is in space', 'space stations', "
+            "'conjunctions next 90 days', 'observing plan "
+            "at 6.45, 3.39', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
             "satellite|moon|meteors|launch_detail|planets|"
             "eclipses|stars|constellations|deep_sky|sun|"
-            "seasons|ask."),
+            "seasons|people_in_space|stations|conjunctions|"
+            "observing_plan|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -3453,6 +4361,10 @@ def register(registry: Any) -> None:
             "deep_sky": Capability.MEM_READ,
             "sun": Capability.MEM_READ,
             "seasons": Capability.MEM_READ,
+            "people_in_space": Capability.NET_OUT,
+            "stations": Capability.NET_OUT,
+            "conjunctions": Capability.MEM_READ,
+            "observing_plan": Capability.MEM_READ,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -3467,7 +4379,11 @@ def register(registry: Any) -> None:
                         "space.planets", "space.eclipses",
                         "space.stars", "space.constellations",
                         "space.deep_sky", "space.sun",
-                        "space.seasons"],
+                        "space.seasons",
+                        "space.people_in_space",
+                        "space.stations",
+                        "space.conjunctions",
+                        "space.observing_plan"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -3478,23 +4394,30 @@ def register(registry: Any) -> None:
                       "solar|exoplanet|sky_brief|satellite|"
                       "moon|meteors|launch_detail|planets|"
                       "eclipses|stars|constellations|"
-                      "deep_sky|sun|seasons|ask",
+                      "deep_sky|sun|seasons|people_in_space|"
+                      "stations|conjunctions|observing_plan|"
+                      "ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
-                     "deep-sky search, or season kind "
-                     "equinox|solstice|perihelion|aphelion "
-                     "(<=200 chars)",
+                     "deep-sky search, season kind "
+                     "equinox|solstice|perihelion|aphelion, "
+                     "people/station page filter, conjunction "
+                     "kind planet|moon|sun or planet name, or "
+                     "observing-plan kind planet|moon|star|"
+                     "deep_sky|constellation (<=200 chars)",
             "text": "str — plain words for ask",
             "latitude": "float — observer -90..90",
             "longitude": "float — observer -180..180",
-            "days": "int — NEO window 1..60, meteors 1..366, "
-                    "eclipses/seasons 1..1095",
+            "days": "int — NEO window 1..60, meteors/"
+                    "conjunctions 1..366, eclipses/seasons "
+                    "1..1095",
             "limit": "int — page size 1..25",
             "hours": "int — pass window 1..72",
             "min_elevation": "float — pass elevation floor 0..80",
             "max_dist_au": "float — NEO distance cap 0.001..0.5",
-            "sort": "str — neo sort date|dist",
+            "sort": "str — neo/conjunctions sort date|dist "
+                    "(dist = closest separation)",
             "norad_id": "int — satellite NORAD id 1..999999",
             "launch_id": "str — Launch Library launch UUID",
         },
@@ -3514,6 +4437,10 @@ def register(registry: Any) -> None:
                   "messier 31",
                   "sunrise at 6.45, 3.39",
                   "next solstice",
+                  "who is in space",
+                  "space stations",
+                  "conjunctions next 90 days",
+                  "observing plan at 6.45, 3.39",
                   "next launches",
                   "asteroids near earth next 14 days",
                   "space weather",

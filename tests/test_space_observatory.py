@@ -154,6 +154,57 @@ LAUNCH_DETAIL = {
 }
 
 
+PEOPLE = {"count": 12, "next": None, "results": [
+    {"id": 1, "name": "Ada Example",
+     "status": {"id": 1, "name": "Active"},
+     "type": {"id": 1, "name": "Government"},
+     "agency": {"name": "NASA", "abbrev": "NASA"},
+     "nationality": [{"name": "American"}],
+     "in_space": True, "flights_count": 3,
+     "landings_count": 2,
+     "first_flight": "2020-05-30T19:22:00Z",
+     "last_flight": "2026-01-15T00:00:00Z",
+     "time_in_space": "P400DT12H",
+     "eva_time": "2 days, 3:00:00",
+     "bio": "b" * 400, "wiki": "https://example.invalid/ada"},
+    {"id": 2, "name": "Boris Example",
+     "status": "Active", "type": "Government",
+     "agency": {"name": "Roscosmos", "abbrev": "RFSA"},
+     "nationality": "Russian", "in_space": True,
+     "flights_count": 1, "landings_count": 0,
+     "first_flight": None, "last_flight": None,
+     "time_in_space": "not-a-duration", "eva_time": None,
+     "bio": None, "wiki": None},
+    {"id": 3, "name": "Chen Example",
+     "status": {"name": "Active"},
+     "type": {"name": "Government"},
+     "agency": {"name": "CNSA", "abbrev": "CNSA"},
+     "nationality": ["Chinese"], "in_space": False,
+     "flights_count": 2, "landings_count": 1,
+     "time_in_space": "P1Y", "eva_time": 86400,
+     "bio": "short", "wiki": None},
+    {"id": 4, "name": None},
+]}
+STATIONS = {"count": 2, "next": None, "results": [
+    {"id": 2, "name": "Mir Example",
+     "status": {"name": "Deorbited"},
+     "type": {"name": "Government"},
+     "founded": "1986-02-20T00:00:00Z",
+     "deorbited": "2001-03-23T00:00:00Z",
+     "owners": [{"name": "Roscosmos"}],
+     "active_expeditions": [],
+     "description": "d" * 600},
+    {"id": 1, "name": "ISS Example",
+     "status": {"name": "Active"},
+     "type": {"name": "Government"},
+     "founded": "1998-11-20T00:00:00Z",
+     "deorbited": None, "orbit": {"name": "LEO"},
+     "owners": [{"name": "NASA"}, {"name": "ESA"}],
+     "active_expeditions": [{"name": "Expedition 99"}],
+     "description": "station"},
+]}
+
+
 def fetch(url):
     if "celestrak.org" in url:
         if "CATNR=20580" in url:
@@ -163,6 +214,10 @@ def fetch(url):
         if "CATNR=999999" in url:
             return []
         return ELEMENTS
+    if "ll.thespacedevs.com" in url and "/astronaut/" in url:
+        return PEOPLE
+    if "ll.thespacedevs.com" in url and "/spacestation/" in url:
+        return STATIONS
     if "ll.thespacedevs.com" in url and "/launch/" in url \
             and "upcoming" not in url:
         return LAUNCH_DETAIL
@@ -1445,3 +1500,283 @@ class SpaceObservatorySkyCatalogSunSeasonsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpaceObservatoryPeopleStationsConjunctionsPlanTests(
+        unittest.TestCase):
+    """people_in_space / stations / conjunctions / plan slice."""
+
+    def test_people_rows_durations_anomaly_named(self):
+        out = call("people_in_space", limit=10)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["total_in_space_as_published"], 12)
+        self.assertEqual(out["count"], 3)
+        self.assertTrue(out["more_named"])
+        self.assertEqual(out["skipped_nameless_rows"], 1)
+        self.assertEqual(
+            out["in_space_false_anomalies_in_page"], 1)
+        self.assertIn("never", out["anomaly_note"])
+        ada, boris, chen = out["people"]
+        self.assertEqual(ada["agency"], "NASA")
+        self.assertEqual(ada["nationality"], ["American"])
+        self.assertEqual(ada["time_in_space_days_approx"],
+                         400.5)
+        self.assertEqual(ada["eva_time_days_approx"], 2.12)
+        self.assertTrue(ada["bio"]["truncated_named"])
+        self.assertEqual(ada["bio"]["full_chars"], 400)
+        self.assertEqual(ada["provenance"]["evidence"],
+                         "injected_fixture")
+        # Unparseable duration: raw preserved, parsed null.
+        self.assertEqual(boris["time_in_space_raw"],
+                         "not-a-duration")
+        self.assertIsNone(boris["time_in_space_days_approx"])
+        self.assertIsNone(boris["first_flight_utc"])
+        self.assertEqual(chen["time_in_space_days_approx"],
+                         365.25)
+        self.assertEqual(chen["eva_time_days_approx"], 1.0)
+        self.assertIs(chen["in_space_as_published"], False)
+
+    def test_people_query_filter_zero_and_caps(self):
+        out = call("people_in_space", query="roscosmos")
+        self.assertEqual([r["name"] for r in out["people"]],
+                         ["Boris Example"])
+        out = call("people_in_space", query="martian")
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["zero_results_named"])
+        self.assertFalse(call("people_in_space", limit=26)["ok"])
+        self.assertFalse(
+            call("people_in_space", query="x" * 201)["ok"])
+
+    def test_stations_active_first_owners_expeditions(self):
+        out = call("stations", limit=10)
+        self.assertTrue(out["ok"])
+        self.assertEqual([r["name"] for r in out["stations"]],
+                         ["ISS Example", "Mir Example"])
+        iss, mir = out["stations"]
+        self.assertTrue(iss["active_as_published"])
+        self.assertEqual(iss["owners"], ["NASA", "ESA"])
+        self.assertEqual(iss["active_expeditions_count"], 1)
+        self.assertEqual(iss["active_expeditions"],
+                         ["Expedition 99"])
+        self.assertEqual(iss["orbit"], "LEO")
+        self.assertFalse(mir["active_as_published"])
+        self.assertTrue(mir["description"]["truncated_named"])
+        self.assertIsNone(mir["orbit"])
+        self.assertEqual(iss["provenance"]["evidence"],
+                         "injected_fixture")
+        out = call("stations", query="esa")
+        self.assertEqual([r["name"] for r in out["stations"]],
+                         ["ISS Example"])
+        out = call("stations", query="atlantis")
+        self.assertTrue(out["zero_results_named"])
+
+    def test_stations_truncation_named_not_silent(self):
+        big = dict(STATIONS, count=40)
+        out = space_observatory(
+            "stations", limit=2, _fetch=lambda url: big,
+            _now=lambda: NOW)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["more_named"])
+        self.assertIn("page cap", out["truncation_note"])
+        bad = space_observatory(
+            "stations", _fetch=lambda url: {"nope": []},
+            _now=lambda: NOW)
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["error_kind"], "rung_failed")
+
+    def test_conjunctions_great_conjunction_anchor(self):
+        # Jupiter-Saturn great conjunction: 2020-12-21 evening
+        # Americas (2020-12-22 ~00:40 UTC), separation ~0.1 deg.
+        start = datetime(2020, 12, 1,
+                         tzinfo=timezone.utc).timestamp()
+        out = space_observatory(
+            "conjunctions", query="jupiter", days=40, limit=5,
+            sort="dist", _now=lambda: start)
+        self.assertTrue(out["ok"])
+        first = out["conjunctions"][0]
+        self.assertEqual(first["bodies"], ["Jupiter", "Saturn"])
+        self.assertLess(first["separation_deg_approx"], 0.3)
+        self.assertTrue(first["closest_utc_approx"].startswith(
+            ("2020-12-21", "2020-12-22")))
+        self.assertEqual(first["provenance"]["evidence"],
+                         "local_computed")
+
+    def test_conjunctions_venus_jupiter_and_kinds(self):
+        # Venus-Jupiter conjunction 2025-08-12, ~0.9 deg.
+        start = datetime(2025, 8, 1,
+                         tzinfo=timezone.utc).timestamp()
+        out = space_observatory(
+            "conjunctions", query="planet", days=25, limit=5,
+            sort="dist", _now=lambda: start)
+        pairs = [tuple(r["bodies"]) for r in out["conjunctions"]]
+        self.assertIn(("Venus", "Jupiter"), pairs)
+        row = out["conjunctions"][pairs.index(
+            ("Venus", "Jupiter"))]
+        self.assertLess(row["separation_deg_approx"], 1.5)
+        self.assertTrue(row["closest_utc_approx"].startswith(
+            "2025-08-1"))
+        self.assertTrue(all(
+            r["kind"] == "planet_planet"
+            for r in out["conjunctions"]))
+        out = call("conjunctions", query="moon", days=60,
+                   limit=5)
+        self.assertTrue(all(
+            r["kind"] == "planet_moon"
+            and r["threshold_deg"] == 10.0
+            for r in out["conjunctions"]))
+        out = call("conjunctions", query="sun", days=90,
+                   limit=5)
+        self.assertTrue(all(
+            "glare" in r["visibility_note"]
+            for r in out["conjunctions"]))
+
+    def test_conjunctions_caps_bad_query_zero_named(self):
+        self.assertFalse(call("conjunctions", days=367)["ok"])
+        self.assertFalse(call("conjunctions", days=0)["ok"])
+        self.assertFalse(
+            call("conjunctions", query="pluto")["ok"])
+        self.assertFalse(
+            call("conjunctions", sort="size")["ok"])
+        out = call("conjunctions", query="neptune", days=2)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["zero_results_named"])
+        self.assertIn("closest", out["zero_note"])
+        closest = out["closest_approach_in_window"]
+        self.assertIsNotNone(closest)
+        self.assertFalse(closest["within_threshold"])
+
+    def test_conjunctions_observer_darkness(self):
+        out = call("conjunctions", days=30, limit=3,
+                   latitude=6.45, longitude=3.39)
+        self.assertTrue(out["ok"])
+        self.assertGreaterEqual(out["count"], 1)
+        row = out["conjunctions"][0]
+        self.assertIn("darkness", row["observer"])
+        for body in row["bodies"]:
+            self.assertIn(
+                "elevation_deg",
+                row["observer"]["bodies"][body])
+
+    def test_observing_plan_lagos_ranked_components(self):
+        out = call("observing_plan", latitude=6.45,
+                   longitude=3.39, limit=8)
+        self.assertTrue(out["ok"])
+        window = out["darkness_window"]
+        self.assertEqual(window["kind"], "astronomical_night")
+        self.assertGreater(window["duration_hours_approx"], 5)
+        self.assertGreater(out["total_above_threshold"], 20)
+        scores = [r["score_approx"] for r in out["targets"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        for row in out["targets"]:
+            self.assertGreater(row["best_elevation_deg"], 10)
+            comp = row["score_components"]
+            self.assertAlmostEqual(
+                comp["altitude_0_40"] + comp["brightness_0_35"]
+                + comp["class_bonus"] + comp["moon_penalty"],
+                row["score_approx"], delta=0.31)
+            self.assertEqual(row["provenance"]["evidence"],
+                             "local_computed")
+        self.assertIn("light pollution", out["model_note"])
+
+    def test_observing_plan_filter_and_refusals(self):
+        out = call("observing_plan", latitude=6.45,
+                   longitude=3.39, query="deep_sky", limit=3)
+        self.assertTrue(all(r["kind"] == "deep_sky"
+                            for r in out["targets"]))
+        out = call("observing_plan", latitude=6.45,
+                   longitude=3.39, query="planets", limit=10)
+        self.assertTrue(all(r["kind"] == "planet"
+                            for r in out["targets"]))
+        self.assertFalse(call("observing_plan")["ok"])
+        self.assertFalse(call(
+            "observing_plan", latitude=6.45)["ok"])
+        self.assertFalse(call(
+            "observing_plan", latitude=6.45, longitude=3.39,
+            query="galaxies")["ok"])
+
+    def test_observing_plan_white_nights_named(self):
+        june = datetime(2026, 6, 21, 12,
+                        tzinfo=timezone.utc).timestamp()
+        out = space_observatory(
+            "observing_plan", latitude=78.2, longitude=15.6,
+            limit=5, _now=lambda: june)
+        self.assertTrue(out["ok"])
+        window = out["darkness_window"]
+        self.assertEqual(
+            window["kind"],
+            "no_astronomical_night_darkest_window")
+        self.assertIn("white nights", window["regime_note"])
+        self.assertIn("darkest_sun_elevation_deg", window)
+
+    def test_ask_people_stations_conjunctions_plan(self):
+        self.assertEqual(parse_ask("who is in space")["action"],
+                         "people_in_space")
+        self.assertEqual(parse_ask("people in space")["action"],
+                         "people_in_space")
+        self.assertEqual(parse_ask("space stations")["action"],
+                         "stations")
+        parsed = parse_ask("conjunctions next 90 days")
+        self.assertEqual((parsed["action"], parsed["days"]),
+                         ("conjunctions", 90))
+        parsed = parse_ask("jupiter conjunctions closest")
+        self.assertEqual(
+            (parsed["query"], parsed["sort"]),
+            ("jupiter", "dist"))
+        self.assertEqual(
+            parse_ask("moon conjunctions")["query"], "moon")
+        parsed = parse_ask("observing plan at 6.45, 3.39")
+        self.assertEqual(parsed["action"], "observing_plan")
+        self.assertEqual(parsed["latitude"], 6.45)
+        self.assertEqual(
+            parse_ask("what can i see tonight at 6.45, 3.39")
+            ["action"], "observing_plan")
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("where is the space station")["action"],
+            "iss")
+        self.assertEqual(
+            parse_ask("planets tonight at 6.45, 3.39")
+            ["action"], "planets")
+        self.assertEqual(parse_ask("moon phase")["action"],
+                         "moon")
+        self.assertEqual(parse_ask("where is jupiter")["action"],
+                         "planets")
+        self.assertEqual(parse_ask("solar eclipse")["action"],
+                         "eclipses")
+        out = call("ask", text="who is in space")
+        self.assertTrue(out["ok"])
+        out = call("ask",
+                   text="observing plan at 6.45, 3.39")
+        self.assertTrue(out["ok"])
+
+    def test_sky_brief_includes_conjunctions_and_plan(self):
+        out = call("sky_brief", latitude=6.45, longitude=3.39)
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["conjunctions"]["ok"])
+        self.assertTrue(out["observing_plan"]["ok"])
+        out = call("sky_brief")
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["observing_plan"]["ok"])
+        self.assertIn("named not faked",
+                      out["observing_plan"]["error"])
+
+    def test_status_sources_register_new_surface(self):
+        out = call("status")
+        for action in ("people_in_space", "stations",
+                       "conjunctions", "observing_plan"):
+            self.assertIn(action, out["actions"])
+        self.assertEqual(out["caps"]["conjunction_days"],
+                         "1..366")
+        out = call("sources")
+        self.assertIn("conjunctions",
+                      out["local_actions_no_network"])
+        self.assertIn("observing_plan",
+                      out["local_actions_no_network"])
+        self.assertNotIn("people_in_space",
+                         out["local_actions_no_network"])
+        self.assertEqual(
+            sorted(out["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com", "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
