@@ -19,6 +19,19 @@ brute     → exhaustive combinatorial over a charset (guaranteed, slow)
 wordlist  → dictionary attack from a file
 markov    → statistically generated candidates (human-like patterns)
 hybrid    → wordlist → mutations → Markov → brute (recommended)
+
+Wave 193 composes the organ into one validated query surface —
+``hashcrack_query`` + ``format_hashcrack_query`` — for endpoint /
+brain / plain-words parity. No second engine or corpus:
+status/home/actions/algorithms/modes page the organ's own
+catalogues, detect/hash/mutate/markov/benchmark run its own
+functions, crack drives ``crack_hash`` exactly (known-hash chain +
+learned corpus write-back included), corpus/corpus_list/learn/
+forget drive the same learned-corpus store the brain ``corpus``
+tool drives, and generate materializes a combination wordlist
+inside the workspace. Target digests and taught words are inputs
+only, never echoed back; every content-bearing or writing action
+is POST-only so a digest or word never rides a query string.
 """
 
 from __future__ import annotations
@@ -26,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import math
 import os
 import queue
 import random
@@ -39,20 +53,25 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Generator, List, Set
 
-from ..core.logging_setup import get_logger
 from ..core.policy import Capability
-
-_log = get_logger(__name__)
 
 __all__ = [
     "ALGORITHMS",
+    "DIGEST_LENGTHS",
     "Engine",
     "CrackResult",
+    "HASHCRACK_QUERY_ACTIONS",
+    "MODES",
     "MarkovChain",
     "auto_detect",
     "benchmark",
     "crack_hash",
+    "format_hashcrack_query",
+    "generate_combinations",
     "get_hash_fn",
+    "hashcrack_is_write",
+    "hashcrack_query",
+    "markov_chain",
     "mutate",
     "register",
 ]
@@ -131,17 +150,129 @@ ALGORITHMS: dict[str, Callable[[str], str]] = {
 }
 _LEN_MAP: dict[int, str] = {32: "md5", 40: "sha1", 64: "sha256", 128: "sha512"}
 
+#: Hex digest length per algorithm (md5 and ntlm share 32, so a
+#: 32-char digest is genuinely ambiguous by length alone).
+DIGEST_LENGTHS: dict[str, int] = {
+    "md5": 32, "ntlm": 32, "sha1": 40, "sha256": 64, "sha512": 128}
+
+#: Candidate-generation modes the Engine pipeline implements.
+MODES: tuple[str, ...] = ("brute", "wordlist", "markov", "hybrid")
+
+_HEX_RE = re.compile(r"^[0-9a-f]+$")
+
 
 def auto_detect(h: str) -> str | None:
-    """Guess algorithm from hash string length."""
-    return _LEN_MAP.get(len(h.strip().lower()))
+    """Guess algorithm from a hex digest's length. A non-hex or
+    wrong-length string is not a digest this organ can crack, so
+    it detects as None — never as an algorithm by length alone.
+    32 hex chars report md5; ntlm is the same length and only an
+    explicit ``algo="ntlm"`` selects it."""
+    if not isinstance(h, str):
+        raise TypeError("digest must be a string")
+    text = h.strip().lower()
+    if not _HEX_RE.match(text):
+        return None
+    return _LEN_MAP.get(len(text))
 
 
 def get_hash_fn(algo: str) -> Callable[[str], str]:
-    fn = ALGORITHMS.get(algo.lower())
+    if not isinstance(algo, str):
+        raise TypeError("algorithm must be a string")
+    fn = ALGORITHMS.get(algo.strip().lower())
     if not fn:
         raise ValueError(f"Unknown algorithm '{algo}'. Valid: {sorted(ALGORITHMS)}")
     return fn
+
+
+def _check_int(name: str, value: Any, *, minimum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer")
+    if value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+    return value
+
+
+def _check_targets(targets: Any, algo: str) -> list[str]:
+    """Validate target digests: a list/tuple/set of hex strings of
+    a crackable length, matching the pinned algorithm's length
+    when one is pinned. A bare string is refused — iterating it
+    would silently crack single characters. Digests are never
+    echoed in errors (inputs only)."""
+    if isinstance(targets, (str, bytes)) or targets is None:
+        raise TypeError("targets must be a list of digest strings")
+    try:
+        items = list(targets)
+    except TypeError:
+        raise TypeError(
+            "targets must be a list of digest strings") from None
+    out: list[str] = []
+    for index, item in enumerate(items):
+        if not isinstance(item, str):
+            raise TypeError(f"target #{index + 1} must be a string")
+        text = item.strip().lower()
+        if not _HEX_RE.match(text) \
+                or len(text) not in _LEN_MAP:
+            raise ValueError(
+                f"target #{index + 1} is not a hex digest of "
+                "length 32/40/64/128 (md5/ntlm, sha1, sha256, "
+                "sha512)")
+        if algo and len(text) != DIGEST_LENGTHS[algo]:
+            raise ValueError(
+                f"target #{index + 1} is {len(text)} hex chars; "
+                f"{algo} digests are {DIGEST_LENGTHS[algo]}")
+        if text not in out:
+            out.append(text)
+    return out
+
+
+def _check_crack_params(*, algo: Any, mode: Any, charset: Any,
+                        min_len: Any, max_len: Any,
+                        max_candidates: Any, threads: Any,
+                        wordlist: Any) -> dict[str, Any]:
+    """One validation gate shared by Engine and crack_hash, so a
+    garbage mode/algorithm/range/wordlist is refused by name
+    before any corpus, known-hash or file touch — never silently
+    defaulted to hybrid, never discovered after a known-hash hit
+    has already papered over it."""
+    if not isinstance(algo, str):
+        raise TypeError("algo must be a string")
+    algo = algo.strip().lower()
+    if algo and algo not in ALGORITHMS:
+        raise ValueError(
+            f"Unknown algorithm '{algo}'. Valid: {sorted(ALGORITHMS)}")
+    if not isinstance(mode, str):
+        raise TypeError("mode must be a string")
+    mode = mode.strip().lower()
+    if mode not in MODES:
+        raise ValueError(
+            f"unknown mode {mode!r} (want {'|'.join(MODES)})")
+    if not isinstance(charset, str):
+        raise TypeError("charset must be a string")
+    # Duplicate charset chars would generate duplicate candidates;
+    # dedupe preserving order. Empty means the documented default.
+    charset = "".join(dict.fromkeys(charset)) or (
+        string.ascii_lowercase + string.digits)
+    min_len = _check_int("min_len", min_len, minimum=1)
+    max_len = _check_int("max_len", max_len, minimum=1)
+    if max_len < min_len:
+        raise ValueError("max_len must be >= min_len")
+    max_candidates = _check_int(
+        "max_candidates", max_candidates, minimum=0)
+    threads = _check_int("threads", threads, minimum=0)
+    if not isinstance(wordlist, (str, Path)):
+        raise TypeError("wordlist must be a string path")
+    wordlist = str(wordlist)
+    if wordlist:
+        path = Path(wordlist)
+        if path.is_dir():
+            raise ValueError(f"wordlist {wordlist!r} is a directory")
+        if not path.exists():
+            raise FileNotFoundError(
+                f"wordlist not found: {wordlist}")
+    return {"algo": algo, "mode": mode, "charset": charset,
+            "min_len": min_len, "max_len": max_len,
+            "max_candidates": max_candidates, "threads": threads,
+            "wordlist": wordlist}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -154,6 +285,8 @@ _LEET = str.maketrans("aeiost", "@3!0$+")
 def mutate(word: str) -> List[str]:
     """Common password transformation rules: leet-speak, capitalization,
     reversal, suffixes/prefixes, doubling, year appending."""
+    if not isinstance(word, str):
+        raise TypeError("word must be a string")
     variants = [
         word,  # original
         word.capitalize(),  # Password
@@ -205,13 +338,17 @@ class MarkovChain:
     """
 
     def __init__(self, order: int = 2) -> None:
-        self.order = order
+        self.order = _check_int("order", order, minimum=1)
         self.chain: dict[str, list[str]] = defaultdict(list)
         self.starts: list[str] = []
 
     def train(self, corpus: List[str]) -> "MarkovChain":
+        if isinstance(corpus, (str, bytes)) or corpus is None:
+            raise TypeError("corpus must be a list of words")
         pad = "^" * self.order
         for word in corpus:
+            if not isinstance(word, str):
+                raise TypeError("corpus words must be strings")
             s = pad + word + "$"
             self.starts.append(s[: self.order + 1])
             for i in range(len(s) - self.order):
@@ -222,10 +359,13 @@ class MarkovChain:
         return self.train(_DEFAULT_CORPUS)
 
     def train_from_file(self, path: str, limit: int = 100_000) -> "MarkovChain":
+        """Train on a wordlist file; ``limit`` caps lines read,
+        0 = unlimited. A missing file raises, never trains empty."""
+        limit = _check_int("limit", limit, minimum=0)
         words: List[str] = []
         with open(path, errors="ignore") as f:
             for i, line in enumerate(f):
-                if i >= limit:
+                if limit and i >= limit:
                     break
                 w = line.strip()
                 if 3 <= len(w) <= 16:
@@ -248,6 +388,15 @@ class MarkovChain:
         return word if min_len <= len(word) <= max_len else None
 
     def generate(self, n: int = 10_000, min_len: int = 4, max_len: int = 10) -> List[str]:
+        n = _check_int("n", n, minimum=0)
+        min_len = _check_int("min_len", min_len, minimum=1)
+        max_len = _check_int("max_len", max_len, minimum=1)
+        if max_len < min_len:
+            raise ValueError("max_len must be >= min_len")
+        if n and not self.starts:
+            raise ValueError(
+                "Markov chain is untrained — train it before "
+                "generating")
         seen: Set[str] = set()
         results: List[str] = []
         attempts = 0
@@ -258,6 +407,24 @@ class MarkovChain:
                 seen.add(w)
                 results.append(w)
         return results
+
+
+def markov_chain(corpus: List[str] | None = None,
+                 db: Any = None) -> MarkovChain:
+    """The organ's Markov trainer, shared by the Engine pipeline
+    and the query surface: default corpus PLUS the effective
+    corpus (builtins + learned), so learned words shape the next
+    generation of candidates too. ``corpus`` overrides the
+    effective list (the Engine passes its own); with a ``db`` the
+    effective corpus is read from the learned store."""
+    if corpus is None:
+        from ..core.corpus import base_words
+
+        corpus = base_words(db)
+    mc = MarkovChain()
+    mc.train(_DEFAULT_CORPUS + [w for w in corpus
+                                if w not in _DEFAULT_CORPUS])
+    return mc
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -344,28 +511,47 @@ class Engine:
         quiet: bool = False,
         db: Any = None,
     ) -> None:
-        self._targets_orig = set(t.lower().strip() for t in targets if t.strip())
+        # Every parameter is validated before the corpus store or
+        # any file is touched: an unknown mode never silently
+        # becomes hybrid, a missing wordlist never silently
+        # becomes the builtin corpus, a bare-string target never
+        # iterates into single characters.
+        checked = _check_crack_params(
+            algo=algo, mode=mode, charset=charset, min_len=min_len,
+            max_len=max_len, max_candidates=max_candidates,
+            threads=threads, wordlist=wordlist)
+        algo, mode = checked["algo"], checked["mode"]
+        charset = checked["charset"]
+        min_len, max_len = checked["min_len"], checked["max_len"]
+        max_candidates = checked["max_candidates"]
+        threads, wordlist = checked["threads"], checked["wordlist"]
+        for label, flag in (("use_rules", use_rules),
+                            ("use_markov", use_markov),
+                            ("quiet", quiet)):
+            if not isinstance(flag, bool):
+                raise TypeError(f"{label} must be a boolean")
+        if not isinstance(checkpoint, (str, Path)):
+            raise TypeError("checkpoint must be a string path")
+        checkpoint = str(checkpoint)
+        self._targets_orig = set(_check_targets(targets, algo))
         # wave 77 learning loop: when a database is present the corpus is
         # BUILTIN + LEARNED (every cracked/taught word, migration 28) and
         # every fresh crack is written straight back into the store.
+        # A broken learned layer raises by name — cracking on a
+        # silently-degraded corpus would misreport the miss.
         self.db = db
-        try:
-            from ..core.corpus import base_words
+        from ..core.corpus import base_words
 
-            self._corpus: List[str] = base_words(db)
-        except Exception:  # noqa: BLE001 — a broken learned layer must
-            #              #  never kill cracking; fall back to builtins
-            from ..core.corpus import BUILTIN_WORDS as _BW
-
-            self._corpus = list(_BW)
+        self._corpus: List[str] = base_words(db)
         self.remaining: Set[str] = set(self._targets_orig)
         # per-target algorithm: a batch may mix md5/sha1/sha256/… and each
         # digest is then tested under its OWN algorithm (length implies it).
         self._target_algos: dict[str, str] = {
-            t: (algo.lower() if algo else auto_detect(t) or "md5")
+            t: (algo if algo else auto_detect(t) or "md5")
             for t in self._targets_orig}
-        self.algo = (algo.lower() if algo
-                     else (auto_detect(targets[0]) if targets else "md5")
+        self.algo = (algo if algo
+                     else (auto_detect(sorted(self._targets_orig)[0])
+                           if self._targets_orig else "md5")
                      or "md5")
         # The inner loop is the speed-critical path in the whole project.
         # The C layer is offered only where it genuinely wins (see
@@ -418,7 +604,7 @@ class Engine:
                 self.remaining.discard(h)
                 self.found[h] = candidate
                 if not self.quiet:
-                    print(f"\n  ✓   {h[:48]}  →  '{candidate}'")
+                    print(f"\n  ✓   cracked  →  '{candidate}'")
                 # wave 77: a cracked plaintext is written back into the
                 # learned corpus immediately, so the next run finds it in
                 # one hash.  Must never let the learning layer take down
@@ -462,24 +648,21 @@ class Engine:
                 yield "".join(combo)
 
     def _gen_wordlist(self) -> Generator[str, None, None]:
+        # Existence was validated at construction; if the file
+        # vanishes mid-run that raises by name — an empty stream
+        # would read as "not cracked", which is a lie.
         p = Path(self.wordlist)
         if not p.exists():
-            if not self.quiet:
-                print(f"  [!] Wordlist not found: {self.wordlist}")
-            return
+            raise FileNotFoundError(
+                f"wordlist not found: {self.wordlist}")
         with p.open(errors="ignore") as f:
             for line in f:
                 if self._stop.is_set():
                     return
-                yield line.rstrip("\n")
+                yield line.rstrip("\r\n")
 
     def _markov(self) -> "MarkovChain":
-        # Markov trained on the default corpus PLUS the effective corpus
-        # (learned words shape the next generation of candidates too).
-        mc = MarkovChain()
-        mc.train(_DEFAULT_CORPUS + [w for w in self._corpus
-                                    if w not in _DEFAULT_CORPUS])
-        return mc
+        return markov_chain(corpus=self._corpus)
 
     def _gen_markov(self) -> Generator[str, None, None]:
         mc = self._markov()
@@ -533,7 +716,7 @@ class Engine:
             def _wl_mutated() -> Generator[str, None, None]:
                 with Path(self.wordlist).open(errors="ignore") as f:
                     for line in f:
-                        yield from mutate(line.rstrip("\n"))
+                        yield from mutate(line.rstrip("\r\n"))
 
             yield from unique(_wl_mutated())
         elif self.use_rules:
@@ -561,7 +744,7 @@ class Engine:
             "markov": self._gen_markov,
             "hybrid": self._gen_hybrid,
         }
-        for candidate in dispatch.get(self.mode, self._gen_hybrid)():
+        for candidate in dispatch[self.mode]():
             yield candidate
             if self.max_candidates and self._count >= self.max_candidates:
                 self._capped = True
@@ -615,15 +798,24 @@ class Engine:
                 if not self.quiet and self._count % 2000 == 0:
                     self._render()
                     sys.stdout.flush()
-            for _ in pool:
-                wq.put(None)
-            wq.join()
         except KeyboardInterrupt:  # noqa: E106 - deliberate: save checkpoint on interrupt
             interrupted = True
             self._interrupted = True
             self._stop.set()
             if not self.quiet:
                 print("\n\n  [!] Interrupted — saving checkpoint…")
+        except BaseException:
+            # A producer failure (wordlist vanished, corpus file
+            # unreadable) stops the pool cleanly and re-raises by
+            # name — never a hang, never a fake empty result.
+            self._stop.set()
+            for _ in pool:
+                wq.put(None)
+            wq.join()
+            raise
+        for _ in pool:
+            wq.put(None)
+        wq.join()
         if interrupted and self.checkpoint_path:
             self._save_checkpoint()
         return self._result()
@@ -645,6 +837,10 @@ class Engine:
     # ── benchmark ───────────────────────────────────────────────────────────
     def benchmark(self, secs: float = 1.0) -> list[tuple[str, int, int]]:
         """Raw hashing throughput for every supported algorithm."""
+        if isinstance(secs, bool) \
+                or not isinstance(secs, (int, float)) \
+                or not math.isfinite(secs) or secs <= 0:
+            raise ValueError("secs must be a positive number")
         rows: list[tuple[str, int, int]] = []
         sample = "BenchmarkString42!"
         for name, fn in ALGORITHMS.items():
@@ -669,18 +865,49 @@ class Engine:
             print(f"  Checkpoint saved → {self.checkpoint_path}")
 
     def _load_checkpoint(self) -> None:
+        """Resume from a checkpoint. A corrupt or garbage-shaped
+        checkpoint raises by name — silently starting fresh would
+        re-test everything while claiming a resume, and a
+        string ``remaining`` would iterate into characters."""
         p = Path(self.checkpoint_path) if self.checkpoint_path else None
         if p is None or not p.exists():
             return
         try:
             data = json.loads(p.read_text())
-            self.found = data.get("found", {})
-            self.remaining = set(data.get("remaining", self._targets_orig))
-            self._tested = data.get("tested", 0)
-            if not self.quiet and self._tested:
-                print(f"  Resumed — {self._tested:,} candidates already tested\n")
-        except Exception as e:
-            _log.warning("checkpoint %s is corrupt, starting fresh: %s", p, e)
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"checkpoint {p} is corrupt: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"checkpoint {p} is corrupt: not an object")
+        found = data.get("found", {})
+        remaining = data.get("remaining", sorted(self._targets_orig))
+        tested = data.get("tested", 0)
+        if not isinstance(found, dict) or not all(
+                isinstance(k, str) and isinstance(v, str)
+                for k, v in found.items()):
+            raise ValueError(
+                f"checkpoint {p} is corrupt: found must map "
+                "digest to plaintext")
+        if not isinstance(remaining, list) or not all(
+                isinstance(t, str) for t in remaining):
+            raise ValueError(
+                f"checkpoint {p} is corrupt: remaining must be a "
+                "list of digests")
+        if isinstance(tested, bool) or not isinstance(tested, int) \
+                or tested < 0:
+            raise ValueError(
+                f"checkpoint {p} is corrupt: tested must be an "
+                "integer >= 0")
+        unknown = (set(found) | set(remaining)) - self._targets_orig
+        if unknown:
+            raise ValueError(
+                f"checkpoint {p} names {len(unknown)} digest(s) "
+                "that are not targets of this run")
+        self.found = dict(found)
+        self.remaining = set(remaining) - set(found)
+        self._tested = tested
+        if not self.quiet and self._tested:
+            print(f"  Resumed — {self._tested:,} candidates already tested\n")
 
     # ── display ────────────────────────────────────────────────────────────
     def _header(self) -> None:
@@ -715,8 +942,8 @@ class Engine:
         ]
         if self.found:
             lines.append("\n  ── Cracked ──────────────────────────── ")
-            for h, p in self.found.items():
-                lines.append(f"    {h[:48]}  →  '{p}'")
+            for plain in self.found.values():
+                lines.append(f"    cracked  →  '{plain}'")
         elif not self.found:
             lines.append("\n  No targets cracked in this run.")
         if self._capped:
@@ -755,19 +982,43 @@ def crack_hash(
     # the Engine tests every candidate against ALL of them at once
     # (one hash computation, N digests), which is the parallel multi-digest
     # attack: a corpus pass is N times as valuable when it serves N hashes.
-    targets = [t.strip().lower()
-               for t in re.split(r"[,\s]+", (target or "").strip())
-               if t.strip()]
+    if not isinstance(target, str):
+        raise TypeError("target must be a string digest")
+    if isinstance(quiet, bool) is False:
+        raise TypeError("quiet must be a boolean")
+    if isinstance(use_markov, bool) is False:
+        raise TypeError("use_markov must be a boolean")
+    # Parameters validate before the known-hash chain or corpus
+    # store is touched: a garbage mode/wordlist/range is refused
+    # by name even when every target is already known.
+    checked = _check_crack_params(
+        algo=algo, mode=mode, charset=charset, min_len=min_len,
+        max_len=max_len, max_candidates=max_candidates,
+        threads=threads, wordlist=wordlist)
+    algo, mode = checked["algo"], checked["mode"]
+    charset = checked["charset"]
+    min_len, max_len = checked["min_len"], checked["max_len"]
+    max_candidates = checked["max_candidates"]
+    threads, wordlist = checked["threads"], checked["wordlist"]
+    targets = _check_targets(
+        [t for t in re.split(r"[,\s]+", target.strip()) if t], algo)
     if not targets:
         raise ValueError("crack_hash needs at least one target digest")
     found: dict[str, str] = {}
     remaining: list[str] = []
+    known_learned = True
     if db is not None:
         from ..core.decoder import known_hash_lookup_chained
 
         for t in targets:
             hit = known_hash_lookup_chained(db, t)
-            if hit is not None:
+            # A known hit is verified by rehashing under this
+            # target's algorithm: a 32-char md5 hit must never
+            # answer an ntlm target, and a corrupt learned row
+            # must never misattribute a plaintext.
+            effective = algo or auto_detect(t) or "md5"
+            if hit is not None and get_hash_fn(effective)(
+                    hit["plaintext"]) == t:
                 found[t] = hit["plaintext"]
                 # the known-hash chain is a *hit*, not a fresh crack —
                 # still make sure the word is in the learned layer
@@ -777,16 +1028,20 @@ def crack_hash(
                     learn_phrase(db, hit["plaintext"],
                                  source="known-hash")
                 except Exception:  # noqa: BLE001
-                    pass
+                    known_learned = False
             else:
                 remaining.append(t)
     else:
         remaining = list(targets)
     if not remaining:
+        detected = {auto_detect(t) for t in targets}
         return CrackResult(
             targets=targets, found=found, remaining=[],
-            algo="", mode="known-hash", tested=0, elapsed=0.0,
+            algo=algo or (detected.pop() if len(detected) == 1
+                          else ""),
+            mode="known-hash", tested=0, elapsed=0.0,
             capped=False, backend="known-hash",
+            learned=known_learned,
         )
     engine = Engine(
         remaining,
@@ -812,10 +1067,14 @@ def crack_hash(
     if db is not None and res.found:
         from ..core.decoder import learn_hash
 
-        learned = True
+        learned = known_learned
         for digest, plain in res.found.items():
-            if not learn_hash(db, digest, plain, algorithm=res.algo,
-                              source=f"hash_crack:{res.backend}"):
+            if digest in found:
+                continue  # known-hash hit, already learned above
+            if not learn_hash(
+                    db, digest, plain,
+                    algorithm=algo or auto_detect(digest) or "",
+                    source=f"hash_crack:{res.backend}"):
                 learned = False
         res.learned = learned
     return res
@@ -840,26 +1099,89 @@ def generate_combinations(
     --wordlist FILE``).  Writes are chunked so a 5M-entry file does not
     hold a giant string in memory.
     """
-    chars = charset or (string.ascii_lowercase + string.digits)
+    if not isinstance(out_path, (str, Path)) \
+            or not str(out_path).strip():
+        raise ValueError("out_path must be a non-empty path")
+    if not isinstance(charset, str):
+        raise TypeError("charset must be a string")
+    chars = "".join(dict.fromkeys(charset)) or (
+        string.ascii_lowercase + string.digits)
+    min_len = _check_int("min_len", min_len, minimum=1)
+    max_len = _check_int("max_len", max_len, minimum=1)
+    if max_len < min_len:
+        raise ValueError("max_len must be >= min_len")
+    # 0 = unlimited, the house convention; a negative cap is
+    # refused instead of writing an empty file that looks done.
+    max_candidates = _check_int(
+        "max_candidates", max_candidates, minimum=0)
     count = 0
     fp = Path(out_path)
     fp.parent.mkdir(parents=True, exist_ok=True)
     with fp.open("w", encoding="utf-8") as f:
         buf: list[str] = []
-        for length in range(max(1, min_len), max(1, max_len) + 1):
+        for length in range(min_len, max_len + 1):
             for combo in itertools.product(chars, repeat=length):
-                if count >= max_candidates:
+                if max_candidates and count >= max_candidates:
                     break
                 buf.append("".join(combo))
                 count += 1
                 if len(buf) >= 10_000:
                     f.write("\n".join(buf) + "\n")
                     buf = []
-            if count >= max_candidates:
+            if max_candidates and count >= max_candidates:
                 break
         if buf:
             f.write("\n".join(buf) + "\n")
     return count
+
+
+def _corpus_action(db: Any, action: str, word: str = "",
+                   limit: int = 100) -> dict[str, Any]:
+    """The learned-corpus actions, shared by the brain ``corpus``
+    tool and ``hashcrack_query`` so both drive the same store
+    with the same honesty: an unknown action raises (never
+    silently stats), a too-short learn is refused by name (never
+    an ambiguous ``added: false``), and the taught word is not
+    echoed back."""
+    if not isinstance(action, str):
+        raise TypeError("action must be a string")
+    action = action.strip().lower()
+    if action not in ("stats", "learn", "list", "forget"):
+        raise ValueError(
+            f"unknown corpus action {action!r} "
+            "(want stats|learn|list|forget)")
+    if not isinstance(word, str):
+        raise TypeError("word must be a string")
+    limit = _check_int("limit", limit, minimum=1)
+    if db is None:
+        return {"ok": False, "error_kind": "unavailable",
+                "error": "no database for the learned corpus"}
+    from ..core.corpus import (corpus_stats, forget_word,
+                               learn_word, learned_words)
+
+    if action == "learn":
+        if len(word.strip()) < 3:
+            raise ValueError(
+                "learn needs a word of at least 3 characters "
+                "(brute force owns the short space)")
+        added = learn_word(db, word, source="manual")
+        st = corpus_stats(db)
+        return {"ok": True, "added": added,
+                "already_known": not added,
+                "learned_words": st.get("learned_words", 0),
+                "effective_base_words":
+                    st.get("effective_base_words", 0)}
+    if action == "forget":
+        if not word.strip():
+            raise ValueError("forget needs word=<learned word>")
+        gone = forget_word(db, word)
+        return {"ok": True, "removed": gone}
+    if action == "list":
+        words = learned_words(db, limit)
+        return {"ok": True, "learned": len(words), "words": words}
+    st = corpus_stats(db)
+    st["ok"] = True
+    return st
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -943,24 +1265,726 @@ def register(registry: Any) -> None:
         limit: int = 100,
     ) -> dict[str, Any]:
         db = getattr(context, "db", None) if context is not None else None
-        if db is None:
-            return {"ok": False, "error": "no database for the learned "
-                    "corpus"}
-        from ..core.corpus import corpus_stats, forget_word, learn_word, learned_words
+        return _corpus_action(db, action, word, limit)
 
-        if action == "learn":
-            added = learn_word(db, word, source="manual")
-            st = corpus_stats(db)
-            return {"ok": True, "added": added, "word": word.lower(),
-                    "learned_words": st.get("learned_words", 0),
-                    "effective_base_words": st.get("effective_base_words", 0)}
-        if action == "forget":
-            gone = forget_word(db, word)
-            return {"ok": True, "removed": gone, "word": word.lower()}
-        if action == "list":
-            words = learned_words(db, max(1, int(limit or 100)))
-            return {"ok": True, "learned": len(words), "words": words}
-        # default: stats
-        st = corpus_stats(db)
-        st["ok"] = True
-        return st
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 7. COMPOSED QUERY SURFACE (wave 193)
+# ═══════════════════════════════════════════════════════════════════════════
+
+HASHCRACK_QUERY_ACTIONS = (
+    "status", "home", "actions", "algorithms", "modes", "corpus",
+    "detect", "hash", "mutate", "markov", "crack", "benchmark",
+    "corpus_list", "learn", "forget", "generate")
+_HASHCRACK_ALIASES = {"catalogue": "actions", "catalog": "actions",
+                      "stats": "corpus", "list": "corpus_list",
+                      "identify": "detect", "digest": "hash",
+                      "variants": "mutate"}
+# Content-bearing or writing: a target digest, a word, learned
+# plaintexts or a CPU burn never ride a query string / GET.
+_HASHCRACK_POST_ONLY = frozenset((
+    "detect", "hash", "mutate", "markov", "crack", "benchmark",
+    "corpus_list", "learn", "forget", "generate"))
+_HASHCRACK_SOURCE = (
+    "Devon hashcrack organ (nomorals.tools.hashcrack — offline "
+    "md5/sha1/sha256/sha512/ntlm candidate verification against "
+    "digests you already hold; known-hash chain + learned corpus "
+    "when a database is present, builtin corpus otherwise; "
+    "target digests and taught words are inputs only, never "
+    "echoed)")
+_HASHCRACK_DESCRIPTIONS = {
+    "status": "organ status + action catalogue",
+    "home": "home/workspace paths + action catalogue",
+    "actions": "action catalogue, paged",
+    "algorithms": "supported algorithms + digest lengths, paged",
+    "modes": "candidate-generation modes, paged",
+    "corpus": "corpus size: builtin + learned layers",
+    "detect": "which algorithm a digest looks like (POST-only)",
+    "hash": "digest of a word under an algorithm (POST-only)",
+    "mutate": "mutation-rule variants of a word, paged (POST-only)",
+    "markov": "Markov-generated candidates, paged (POST-only)",
+    "crack": "crack one digest or a batch (POST-only)",
+    "benchmark": "hashing throughput per algorithm (POST-only)",
+    "corpus_list": "learned corpus words, paged (POST-only)",
+    "learn": "teach the corpus a word (POST-only)",
+    "forget": "forget a learned word (POST-only)",
+    "generate": "write a combination wordlist in the workspace "
+                "(POST-only)",
+}
+_MODE_DESCRIPTIONS = {
+    "brute": "exhaustive combinatorial over a charset",
+    "wordlist": "dictionary attack from a wordlist file",
+    "markov": "statistically generated candidates",
+    "hybrid": "corpus/wordlist, then mutations, then Markov, "
+              "then brute (recommended)",
+}
+
+
+def hashcrack_is_write(action: Any) -> bool:
+    """True when the action is POST-only: it writes, burns CPU,
+    or carries a digest/word/learned plaintexts that must never
+    ride a query string."""
+    act = str(action or "").strip().lower().replace("-", "_")
+    return _HASHCRACK_ALIASES.get(act, act) in _HASHCRACK_POST_ONLY
+
+
+def _hc_err(message: str, kind: str = "bad_input",
+            action: str = "") -> dict[str, Any]:
+    return {"ok": False, "action": action, "error": message,
+            "error_kind": kind, "reply": message,
+            "source": _HASHCRACK_SOURCE}
+
+
+def _hc_page(rows: list, limit: int, offset: int):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def _hc_filter(rows: list[dict[str, Any]], query: str,
+               keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    if not query:
+        return rows
+    needle = query.lower()
+    return [row for row in rows
+            if needle in " ".join(
+                str(row.get(key) or "") for key in keys).lower()]
+
+
+def hashcrack_query(action: str = "status", *, target: str = "",
+                    word: Any = None, algo: str = "",
+                    mode: Any = None, wordlist: str = "",
+                    charset: str = "", query: str = "",
+                    output: str = "", min_len: Any = None,
+                    max_len: Any = None,
+                    max_candidates: Any = None,
+                    threads: Any = None, count: Any = None,
+                    secs: Any = None, limit: Any = 20,
+                    offset: Any = 0, home: Any = None,
+                    context: Any = None,
+                    context_factory: Any = None) -> dict[str, Any]:
+    """Compose the hashcrack organ exactly. All validation
+    (unknown action/algorithm/mode, bool/non-int paging or
+    ranges, missing target/word/output, fields that do not
+    belong to the action, a non-hex or wrong-length digest)
+    runs before any store or file touch; a missing wordlist is
+    not_found, a path escaping the workspace or an existing
+    generate output is refused, no database for a corpus write
+    or a corrupt learned store is unavailable, and an organ
+    failure is upstream — never a faked crack. ``max_candidates``
+    0 = unlimited (crack default 200,000, generate default
+    5,000,000); ``limit``/``offset`` page every list with
+    count/total/has_more and no repeat or skip. Target digests
+    and taught words are inputs only, never echoed."""
+    if action is not None and not isinstance(action, str):
+        return _hc_err("action must be a string")
+    raw = str(action or "status").strip().lower().replace("-", "_")
+    action = _HASHCRACK_ALIASES.get(raw, raw)
+    if action not in HASHCRACK_QUERY_ACTIONS:
+        return _hc_err(
+            f"unknown action {action!r} — one of "
+            f"{', '.join(HASHCRACK_QUERY_ACTIONS)}; plain words: "
+            "'crack this hash', 'what algorithm is this digest', "
+            "'mutate password', 'corpus stats'",
+            action=action)
+    for label, value in (("limit", limit), ("offset", offset)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            return _hc_err(f"{label} must be an integer",
+                           action=action)
+    if limit < 1 or offset < 0:
+        return _hc_err("limit must be >= 1 and offset >= 0",
+                       action=action)
+    for label, value in (("target", target), ("word", word),
+                         ("algo", algo), ("mode", mode),
+                         ("wordlist", wordlist),
+                         ("charset", charset), ("query", query),
+                         ("output", output)):
+        if value is not None and not isinstance(value, str):
+            return _hc_err(f"{label} must be a string",
+                           action=action)
+    for label, value in (("min_len", min_len), ("max_len", max_len),
+                         ("max_candidates", max_candidates),
+                         ("threads", threads), ("count", count)):
+        if value is not None and (isinstance(value, bool)
+                                  or not isinstance(value, int)):
+            return _hc_err(f"{label} must be an integer",
+                           action=action)
+    if secs is not None and (isinstance(secs, bool)
+                             or not isinstance(secs, (int, float))
+                             or not math.isfinite(secs)
+                             or secs <= 0):
+        return _hc_err("secs must be a positive number",
+                       action=action)
+    if home is not None and not isinstance(home, (str, Path)):
+        return _hc_err("home must be a string", action=action)
+    if context_factory is not None \
+            and not callable(context_factory):
+        return _hc_err("context_factory must be callable",
+                       action=action)
+    target = (target or "").strip()
+    algo = (algo or "").strip().lower()
+    mode = mode.strip().lower() if isinstance(mode, str) else None
+    wordlist = (wordlist or "").strip()
+    query = (query or "").strip()
+    output = (output or "").strip()
+
+    # Field relevance: a field the action cannot use is refused
+    # by name, never silently dropped.
+    relevance = (
+        ("query", bool(query),
+         ("status", "home", "actions", "algorithms", "modes",
+          "corpus_list")),
+        ("target", bool(target), ("detect", "crack")),
+        ("word", word is not None,
+         ("hash", "mutate", "learn", "forget")),
+        ("algo", bool(algo), ("hash", "crack")),
+        ("mode", mode is not None, ("crack",)),
+        ("wordlist", bool(wordlist), ("crack",)),
+        ("charset", bool(charset), ("crack", "generate")),
+        ("output", bool(output), ("generate",)),
+        ("min_len", min_len is not None,
+         ("crack", "markov", "generate")),
+        ("max_len", max_len is not None,
+         ("crack", "markov", "generate")),
+        ("max_candidates", max_candidates is not None,
+         ("crack", "generate")),
+        ("threads", threads is not None, ("crack",)),
+        ("count", count is not None, ("markov",)),
+        ("secs", secs is not None, ("benchmark",)),
+    )
+    for label, present, allowed in relevance:
+        if present and action not in allowed:
+            return _hc_err(
+                f"{label} belongs to {'/'.join(allowed)}; "
+                f"{action} does not take it", action=action)
+    if algo and algo not in ALGORITHMS:
+        return _hc_err(
+            f"unknown algorithm {algo!r} (want one of "
+            f"{', '.join(sorted(ALGORITHMS))})", action=action)
+    if mode is not None and mode not in MODES:
+        return _hc_err(
+            f"unknown mode {mode!r} (want {'|'.join(MODES)})",
+            action=action)
+    defaults = {"crack": (1, 6), "generate": (1, 6),
+                "markov": (4, 10)}
+    if action in defaults:
+        lo, hi = defaults[action]
+        eff_min = lo if min_len is None else min_len
+        eff_max = hi if max_len is None else max_len
+        if eff_min < 1 or eff_max < eff_min:
+            return _hc_err(
+                "need 1 <= min_len <= max_len", action=action)
+    if max_candidates is not None and max_candidates < 0:
+        return _hc_err(
+            "max_candidates must be >= 0 (0 = unlimited)",
+            action=action)
+    if threads is not None and threads < 0:
+        return _hc_err("threads must be >= 0 (0 = auto)",
+                       action=action)
+    if count is not None and count < 1:
+        return _hc_err("count must be >= 1", action=action)
+    if action in ("detect", "crack") and not target:
+        return _hc_err(
+            f"{action} needs target=<hex digest"
+            + (", comma-separated for a batch>"
+               if action == "crack" else ">"), action=action)
+    if action in ("hash", "mutate", "learn", "forget") \
+            and word is None:
+        return _hc_err(f"{action} needs word=<word>",
+                       action=action)
+    if action == "learn" and len(word.strip()) < 3:
+        return _hc_err(
+            "learn needs a word of at least 3 characters "
+            "(brute force owns the short space)", action=action)
+    if action == "forget" and not word.strip():
+        return _hc_err("forget needs word=<learned word>",
+                       action=action)
+    if action == "generate" and not output:
+        return _hc_err(
+            "generate needs output=<workspace wordlist path>",
+            action=action)
+    targets: list[str] = []
+    if action in ("detect", "crack"):
+        parts = [t for t in re.split(r"[,\s]+", target) if t]
+        if action == "detect" and len(parts) != 1:
+            return _hc_err(
+                "detect takes one digest; crack takes a batch",
+                action=action)
+        try:
+            targets = _check_targets(parts, algo)
+        except (TypeError, ValueError) as exc:
+            return _hc_err(str(exc), action=action)
+
+    # ── lazy store/workspace resolution (after validation) ──
+    state: dict[str, Any] = {}
+
+    def _context() -> Any:
+        if "ctx" not in state:
+            ctx = context
+            if ctx is None and context_factory is not None:
+                ctx = context_factory()
+            state["ctx"] = ctx
+        return state["ctx"]
+
+    def _home_path() -> Path:
+        if home is not None and str(home).strip():
+            return Path(str(home).strip()).expanduser()
+        settings = getattr(context, "settings", None) \
+            if context is not None else None
+        for name in ("home_path", "home"):
+            value = getattr(settings, name, None)
+            if isinstance(value, (str, Path)) \
+                    and str(value).strip():
+                return Path(str(value).strip()).expanduser()
+        return Path(os.environ.get("NM_HOME")
+                    or "~/.nomorals").expanduser()
+
+    def _db() -> Any:
+        if "db" not in state:
+            ctx = _context()
+            db = getattr(ctx, "db", None) if ctx is not None \
+                else None
+            if db is None and home is not None \
+                    and str(home).strip():
+                from ..storage.db import Database
+
+                db = Database(str(_home_path() / "nomorals.db"))
+            state["db"] = db
+        return state["db"]
+
+    def _workspace() -> Path | None:
+        settings = getattr(context, "settings", None) \
+            if context is not None else None
+        value = getattr(settings, "workspace_dir", None)
+        if isinstance(value, (str, Path)) and str(value).strip():
+            return Path(str(value).strip()).expanduser()
+        if home is not None and str(home).strip():
+            return _home_path() / "workspace"
+        if context_factory is not None:
+            return _home_path() / "workspace"
+        return None
+
+    def _confine(path_text: str, label: str):
+        """(Path, None) confined to the workspace, or
+        (None, error dict). A library call with no home/context
+        keeps the organ's own path semantics."""
+        workspace = _workspace()
+        if workspace is None:
+            return Path(path_text).expanduser(), None
+        from types import SimpleNamespace
+
+        from ..core.errors import ValidationError
+        from .filesystem import safe_path
+
+        ctx = SimpleNamespace(settings=SimpleNamespace(
+            workspace_dir=str(workspace)))
+        try:
+            return safe_path(ctx, path_text), None
+        except ValidationError as exc:
+            return None, _hc_err(
+                f"{label} {path_text!r} escapes the workspace: "
+                f"{exc}", kind="refused", action=action)
+
+    base: dict[str, Any] = {
+        "ok": True, "action": action,
+        "actions": list(HASHCRACK_QUERY_ACTIONS),
+        "post_only": [a for a in HASHCRACK_QUERY_ACTIONS
+                      if hashcrack_is_write(a)],
+        "source": _HASHCRACK_SOURCE}
+
+    def _finish(out: dict[str, Any]) -> dict[str, Any]:
+        out = {**base, **out}
+        out["reply"] = format_hashcrack_query(out)
+        return out
+
+    # Catalogue reads touch neither store nor file.
+    if action in ("status", "home", "actions", "algorithms",
+                  "modes"):
+        if action in ("algorithms", "modes"):
+            if action == "algorithms":
+                rows = [{
+                    "name": name,
+                    "digest_chars": DIGEST_LENGTHS[name],
+                    "auto_detect": (
+                        "ambiguous with ntlm (same length); "
+                        "pin algo=ntlm to select it"
+                        if name == "md5" else
+                        "only when pinned with algo=ntlm; "
+                        "32 hex chars detect as md5"
+                        if name == "ntlm" else "by length"),
+                } for name in sorted(ALGORITHMS)]
+                rows = _hc_filter(rows, query, ("name",))
+                page, meta = _hc_page(rows, limit, offset)
+                return _finish({"algorithms": page, **meta})
+            rows = [{"name": name,
+                     "description": _MODE_DESCRIPTIONS[name]}
+                    for name in MODES]
+            rows = _hc_filter(rows, query, ("name", "description"))
+            page, meta = _hc_page(rows, limit, offset)
+            return _finish({"modes": page, **meta})
+        from ..core.corpus import BUILTIN_WORDS
+
+        rows = [{"name": a, "write": hashcrack_is_write(a),
+                 "description": _HASHCRACK_DESCRIPTIONS[a]}
+                for a in HASHCRACK_QUERY_ACTIONS]
+        rows = _hc_filter(rows, query, ("name", "description"))
+        page, meta = _hc_page(rows, limit, offset)
+        workspace = _workspace()
+        return _finish({
+            "catalogue": page, **meta,
+            "algorithms": sorted(ALGORITHMS),
+            "modes": list(MODES),
+            "home": str(_home_path()),
+            "workspace": str(workspace) if workspace else None,
+            "db_present": bool(context is not None
+                               or context_factory is not None
+                               or (home is not None
+                                   and str(home).strip())),
+            "builtin_words": len(BUILTIN_WORDS),
+            "defaults": {"mode": "hybrid", "min_len": 1,
+                         "max_len": 6,
+                         "max_candidates": 200_000,
+                         "threads": 0},
+            "note": ("plain words: 'crack this hash <digest>', "
+                     "'what algorithm is this digest', 'hash "
+                     "<word> md5', 'mutate <word>', 'corpus "
+                     "stats', 'learn <word>'; crack takes a "
+                     "comma-separated batch and tests every "
+                     "candidate against all of them at once; "
+                     "max_candidates 0 = unlimited; digests and "
+                     "taught words are never echoed")})
+
+    if action == "detect":
+        digest = targets[0]
+        detected = auto_detect(digest)
+        candidates = [name for name in sorted(ALGORITHMS)
+                      if DIGEST_LENGTHS[name] == len(digest)]
+        return _finish({
+            "length": len(digest), "algorithm": detected,
+            "candidates": candidates,
+            "ambiguous": len(candidates) > 1,
+            "note": ("32 hex chars are md5 or ntlm by length "
+                     "alone; crack defaults to md5, pin "
+                     "algo=ntlm for ntlm"
+                     if len(candidates) > 1 else
+                     "length identifies the algorithm")})
+    if action == "hash":
+        chosen = algo or "md5"
+        return _finish({"algorithm": chosen,
+                        "digest": get_hash_fn(chosen)(word)})
+    if action == "mutate":
+        variants = mutate(word)
+        page, meta = _hc_page(variants, limit, offset)
+        return _finish({"variants": page, **meta})
+    if action == "benchmark":
+        chosen_secs = 1.0 if secs is None else float(secs)
+        try:
+            rows = [{"algorithm": name,
+                     "hashes_per_second": hps,
+                     "operations": ops}
+                    for name, hps, ops in benchmark(chosen_secs)]
+        except Exception as exc:  # noqa: BLE001 — named below
+            return _hc_err(f"benchmark failed: {exc}",
+                           kind="upstream", action=action)
+        page, meta = _hc_page(rows, limit, offset)
+        return _finish({"benchmark": page, "secs": chosen_secs,
+                        **meta})
+    if action == "generate":
+        path, error = _confine(output, "output")
+        if error is not None:
+            return error
+        if path.exists():
+            return _hc_err(
+                f"output {output!r} already exists; refusing "
+                "to overwrite a wordlist", kind="refused",
+                action=action)
+        eff_min = 1 if min_len is None else min_len
+        eff_max = 6 if max_len is None else max_len
+        cap = 5_000_000 if max_candidates is None \
+            else max_candidates
+        chars = "".join(dict.fromkeys(charset)) or (
+            string.ascii_lowercase + string.digits)
+        space = sum(len(chars) ** length
+                    for length in range(eff_min, eff_max + 1))
+        try:
+            written = generate_combinations(
+                str(path), charset=charset, min_len=eff_min,
+                max_len=eff_max, max_candidates=cap)
+        except OSError as exc:
+            return _hc_err(
+                f"could not write wordlist {output!r}: {exc}",
+                kind="unavailable", action=action)
+        return _finish({
+            "output": output, "written": written, "space": space,
+            "capped": written < space, "charset_size": len(chars),
+            "min_len": eff_min, "max_len": eff_max,
+            "max_candidates": cap})
+
+    # Store-backed actions from here: corpus reads/writes,
+    # Markov over the effective corpus, and crack.
+    if action == "crack" and wordlist:
+        wl_path, error = _confine(wordlist, "wordlist")
+        if error is not None:
+            return error
+        if wl_path.is_dir():
+            return _hc_err(
+                f"wordlist {wordlist!r} is a directory",
+                action=action)
+        if not wl_path.exists():
+            return _hc_err(
+                f"wordlist not found: {wordlist!r}",
+                kind="not_found", action=action)
+        wordlist = str(wl_path)
+    try:
+        db = _db()
+    except Exception as exc:  # noqa: BLE001 — named below
+        return _hc_err(
+            f"learned-corpus store unavailable: {exc}",
+            kind="unavailable", action=action)
+
+    if action == "corpus":
+        from ..core.corpus import corpus_stats
+
+        try:
+            stats = corpus_stats(db)
+        except Exception as exc:  # noqa: BLE001 — named below
+            return _hc_err(
+                f"learned-corpus store unavailable: {exc}",
+                kind="unavailable", action=action)
+        return _finish({"corpus": stats,
+                        "db_present": db is not None,
+                        "provenance": (
+                            "builtin + learned layers"
+                            if db is not None else
+                            "builtin layer only (no database)")})
+    if action in ("corpus_list", "learn", "forget"):
+        if db is None:
+            return _hc_err(
+                "no database for the learned corpus",
+                kind="unavailable", action=action)
+        try:
+            if action == "corpus_list":
+                out = _corpus_action(db, "list", limit=100_000)
+                words = out["words"]
+                learned_total = len(words)
+                if query:
+                    needle = query.lower()
+                    words = [w for w in words
+                             if needle in w.lower()]
+                page, meta = _hc_page(words, limit, offset)
+                return _finish({"words": page,
+                                "learned_total": learned_total,
+                                **meta})
+            out = _corpus_action(
+                db, "learn" if action == "learn" else "forget",
+                word)
+        except (TypeError, ValueError) as exc:
+            return _hc_err(str(exc), action=action)
+        except Exception as exc:  # noqa: BLE001 — named below
+            return _hc_err(
+                f"learned-corpus store unavailable: {exc}",
+                kind="unavailable", action=action)
+        if action == "forget" and not out.get("removed"):
+            return _hc_err(
+                "that word is not in the learned corpus",
+                kind="not_found", action=action)
+        return _finish({k: v for k, v in out.items()
+                        if k != "ok"})
+    if action == "markov":
+        eff_min = 4 if min_len is None else min_len
+        eff_max = 10 if max_len is None else max_len
+        requested = 100 if count is None else count
+        try:
+            candidates = markov_chain(db=db).generate(
+                requested, min_len=eff_min, max_len=eff_max)
+        except Exception as exc:  # noqa: BLE001 — named below
+            return _hc_err(
+                f"Markov generation unavailable: {exc}",
+                kind="unavailable", action=action)
+        page, meta = _hc_page(candidates, limit, offset)
+        return _finish({
+            "candidates": page, "requested": requested,
+            "generated": len(candidates),
+            "min_len": eff_min, "max_len": eff_max,
+            "provenance": (
+                "default + effective corpus (builtin + learned)"
+                if db is not None else
+                "default + builtin corpus (no database)"),
+            "note": "a fresh sample each call; paging is "
+                    "within this sample", **meta})
+    if action == "crack":
+        try:
+            result = crack_hash(
+                ",".join(targets), algo=algo,
+                mode=mode or "hybrid", wordlist=wordlist,
+                charset=charset,
+                min_len=1 if min_len is None else min_len,
+                max_len=6 if max_len is None else max_len,
+                max_candidates=(200_000
+                                if max_candidates is None
+                                else max_candidates),
+                threads=0 if threads is None else threads,
+                db=db)
+        except FileNotFoundError as exc:
+            return _hc_err(str(exc), kind="not_found",
+                           action=action)
+        except (TypeError, ValueError) as exc:
+            return _hc_err(str(exc), action=action)
+        except Exception as exc:  # noqa: BLE001 — named below
+            return _hc_err(
+                f"crack failed: {exc}",
+                kind="unavailable" if db is not None
+                else "upstream", action=action)
+        found_rows = [{
+            "plaintext": plain,
+            "algorithm": algo or auto_detect(digest),
+        } for digest, plain in sorted(
+            result.found.items(), key=lambda item: item[1])]
+        page, meta = _hc_page(found_rows, limit, offset)
+        return _finish({
+            "algorithm": result.algo or "mixed",
+            "mode": result.mode, "backend": result.backend,
+            "target_count": len(result.targets),
+            "cracked_count": result.cracked,
+            "remaining_count": len(result.remaining),
+            "found": page, "tested": result.tested,
+            "elapsed": round(result.elapsed, 3),
+            "rate": round(result.rate, 1),
+            "capped": result.capped,
+            "complete": not result.remaining,
+            "learned": result.learned,
+            "corpus": ("effective (builtin + learned)"
+                       if db is not None else
+                       "builtin only (no database)"),
+            "wordlist": (Path(wordlist).name if wordlist
+                         else None),
+            "note": ("target digests are not echoed; hash a "
+                     "found plaintext to map it back to its "
+                     "digest in a batch"), **meta})
+    return _hc_err(f"unknown action {action!r}", action=action)
+
+
+def format_hashcrack_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not isinstance(out, dict):
+        return "Hashcrack: failed"
+    if not out.get("ok"):
+        return f"Hashcrack: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    lines: list[str] = []
+    rows = lambda key: [r for r in (out.get(key) or [])
+                        if isinstance(r, dict)]  # noqa: E731
+    if action in ("status", "home", "actions"):
+        lines.append("Hashcrack actions (offline, digests you "
+                     "already hold):")
+        lines += [f"• {r.get('name')}"
+                  + (" (POST-only)" if r.get("write") else "")
+                  + f" — {r.get('description')}"
+                  for r in rows("catalogue")]
+        lines.append(
+            f"Algorithms: {', '.join(out.get('algorithms') or [])}"
+            f" · modes: {', '.join(out.get('modes') or [])}"
+            f" · builtin corpus {out.get('builtin_words')} words")
+        if out.get("note"):
+            lines.append(str(out["note"]))
+    elif action == "algorithms":
+        lines.append(f"Algorithms ({out.get('total')}):")
+        lines += [f"• {r.get('name')} — {r.get('digest_chars')} "
+                  f"hex chars, auto-detect {r.get('auto_detect')}"
+                  for r in rows("algorithms")]
+    elif action == "modes":
+        lines.append(f"Modes ({out.get('total')}):")
+        lines += [f"• {r.get('name')} — {r.get('description')}"
+                  for r in rows("modes")]
+    elif action == "corpus":
+        stats = out.get("corpus") or {}
+        lines.append(
+            f"Corpus: {stats.get('base_words')} builtin words, "
+            f"{stats.get('rules')} mutation rules, "
+            f"{stats.get('expanded_unique')} expanded candidates")
+        if out.get("db_present"):
+            lines.append(
+                f"Learned: {stats.get('learned_words')} words; "
+                f"effective base "
+                f"{stats.get('effective_base_words')} words")
+        else:
+            lines.append("No database: builtin layer only.")
+    elif action == "detect":
+        lines.append(
+            f"Digest is {out.get('length')} hex chars — "
+            f"{out.get('algorithm')}"
+            + (f" (candidates: "
+               f"{', '.join(out.get('candidates') or [])})"
+               if out.get("ambiguous") else ""))
+        if out.get("note"):
+            lines.append(str(out["note"]))
+    elif action == "hash":
+        lines.append(f"{out.get('algorithm')}: {out.get('digest')}")
+    elif action == "mutate":
+        lines.append(f"Variants ({out.get('total')}):")
+        lines += [f"• {v}" for v in out.get("variants") or []]
+    elif action == "markov":
+        lines.append(
+            f"Markov candidates ({out.get('generated')} of "
+            f"{out.get('requested')} requested, "
+            f"{out.get('provenance')}):")
+        lines += [f"• {c}" for c in out.get("candidates") or []]
+    elif action == "crack":
+        lines.append(
+            f"Cracked {out.get('cracked_count')}/"
+            f"{out.get('target_count')} "
+            f"({out.get('algorithm')}, {out.get('mode')}, "
+            f"{out.get('tested')} candidates tested, "
+            f"backend {out.get('backend')})")
+        lines += [f"✓ {r.get('plaintext')} "
+                  f"({r.get('algorithm')})"
+                  for r in rows("found")]
+        if not out.get("complete"):
+            lines.append(
+                f"{out.get('remaining_count')} digest(s) not "
+                "cracked in this run"
+                + (" (stopped at max_candidates)"
+                   if out.get("capped") else "")
+                + " — a bigger cap, wordlist or mode may get "
+                  "there")
+        if out.get("learned"):
+            lines.append("Cracked plaintexts learned into the "
+                         "corpus for next time.")
+    elif action == "benchmark":
+        lines.append(
+            f"Benchmark ({out.get('secs')}s per algorithm):")
+        lines += [f"• {r.get('algorithm')}: "
+                  f"{r.get('hashes_per_second'):,} hashes/sec"
+                  for r in rows("benchmark")
+                  if isinstance(r.get("hashes_per_second"), int)]
+    elif action == "corpus_list":
+        lines.append(
+            f"Learned words ({out.get('total')} shown of "
+            f"{out.get('learned_total')} learned):")
+        lines += [f"• {w}" for w in out.get("words") or []]
+        if not out.get("words"):
+            lines.append("Nothing learned yet — crack a hash or "
+                         "teach a word.")
+    elif action == "learn":
+        lines.append(
+            "Learned — future cracks try it first."
+            if out.get("added") else
+            "Already known to the corpus.")
+        lines.append(
+            f"Learned words: {out.get('learned_words')}; "
+            f"effective base: "
+            f"{out.get('effective_base_words')}")
+    elif action == "forget":
+        lines.append("Forgotten from the learned corpus.")
+    elif action == "generate":
+        lines.append(
+            f"Wrote {out.get('written')} combinations to "
+            f"{out.get('output')} "
+            f"(space {out.get('space')}"
+            + (", capped" if out.get("capped") else "")
+            + ")")
+    else:
+        lines.append("Hashcrack: done")
+    if out.get("has_more"):
+        lines.append("More available — page with limit/offset.")
+    return "\n".join(lines)

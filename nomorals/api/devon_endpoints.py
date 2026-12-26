@@ -523,6 +523,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/parsers", "devon_parsers"),
     ("GET", "/v1/devon/evidence", "devon_evidence"),
     ("POST", "/v1/devon/evidence", "devon_evidence"),
+    ("GET", "/v1/devon/hashcrack", "devon_hashcrack"),
+    ("POST", "/v1/devon/hashcrack", "devon_hashcrack"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -718,6 +720,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/parsers": "Parsers reads with a JSON body (JSON {action, path, query, max_chars, limit, offset}; every action is a read so nothing is POST-only, path confined to the workspace, missing file 404, escape 403, unparseable document 502)",
     "GET /v1/devon/evidence": "Evidence status/home/actions/sources/columns/criteria/reviews/review/latest/papers/cells/decisions/synthesis reads paged (?action=reviews&limit=2&offset=2 | ?action=papers&review_id=<id> | ?action=sources; stored reviews only, reads create nothing and check no scholarly source, every cell quotes its paper, unknown review is 404 never invented, provenance named)",
     "POST /v1/devon/evidence": "Evidence ask/table/ris + reads (JSON {action, question, review_id, query, max_papers, limit, offset}; ask/table/ris POST-only so the research question never rides a query string, ask retrieves from OpenAlex/Semantic Scholar/arXiv and records the review, max_papers 0 = unlimited, no papers 404, every source down or corrupt/unwritable review store 503, organ failure 502)",
+    "GET /v1/devon/hashcrack": "Hashcrack status/home/actions/algorithms/modes/corpus reads paged (?action=algorithms&limit=2&offset=2 | ?action=corpus | ?action=status; offline md5/sha1/sha256/sha512/ntlm organ, corpus counts only, provenance named)",
+    "POST /v1/devon/hashcrack": "Hashcrack detect/hash/mutate/markov/crack/benchmark/corpus_list/learn/forget/generate + reads (JSON {action, target, word, algo, mode, wordlist, charset, query, output, min_len, max_len, max_candidates, threads, count, secs, limit, offset}; content-bearing actions POST-only so digests/words never ride a query string, batch crack tests every candidate against all digests, max_candidates 0 = unlimited, wordlist/output confined to the workspace, missing wordlist or unknown learned word 404, workspace escape or existing output 403, corrupt learned store 503, organ failure 502, digests/taught words never echoed)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -7487,6 +7491,113 @@ class DevonEndpoints:
                                 or "evidence_failed"),
                             str(out.get("error")
                                 or "evidence failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 193: composed hashcrack query; GET reads only
+        # (status/home/actions/algorithms/modes/corpus — the
+        # organ catalogues and corpus counts), detect/hash/
+        # mutate/markov/crack/benchmark/corpus_list/learn/
+        # forget/generate POST-only so a target digest or word
+        # never rides a query string. The database opens via
+        # factory after validation, so a bad request never
+        # touches the learned-corpus store; wordlist/output
+        # paths confine to <NM_HOME>/workspace.
+        from nomorals.tools.hashcrack import (hashcrack_is_write,
+                                              hashcrack_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and hashcrack_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"hashcrack {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        # The catalogue filter may ride a query string; every
+        # content-bearing field is POST-body only.
+        raw_query = src.get("query")
+        if raw_query is not None \
+                and not isinstance(raw_query, str):
+            raise HttpError(400, "bad_input",
+                            "query must be a string")
+        fields["query"] = raw_query or ""
+        if is_post:
+            for name_ in ("target", "word", "algo", "mode",
+                          "wordlist", "charset", "output"):
+                raw = src.get(name_)
+                if raw is not None \
+                        and not isinstance(raw, str):
+                    raise HttpError(400, "bad_input",
+                                    f"{name_} must be a string")
+                fields[name_] = raw
+            fields["target"] = fields["target"] or ""
+            fields["algo"] = fields["algo"] or ""
+            fields["wordlist"] = fields["wordlist"] or ""
+            fields["charset"] = fields["charset"] or ""
+            fields["output"] = fields["output"] or ""
+            for name_ in ("min_len", "max_len",
+                          "max_candidates", "threads", "count"):
+                raw = src.get(name_)
+                if isinstance(raw, bool) \
+                        or isinstance(raw, float):
+                    raise HttpError(400, "bad_input",
+                                    f"{name_} must be an integer")
+                try:
+                    fields[name_] = int(raw) \
+                        if raw not in (None, "") else None
+                except (TypeError, ValueError):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} must be an integer") from None
+            raw_secs = src.get("secs")
+            if raw_secs is not None and (
+                    isinstance(raw_secs, bool)
+                    or not isinstance(raw_secs, (int, float))):
+                raise HttpError(400, "bad_input",
+                                "secs must be a number")
+            fields["secs"] = raw_secs
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+
+        def _context() -> Any:
+            from types import SimpleNamespace
+
+            from nomorals.core.config import Settings
+            from nomorals.storage.db import Database
+            return SimpleNamespace(
+                db=Database(os.path.join(home, "nomorals.db")),
+                settings=Settings(home=home))
+
+        out = hashcrack_query(action=action, home=home,
+                              context_factory=_context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "hashcrack_failed"),
+                            str(out.get("error")
+                                or "hashcrack failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_datatools(
