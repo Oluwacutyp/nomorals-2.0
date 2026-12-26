@@ -133,8 +133,8 @@ def _cmd_assets(args: Any, context: Any) -> int:
 
 
 def _cmd_retrieval(args: Any, context: Any) -> int:
-    """Retrieval department: demo/doctor/health + spine verbs."""
-    from ...retrieval.department import main
+    """Retrieval department: parity verbs + legacy demo/doctor/health."""
+    from ...retrieval.__main__ import main
 
     return main(_words(args))
 

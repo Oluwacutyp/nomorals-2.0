@@ -71,7 +71,7 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
     path = str(kw.get("path") or "")
     if action == "search":
         query = str(kw.get("query") or "")
-        top = int(kw.get("top") or 5)
+        top = int(kw["top"]) if kw.get("top") is not None else 5
         mode = str(kw.get("mode") or "hybrid")
         docs = kw.get("docs")
         if docs is not None:
@@ -90,13 +90,13 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
     if action == "batch_search":
         results = _index(path).batch_search(
             [str(q) for q in kw.get("queries") or []],
-            top=int(kw.get("top") or 5),
+            top=int(kw["top"]) if kw.get("top") is not None else 5,
             mode=str(kw.get("mode") or "hybrid"),
             workers=kw.get("workers"))
         return {"ok": all(r["ok"] for r in results), "results": results}
     if action == "evaluate":
         return _index(path).evaluate(
-            dict(kw.get("qrels") or {}), k=int(kw.get("k") or 5),
+            dict(kw.get("qrels") or {}), k=int(kw["k"]) if kw.get("k") is not None else 5,
             mode=str(kw.get("mode") or "hybrid"),
             workers=kw.get("workers"))
     if action == "index_upsert":
@@ -107,8 +107,8 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
         return _index(path).upsert_many(
             kw.get("docs") or [], workers=kw.get("workers"),
             chunk=bool(kw.get("chunk")),
-            chunk_chars=int(kw.get("chunk_chars") or 1200),
-            chunk_overlap=int(kw.get("chunk_overlap") or 150))
+            chunk_chars=int(kw["chunk_chars"]) if kw.get("chunk_chars") is not None else 1200,
+            chunk_overlap=int(kw["chunk_overlap"]) if kw.get("chunk_overlap") is not None else 150)
     if action == "index_get":
         doc = _index(path).get(str(kw.get("id") or ""))
         return {"ok": doc is not None, "document": doc}
@@ -136,13 +136,13 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
         if kw.get("docs") is not None:
             return chunk_documents(
                 kw.get("docs") or [],
-                max_chars=int(kw.get("chunk_chars") or 1200),
-                overlap_chars=int(kw.get("chunk_overlap") or 150),
+                max_chars=int(kw["chunk_chars"]) if kw.get("chunk_chars") is not None else 1200,
+                overlap_chars=int(kw["chunk_overlap"]) if kw.get("chunk_overlap") is not None else 150,
                 workers=kw.get("workers"))
         chunks = chunk_text(
             str(kw.get("text") or ""),
-            max_chars=int(kw.get("chunk_chars") or 1200),
-            overlap_chars=int(kw.get("chunk_overlap") or 150),
+            max_chars=int(kw["chunk_chars"]) if kw.get("chunk_chars") is not None else 1200,
+            overlap_chars=int(kw["chunk_overlap"]) if kw.get("chunk_overlap") is not None else 150,
             parent_id=str(kw.get("id") or ""))
         return {"ok": True, "chunks": [c.to_dict() for c in chunks],
                 "count": len(chunks)}
@@ -161,7 +161,7 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
         from .spine import rrf_fuse
 
         fused = rrf_fuse(kw.get("rankings") or [],
-                         k=int(kw.get("k") or 60),
+                         k=int(kw["k"]) if kw.get("k") is not None else 60,
                          weights=kw.get("weights"))
         ranked = sorted(fused.items(), key=lambda kv: (-kv[1], kv[0]))
         return {"ok": True,
@@ -174,8 +174,8 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
                      text=str(d.get("text") or ""),
                      score=float(d.get("score") or 0.0))
                  for d in kw.get("items") or []]
-        out = mmr_rerank(items, top=int(kw.get("top") or 5),
-                         lambda_=float(kw.get("lambda", 0.6)))
+        out = mmr_rerank(items, top=int(kw["top"]) if kw.get("top") is not None else 5,
+                         lambda_=float(kw["lambda"]) if kw.get("lambda") is not None else 0.6)
         return {"ok": True, "hits": [h.to_dict() for h in out]}
     return {"ok": False, "department": "retrieval",
             "error": f"unknown action {action!r}",
@@ -185,7 +185,47 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
 def run_retrieval_tool(action: str = "health",
                        **kwargs: Any) -> dict[str, Any]:
     """Dispatch one retrieval verb; true-label learning, never raises."""
-    verb = (action or "health").strip().lower()
+    if not isinstance(action, str) or not action.strip():
+        return {"ok": False, "department": "retrieval",
+                "error_kind": "bad_input",
+                "error": "action must be a non-empty string"}
+    verb = action.strip().lower().replace("-", "_")
+    # Wave 275 sibling strictness: garbage types named before any
+    # store touch; a bare string is never char-split, "false" is
+    # never a boolean verdict, bool is never a count.
+    for _key in ("diversify", "replace", "chunk", "success"):
+        if kwargs.get(_key) is not None and not isinstance(
+                kwargs[_key], bool):
+            return {"ok": False, "department": "retrieval",
+                    "action": verb, "error_kind": "bad_input",
+                    "error": f"{_key} must be a boolean"}
+    for _key in ("queries", "texts", "docs", "rankings", "items"):
+        if isinstance(kwargs.get(_key), str):
+            return {"ok": False, "department": "retrieval",
+                    "action": verb, "error_kind": "bad_input",
+                    "error": f"{_key} must be a list, never a "
+                             "bare string"}
+    for _key in ("top", "k", "chunk_chars", "chunk_overlap",
+                 "workers", "limit"):
+        if kwargs.get(_key) is not None and (
+                isinstance(kwargs[_key], bool)
+                or not isinstance(kwargs[_key], int)):
+            return {"ok": False, "department": "retrieval",
+                    "action": verb, "error_kind": "bad_input",
+                    "error": f"{_key} must be an integer"}
+    # Wave 275 parity verbs delegate to the one query; legacy
+    # verb shapes below are preserved exactly.
+    if verb in ("home", "actions", "help", "specialists",
+                "catalog", "store", "documents", "document",
+                "caps", "command", "dispatch", "outcome_record",
+                "proof", "department"):
+        from .query import retrieval_query
+
+        fields = {k: v for k, v in kwargs.items()
+                  if k not in ("path",)}
+        fields.setdefault("tenant_id", "local-tool")
+        fields.setdefault("owner_id", "owner")
+        return retrieval_query(verb, **fields)
     started = time.perf_counter()
     try:
         result = _dispatch(verb, kwargs)

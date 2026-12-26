@@ -101,6 +101,11 @@ SPECIALISTS: dict[str, dict[str, str]] = {
               "responsibility": 'Durable retrieval index: schema/migration, atomic+backup saves, recovery, parallel batch search, qrels evaluation'},
     "tools": {"module": "nomorals.retrieval.tools",
               "responsibility": 'Tool + CLI surface: retrieval / retrieval_department registry tools, complete verb dispatch'},
+    "parity_query": {"module": "nomorals.retrieval.query",
+                    "responsibility": "one validated parity surface: catalog "
+                                      "counts create nothing, document content/"
+                                      "writes tenant+owner scoped, corrupt/"
+                                      "symlinked index refused, never emptied"},
     "corporation": {"module": "nomorals.retrieval.department",
                     "responsibility": "specialists registry, lane "
                                       "sizing, QA gate, standalone "
@@ -140,6 +145,10 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
     Lazy optional import of the shared contract; fail-open —
     learning never breaks domain work.
     """
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
     _count(action, success, latency_ms)
     try:
         from ..core.department_learning import record_outcome as _shared
