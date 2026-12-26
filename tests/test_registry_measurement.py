@@ -1122,6 +1122,20 @@ class RegistryMeasurementTests(unittest.TestCase):
                         "undeclared_delegated"]
                     is None else
                     "idempotent-delivery-of-audit-watch"),
+                # Audit-watch-of-delivery successor
+                # (stacked PR #945): present-or-null
+                # totals, watch re-derived,
+                # fixture never live, ack/watch/
+                # audit/delivery never fixed.
+                "delegated_ceiling_pin_audit_watch_"
+                "of_delivery_pr945="
+                + (
+                    "audit-watch-of-delivery-owed:"
+                    "exact-head-artifact"
+                    if SCHEMA_HANDLER_CEILING[
+                        "undeclared_delegated"]
+                    is None else
+                    "idempotent-audit-watch-of-delivery"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",
