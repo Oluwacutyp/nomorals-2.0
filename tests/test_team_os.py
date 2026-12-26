@@ -2758,6 +2758,174 @@ class TeamOSTests(unittest.TestCase):
             del os.environ["NOMORALS_TEAM_OS_PATH"]
 
 
+    def _retention_execute(self, path, **kw):
+        kw.setdefault("now", self.now + 700000)
+        kw.setdefault("authorized", True)
+        kw.setdefault("retention_after_seconds", 604800)
+        return team_os(
+            action="delivery_retention_execute",
+            path=path, **kw)
+
+    def test_retention_execute_purges_with_tombstone(self):
+        path, _envelope = self._live_delivered_board()
+        plan = team_os(action="delivery_retention_plan",
+                       path=path, now=self.now + 700000,
+                       retention_after_seconds=604800)
+        self.assertEqual(plan["summary"]["purge_eligible"], 1)
+        out = self._retention_execute(path, retention=plan)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"],
+                         "retention_purged_all_eligible")
+        self.assertTrue(out["purge_performed"])
+        self.assertEqual(out["summary"]["purged"], 1)
+        self.assertEqual(
+            out["outcomes"][0]["outcome"],
+            "purged_terminal_past_retention")
+        self.assertEqual(
+            len(out["outcomes"][0]["tombstone_hash"]), 64)
+        self.assertIn(out["execution_hash"],
+                      out["digest_markdown"])
+        status = team_os(action="delivery_status", path=path,
+                         now=self.now)
+        self.assertEqual(status["deliveries"], [])
+        with open(path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        tombstones = state["transport"]["delivery"][
+            "retention_tombstones"]
+        self.assertEqual(len(tombstones), 1)
+        self.assertEqual(tombstones[0]["status"],
+                         "delivered")
+        self.assertEqual(tombstones[0]["evidence_class"],
+                         "live")
+        verify = team_os(
+            action="delivery_retention_execute_verify",
+            execution=out, path=path, now=self.now + 999999)
+        self.assertTrue(verify["verified"], verify)
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_retention_execute_verify"))
+        self.assertTrue(team_module.team_os_is_write(
+            "delivery_retention_execute"))
+        # Second execution: nothing eligible, no double purge.
+        again = self._retention_execute(path)
+        self.assertEqual(again["verdict"],
+                         "retention_nothing_eligible")
+        self.assertFalse(again["purge_performed"])
+
+    def test_retention_execute_never_purges_dead_or_fresh(self):
+        path, _envelope = self._live_delivered_board()
+        fresh = self._retention_execute(
+            path, now=self.now + 60)
+        self.assertEqual(fresh["verdict"],
+                         "retention_nothing_eligible")
+        self.assertFalse(fresh["purge_performed"])
+        os.remove(path)
+        path, _envelope = self._dead_letter_board()
+        out = self._retention_execute(
+            path, now=self.now + 9999999,
+            retention_after_seconds=60)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["summary"]["purged"], 0)
+        self.assertFalse(out["purge_performed"])
+        dead = team_os(action="delivery_dead_letters",
+                       path=path, now=self.now)
+        self.assertGreaterEqual(dead["count"], 1)
+        status = team_os(action="delivery_status", path=path,
+                         now=self.now)
+        self.assertTrue(status["deliveries"])
+
+    def test_retention_execute_strict_authorize_plain(self):
+        path, _envelope = self._live_delivered_board()
+        for bad in ("true", 1, None, False):
+            out = self._retention_execute(path, authorized=bad)
+            self.assertFalse(out["ok"], out)
+            self.assertEqual(out["error_kind"],
+                             "unauthorized")
+        plain = team_os(
+            action="plain",
+            query="execute sync delivery retention",
+            path=path, now=self.now + 700000)
+        self.assertFalse(plain["ok"], plain)
+        self.assertEqual(plain["error_kind"], "unauthorized")
+        status = team_os(action="delivery_status", path=path,
+                         now=self.now)
+        self.assertEqual(len(status["deliveries"]), 1)
+
+    def test_retention_execute_tampered_stale_plan_secret(self):
+        path, _envelope = self._live_delivered_board()
+        plan = team_os(action="delivery_retention_plan",
+                       path=path, now=self.now + 700000,
+                       retention_after_seconds=604800)
+        forged = {**plan, "purge_eligible": []}
+        out = self._retention_execute(path, retention=forged)
+        self.assertFalse(out["ok"], out)
+        self.assertEqual(out["error_kind"], "conflict")
+        # Stale plan: eligible then, not eligible at the
+        # shorter execution clock with the same window.
+        out = self._retention_execute(
+            path, retention=plan, now=self.now + 60)
+        self.assertFalse(out["ok"], out)
+        self.assertEqual(out["error_kind"], "conflict")
+        secret = "ghp_" + "A" * 36
+        out = self._retention_execute(
+            path, retention={**plan, "note": secret})
+        self.assertFalse(out["ok"], out)
+        self.assertNotIn(secret, json.dumps(out))
+        status = team_os(action="delivery_status", path=path,
+                         now=self.now)
+        self.assertEqual(len(status["deliveries"]), 1)
+
+    def test_retention_execute_fixture_tombstone_not_live(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "fx"},
+            ack_waiter=lambda req: ack,
+            ack_timeout_seconds=10, max_attempts=1,
+            sleeper=lambda s: None)
+        self.assertEqual(out["deliveries"][0]["status"],
+                         "delivered")
+        executed = self._retention_execute(path)
+        self.assertEqual(executed["summary"]["purged"], 1)
+        self.assertEqual(
+            executed["outcomes"][0]["evidence_class"],
+            "fixture")
+        with open(path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        tombstone = state["transport"]["delivery"][
+            "retention_tombstones"][0]
+        self.assertEqual(tombstone["evidence_class"],
+                         "fixture")
+        self.assertEqual(tombstone["proof_level"],
+                         "applied_fixture")
+
+    def test_retention_execute_verify_tamper_endpoint(self):
+        path, _envelope = self._live_delivered_board()
+        out = self._retention_execute(path)
+        self.assertTrue(out["ok"], out)
+        forged = {**out, "verdict": "retention_partial_skipped"}
+        verify = team_os(
+            action="delivery_retention_execute_verify",
+            execution=forged, path=path, now=self.now)
+        self.assertFalse(verify["verified"])
+        self.assertIn("execution_hash_mismatch",
+                      verify["mismatches"])
+        bad = team_os(
+            action="delivery_retention_execute_verify",
+            execution={"schema": "nope"}, path=path,
+            now=self.now)
+        self.assertFalse(bad["ok"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("delivery_retention_execute", endpoint)
+        self.assertIn("delivery_retention_execute_verify",
+                      endpoint)
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 

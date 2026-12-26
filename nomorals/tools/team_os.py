@@ -87,6 +87,15 @@ default ``~/.nomorals/team_os.json``):
   window and why everything else is retained -- pending and
   dead-lettered records are never purge-eligible, orphans are
   retained named, and the plan purges nothing.
+- retention execution: ``delivery_retention_execute`` purges
+  only records the plan names eligible at execution time
+  (terminal delivered/received_not_applied past the window;
+  pending/dead-lettered/failed/orphan never) under
+  strict-boolean authorization, leaving a hash tombstone per
+  purged record; a supplied plan must hash-verify and its
+  eligible set must still match, else nothing is purged.
+  ``delivery_retention_execute_verify`` re-derives the
+  receipt and checks tombstones/absence, naming drift.
 
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
@@ -5198,6 +5207,273 @@ def _delivery_retention_plan(state, params, now):
                           "delivered"}
 
 
+# ------------------------------------------- retention execute
+# Execution successor to the retention plan. Under
+# strict-boolean authorization, only records the plan names
+# purge-eligible at execution time -- terminal delivered /
+# received_not_applied past the retention window, never
+# pending, dead-lettered, failed or orphan entries -- are
+# purged, and each leaves a hash tombstone in the store so
+# the purge itself stays auditable. A supplied plan must
+# hash-verify and its eligible set must still match the
+# re-derived plan, else nothing is purged. Purging upgrades
+# no proof and rewrites no history: fixture records purge
+# as fixture tombstones. Verify re-derives the receipt
+# hash, checks tombstones are present and purged records
+# absent, and names drift.
+
+RETENTION_EXECUTE_SCHEMA = \
+    "team-os-delivery-retention-execution/1"
+MAX_RETENTION_TOMBSTONES = 4096
+_RETENTION_OUTCOMES = (
+    "purged_terminal_past_retention",
+    "skipped_changed_since_plan",
+    "skipped_dead_letter_present")
+
+
+def _retention_tombstones(delivery, create=False):
+    tombstones = delivery.get("retention_tombstones")
+    if tombstones is None:
+        tombstones = []
+        if create:
+            delivery["retention_tombstones"] = tombstones
+        return tombstones
+    if not isinstance(tombstones, list) or any(
+            not isinstance(row, dict) for row in tombstones):
+        raise TeamOSError(
+            "team store retention tombstones corrupt; "
+            "refusing to overwrite", "store_corrupt")
+    return tombstones
+
+
+def _delivery_retention_execute(state, params, now):
+    _strict_authorized(params)
+    supplied = params.get("retention")
+    if supplied is not None:
+        supplied = _object_param(supplied, "retention")
+        secret = _secret_shaped(supplied)
+        if secret:
+            raise TeamOSError(
+                f"secret-shaped retention plan refused "
+                f"({secret}); nothing was purged",
+                "unauthorized")
+        if not isinstance(supplied, dict) or supplied.get(
+                "schema") != RETENTION_SCHEMA:
+            raise TeamOSError(
+                f"retention must be a {RETENTION_SCHEMA} "
+                "object from delivery_retention_plan")
+        core_fields = ("schema", "planned_at", "params",
+                       "summary", "purge_eligible",
+                       "retained", "purge_performed",
+                       "requires_authorization")
+        supplied_core = {field: supplied.get(field)
+                         for field in core_fields}
+        try:
+            self_hash_ok = supplied.get("plan_hash") == \
+                _hash(supplied_core)
+        except (TypeError, ValueError):
+            self_hash_ok = False
+        if not self_hash_ok:
+            raise TeamOSError(
+                "supplied retention plan hash does not "
+                "verify; nothing was purged", "conflict")
+        recorded = (supplied.get("params") or {}).get(
+            "retention_after_seconds")
+        if params.get("retention_after_seconds") in (
+                None, 0) and isinstance(recorded, int):
+            params = {**params,
+                      "retention_after_seconds": recorded}
+    # Purge from the re-derived plan, never supplied rows.
+    plan = _delivery_retention_plan(state, params, now)
+    if supplied is not None:
+        supplied_keys = {
+            row.get("delivery_key")
+            for row in supplied.get("purge_eligible") or []
+            if isinstance(row, dict)}
+        derived_keys = {row["delivery_key"]
+                        for row in plan["purge_eligible"]}
+        if supplied_keys != derived_keys:
+            raise TeamOSError(
+                "supplied retention plan eligible set no "
+                "longer matches current state; nothing was "
+                "purged, re-plan first", "conflict")
+    delivery = _delivery_state(state, create=True)
+    records, dead = delivery["records"], \
+        delivery["dead_letters"]
+    tombstones = _retention_tombstones(delivery, create=True)
+    outcomes, purged = [], []
+    for row in plan["purge_eligible"]:
+        key = row["delivery_key"]
+        record = records.get(key)
+        outcome_row = {
+            "delivery_key": key,
+            "recipient": row["recipient"],
+            "channel": row["channel"],
+            "status": row["status"],
+            "proof_level": row["proof_level"],
+            "evidence_class": row["evidence_class"],
+            "outcome": None, "tombstone_hash": None}
+        # Re-check at purge moment: eligibility can only
+        # shrink between plan derivation and deletion.
+        if key in dead:
+            outcome_row["outcome"] = \
+                "skipped_dead_letter_present"
+        elif record is None or record.get("status") not in \
+                _PURGEABLE_STATUSES:
+            outcome_row["outcome"] = \
+                "skipped_changed_since_plan"
+        else:
+            tombstone = {
+                "delivery_key": key,
+                "recipient": record.get("recipient"),
+                "channel": record.get("channel"),
+                "status": record.get("status"),
+                "proof_level": record.get("proof_level"),
+                "evidence_class":
+                    record.get("evidence_class"),
+                "envelope_hash":
+                    record.get("envelope_hash"),
+                "record_hash": _hash(record),
+                "purged_at": now,
+                "plan_hash": plan["plan_hash"],
+                "reason": "terminal_past_retention"}
+            tombstone["tombstone_hash"] = _hash(tombstone)
+            tombstones.append(tombstone)
+            del records[key]
+            purged.append(key)
+            outcome_row["outcome"] = \
+                "purged_terminal_past_retention"
+            outcome_row["tombstone_hash"] = \
+                tombstone["tombstone_hash"]
+        outcomes.append(outcome_row)
+    dropped = 0
+    if len(tombstones) > MAX_RETENTION_TOMBSTONES:
+        dropped = len(tombstones) - MAX_RETENTION_TOMBSTONES
+        del tombstones[:dropped]
+    counts: dict[str, int] = {}
+    for row in outcomes:
+        counts[row["outcome"]] = \
+            counts.get(row["outcome"], 0) + 1
+    if not outcomes:
+        verdict = "retention_nothing_eligible"
+    elif len(purged) == len(outcomes):
+        verdict = "retention_purged_all_eligible"
+    else:
+        verdict = "retention_partial_skipped"
+    core = {
+        "schema": RETENTION_EXECUTE_SCHEMA,
+        "executed_at": now,
+        "plan_hash": plan["plan_hash"],
+        "params": plan["params"],
+        "summary": {
+            "eligible": len(outcomes),
+            "purged": len(purged),
+            "skipped": len(outcomes) - len(purged),
+            "retained": plan["summary"]["retained"],
+            "orphan_dead_letters":
+                plan["summary"]["orphan_dead_letters"],
+            "tombstones_total": len(tombstones),
+            "tombstones_dropped_oldest": dropped,
+            "outcome_counts": counts},
+        "outcomes": outcomes, "verdict": verdict,
+        "purge_performed": bool(purged)}
+    execution_hash = _hash(core)
+    lines = ["# Team sync delivery retention execution", "",
+             f"- verdict: `{verdict}`",
+             f"- purged: {len(purged)}  "
+             f"skipped: {len(outcomes) - len(purged)}  "
+             f"retained: {plan['summary']['retained']}",
+             f"- execution_hash: `{execution_hash}`", ""]
+    for row in outcomes[:50]:
+        lines.append(
+            "- {who}/{channel} {status}: {outcome}".format(
+                who=html.escape(str(row["recipient"] or "-"))
+                .replace("|", "\\|"),
+                channel=html.escape(str(row["channel"]
+                                        or "-"))
+                .replace("|", "\\|"),
+                status=row["status"],
+                outcome=row["outcome"]))
+    if len(outcomes) > 50:
+        lines.append(f"- ... {len(outcomes) - 50} more "
+                     "outcomes in JSON")
+    lines.append("")
+    lines.append("Pending, dead-lettered, failed and orphan "
+                 "records were retained; purged records "
+                 "leave hash tombstones and no proof was "
+                 "upgraded.")
+    return {**core, "execution_hash": execution_hash,
+            "digest_markdown": "\n".join(lines),
+            "outcome_vocabulary": list(_RETENTION_OUTCOMES),
+            "proof_note": "retention execution deletes only "
+                          "terminal records past the window; "
+                          "fixture tombstones stay fixture, "
+                          "handed_off != delivered"}
+
+
+def _delivery_retention_execute_verify(state, params, now):
+    supplied = _object_param(params.get("execution"),
+                             "execution")
+    if not isinstance(supplied, dict) or supplied.get(
+            "schema") != RETENTION_EXECUTE_SCHEMA:
+        raise TeamOSError(
+            f"execution must be a "
+            f"{RETENTION_EXECUTE_SCHEMA} object from "
+            "delivery_retention_execute")
+    secret = _secret_shaped(supplied)
+    if secret:
+        raise TeamOSError(
+            f"secret-shaped execution receipt refused "
+            f"({secret})", "unauthorized")
+    core_fields = ("schema", "executed_at", "plan_hash",
+                   "params", "summary", "outcomes",
+                   "verdict", "purge_performed")
+    supplied_core = {field: supplied.get(field)
+                     for field in core_fields}
+    mismatches = []
+    try:
+        self_hash_ok = supplied.get("execution_hash") == \
+            _hash(supplied_core)
+    except (TypeError, ValueError):
+        self_hash_ok = False
+    if not self_hash_ok:
+        mismatches.append("execution_hash_mismatch")
+    outcomes = supplied.get("outcomes")
+    if not isinstance(outcomes, list) or any(
+            not isinstance(row, dict)
+            or row.get("outcome") not in _RETENTION_OUTCOMES
+            for row in outcomes):
+        mismatches.append("outcome_vocabulary_mismatch")
+        outcomes = outcomes if isinstance(outcomes, list) \
+            else []
+    delivery = _delivery_state(state)
+    tombstone_hashes = {
+        row.get("tombstone_hash")
+        for row in _retention_tombstones(delivery)}
+    for row in outcomes:
+        if row.get("outcome") != \
+                "purged_terminal_past_retention":
+            continue
+        if row.get("delivery_key") in delivery["records"]:
+            mismatches.append("purged_record_present")
+        if row.get("tombstone_hash") not in tombstone_hashes:
+            mismatches.append("tombstone_missing")
+    mismatches = sorted(set(mismatches))
+    return {"verified": not mismatches,
+            "mismatches": mismatches,
+            "execution_hash": supplied.get("execution_hash"),
+            "verdict": supplied.get("verdict"),
+            "purged": sum(
+                1 for row in outcomes
+                if row.get("outcome") ==
+                "purged_terminal_past_retention"),
+            "tombstones_total": len(tombstone_hashes),
+            "proof_note": "verify re-derives the receipt "
+                          "hash and checks tombstones/"
+                          "absence in current state; it "
+                          "purges and mutates nothing"}
+
+
 _LEGACY_STATES = {
     "open": "active", "in_progress": "active", "active": "active",
     "claimed": "active", "waiting": "blocked", "blocked": "blocked",
@@ -5479,6 +5755,15 @@ _PLAIN = (
                 r"delivery retention plan|"
                 r"retention plan for sync delivery)$"),
      "delivery_retention_plan", {}),
+    # Plain words can never authorize a purge either.
+    (re.compile(r"^(?:execute sync delivery retention|"
+                r"execute delivery retention|"
+                r"run sync delivery retention)$"),
+     "delivery_retention_execute", {}),
+    (re.compile(r"^(?:verify sync delivery retention "
+                r"execution|verify delivery retention "
+                r"execution)$"),
+     "delivery_retention_execute_verify", {}),
     (re.compile(r"^(?:deliver sync envelope|sync deliver)$"),
      "delivery_deliver", {}),
     (re.compile(r"^(?:sync board|board sync)$", re.IGNORECASE),
@@ -5530,6 +5815,7 @@ def _plain(query: str) -> tuple[str, dict[str, Any]]:
         "'sync dead letters', 'plan sync delivery', "
         "'reconcile sync delivery', 'replay dead letters', "
         "'sync delivery watch', 'sync delivery retention plan', "
+        "'execute sync delivery retention', "
         "'claim <title> for <member>', "
         "'heartbeat <lane> by <member>', "
         "'block <lane> on ci by <member>: <detail>', "
@@ -5552,6 +5838,8 @@ _ACTIONS = {
     "delivery_deliver": _delivery_deliver,
     "delivery_replay": _delivery_replay,
     "delivery_replay_batch": _delivery_replay_batch,
+    "delivery_retention_execute":
+        _delivery_retention_execute,
     "migrate_claims": _migrate_claims,
 }
 
@@ -5567,7 +5855,8 @@ TRANSPORT_READ_ACTIONS = ("transport_status",
                           "delivery_dead_letters",
                           "delivery_reconcile",
                           "delivery_watch",
-                          "delivery_retention_plan")
+                          "delivery_retention_plan",
+                          "delivery_retention_execute_verify")
 _TRANSPORT_READS = {
     "transport_status": _transport_status,
     "transport_retry_plan": _transport_retry_plan,
@@ -5579,6 +5868,8 @@ _TRANSPORT_READS = {
     "delivery_reconcile": _delivery_reconcile,
     "delivery_watch": _delivery_watch,
     "delivery_retention_plan": _delivery_retention_plan,
+    "delivery_retention_execute_verify":
+        _delivery_retention_execute_verify,
 }
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
                 "decisions") + TRANSPORT_READ_ACTIONS
@@ -5632,6 +5923,7 @@ def team_os(action: str = "snapshot", query: str = "",
             delivery_keys: Any = None,
             stale_after_seconds: int = 0,
             retention_after_seconds: int = 0,
+            retention: Any = None, execution: Any = None,
             delivery_sender: Any = None,
             delivery_ack_waiter: Any = None,
             delivery_clock: Any = None,
@@ -5684,6 +5976,12 @@ def team_os(action: str = "snapshot", query: str = "",
                   "watch_delivery": "delivery_watch",
                   "retention_plan":
                       "delivery_retention_plan",
+                  "retention_execute":
+                      "delivery_retention_execute",
+                  "execute_retention":
+                      "delivery_retention_execute",
+                  "verify_retention_execution":
+                      "delivery_retention_execute_verify",
                   "dead_letters": "delivery_dead_letters",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
@@ -5727,6 +6025,8 @@ def team_os(action: str = "snapshot", query: str = "",
                   "stale_after_seconds": stale_after_seconds,
                   "retention_after_seconds":
                       retention_after_seconds,
+                  "retention": retention,
+                  "execution": execution,
                   # Injected seams are Python-caller only; they
                   # never ride JSON, receipts, or the endpoint.
                   "_delivery_sender": delivery_sender,
@@ -5842,8 +6142,13 @@ def register(registry: Any) -> None:
             "chains) into named alerts with a verdict, and "
             "a retention plan naming terminal records "
             "purge-eligible past a window (pending/dead-"
-            "lettered never eligible, plan purges nothing); "
-            "fixture evidence is never "
+            "lettered never eligible, plan purges nothing), "
+            "retention execution purging only eligible "
+            "terminal records under strict authorization "
+            "with hash tombstones (supplied plan "
+            "hash-verified and eligible-set re-derived, "
+            "pending/dead-lettered/failed/orphan never "
+            "purged); fixture evidence is never "
             "live and delivered requires a peer ack, and "
             "legacy claim "
             "migration (import/sync/migration require a named member "
@@ -5857,7 +6162,8 @@ def register(registry: Any) -> None:
             "snapshot', 'sync transport status', 'sync "
             "delivery status', 'sync dead letters', "
             "'reconcile sync delivery', 'sync delivery "
-            "watch', 'sync delivery retention plan'. It "
+            "watch', 'sync delivery retention plan', "
+            "'execute sync delivery retention'. It "
             "coordinates claims and emits work; it does not execute "
             "lanes or merge PRs."
         ),
@@ -5883,6 +6189,10 @@ def register(registry: Any) -> None:
             "delivery_reconcile": Capability.DB_READ,
             "delivery_watch": Capability.DB_READ,
             "delivery_retention_plan": Capability.DB_READ,
+            "delivery_retention_execute":
+                Capability.DB_WRITE,
+            "delivery_retention_execute_verify":
+                Capability.DB_READ,
         },        needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
         metadata={"graph": {
@@ -5903,7 +6213,8 @@ def register(registry: Any) -> None:
                         "team.dead-letter",
                         "team.delivery-reconciliation",
                         "team.delivery-watch",
-                        "team.delivery-retention-plan"],
+                        "team.delivery-retention-plan",
+                        "team.delivery-retention-execution"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -5918,6 +6229,7 @@ def register(registry: Any) -> None:
                       "transport_receive|transport_mark_sent|"
                       "delivery_deliver|delivery_replay|"
                       "delivery_replay_batch|"
+                      "delivery_retention_execute|"
                       "migrate_claims (writes) | "
                       "snapshot|train|verify|members|lanes|"
                       "decisions|transport_status|"
@@ -5925,7 +6237,8 @@ def register(registry: Any) -> None:
                       "transport_decode|delivery_status|"
                       "delivery_plan|delivery_dead_letters|"
                       "delivery_reconcile|delivery_watch|"
-                      "delivery_retention_plan "
+                      "delivery_retention_plan|"
+                      "delivery_retention_execute_verify "
                       "(pure reads) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
@@ -6032,6 +6345,13 @@ def register(registry: Any) -> None:
                                        "(0 = 604800; "
                                        "delivery_retention_"
                                        "plan, plan only)",
+            "retention": "object|JSON — supplied retention "
+                         "plan (delivery_retention_execute "
+                         "hash-verifies and re-derives it)",
+            "execution": "object|JSON — supplied retention "
+                         "execution receipt "
+                         "(delivery_retention_execute_verify "
+                         "re-derives it)",
         },
         examples=["status board", "who is idle", "export board",
                   "diff board", "sync board dry run",
@@ -6041,6 +6361,7 @@ def register(registry: Any) -> None:
                   "reconcile sync delivery",
                   "sync delivery watch",
                   "sync delivery retention plan",
+                  "execute sync delivery retention",
                   "render board as markdown",
                   "render board as html",
                   "claim ci queue audit for Striker",
@@ -6085,7 +6406,9 @@ def register(registry: Any) -> None:
                      envelope_hash: str = "",
                      delivery_keys: Any = None,
                      stale_after_seconds: int = 0,
-                     retention_after_seconds: int = 0
+                     retention_after_seconds: int = 0,
+                     retention: Any = None,
+                     execution: Any = None
                      ) -> dict[str, Any]:
         return team_os(            action=action, query=query, member=member, lane=lane,
             title=title, department=department,
@@ -6117,4 +6440,5 @@ def register(registry: Any) -> None:
             envelope_hash=envelope_hash,
             delivery_keys=delivery_keys,
             stale_after_seconds=stale_after_seconds,
-            retention_after_seconds=retention_after_seconds)
+            retention_after_seconds=retention_after_seconds,
+            retention=retention, execution=execution)
