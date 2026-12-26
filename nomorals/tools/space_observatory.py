@@ -226,7 +226,9 @@ on every row, rung-down named, never invented:
   "satellite positions 25544",
   "satellite catalog group stations",
   "stellar hosts", "xray flux 1 day",
-  "nearest planets", "small body class apo".
+  "nearest planets", "small body class apo",
+  "temperate planets", "multiplanet systems",
+  "small body group pha".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -312,6 +314,9 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "satellite_catalog_group", "stellar_hosts",
            "xray_flux_1day", "nearest_planets",
            "small_body_class",
+           "temperate_planets",
+           "multiplanet_systems",
+           "small_body_group",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -900,6 +905,45 @@ _SOURCES = {
         "total count is not the page size; a "
         "catalog class page is not a close-approach "
         "forecast",
+    "temperate_planets":
+        "NASA Exoplanet Archive pscomppars TAP "
+        "(keyless) planets with equilibrium "
+        "temperature 200-320 K and radius under "
+        "2 Earth radii: planet/host names, orbital "
+        "period, radius, equilibrium temperature, "
+        "distance and discovery year as published, "
+        "nulls stay null; rows are sorted by "
+        "distance here because TAP top-N ordering "
+        "is not trusted, light-year distance and "
+        "nearest temperate planet derived here, "
+        "labelled derived; equilibrium temperature "
+        "is not habitability and a temperate page "
+        "is not a planet census",
+    "multiplanet_systems":
+        "NASA Exoplanet Archive stellarhosts TAP "
+        "(keyless) hosts with at least 6 known "
+        "planets: hostname, planet count and "
+        "distance as published, nulls stay null; "
+        "rows are sorted by planet count here "
+        "because TAP top-N ordering is not "
+        "trusted, maximum planet count and "
+        "light-year distance derived here, "
+        "labelled derived; a known-planet count "
+        "is a detection tally, not a system "
+        "census",
+    "small_body_group":
+        "NASA/JPL SBDB query by small-body group "
+        "(keyless, closed group allowlist neo/pha "
+        "only, other groups rung-fail and are not "
+        "claimed): full name, primary "
+        "designation, orbit class and diameter "
+        "as published, empty fields stay null; "
+        "class counts on the page derived here, "
+        "labelled derived, and the published "
+        "total count is not the page size; a "
+        "group catalog page is not a "
+        "close-approach forecast and pha "
+        "membership is not an impact prediction",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -1121,6 +1165,16 @@ _RUNGS = {
         "ssd-api.jpl.nasa.gov/sbdb_query.api"
         "?fields=full_name,pdes,class,diameter"
         "&sb-class=<class>&limit=<n>",
+    "temperate_planets":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=pscomppars+pl_eqt+200..320",
+    "multiplanet_systems":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=stellarhosts+sy_pnum>=6",
+    "small_body_group":
+        "ssd-api.jpl.nasa.gov/sbdb_query.api"
+        "?fields=full_name,pdes,class,diameter"
+        "&sb-group=<neo|pha>&limit=<n>",
 }
 
 
@@ -9929,6 +9983,230 @@ def _small_body_class(query, limit, fetch, now, evidence):
             "small_body_class", now, evidence)}
 
 
+_SMALL_BODY_GROUPS = frozenset({"neo", "pha"})
+
+
+def _temperate_planets(limit, fetch, now, evidence):
+    columns = ("pl_name,hostname,pl_orbper,pl_rade,"
+               "pl_eqt,sy_dist,disc_year")
+    adql = (f"select {columns} from pscomppars "
+            "where pl_eqt between 200 and 320 "
+            "and pl_rade < 2")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "temperate planets rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("pl_name"), str) \
+                or not raw.get("pl_name"):
+            skipped_malformed += 1
+            continue
+        year = raw.get("disc_year")
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "planet_name": raw["pl_name"],
+            "hostname": raw.get("hostname")
+                if isinstance(raw.get("hostname"), str)
+                and raw.get("hostname") else None,
+            "orbital_period_days":
+                _to_float(raw.get("pl_orbper")),
+            "radius_earth": _to_float(raw.get("pl_rade")),
+            "equilibrium_temp_k":
+                _to_float(raw.get("pl_eqt")),
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "discovery_year": year
+                if isinstance(year, int)
+                and not isinstance(year, bool) else None,
+            "provenance": _prov(
+                "temperate_planets", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "temperate planets rung returned no rows")
+    rows.sort(key=lambda r: (
+        r["distance_pc"] is None,
+        r["distance_pc"] or 0.0, r["planet_name"]))
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "temperate_planets",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "nearest_derived": rows[0]["planet_name"],
+        "rows": page,
+        "note": "NASA Exoplanet Archive pscomppars "
+                "planets with equilibrium temperature "
+                "200-320 K and radius under 2 Earth "
+                "radii as published; nulls stay "
+                "null; rows are sorted by distance "
+                "here because TAP top-N ordering is "
+                "not trusted, and light-year "
+                "distance and nearest temperate "
+                "planet are derived here and "
+                "labelled derived; equilibrium "
+                "temperature is not habitability "
+                "and a temperate page is not a "
+                "planet census",
+        "provenance": _prov(
+            "temperate_planets", now, evidence)}
+
+
+def _multiplanet_systems(limit, fetch, now, evidence):
+    columns = "hostname,sy_pnum,sy_dist"
+    adql = (f"select {columns} from stellarhosts "
+            "where sy_pnum >= 6")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "multiplanet systems rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("hostname"), str) \
+                or not raw.get("hostname"):
+            skipped_malformed += 1
+            continue
+        pnum = raw.get("sy_pnum")
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "hostname": raw["hostname"],
+            "planet_count": pnum
+                if isinstance(pnum, int)
+                and not isinstance(pnum, bool) else None,
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "provenance": _prov(
+                "multiplanet_systems", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "multiplanet systems rung returned no rows")
+    rows.sort(key=lambda r: (
+        r["planet_count"] is None,
+        -(r["planet_count"] or 0),
+        r["distance_pc"] is None,
+        r["distance_pc"] or 0.0, r["hostname"]))
+    page = rows[:limit]
+    counts = [r["planet_count"] for r in rows
+              if r["planet_count"] is not None]
+    return {
+        "ok": True, "action": "multiplanet_systems",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "max_planet_count_derived":
+            max(counts) if counts else None,
+        "rows": page,
+        "note": "NASA Exoplanet Archive stellarhosts "
+                "hosts with at least 6 known planets "
+                "as published; nulls stay null; "
+                "rows are sorted by planet count "
+                "here because TAP top-N ordering "
+                "is not trusted, and maximum planet "
+                "count and light-year distance are "
+                "derived here and labelled "
+                "derived; a known-planet count is "
+                "a detection tally, not a system "
+                "census",
+        "provenance": _prov(
+            "multiplanet_systems", now, evidence)}
+
+
+def _small_body_group(query, limit, fetch, now, evidence):
+    group = (query or "pha").strip().lower()
+    if group not in _SMALL_BODY_GROUPS:
+        return _bad(
+            "small_body_group query must be one of "
+            f"{sorted(_SMALL_BODY_GROUPS)}, got "
+            f"{query!r}")
+    qs = urllib.parse.urlencode({
+        "fields": "full_name,pdes,class,diameter",
+        "sb-group": group, "limit": limit})
+    data = fetch(
+        "https://ssd-api.jpl.nasa.gov/"
+        f"sbdb_query.api?{qs}")
+    if not isinstance(data, dict) \
+            or not isinstance(data.get("data"), list) \
+            or not data["data"]:
+        raise ValueError(
+            "small body group rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data["data"]:
+        if not isinstance(raw, (list, tuple)) \
+                or len(raw) < 4:
+            skipped_malformed += 1
+            continue
+        def _s(value):
+            return value.strip() \
+                if isinstance(value, str) \
+                and value.strip() else None
+        rows.append({
+            "full_name": _s(raw[0]),
+            "primary_designation": _s(raw[1]),
+            "orbit_class": _s(raw[2]),
+            "diameter_km": _to_float(raw[3]),
+            "provenance": _prov(
+                "small_body_group", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "small body group rung returned no rows")
+    total = data.get("count")
+    class_counts = {}
+    for r in rows:
+        if r["orbit_class"]:
+            class_counts[r["orbit_class"]] = \
+                class_counts.get(r["orbit_class"], 0) + 1
+    return {
+        "ok": True, "action": "small_body_group",
+        "group": group,
+        "count": len(rows),
+        "matched_rows": total
+            if isinstance(total, int)
+            and not isinstance(total, bool) else None,
+        "page_cap": limit,
+        "more_named": isinstance(total, int)
+            and not isinstance(total, bool)
+            and total > len(rows),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": rows[-1] if rows else None,
+        "class_counts_derived": class_counts,
+        "rows": rows,
+        "note": "NASA/JPL SBDB small-body group "
+                "query page as published (closed "
+                "neo/pha allowlist; other groups "
+                "rung-fail and are not claimed); "
+                "empty fields stay null; class "
+                "counts on the page are derived "
+                "here and labelled derived, and "
+                "the published total count is not "
+                "the page size; a group catalog "
+                "page is not a close-approach "
+                "forecast and pha membership is "
+                "not an impact prediction",
+        "provenance": _prov(
+            "small_body_group", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -10044,6 +10322,34 @@ def parse_ask(text: str) -> dict[str, Any]:
     if m:
         out = {"action": "small_body_class",
                "query": (m.group(2) or "apo").upper(),
+               "limit": 10}
+        mm = re.search(r"(\d+)\s+rows?", low)
+        if mm:
+            out["limit"] = int(mm.group(1))
+        return out
+    if re.search(r"\b(temperate planets|"
+                 r"temperate exoplanets)\b", low):
+        out = {"action": "temperate_planets",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(multiplanet systems|"
+                 r"multi-planet systems|"
+                 r"many planet systems)\b", low):
+        out = {"action": "multiplanet_systems",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    m = re.search(
+        r"\b(small body group|sbdb group)"
+        r"(?:\s+(neo|pha))?\b", low)
+    if m:
+        out = {"action": "small_body_group",
+               "query": (m.group(2) or "pha").lower(),
                "limit": 10}
         mm = re.search(r"(\d+)\s+rows?", low)
         if mm:
@@ -10974,6 +11280,12 @@ def space_observatory(
                              MAX_LIMIT,
                          "small_body_class_page_cap":
                              MAX_LIMIT,
+                         "temperate_planets_page_cap":
+                             MAX_LIMIT,
+                         "multiplanet_systems_page_cap":
+                             MAX_LIMIT,
+                         "small_body_group_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -11613,6 +11925,15 @@ def space_observatory(
         if action == "small_body_class":
             return _small_body_class(
                 query, limit_v, fetch, now, evidence)
+        if action == "temperate_planets":
+            return _temperate_planets(
+                limit_v, fetch, now, evidence)
+        if action == "multiplanet_systems":
+            return _multiplanet_systems(
+                limit_v, fetch, now, evidence)
+        if action == "small_body_group":
+            return _small_body_group(
+                query, limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -11851,6 +12172,15 @@ def space_observatory(
                 ("small_body_class",
                  lambda: _small_body_class(
                      "APO", 5, fetch, now, evidence)),
+                ("temperate_planets",
+                 lambda: _temperate_planets(
+                     5, fetch, now, evidence)),
+                ("multiplanet_systems",
+                 lambda: _multiplanet_systems(
+                     5, fetch, now, evidence)),
+                ("small_body_group",
+                 lambda: _small_body_group(
+                     "pha", 5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -12059,7 +12389,9 @@ def register(registry: Any) -> None:
             "Exoplanet Archive stellar hosts, "
             "GOES X-ray flux 1-day, nearest "
             "planets within 10 pc, SBDB orbit-class "
-            "query and "
+            "query, temperate planets, multiplanet "
+            "systems, SBDB small-body group query "
+            "and "
             "coordinates timezone/country lookup "
             "(keyless), "
             "all with observer alt-az where a point is given, "
@@ -12146,6 +12478,9 @@ def register(registry: Any) -> None:
             "'xray flux 1 day', "
             "'nearest planets', "
             "'small body class apo', "
+            "'temperate planets', "
+            "'multiplanet systems', "
+            "'small body group pha', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -12202,7 +12537,8 @@ def register(registry: Any) -> None:
             "satellite_positions|"
             "satellite_catalog_group|stellar_hosts|"
             "xray_flux_1day|nearest_planets|"
-            "small_body_class|"
+            "small_body_class|temperate_planets|"
+            "multiplanet_systems|small_body_group|"
             "ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
@@ -12304,6 +12640,9 @@ def register(registry: Any) -> None:
             "xray_flux_1day": Capability.NET_OUT,
             "nearest_planets": Capability.NET_OUT,
             "small_body_class": Capability.NET_OUT,
+            "temperate_planets": Capability.NET_OUT,
+            "multiplanet_systems": Capability.NET_OUT,
+            "small_body_group": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -12394,7 +12733,10 @@ def register(registry: Any) -> None:
                         "space.stellar_hosts",
                         "space.xray_flux_1day",
                         "space.nearest_planets",
-                        "space.small_body_class"],
+                        "space.small_body_class",
+                        "space.temperate_planets",
+                        "space.multiplanet_systems",
+                        "space.small_body_group"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -12464,7 +12806,10 @@ def register(registry: Any) -> None:
                       "satellite_catalog_group|"
                       "stellar_hosts|"
                       "xray_flux_1day|nearest_planets|"
-                      "small_body_class|ask",
+                      "small_body_class|"
+                      "temperate_planets|"
+                      "multiplanet_systems|"
+                      "small_body_group|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"

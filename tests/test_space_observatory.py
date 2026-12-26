@@ -1232,7 +1232,48 @@ SMALL_BODY_CLASS = {
              ["bad"]],
     "count": 24811}
 
+TEMPERATE_PLANETS = [
+    {"pl_name": "GJ 1002 c", "hostname": "GJ 1002",
+     "pl_orbper": 21.202, "pl_rade": 1.03,
+     "pl_eqt": 201.1, "sy_dist": 4.84867,
+     "disc_year": 2022},
+    {"pl_name": "GJ 1002 b", "hostname": "GJ 1002",
+     "pl_orbper": 10.3465, "pl_rade": None,
+     "pl_eqt": 230.9, "sy_dist": 4.84867,
+     "disc_year": 2022},
+    {"pl_name": "Proxima Cen b", "hostname": "Proxima Cen",
+     "pl_orbper": 11.186, "pl_rade": 1.03,
+     "pl_eqt": 234.0, "sy_dist": 1.30119,
+     "disc_year": 2016},
+    "malformed",
+]
+MULTIPLANET_SYSTEMS = [
+    {"hostname": "55 Cnc", "sy_pnum": 7,
+     "sy_dist": 12.5855},
+    {"hostname": "TRAPPIST-1", "sy_pnum": 7,
+     "sy_dist": 12.43},
+    {"hostname": "HD 10180", "sy_pnum": 9,
+     "sy_dist": None},
+    "malformed",
+]
+SMALL_BODY_GROUP = {
+    "signature": {"source": "NASA/JPL SBDB Query API",
+                  "version": "1.0"},
+    "fields": ["full_name", "pdes", "class", "diameter"],
+    "data": [["  1566 Icarus (1949 MA)", "1566", "APO",
+              "1.0"],
+             ["  1620 Geographos (1951 RA)", "1620",
+              "APO", ""],
+             ["bad"]],
+    "count": 2557}
+
 def fetch(url):
+    if "pl_eqt" in url:
+        return TEMPERATE_PLANETS
+    if "sy_pnum" in url and "%3E" in url:
+        return MULTIPLANET_SYSTEMS
+    if "sbdb_query.api" in url and "sb-group" in url:
+        return SMALL_BODY_GROUP
     if "primary/xrays-1-day" in url:
         return XRAY_FLUX_1DAY
     if "sy_dist" in url and "%3C" in url:
@@ -5945,6 +5986,196 @@ class SpaceObservatorySuccessor29Tests(unittest.TestCase):
         for action in ("xray_flux_1day",
                        "nearest_planets",
                        "small_body_class"):
+            self.assertIn("space." + action,
+                          graph["outputs"])
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+            self.assertIn(action,
+                          captured["parameters"]["action"])
+
+
+class SpaceObservatorySuccessor30Tests(unittest.TestCase):
+    """Temperate + multiplanet + SBDB group.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from exoplanetarchive pscomppars
+    pl_eqt 200-320 (61 rows), stellarhosts
+    sy_pnum>=6 (339 rows) and ssd-api sbdb_query
+    sb-group=pha (count 2557) / neo (43738);
+    injected evidence must read injected_fixture,
+    never live. Same tool, same hosts, no keys,
+    census delta zero. GOES differential-proton
+    3-day and RTSW mag/wind 1m exceed the sealed
+    1MB rung cap live and are not claimed; cap
+    not raised. LL2 launch upcoming returned
+    HTTP 429 on probe; intermittent debt named,
+    no UUID guessed. TAP top-N ordering is not
+    trusted: temperate planets are sorted by
+    distance and multiplanet systems by planet
+    count here. Equilibrium temperature is not
+    habitability; pha membership is not an
+    impact prediction.
+    """
+
+    def test_temperate_planets(self):
+        out = call("temperate_planets", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["nearest_derived"],
+                         "Proxima Cen b")
+        self.assertEqual(out["rows"][0]["planet_name"],
+                         "Proxima Cen b")
+        self.assertEqual(
+            out["rows"][0]["equilibrium_temp_k"], 234.0)
+        self.assertIsNone(out["rows"][1]["radius_earth"])
+        self.assertEqual(
+            out["rows"][0]["distance_ly_derived"], 4.24)
+        self.assertIn("not habitability", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_multiplanet_systems(self):
+        out = call("multiplanet_systems", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["max_planet_count_derived"], 9)
+        self.assertEqual(out["rows"][0]["hostname"],
+                         "HD 10180")
+        self.assertIsNone(out["rows"][0]["distance_pc"])
+        self.assertIsNone(
+            out["rows"][0]["distance_ly_derived"])
+        self.assertIn("detection tally", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_small_body_group(self):
+        out = call("small_body_group", query="PHA", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["group"], "pha")
+        self.assertEqual(out["matched_rows"], 2557)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["class_counts_derived"],
+                         {"APO": 2})
+        self.assertEqual(out["rows"][0]["diameter_km"], 1.0)
+        self.assertIsNone(out["rows"][1]["diameter_km"])
+        self.assertIn("not an impact prediction",
+                      out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_successor30_caps_guard(self):
+        self.assertFalse(call(
+            "temperate_planets", limit=26)["ok"])
+        self.assertFalse(call(
+            "multiplanet_systems", limit=True)["ok"])
+        self.assertFalse(call(
+            "small_body_group", query="mba")["ok"])
+        self.assertFalse(call(
+            "small_body_group", query="pha",
+            limit=26)["ok"])
+
+    def test_ask_parity_successor30(self):
+        self.assertEqual(
+            parse_ask("temperate planets 5 rows"),
+            {"action": "temperate_planets", "limit": 5})
+        self.assertEqual(
+            parse_ask("multiplanet systems 5 rows"),
+            {"action": "multiplanet_systems",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("small body group pha"),
+            {"action": "small_body_group",
+             "query": "pha", "limit": 10})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("nearest planets")["action"],
+            "nearest_planets")
+        self.assertEqual(
+            parse_ask("small body class apo")["action"],
+            "small_body_class")
+        self.assertEqual(
+            parse_ask("stellar hosts")["action"],
+            "stellar_hosts")
+        out = call("ask", text="temperate planets")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor30_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("temperate_planets",
+                     "multiplanet_systems",
+                     "small_body_group",
+                     "xray_flux_1day",
+                     "nearest_planets",
+                     "small_body_class"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("temperate_planets",
+                       "multiplanet_systems",
+                       "small_body_group"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+            self.assertIn(action + "_page_cap",
+                          status["caps"])
+        sources = call("sources")
+        for action in ("temperate_planets",
+                       "multiplanet_systems",
+                       "small_body_group"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn(action, sources["rungs"])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        for action in ("temperate_planets",
+                       "multiplanet_systems",
+                       "small_body_group"):
             self.assertIn("space." + action,
                           graph["outputs"])
             self.assertEqual(
