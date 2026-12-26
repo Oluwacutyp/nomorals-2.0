@@ -369,6 +369,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
     ("GET", "/v1/devon/search-everything", "devon_search_everything"),
     ("POST", "/v1/devon/search-everything", "devon_search_everything"),
+    ("GET", "/v1/devon/scene-kernel", "devon_scene_kernel"),
+    ("POST", "/v1/devon/scene-kernel", "devon_scene_kernel"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -720,6 +722,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
+    "GET /v1/devon/scene-kernel": "World-rendering scene kernel status/scene/entities/lighting/camera/physics/render_plan/validate/verify, deterministic simulation never observation (?action=status)",
+    "POST /v1/devon/scene-kernel": "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt}); fixture stays fixture, plan is not a rendered frame",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2767,6 +2771,33 @@ class DevonEndpoints:
                 else "search_everything_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "search failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+
+    def h_devon_scene_kernel(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import scene_kernel as scene_tool
+
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: str(v) for k, v in body.items()
+                           if not isinstance(v, (list, dict))})
+        out = scene_tool.scene_kernel(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            scene=body.get("scene") or "",
+            steps=params.get("steps") or None,
+            triangle_budget=params.get("triangle_budget") or None,
+            receipt=body.get("receipt") or "")
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "scene_kernel_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "scene kernel failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_card_arena(self, request: Request) -> tuple[int, str, bytes]:

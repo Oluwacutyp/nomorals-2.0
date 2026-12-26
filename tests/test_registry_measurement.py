@@ -97,8 +97,12 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # Federated search surface adds exactly search_everything: hash
 # recomputed from the measured 1187-name list (base re-hashes to
 # d5a0fe20...) plus that one name, 1188 names.
+# Scene kernel adds exactly scene_kernel: hash recomputed from
+# the measured 1188-name list (base re-hashes to 58385a4e...,
+# itself the measured 1187 list plus search_everything) plus
+# that one name, 1189 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "58385a4e4689456b9a640ecd8a0dc0b6eb109e54a1b543e78ef49ff14d4ee2ff")
+    "a93afcdf23303ecd40580c0523b16e7b26bf05cfa88701fe05b77ce74801e4a3")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 

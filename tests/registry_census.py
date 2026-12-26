@@ -125,7 +125,9 @@ from __future__ import annotations
 #: needs_brain=False, graph dimensions author-declared).
 #: 1188 after federated search surface (+ search_everything tool,
 #: declared needs_brain=False, graph author-declared).
-TOOL_CENSUS = 1188
+#: 1189 after world-rendering scene kernel (+ scene_kernel tool,
+#: declared needs_brain=False, graph author-declared).
+TOOL_CENSUS = 1189
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -175,8 +177,10 @@ NEEDS_BRAIN_CENSUS = 83
 #: ceiling unchanged (1187 - 8 - 12 = 1167).
 #: Search-everything: +1 declared-False (12 -> 13), undeclared
 #: ceiling unchanged (1188 - 8 - 13 = 1167).
+#: Scene kernel: +1 declared-False (13 -> 14), undeclared
+#: ceiling unchanged (1189 - 8 - 14 = 1167).
 NEEDS_BRAIN_DECLARED_TRUE = 8
-NEEDS_BRAIN_DECLARED_FALSE = 13
+NEEDS_BRAIN_DECLARED_FALSE = 14
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -236,13 +240,16 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: Search-everything (1188 tools): author-declares every graph
 #: dimension, each declared count +1 (idempotency 14 -> 15),
 #: unknown ceilings unchanged.
+#: Scene kernel (1189 tools): author-declares every graph
+#: dimension, each declared count +1 (idempotency 15 -> 16),
+#: unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 2,
-    "outputs": 2,
-    "cost": 2,
-    "latency": 2,
-    "idempotency": 15,
-    "surfaces": 2,
+    "inputs": 3,
+    "outputs": 3,
+    "cost": 3,
+    "latency": 3,
+    "idempotency": 16,
+    "surfaces": 3,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,
