@@ -232,11 +232,13 @@ def soundscape_query(action: str = "status", *, query: str = "",
     skip."""
     from ..audio.soundscapes.engine import BAND_FREQS, SR, render_tone
     from ..audio.soundscapes.generators import (
-        GENERATORS, PRESETS, parse_soundscape_query,
-        resolve_generator)
+        GENERATORS,
+        PRESETS,
+        parse_soundscape_query,
+        resolve_generator,
+    )
     from ..audio.soundscapes.render import render_soundscape
-    from ..audio.soundscapes.store import (
-        SoundscapeStoreError, open_store)
+    from ..audio.soundscapes.store import SoundscapeStoreError, open_store
 
     if action is not None and not isinstance(action, str):
         return _ss_err("action must be a string")

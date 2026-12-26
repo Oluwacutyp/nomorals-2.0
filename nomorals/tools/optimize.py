@@ -37,9 +37,9 @@ from typing import Any
 from ..core.policy import Capability
 from ..media.imggen import ImgGenError
 from ..media.imggen.optimize import (
-    CODECS,
     CODEC_EXT,
     CODEC_FORMAT,
+    CODECS,
     TARGETS,
     document_from_report,
     optimize_image,

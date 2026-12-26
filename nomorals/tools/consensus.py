@@ -235,8 +235,7 @@ def consensus_query(action: str = "status", *, query: str = "",
     """Compose the consensus organ exactly. ``limit``/``offset``
     page every list with count/total/has_more and no repeat or
     skip."""
-    from ..research.consensus import (
-        DEPTH_LIMITS, MIN_CLASSIFIED_FOR_CONSENSUS, STANCES)
+    from ..research.consensus import DEPTH_LIMITS, MIN_CLASSIFIED_FOR_CONSENSUS, STANCES
     if action is not None and not isinstance(action, str):
         return _cs_err("action must be a string")
     raw = str(action or "status").strip().lower().replace("-", "_")

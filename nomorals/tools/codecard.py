@@ -260,8 +260,15 @@ def codecard_query(action: str = "status", *, code: str = "",
     query = (query or "").strip().lower()
 
     from ..media.imggen.codecard import (
-        DEFAULT_PRESET, DEFAULT_THEME, PRESETS, THEMES,
-        CodeCardError, list_presets, list_themes, resolve_language)
+        DEFAULT_PRESET,
+        DEFAULT_THEME,
+        PRESETS,
+        THEMES,
+        CodeCardError,
+        list_presets,
+        list_themes,
+        resolve_language,
+    )
     if preset not in PRESETS:
         return _cq_err(f"unknown code preset {preset!r}; use one "
                        f"of {sorted(PRESETS)}", action=action)
@@ -294,8 +301,7 @@ def codecard_query(action: str = "status", *, code: str = "",
             page, meta = _cq_page(rows, limit, offset)
             font_name, font_note = "", ""
             try:
-                from ..media.typography import (get_service,
-                                                pil_font_for)
+                from ..media.typography import get_service, pil_font_for
                 font = pil_font_for(get_service(), "mono", 15)
                 font_name = str(font.getname()[0])
             except Exception as exc:  # noqa: BLE001 - named

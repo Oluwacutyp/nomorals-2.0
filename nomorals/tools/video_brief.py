@@ -224,9 +224,16 @@ def video_brief_query(action: str = "status", *, query: str = "",
     page every list with count/total/has_more and no repeat or
     skip."""
     from ..media.video_brief import (
-        BRIEF_FILENAME, WINDOW_S, VideoBrief, _default_home,
-        brief_video, format_brief_reply, format_ts,
-        open_video_brief_store, parse_video_ref)
+        BRIEF_FILENAME,
+        WINDOW_S,
+        VideoBrief,
+        _default_home,
+        brief_video,
+        format_brief_reply,
+        format_ts,
+        open_video_brief_store,
+        parse_video_ref,
+    )
     if action is not None and not isinstance(action, str):
         return _vb_err("action must be a string")
     raw = str(action or "status").strip().lower().replace("-", "_")

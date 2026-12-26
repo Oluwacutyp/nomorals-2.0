@@ -308,8 +308,7 @@ class RuntimeAnimeMixin:
                         "details", "episodes", "seasons", "sources",
                         "subtitles", "similar", "suggest"):
                 try:
-                    from ...tools.streaming import (
-                        format_streaming_query, streaming_query)
+                    from ...tools.streaming import format_streaming_query, streaming_query
                     extras = getattr(self.context, "extras", {}) or {}
                     fetcher = extras.get("streaming_fetcher")
                     if verb in ("show", "movie", "drama"):

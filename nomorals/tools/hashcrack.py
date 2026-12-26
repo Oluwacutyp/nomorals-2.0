@@ -1156,8 +1156,7 @@ def _corpus_action(db: Any, action: str, word: str = "",
     if db is None:
         return {"ok": False, "error_kind": "unavailable",
                 "error": "no database for the learned corpus"}
-    from ..core.corpus import (corpus_stats, forget_word,
-                               learn_word, learned_words)
+    from ..core.corpus import corpus_stats, forget_word, learn_word, learned_words
 
     if action == "learn":
         if len(word.strip()) < 3:

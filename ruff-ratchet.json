@@ -18,14 +18,14 @@
     "E712": 1,
     "E731": 44,
     "E741": 212,
-    "F401": 1326,
+    "F401": 1325,
     "F402": 2,
     "F601": 5,
     "F811": 37,
     "F821": 81,
     "F822": 8,
     "F841": 332,
-    "I001": 1934,
+    "I001": 1914,
     "SIM102": 123,
     "SIM103": 35,
     "SIM105": 433,
@@ -61,11 +61,11 @@
     "W292": 3,
     "W293": 1243
   },
-  "note": "Lint-debt ratchet (Echelon Wave 8): per-code ceilings may only decrease. Tightened downward-only 2026-12-25 (lint tranche 2: UP045 eliminated 1419->0 whole-tree, I001/F401 safe-fixed in the 302 UP045-touched files, UP045 ceiling dropped; overrun ceilings unchanged, never raised). Tightened downward-only 2026-12-26 (lint tranche 21: I001/F401 safe-fixed in nomorals books/cmdline/core untouched files stacked on tranche 20; ceilings F401 1467->1345; overrun ceilings unchanged, never raised). Tightened downward-only 2026-12-26 (lint tranche 22: I001/F401 safe-fixed in nomorals search/social untouched files stacked on tranche 21; ceilings F401 1345->1326, I001 2012->1934; overrun ceilings unchanged, never raised).",
+  "note": "Lint-debt ratchet (Echelon Wave 8): per-code ceilings may only decrease. Tightened downward-only 2026-12-25 (lint tranche 2: UP045 eliminated 1419->0 whole-tree, I001/F401 safe-fixed in the 302 UP045-touched files, UP045 ceiling dropped; overrun ceilings unchanged, never raised). Tightened downward-only 2026-12-26 (lint tranche 21: I001/F401 safe-fixed in nomorals books/cmdline/core untouched files stacked on tranche 20; ceilings F401 1467->1345; overrun ceilings unchanged, never raised). Tightened downward-only 2026-12-26 (lint tranche 22: I001/F401 safe-fixed in nomorals search/social untouched files stacked on tranche 21; ceilings F401 1345->1326, I001 2012->1934; overrun ceilings unchanged, never raised). Tightened downward-only 2026-12-26 (lint tranche 23: I001/F401 safe-fixed in nomorals agents/api/media/tools untouched files stacked on tranche 22; ceilings F401 1326->1325, I001 1934->1914; overrun ceilings unchanged, never raised).",
   "paths": [
     "nomorals/",
     "tests/"
   ],
   "ruff_version": "0.17.3",
-  "total": 9676
+  "total": 9655
 }

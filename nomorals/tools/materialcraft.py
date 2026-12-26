@@ -20,11 +20,10 @@ from typing import Any
 from ..core.policy import Capability
 from ..media.material import (
     MaterialDocument,
-    by_id,
-    catalog,
     MaterialEditor,
     MaterialError,
     build_preset,
+    catalog,
     list_presets,
     search,
 )
