@@ -513,6 +513,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/price-history", "devon_price_history"),
     ("GET", "/v1/devon/soundtrack", "devon_soundtrack"),
     ("POST", "/v1/devon/soundtrack", "devon_soundtrack"),
+    ("GET", "/v1/devon/animato", "devon_animato"),
+    ("POST", "/v1/devon/animato", "devon_animato"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -698,6 +700,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/price-history": "Price-history parse/watch/unwatch/check/check_all/chart + reads (JSON {action, product_ref, watch_id, marketplace, series, target_minor, target_text, threshold_pct, currency, cooldown_hours, text, query, days, workers, check_now, include_inactive, limit, offset}; writes POST-only so plain-words text never rides a query string, chart PNG written under the home, exact duplicate/ambiguous is 403, unknown watch 404, no price source 503, nothing observed 502)",
     "GET /v1/devon/soundtrack": "Soundtrack status/home/actions/catalogue/works/placements/lookup/song reads paged (?action=lookup&query=Stranger+Things+S4E4 | ?action=song&track=Misirlou | ?action=placements&limit=2&offset=2; seed catalogue answers on a fresh home and reads create nothing, every placement carries provenance + confidence, unknown work/song is 404 never invented)",
     "POST /v1/devon/soundtrack": "Soundtrack clip/add/vote + reads (JSON {action, query, track, artist, path, work, kind, season, episode, scene, confirm, limit, offset}; clip/add/vote POST-only so a clip path never rides a query string, clip identifies through Devon's fingerprint memory then answers from the catalogue, vote on a non-community placement is 403, no identifier/store is 503, identification failure is 502)",
+    "GET /v1/devon/animato": "Animato status/home/actions/projects/project/episodes/queue/cast/templates/template/autopost_status/autopost_recent reads paged (?action=projects&limit=2&offset=2 | ?action=episodes&project=stories&episode_status=ready | ?action=template&genre=stories; reads create nothing on a fresh home, corrupt manifests counted not crashed on, provenance named)",
+    "POST /v1/devon/animato": "Animato create/queue_topic/add_cast/spark/post/export/apply_template/autopost_start/autopost_stop/autopost_run + reads (JSON {action, project, name, idea, topic, query, niche, style, voice, music, channel, schedule, footage, cast_name, face_ref, character_id, episode, publish, private, force, dest, genre, seed, count, sweep_limit, episode_status, limit, offset}; writes POST-only so an idea, face-reference path or export dest never rides a query string, spark renders through the shorts factory and publish=youtube posts honestly or hands back the file, duplicate/not-ready is 403, unknown project/episode/template 404, no publisher wire 503, render/publish failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -7143,6 +7147,95 @@ class DevonEndpoints:
                                 or "soundtrack_failed"),
                             str(out.get("error")
                                 or "soundtrack failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+
+    def h_devon_animato(
+            self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 188: composed animato query; GET reads only
+        # (status/home/actions/projects/project/episodes/queue/
+        # cast/templates/template/autopost_status/autopost_recent
+        # — nothing created on a fresh home), writes POST-only so
+        # an idea, face-reference path or export dest never rides
+        # a query string. No home is passed: the organ resolves
+        # the one shared studio root ($NM_ANIMATO_ROOT, then
+        # $NM_HOME/animato-studio, honouring a legacy studio that
+        # already holds projects) — the same store the brain
+        # tools, /animato chat and nm animato drive, never the
+        # endpoints job home.
+        from nomorals.tools.animato import (
+            animato_is_write, animato_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and animato_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"animato {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("count", 1), ("sweep_limit", 5)):
+            raw = src.get(name_) if is_post or name_ in (
+                "limit", "offset") else None
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        for name_ in ("private", "force"):
+            raw = src.get(name_) if is_post else None
+            if raw in (None, ""):
+                fields[name_] = False
+            elif isinstance(raw, bool):
+                fields[name_] = raw
+            elif isinstance(raw, str) \
+                    and raw.strip().lower() in ("true", "false"):
+                fields[name_] = raw.strip().lower() == "true"
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be true or false")
+        # Read-safe fields may ride a query string; plain-words
+        # and path fields are POST-body only.
+        for name_ in ("project", "query", "niche", "genre",
+                      "episode_status"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        for name_ in ("name", "idea", "topic", "style", "voice",
+                      "music", "channel", "schedule", "footage",
+                      "cast_name", "face_ref", "character_id",
+                      "episode", "publish", "dest", "seed"):
+            raw = src.get(name_) if is_post else None
+            if name_ == "cast_name" and is_post and raw is None:
+                raw = src.get("member")
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        out = animato_query(action=action, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "animato_failed"),
+                            str(out.get("error")
+                                or "animato failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_codecard(self, request: Request) -> tuple[int, str, bytes]:

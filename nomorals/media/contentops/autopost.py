@@ -85,6 +85,10 @@ def parse_schedule(value: str) -> dict[str, Any]:
     schedule. Anything else raises ValueError naming the value —
     an unparseable schedule is journaled as a skip, never guessed.
     """
+    if value is not None and not isinstance(value, str):
+        raise ValueError(
+            f"unparseable schedule {value!r} — use 'daily', 'weekly', "
+            "or an ISO time")
     raw = (value or "").strip()
     if not raw:
         return {"kind": "none", "at": None}
@@ -109,6 +113,11 @@ def is_due(schedule: dict[str, Any], last_attempt_at: str,
     attempt (any outcome — one attempt per slot). ``now`` defaults to
     this instant, UTC.
     """
+    if not isinstance(schedule, dict):
+        return False
+    if last_attempt_at is not None \
+            and not isinstance(last_attempt_at, str):
+        last_attempt_at = ""
     kind = schedule.get("kind")
     if kind == "none":
         return False
@@ -146,8 +155,11 @@ class AutopostStore:
     """
 
     def __init__(self, root: str | Path) -> None:
-        self.path = Path(root) / "autopost.json"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Constructing creates nothing — a status read on a fresh
+        # home stays a read; the first save makes the directory.
+        if not isinstance(root, (str, Path)) or not str(root).strip():
+            raise TypeError("autopost root must be a string or path")
+        self.path = Path(root).expanduser() / "autopost.json"
         self._load()
 
     def _load(self) -> None:
@@ -164,16 +176,21 @@ class AutopostStore:
             return
         if not isinstance(raw, dict):
             return
-        self.enabled = bool(raw.get("enabled", False))
+        # Only a real JSON true enables the mission — a corrupt
+        # "false" string must never read as on.
+        self.enabled = raw.get("enabled") is True
         projects = raw.get("projects") or {}
         if isinstance(projects, dict):
-            self.projects = {str(k): dict(v) for k, v in projects.items()
-                             if isinstance(v, dict)}
+            self.projects = {
+                str(k): {str(fk): str(fv) for fk, fv in v.items()
+                         if isinstance(fv, (str, int, float))}
+                for k, v in projects.items() if isinstance(v, dict)}
         runs = raw.get("runs") or []
         if isinstance(runs, list):
             self.runs = [dict(r) for r in runs if isinstance(r, dict)]
 
     def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(
             {"enabled": self.enabled, "projects": self.projects,
@@ -183,7 +200,9 @@ class AutopostStore:
 
     def set_enabled(self, enabled: bool) -> bool:
         """Flip the start/stop switch; returns the new state."""
-        self.enabled = bool(enabled)
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be true or false")
+        self.enabled = enabled
         self._save()
         return self.enabled
 
@@ -193,6 +212,8 @@ class AutopostStore:
 
     def record_run(self, run: dict[str, Any]) -> dict[str, Any]:
         """Journal one run and update the project's last attempt."""
+        if not isinstance(run, dict):
+            raise TypeError("record_run needs a run dict")
         entry = {"at": _utcnow(), **run}
         self.runs.append(entry)
         self.runs = tail(self.runs, max_journal_runs())
@@ -208,7 +229,11 @@ class AutopostStore:
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
         """Newest journal entries first."""
-        return list(reversed(self.runs[-max(0, int(limit)):]))
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("recent limit must be an integer")
+        if limit <= 0:
+            return []
+        return list(reversed(self.runs[-limit:]))
 
 
 def _calendar_due_for(pipeline: Any, niche: str,
@@ -261,6 +286,13 @@ def run_autopost(*, runner: StudioRunner | None = None,
     Returns ``{"ok", "enabled", "ran", "posted", "failed",
     "skipped", "outcomes"}`` — one outcome dict per project touched.
     """
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise TypeError("autopost limit must be an integer")
+    if not isinstance(force, bool):
+        raise TypeError("autopost force must be true or false")
+    if project is not None and not isinstance(project, str):
+        raise TypeError("autopost project must be a string")
+    project = (project or "").strip()
     if runner is None:
         runner = StudioRunner()
     if store is None:
@@ -280,11 +312,18 @@ def run_autopost(*, runner: StudioRunner | None = None,
                 "note": "autopost is off — `animato autopost start` "
                         "to run the schedule"}
     outcomes: list[dict[str, Any]] = []
+    attempted = 0
     for proj in projects:
-        if len(outcomes) >= max(0, int(limit)):
+        if attempted >= max(0, limit):
             break
-        outcomes.append(_run_one_project(runner, store, proj, moment,
-                                         force=force))
+        outcome = _run_one_project(runner, store, proj, moment,
+                                   force=force)
+        outcomes.append(outcome)
+        # A not-due project consumed no slot and rendered nothing;
+        # counting it against the limit would starve a due project
+        # later in the list behind five idle ones.
+        if outcome.get("status") != "not-due":
+            attempted += 1
     posted = sum(1 for o in outcomes if o.get("status") == "posted")
     failed = sum(1 for o in outcomes if o.get("status") == "failed")
     skipped = sum(1 for o in outcomes if o.get("status") == "skipped")
@@ -384,7 +423,8 @@ def autopost_status(*, runner: StudioRunner | None = None,
             "last_run_at": str(last.get("last_run_at") or ""),
             "last_status": str(last.get("last_status") or ""),
             "last_episode_id": str(last.get("last_episode_id") or ""),
-            "queued_topics": len(proj.topic_queue),
+            "queued_topics": len(proj.topic_queue)
+            if isinstance(proj.topic_queue, list) else 0,
         })
     return {"ok": True, "enabled": store.enabled, "projects": rows,
             "recent": store.recent(10)}

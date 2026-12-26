@@ -72,17 +72,19 @@ class SeriesTemplate:
         Raises ValueError for an empty seed or a count outside
         1–``NM_MEDIA_TEMPLATES_MAX_TOPICS_PER_APPLY`` (0 = no upper bound).
         """
+        if seed is not None and not isinstance(seed, str):
+            raise ValueError("give a seed in words — a story idea, "
+                             "a news hook, a song theme, or a recipe")
         items = [s.strip() for s in re.split(r"[,;\n]+", seed or "")
                  if s.strip()]
         if not items:
             raise ValueError(
                 "give a seed — a story idea, a news hook, a song theme, "
                 "or a recipe (comma-separated = one episode each)")
-        try:
-            n = int(count)
-        except (TypeError, ValueError):
+        if isinstance(count, bool) or not isinstance(count, int):
             raise ValueError(
-                f"count must be a whole number, got {count!r}") from None
+                f"count must be a whole number, got {count!r}")
+        n = count
         _topics_cap = max_topics_per_apply()
         if n < 1 or (_topics_cap and n > _topics_cap):
             _top = str(_topics_cap) if _topics_cap else "unlimited"
@@ -177,6 +179,10 @@ def list_templates() -> list[SeriesTemplate]:
 
 def get_template(template_id: str) -> SeriesTemplate:
     """Return a template by id; ValueError names the available ones."""
+    if template_id is not None and not isinstance(template_id, str):
+        raise ValueError(
+            f"unknown template {template_id!r} — use: "
+            f"{', '.join(t.id for t in list_templates())}")
     key = (template_id or "").strip().lower()
     try:
         return TEMPLATES[key]
@@ -198,6 +204,8 @@ def apply_template(store: StudioStore, template_id: str, slug: str,
     moved, ``"old → new"``. Raises ValueError for an unknown template
     or a bad seed/count, FileNotFoundError for an unknown project.
     """
+    if not isinstance(slug, str) or not slug.strip():
+        raise ValueError("apply_template needs a project slug")
     template = get_template(template_id)
     topics = template.topics(seed, count)
     # Fail closed here when the template's niche does not resolve —
@@ -211,6 +219,8 @@ def apply_template(store: StudioStore, template_id: str, slug: str,
         if old != new:
             changes[field_name] = f"{old or '(none)'} → {new}"
             setattr(project, field_name, new)
+    if not isinstance(project.topic_queue, list):
+        project.topic_queue = []
     project.topic_queue.extend(topics)
     store.save(project)
     return {"ok": True, "template": template.id, "project": project.slug,

@@ -44,9 +44,42 @@ from ...core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
-#: Default studio root — a sibling of the shorts factory's runs root,
+#: Legacy studio root — a sibling of the shorts factory's runs root,
 #: so studio jobs and shorts jobs share one ledger (``nm shorts status``).
+#: Kept as the fallback when it already holds projects (see
+#: :func:`default_studio_root`); new homes live under ``$NM_HOME``.
 DEFAULT_STUDIO_ROOT = Path.home() / "workspace" / "devon" / ".studio"
+_ORIGINAL_DEFAULT_STUDIO_ROOT = DEFAULT_STUDIO_ROOT
+
+_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def default_studio_root() -> Path:
+    """The one studio root every surface shares.
+
+    ``$NM_ANIMATO_ROOT`` wins; a monkeypatched/rebound
+    ``DEFAULT_STUDIO_ROOT`` (the test seam) next; then
+    ``$NM_HOME/animato-studio`` — the same home every other Devon
+    store resolves, so the endpoint, brain tools, chat and CLI
+    never split into two studios. A legacy
+    ``~/workspace/devon/.studio`` that already holds projects is
+    honoured until the NM_HOME studio exists, so existing series
+    are never stranded by the move. Resolving creates nothing.
+    """
+    env_root = (os.environ.get("NM_ANIMATO_ROOT") or "").strip()
+    if env_root:
+        return Path(env_root).expanduser()
+    if DEFAULT_STUDIO_ROOT != _ORIGINAL_DEFAULT_STUDIO_ROOT:
+        return Path(DEFAULT_STUDIO_ROOT).expanduser()
+    nm_home = (os.environ.get("NM_HOME") or "").strip()
+    if nm_home:
+        candidate = Path(nm_home).expanduser() / "animato-studio"
+        legacy = Path(DEFAULT_STUDIO_ROOT).expanduser()
+        if (candidate / "projects").is_dir() \
+                or not (legacy / "projects").is_dir():
+            return candidate
+        return legacy
+    return Path(DEFAULT_STUDIO_ROOT).expanduser()
 
 #: Default YouTube publisher factory, installed by the composition
 #: root (:func:`nomorals.agents.context.build_context`) — the L4
@@ -75,6 +108,8 @@ def _utcnow() -> str:
 
 def slugify(name: str) -> str:
     """Project name → filesystem-safe slug (``My Cooking Show`` → ``my-cooking-show``)."""
+    if name is not None and not isinstance(name, str):
+        raise TypeError("project name must be a string")
     slug = re.sub(r"[^a-z0-9]+", "-", (name or "").strip().lower()).strip("-")
     return slug or "studio"
 
@@ -148,6 +183,19 @@ def resolve_cast_lock(cast: list) -> tuple[list[dict], str]:
     return lock, ""
 
 
+def _record_str(d: dict, key: str, default: str = "",
+                *, required: bool = False) -> str:
+    """One string field off a stored record, honestly typed."""
+    value = d.get(key, default)
+    if value is None:
+        value = default
+    if not isinstance(value, str):
+        raise ValueError(f"record field {key!r} must be a string")
+    if required and not value.strip():
+        raise ValueError(f"record field {key!r} must not be empty")
+    return value
+
+
 @dataclass
 class CastMember:
     """One character in a project's cast.
@@ -172,9 +220,19 @@ class CastMember:
 
     @classmethod
     def from_dict(cls, d: dict) -> CastMember:
-        """Inverse of :meth:`to_dict`; ignores unknown keys."""
-        known = {f for f in cls.__dataclass_fields__}
-        return cls(**{k: v for k, v in d.items() if k in known})
+        """Inverse of :meth:`to_dict`; ignores unknown keys.
+
+        A corrupt record (non-dict, non-string fields, empty name)
+        raises ValueError — list() skips it instead of crashing on
+        it later, load() names it instead of half-loading it.
+        """
+        if not isinstance(d, dict):
+            raise ValueError("cast member record must be an object")
+        return cls(
+            name=_record_str(d, "name", required=True),
+            voice=_record_str(d, "voice", "edge") or "edge",
+            face_ref=_record_str(d, "face_ref"),
+            character_id=_record_str(d, "character_id"))
 
 
 @dataclass
@@ -197,9 +255,25 @@ class Episode:
 
     @classmethod
     def from_dict(cls, d: dict) -> Episode:
-        """Inverse of :meth:`to_dict`; ignores unknown keys."""
-        known = {f for f in cls.__dataclass_fields__}
-        return cls(**{k: v for k, v in d.items() if k in known})
+        """Inverse of :meth:`to_dict`; ignores unknown keys.
+
+        Corrupt records raise ValueError (see CastMember.from_dict).
+        """
+        if not isinstance(d, dict):
+            raise ValueError("episode record must be an object")
+        published = d.get("published") or {}
+        if not isinstance(published, dict):
+            raise ValueError("episode 'published' must be an object")
+        return cls(
+            id=_record_str(d, "id", required=True),
+            topic=_record_str(d, "topic"),
+            job_id=_record_str(d, "job_id"),
+            run_id=_record_str(d, "run_id"),
+            video_path=_record_str(d, "video_path"),
+            status=_record_str(d, "status", "queued") or "queued",
+            published={str(k): str(v) for k, v in published.items()},
+            error=_record_str(d, "error"),
+            created_at=_record_str(d, "created_at"))
 
 
 @dataclass
@@ -244,39 +318,101 @@ class StudioProject:
 
     @classmethod
     def from_dict(cls, d: dict) -> StudioProject:
-        """Inverse of :meth:`to_dict`; ignores unknown keys."""
-        known = {f for f in cls.__dataclass_fields__}
-        data = {k: v for k, v in d.items() if k in known}
-        data["cast"] = [CastMember.from_dict(c) if isinstance(c, dict) else c
-                        for c in data.get("cast") or []]
-        data["episodes"] = [Episode.from_dict(e) if isinstance(e, dict) else e
-                            for e in data.get("episodes") or []]
-        return cls(**data)
+        """Inverse of :meth:`to_dict`; ignores unknown keys.
+
+        Corrupt records raise ValueError (see CastMember.from_dict):
+        a string topic_queue must never iterate into one topic per
+        character, and a non-dict cast/episode entry must never
+        crash a later list/show/spark.
+        """
+        if not isinstance(d, dict):
+            raise ValueError("studio project record must be an object")
+        cast_raw = d.get("cast") or []
+        episodes_raw = d.get("episodes") or []
+        queue_raw = d.get("topic_queue") or []
+        if not isinstance(cast_raw, list) \
+                or not isinstance(episodes_raw, list) \
+                or not isinstance(queue_raw, list):
+            raise ValueError(
+                "project cast/episodes/topic_queue must be lists")
+        if not all(isinstance(t, str) for t in queue_raw):
+            raise ValueError("project topic_queue must hold strings")
+        return cls(
+            slug=_record_str(d, "slug", required=True),
+            name=_record_str(d, "name", required=True),
+            niche=_record_str(d, "niche", "did_you_know")
+            or "did_you_know",
+            style=_record_str(d, "style"),
+            voice=_record_str(d, "voice", "edge") or "edge",
+            footage=_record_str(d, "footage", "auto") or "auto",
+            music=_record_str(d, "music"),
+            channel=_record_str(d, "channel"),
+            schedule=_record_str(d, "schedule"),
+            cast=[CastMember.from_dict(c) for c in cast_raw],
+            topic_queue=list(queue_raw),
+            episodes=[Episode.from_dict(e) for e in episodes_raw],
+            created_at=_record_str(d, "created_at"),
+            updated_at=_record_str(d, "updated_at"))
 
     def episode(self, episode_id: str) -> Episode:
-        """Find an episode by id (or id prefix); raise KeyError."""
-        for ep in self.episodes:
-            if ep.id == episode_id or ep.id.startswith(episode_id):
-                return ep
+        """Find an episode by id (or unambiguous id prefix).
+
+        An empty id matches nothing (``startswith("")`` would
+        silently return the first episode); an ambiguous prefix
+        raises instead of posting/exporting the wrong episode.
+        """
+        if not isinstance(episode_id, str) or not episode_id.strip():
+            raise KeyError(
+                f"unknown episode {episode_id!r} in project {self.slug!r}")
+        episode_id = episode_id.strip()
+        exact = [ep for ep in self.episodes
+                 if isinstance(ep, Episode) and ep.id == episode_id]
+        if exact:
+            return exact[0]
+        matches = [ep for ep in self.episodes
+                   if isinstance(ep, Episode)
+                   and ep.id.startswith(episode_id)]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise KeyError(
+                f"episode prefix {episode_id!r} is ambiguous in "
+                f"project {self.slug!r} — use the full id")
         raise KeyError(f"unknown episode {episode_id!r} in project {self.slug!r}")
 
 
 class StudioStore:
     """JSON-per-project persistence under ``<root>/projects/<slug>/``."""
 
-    def __init__(self, root: str | os.PathLike = "") -> None:
-        self.root = Path(root) if root else DEFAULT_STUDIO_ROOT
+    def __init__(self, root: str | os.PathLike | None = "") -> None:
+        # Constructing the store creates nothing — reads on a fresh
+        # home stay reads; the first save() makes the directories.
+        if root is not None and not isinstance(root, (str, os.PathLike)):
+            raise TypeError("studio root must be a string or path")
+        self.root = (Path(root).expanduser()
+                     if root and str(root).strip()
+                     else default_studio_root())
         self.dir = self.root / "projects"
-        self.dir.mkdir(parents=True, exist_ok=True)
 
     def _path(self, slug: str) -> Path:
-        safe = re.sub(r"[^A-Za-z0-9_-]", "_", slug)
-        return self.dir / safe / "manifest.json"
+        # A slug is one path segment, never an escape: "../x" or
+        # "a/b" must not sanitise-collide with a real "___x"/"a_b"
+        # project, so anything outside the slug alphabet is an
+        # unknown project, not a rewritten one.
+        if not isinstance(slug, str) or not _SLUG_RE.match(slug.strip()):
+            raise FileNotFoundError(f"unknown studio project {slug!r}")
+        return self.dir / slug.strip() / "manifest.json"
 
     def save(self, project: StudioProject) -> Path:
         """Write (atomically) and return the manifest path."""
+        if not isinstance(project, StudioProject):
+            raise TypeError("save needs a StudioProject")
+        try:
+            p = self._path(project.slug)
+        except FileNotFoundError:
+            raise ValueError(
+                f"invalid studio project slug {project.slug!r}") from None
         project.updated_at = _utcnow()
-        p = self._path(project.slug)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(project.to_dict(), indent=2), encoding="utf-8")
@@ -293,21 +429,57 @@ class StudioStore:
     def list(self) -> list[StudioProject]:
         """All projects, newest first (skips corrupt manifests)."""
         projects = []
+        if not self.dir.is_dir():
+            return projects
         for p in sorted(self.dir.glob("*/manifest.json"), reverse=True):
             try:
                 projects.append(StudioProject.from_dict(
                     json.loads(p.read_text(encoding="utf-8"))))
-            except (OSError, ValueError):
+            except (OSError, ValueError, TypeError, KeyError):
                 continue
-        projects.sort(key=lambda pr: pr.created_at or "", reverse=True)
+        projects.sort(key=lambda pr: str(pr.created_at or ""),
+                      reverse=True)
         return projects
 
     def create(self, name: str, **fields: Any) -> StudioProject:
-        """Create a project; raise ValueError when the slug is taken."""
+        """Create a project; raise ValueError when the slug is taken.
+
+        Every field is validated before anything is written: an
+        empty/non-string name, an unknown field, or a non-string
+        render knob is refused here, never stored to crash a
+        later spark.
+        """
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("studio project needs a name")
+        known = {f for f in StudioProject.__dataclass_fields__} \
+            - {"slug", "name", "created_at", "updated_at"}
+        unknown = sorted(set(fields) - known)
+        if unknown:
+            raise ValueError(
+                f"unknown studio project field(s): {', '.join(unknown)}")
+        for key in ("niche", "style", "voice", "footage", "music",
+                    "channel", "schedule"):
+            if key in fields and fields[key] is not None \
+                    and not isinstance(fields[key], str):
+                raise ValueError(f"project {key} must be a string")
+            if key in fields and fields[key] is None:
+                fields.pop(key)
+        cast = fields.get("cast") or []
+        if not isinstance(cast, list) or not all(
+                isinstance(c, CastMember) for c in cast):
+            raise ValueError("project cast must be a list of CastMember")
+        queue = fields.get("topic_queue") or []
+        if not isinstance(queue, list) or not all(
+                isinstance(t, str) for t in queue):
+            raise ValueError("project topic_queue must hold strings")
+        episodes = fields.get("episodes") or []
+        if not isinstance(episodes, list) or not all(
+                isinstance(e, Episode) for e in episodes):
+            raise ValueError("project episodes must be a list of Episode")
         slug = slugify(name)
         if self._path(slug).exists():
             raise ValueError(f"studio project {slug!r} already exists")
-        project = StudioProject(slug=slug, name=name,
+        project = StudioProject(slug=slug, name=name.strip(),
                                 created_at=_utcnow(), **fields)
         self.save(project)
         _log.info("studio: created project %s (%s)", slug, name)
@@ -315,8 +487,12 @@ class StudioStore:
 
     def queue_topic(self, slug: str, topic: str) -> StudioProject:
         """Append an episode idea to a project's queue; returns it."""
+        if not isinstance(topic, str) or not topic.strip():
+            raise ValueError("queue_topic needs a topic")
         project = self.load(slug)
-        project.topic_queue.append(topic)
+        if not isinstance(project.topic_queue, list):
+            project.topic_queue = []
+        project.topic_queue.append(topic.strip())
         self.save(project)
         return project
 
@@ -329,7 +505,18 @@ class StudioStore:
         (:func:`resolve_cast_lock`), not here — a member may be
         cast before its reference image lands.
         """
+        if not isinstance(member, CastMember):
+            raise TypeError("add_cast needs a CastMember")
+        if not isinstance(member.name, str) or not member.name.strip():
+            raise ValueError("cast member needs a name")
+        for key in ("voice", "face_ref", "character_id"):
+            if not isinstance(getattr(member, key), str):
+                raise ValueError(f"cast member {key} must be a string")
+        member.name = member.name.strip()
+        member.voice = member.voice.strip() or "edge"
         project = self.load(slug)
+        if not isinstance(project.cast, list):
+            project.cast = []
         if member.face_ref:
             member.face_ref = str(
                 Path(member.face_ref).expanduser().resolve())
@@ -682,6 +869,47 @@ class StudioRunner:
         """
         rungs: dict[str, str] = {}
         notes: list[str] = []
+        # Validate before any mutation: a garbage publish target
+        # must never silently degrade to export-only, and a
+        # non-bool private ("false" is truthy) must never flip
+        # a public post private or the reverse.
+        if publish is not None and not isinstance(publish, str):
+            publish = str(publish)
+        publish = (publish or "").strip().lower()
+        if publish not in ("", "youtube"):
+            return {"ok": False,
+                    "project": project if isinstance(project, str)
+                    else getattr(project, "slug", ""),
+                    "episode_id": "", "job_id": "", "run_id": "",
+                    "video_path": "", "published": {},
+                    "rungs": {"publish": f"unknown publish target "
+                                         f"{publish!r}"},
+                    "notes": [f"unknown publish target {publish!r} — "
+                              "use publish='youtube' or leave it "
+                              "empty to export the file"]}
+        if not isinstance(private, bool):
+            return {"ok": False,
+                    "project": project if isinstance(project, str)
+                    else getattr(project, "slug", ""),
+                    "episode_id": "", "job_id": "", "run_id": "",
+                    "video_path": "", "published": {},
+                    "rungs": {"publish": "private must be true or false"},
+                    "notes": ["private must be true or false"]}
+        if topic is not None and not isinstance(topic, str):
+            return {"ok": False,
+                    "project": project if isinstance(project, str)
+                    else getattr(project, "slug", ""),
+                    "episode_id": "", "job_id": "", "run_id": "",
+                    "video_path": "", "published": {},
+                    "rungs": {"spark": "idea must be words"},
+                    "notes": ["the spark idea must be words"]}
+        if not isinstance(project, (str, StudioProject)):
+            return {"ok": False, "project": "", "episode_id": "",
+                    "job_id": "", "run_id": "", "video_path": "",
+                    "published": {},
+                    "rungs": {"project": "unknown project"},
+                    "notes": ["no studio project named — create it "
+                              "first (`animato new`)"]}
         if isinstance(project, str):
             try:
                 project = self.store.load(project)
@@ -698,8 +926,10 @@ class StudioRunner:
             with contextlib.suppress(FileNotFoundError):
                 project = self.store.load(project.slug)
         topic = (topic or "").strip()
-        if not topic and project.topic_queue:
-            topic = project.topic_queue[0]
+        queue = project.topic_queue \
+            if isinstance(project.topic_queue, list) else []
+        if not topic and queue and isinstance(queue[0], str):
+            topic = queue[0].strip()
         if not topic:
             return {"ok": False, "project": project.slug, "episode_id": "",
                     "job_id": "", "run_id": "", "video_path": "",
@@ -724,8 +954,9 @@ class StudioRunner:
                     "rungs": {"cast": f"failed: {lock_error}"},
                     "notes": [f"cast reference failed — fix this first: "
                               f"{lock_error}"]}
-        voice = (project.cast[0].voice if project.cast
-                 else project.voice) or "edge"
+        cast = project.cast if isinstance(project.cast, list) else []
+        voice = ((_member_field(cast[0], "voice") if cast
+                  else project.voice) or "edge")
         try:
             job = self.pipeline.plan(project.niche, topic, style=project.style,
                                      footage=project.footage, voice=voice,
@@ -791,7 +1022,9 @@ class StudioRunner:
         episode.video_path = result.final_path or ""
         episode.status = "ready"
         rungs["render"] = f"→ {episode.video_path}"
-        if project.topic_queue and project.topic_queue[0] == topic:
+        if isinstance(project.topic_queue, list) \
+                and project.topic_queue \
+                and project.topic_queue[0] == topic:
             project.topic_queue.pop(0)
         published: dict[str, Any] = {}
         if publish == "youtube":
@@ -820,7 +1053,11 @@ class StudioRunner:
     def publish_video(self, video_path: str, job: Any, *,
                       private: bool = False) -> dict[str, Any]:
         """Post a rendered video to YouTube (honest failure, never faked)."""
-        if not video_path or not Path(video_path).is_file():
+        if not isinstance(private, bool):
+            return {"ok": False,
+                    "reason": "private must be true or false"}
+        if not isinstance(video_path, str) or not video_path \
+                or not Path(video_path).is_file():
             return {"ok": False, "reason": f"no rendered video at {video_path!r}"}
         copy = _load_post_copy(self.pipeline, job)
         try:
@@ -840,6 +1077,13 @@ class StudioRunner:
                         episode_id: str, *, private: bool = False
                         ) -> dict[str, Any]:
         """Publish an already-rendered episode to YouTube."""
+        if not isinstance(private, bool):
+            return {"ok": False,
+                    "project": project if isinstance(project, str)
+                    else getattr(project, "slug", ""),
+                    "episode_id": episode_id
+                    if isinstance(episode_id, str) else "",
+                    "reason": "private must be true or false"}
         if isinstance(project, str):
             project = self.store.load(project)
         episode = project.episode(episode_id)
@@ -899,6 +1143,11 @@ class StudioRunner:
         Returns ``{"ok", "project", "path", "files", "topics",
         "cast"}`` or ``{"ok": False, "project", "reason"}``.
         """
+        if dest is not None and not isinstance(dest, (str, os.PathLike)):
+            return {"ok": False,
+                    "project": project if isinstance(project, str)
+                    else getattr(project, "slug", ""),
+                    "reason": "export dest must be a path"}
         slug = project if isinstance(project, str) else project.slug
         if isinstance(project, str):
             try:
