@@ -129,6 +129,15 @@ def build_daily_job_spec(*, seed: int = 17, hour: int = DEFAULT_HOUR,
                          window_days: float = DEFAULT_WINDOW_DAYS,
                          ) -> dict[str, Any]:
     """The daily job, as data.  Building a spec installs nothing."""
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise TypeError("seed must be an integer (0 honoured)")
+    if any(isinstance(v, bool) or not isinstance(v, int)
+           for v in (hour, minute)):
+        raise TypeError("hour and minute must be integers "
+                        "(0 honoured)")
+    if isinstance(window_days, bool) or not isinstance(
+            window_days, (int, float)) or window_days <= 0:
+        raise ValueError("window_days must be a positive number")
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         raise ValueError("hour must be 0-23 and minute 0-59")
     state = Path(state_dir) if state_dir else default_state_dir()
@@ -214,6 +223,11 @@ def install_schedule(spec: Mapping[str, Any], *,
     and writes only unit/snippet files there -- enabling the timer
     / installing the crontab line remains an operator step, so no
     real schedule is ever installed from here."""
+    if not isinstance(spec, Mapping):
+        raise TypeError("spec must be a mapping")
+    if not isinstance(apply, bool):
+        raise TypeError("apply must be a boolean "
+                        "('false' is never truthy)")
     units = render_systemd_units(spec)
     crontab = render_crontab_line(spec)
     filenames = [*units, f"{spec['name']}.crontab"]
@@ -269,6 +283,17 @@ def daily_run(*, seed: int = 17,
     """Execute one scheduled run: ladder + record-history + velocity
     alert.  Returns ``(payload, exit_code)``; exit 2 on any alert
     condition so the scheduler surfaces it."""
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise TypeError("seed must be an integer (0 honoured)")
+    if isinstance(window_days, bool) or not isinstance(
+            window_days, (int, float)) or window_days <= 0:
+        raise ValueError("window_days must be a positive number")
+    if missions is not None and (isinstance(missions, (str, bytes))
+                                 or not isinstance(missions, Sequence)
+                                 or any(not isinstance(m, str)
+                                        for m in missions)):
+        raise TypeError("missions must be a sequence of names "
+                        "(a bare string is never char-split)")
     state = Path(state_dir) if state_dir else default_state_dir()
     inputs = load_tech_radar_inputs(tech_radar_json, state_dir=state)
     kwargs: dict[str, Any] = {}

@@ -18,6 +18,9 @@
     schedule-install  installer plan, dry-run by default; --apply
                 --target-dir DIR writes unit/snippet files there
                 only -- never invokes crontab/systemctl
+    status|missions|store|health|proof|...  wave-269 parity query
+                actions (see nomorals.capability_ladder.query);
+                legacy verbs above keep their exact shapes
 """
 
 from __future__ import annotations
@@ -50,7 +53,91 @@ def _add_history_args(parser: argparse.ArgumentParser) -> None:
                         help="one tech-adoption lag sample; repeatable")
 
 
+_LEGACY = ("run", "gates", "live-proof", "velocity", "history",
+           "daily-run", "schedule-spec", "schedule-install")
+_PARITY = ("status", "home", "actions", "help", "specialists",
+           "capabilities", "missions", "mission", "provider_gate",
+           "claim_tiers", "verdicts", "store", "tech_radar",
+           "health", "stats", "run_mission", "record", "qa",
+           "proof", "command", "dispatch", "demo", "doctor")
+
+
+def _parity_main(argv: list[str]) -> int:
+    """Wave 269 parity actions via the query composition.
+
+    The local CLI is the owner-sovereign surface, so scoped
+    actions default to the local owner scope; --tenant/--owner
+    override. Legacy verbs keep their exact shapes in main()."""
+    from .query import (capability_ladder_query,
+                        format_capability_ladder_query)
+    parser = argparse.ArgumentParser(
+        prog="python -m nomorals.capability_ladder")
+    parser.add_argument("action", choices=list(_PARITY))
+    parser.add_argument("words", nargs="*",
+                        help="command/mission/missions: plain words")
+    for flag in ("text", "contains", "name", "missions"):
+        parser.add_argument(f"--{flag}", default="")
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--hour", type=int, default=None)
+    parser.add_argument("--minute", type=int, default=None)
+    parser.add_argument("--window-days", dest="window_days",
+                        type=float, default=None)
+    parser.add_argument("--stale-assumptions",
+                        dest="stale_assumptions", type=int,
+                        default=None)
+    parser.add_argument("--full", action="store_true",
+                        default=None)
+    parser.add_argument("--record-history", action="store_true",
+                        default=None)
+    parser.add_argument("--home", dest="root", default=None,
+                        help="NM_HOME root")
+    parser.add_argument("--state-dir", default=None,
+                        help="evolution state dir inside the home")
+    parser.add_argument("--tenant", dest="tenant_id",
+                        default="local-cli")
+    parser.add_argument("--owner", dest="owner_id",
+                        default="owner")
+    parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--offset", type=int, default=0)
+    parser.add_argument("--json-out", action="store_true")
+    args = parser.parse_args(argv)
+    fields = {}
+    for key, value in vars(args).items():
+        if key in ("action", "json_out", "words", "missions") \
+                or value in ("", None):
+            continue
+        fields[key] = value
+    if args.missions:
+        fields["missions"] = [m.strip() for m in
+                              args.missions.split(",") if m.strip()]
+    action = {"demo": "proof", "doctor": "health"}.get(
+        args.action, args.action)
+    if args.words:
+        if action in ("command", "dispatch"):
+            fields.setdefault("text", " ".join(args.words))
+        elif action in ("mission", "run_mission", "proof"):
+            fields.setdefault("name", args.words[0])
+        elif action == "missions":
+            fields.setdefault("contains", " ".join(args.words))
+        else:
+            print(f"{action} takes no positional words",
+                  file=sys.stderr)
+            return 2
+    out = capability_ladder_query(action, **fields)
+    if args.json_out:
+        print(json.dumps(out, indent=2, default=str))
+    else:
+        print(format_capability_ladder_query(out),
+              file=sys.stdout if out.get("ok") else sys.stderr)
+    return 0 if out.get("ok") else 1
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = list(argv) if argv is not None else sys.argv[1:]
+    if any(not isinstance(arg, str) for arg in argv):
+        raise TypeError("argv must be a sequence of strings")
+    if argv and argv[0] in _PARITY:
+        return _parity_main(argv)
     parser = argparse.ArgumentParser(prog="nomorals.capability_ladder")
     sub = parser.add_subparsers(dest="cmd", required=True)
 

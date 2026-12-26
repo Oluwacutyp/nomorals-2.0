@@ -82,6 +82,10 @@ from .daily import (DAILY_JOB, TICK_TOOL, ensure_daily_ladder,
                     run_daily_tick)
 from .schedule import (build_daily_job_spec, daily_run,
                        install_schedule, load_tech_radar_inputs)
+from .query import (CAPABILITY_LADDER_QUERY_ACTIONS,
+                    capability_ladder_is_write,
+                    capability_ladder_query,
+                    format_capability_ladder_query)
 from .variants import (HARDER_MISSIONS, MISSIONS, WAVE20_MISSIONS,
                        WAVE21_MISSIONS, WAVE23_MISSIONS,
                        WAVE24_MISSIONS, WAVE28_MISSIONS,
@@ -105,4 +109,7 @@ __all__ = [
     "DAILY_JOB", "TICK_TOOL", "ensure_daily_ladder",
     "ensure_daily_ladder_job", "register_daily_tick_tool",
     "run_daily_tick",
+    # wave 269 parity query
+    "CAPABILITY_LADDER_QUERY_ACTIONS", "capability_ladder_is_write",
+    "capability_ladder_query", "format_capability_ladder_query",
 ]

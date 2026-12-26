@@ -101,6 +101,24 @@ def run_ladder(seed: int = 17, root: Path | None = None,
     with the velocity verdict.  Default ``None`` records nothing --
     measuring must not silently write state.  Velocity never raises
     the claim ceiling."""
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise TypeError("seed must be an integer (0 honoured)")
+    if isinstance(missions, (str, bytes)) or not isinstance(
+            missions, Sequence) or not missions or any(
+            not isinstance(m, str) for m in missions):
+        raise TypeError("missions must be a non-empty sequence of "
+                        "mission names (a bare string is never "
+                        "char-split)")
+    unknown_missions = [m for m in missions if m not in MISSIONS]
+    if unknown_missions:
+        raise ValueError(f"unknown missions: {unknown_missions}")
+    if department_score is not None and (
+            isinstance(department_score, bool)
+            or not isinstance(department_score, (int, float))):
+        raise TypeError("department_score must be a number "
+                        "(0 honoured, weight 0)")
+    if not isinstance(keep_root, bool):
+        raise TypeError("keep_root must be a boolean")
     own_root = root is None
     root = Path(root) if root else Path(
         tempfile.mkdtemp(prefix="capability-ladder-"))

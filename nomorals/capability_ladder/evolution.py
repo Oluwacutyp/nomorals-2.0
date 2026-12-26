@@ -59,8 +59,11 @@ def default_state_dir(nm_home: Path | str | None = None,
                       env: Mapping[str, str] | None = None) -> Path:
     """``<NM_HOME>/state/capability_ladder`` (NM_HOME passed in, else
     from env, else ``~/.nomorals`` -- the repo-wide convention)."""
-    if nm_home:
-        home = Path(nm_home).expanduser()
+    if nm_home is not None and not isinstance(
+            nm_home, (str, os.PathLike)):
+        raise TypeError("nm_home must be a path string")
+    if nm_home and str(nm_home).strip():
+        home = Path(str(nm_home).strip()).expanduser()
     else:
         env = os.environ if env is None else env
         raw = (env.get("NM_HOME") or "").strip()
@@ -73,8 +76,11 @@ def ledger_path(state_dir: Path | str | None = None,
     """Resolve the ledger file: an explicit ``.jsonl`` path is used
     as-is, an explicit dir gets the canonical filename inside it,
     otherwise the NM_HOME state dir."""
-    if state_dir:
-        path = Path(state_dir).expanduser()
+    if state_dir is not None and not isinstance(
+            state_dir, (str, os.PathLike)):
+        raise TypeError("state_dir must be a path string")
+    if state_dir and str(state_dir).strip():
+        path = Path(str(state_dir).strip()).expanduser()
         return path if path.suffix == ".jsonl" else path / LEDGER_FILENAME
     return default_state_dir(nm_home) / LEDGER_FILENAME
 
@@ -91,6 +97,9 @@ def _entry_hash(entry: Mapping[str, Any]) -> str:
 
 
 def _score(value: Any, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise EvolutionError(f"report field {field} is not numeric: "
+                             f"{value!r}")
     try:
         score = float(value)
     except (TypeError, ValueError):
@@ -128,6 +137,23 @@ def entry_from_report(report: Mapping[str, Any], *,
                 f"mission entry missing name/held-out score: {name!r}")
         mission_scores[str(name)] = _score(held["score"], f"{name}.score")
         mission_passed[str(name)] = bool(mission.get("passed_heldout"))
+    if adoption_lags_days is not None and (
+            isinstance(adoption_lags_days, (str, bytes))
+            or not isinstance(adoption_lags_days, Sequence)
+            or any(isinstance(x, bool)
+                   or not isinstance(x, (int, float))
+                   for x in adoption_lags_days)):
+        raise EvolutionError("adoption_lags_days must be a sequence "
+                             "of numbers (a bare string is never "
+                             "char-split)")
+    if stale_assumptions is not None and (
+            isinstance(stale_assumptions, bool)
+            or not isinstance(stale_assumptions, int)):
+        raise EvolutionError("stale_assumptions must be an integer")
+    if recorded_at is not None and (
+            isinstance(recorded_at, bool)
+            or not isinstance(recorded_at, (int, float))):
+        raise EvolutionError("recorded_at must be epoch seconds")
     lags = ([round(float(x), 4) for x in adoption_lags_days]
             if adoption_lags_days is not None else None)
     if lags is not None and any(x < 0 for x in lags):
@@ -176,8 +202,11 @@ def load_history(state_dir: Path | str | None = None,
             try:
                 entry = json.loads(line)
                 if not isinstance(entry, dict) or \
-                        "recorded_at" not in entry or \
-                        "mission_scores" not in entry:
+                        isinstance(entry.get("recorded_at"), bool) or \
+                        not isinstance(entry.get("recorded_at"),
+                                       (int, float)) or \
+                        not isinstance(entry.get("mission_scores"),
+                                       dict):
                     raise ValueError("not a history entry")
             except (ValueError, TypeError) as exc:
                 corrupt.append({"line": lineno, "error": str(exc)[:200]})
@@ -277,8 +306,28 @@ def velocity_report(state_dir: Path | str | None = None, *,
     ``stale_assumptions`` / ``adoption_lags_days`` override the latest
     recorded inputs when the caller (tech radar) has fresher ones.
     """
+    if isinstance(window_days, bool) or not isinstance(
+            window_days, (int, float)):
+        raise EvolutionError("window_days must be a number")
     if window_days <= 0:
         raise EvolutionError("window_days must be positive")
+    if now is not None and (isinstance(now, bool)
+                            or not isinstance(now, (int, float))):
+        raise EvolutionError("now must be epoch seconds")
+    if stale_assumptions is not None and (
+            isinstance(stale_assumptions, bool)
+            or not isinstance(stale_assumptions, int)
+            or stale_assumptions < 0):
+        raise EvolutionError("stale_assumptions must be an "
+                             "integer >= 0")
+    if adoption_lags_days is not None and (
+            isinstance(adoption_lags_days, (str, bytes))
+            or not isinstance(adoption_lags_days, Sequence)
+            or any(isinstance(x, bool)
+                   or not isinstance(x, (int, float)) or x < 0
+                   for x in adoption_lags_days)):
+        raise EvolutionError("adoption_lags_days must be a "
+                             "sequence of numbers >= 0")
     corrupt: list[dict[str, Any]] = []
     path: str | None = None
     if entries is None:

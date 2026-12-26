@@ -675,6 +675,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/meta", "devon_meta"),
     ("GET", "/v1/devon/system-profile", "devon_system_profile"),
     ("POST", "/v1/devon/system-profile", "devon_system_profile"),
+    ("GET", "/v1/devon/capability-ladder", "devon_capability_ladder"),
+    ("POST", "/v1/devon/capability-ladder", "devon_capability_ladder"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -966,6 +968,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/meta": "Meta scan/reconcile/snapshot/qa/proof/command/dispatch + entries/find/verify/status_counts/health/metrics/learning/store/diff scoped reads (JSON {action, text, contains, keyword, status, full, workers, scan_limit, tenant_id, owner_id, limit, offset}; keyword/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false types named, workers=0 unlimited and scan_limit=0 truncated honoured, full-tree scan expensive and bounded by scan_limit, symlinked/corrupt snapshot refused/unavailable never emptied or overwritten)",
     "GET /v1/devon/system-profile": "System-profile status/home/actions/help/specialists/capabilities catalog reads paged (?action=specialists&limit=2; catalog reads create nothing and trigger no detect/scan, reply/items stripped on GET, counts only, provenance system_profile organ, no path/text echoed)",
     "POST /v1/devon/system-profile": "System-profile refresh/invalidate/qa/proof/command/dispatch + show/line/gaps/cached/live/apps/pipeline/health/metrics/learning/targets/stats/audit/history/store scoped reads (JSON {action, text, contains, query, configured_kind, public_ip, full, workers, max_age_s, probe_timeout_s, tenant_id, owner_id, limit, offset}; filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, workers=0 unlimited, max_age_s=0 always revalidate and probe_timeout_s=0 no budget honoured, offline unless public_ip true, hostname/IP/serial/path identity stripped, symlinked/corrupt ledger refused/unavailable never emptied or overwritten)",
+    "GET /v1/devon/capability-ladder": "Capability-ladder status/home/actions/help/specialists/capabilities catalog reads paged (?action=specialists&limit=2; catalog reads create nothing and run no mission, reply/items stripped on GET, counts only, provenance capability_ladder organ, no path/text echoed)",
+    "POST /v1/devon/capability-ladder": "Capability-ladder run/run_mission/record/daily_run/schedule_install/qa/proof/command/dispatch + missions/mission/gates/provider_gate/live_proof/claim_tiers/verdicts/velocity/history/store/schedule_spec/tech_radar/health/stats scoped reads (JSON {action, text, contains, name, missions, seed, hour, minute, window_days, stale_assumptions, adoption_lags_days, department_score, provider_probe, live_proof_records, record_history, full, apply, tenant_id, owner_id, limit, offset}; filters/probe records/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, seed/hour/minute/stale 0 honoured, local scores never minted as live capability without fresh live provider+deployment+surface proof, symlinked/corrupt ledger refused/unavailable never emptied or overwritten)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -13313,6 +13317,60 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "system_profile_failed"), str(out.get("error") or "system_profile failed")[:400])
         return 200, "application/json", _json_bytes(_system_profile_public(out, include_content=is_post))
 
+    def h_devon_capability_ladder(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.capability_ladder.query import (
+            GET_READS, capability_ladder_is_write,
+            capability_ladder_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","contains","query","name","mission","missions","seed","hour","minute","window_days","stale_assumptions","adoption_lags_days","department_score","provider_probe","live_proof_records","record_history","full","apply","now","tenant_id","owner_id","actor_id","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if capability_ladder_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"capability_ladder {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("seed", None), ("hour", None), ("minute", None), ("stale_assumptions", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ("window_days", "department_score", "now"):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action","limit","offset","seed","hour","minute","stale_assumptions","window_days","department_score","now"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = capability_ladder_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "capability_ladder_failed"), str(out.get("error") or "capability_ladder failed")[:400])
+        return 200, "application/json", _json_bytes(_capability_ladder_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -14685,6 +14743,32 @@ def _system_profile_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_system_profile_public(item, include_content=include_content) for item in value]
+    return value
+
+def _capability_ladder_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("home", "root", "path", "state_dir",
+                       "target_dir", "ledger_path", "work_root",
+                       "tenant_id", "owner_id", "api_key",
+                       "secret", "token", "password",
+                       "authorization", "provider", "model",
+                       "environment", "version", "surface",
+                       "account_label", "evidence_sha256"):
+                continue
+            if not include_content and key in ("reply", "items",
+                    "mission_detail", "gates",
+                    "provider_gate", "live_proof", "velocity",
+                    "store", "schedule_spec", "schedule_install",
+                    "tech_radar", "health", "baseline", "totals",
+                    "report", "daily_run", "evolution",
+                    "commands", "surfaces"):
+                continue
+            out[key] = _capability_ladder_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_capability_ladder_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:

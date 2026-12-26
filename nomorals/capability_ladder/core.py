@@ -196,6 +196,13 @@ def provider_gate(probe: Mapping[str, Any] | None = None,
     Anything else -- mock, local policy, stale probe, bare env var --
     is ``unverified`` and caps every claim at local-slice level.
     """
+    if probe is not None and not isinstance(probe, Mapping):
+        raise TypeError("probe must be a mapping or None")
+    if env is not None and not isinstance(env, Mapping):
+        raise TypeError("env must be a mapping or None")
+    if now is not None and (isinstance(now, bool)
+                            or not isinstance(now, (int, float))):
+        raise TypeError("now must be epoch seconds (a number)")
     env = os.environ if env is None else env
     now = time.time() if now is None else now
     present = [n for n in PROVIDER_ENV_NAMES if env.get(n)]
@@ -208,8 +215,11 @@ def provider_gate(probe: Mapping[str, Any] | None = None,
         "reason": "no live provider probe; local/mock execution only",
     }
     if probe:
-        fresh = 0 <= now - float(probe.get("checked_at", 0)) <= PROBE_FRESH_SECONDS
-        if probe.get("ok") and probe.get("provider") and probe.get("model") and fresh:
+        checked = probe.get("checked_at")
+        fresh = (isinstance(checked, (int, float))
+                 and not isinstance(checked, bool)
+                 and 0 <= now - float(checked) <= PROBE_FRESH_SECONDS)
+        if probe.get("ok") is True and probe.get("provider") and probe.get("model") and fresh:
             gate.update(status="verified_live", provider=probe["provider"],
                         model=probe["model"], claim_ceiling="live_capability",
                         reason="fresh live probe record supplied")

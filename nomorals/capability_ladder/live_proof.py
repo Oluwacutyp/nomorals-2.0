@@ -83,6 +83,9 @@ def validate_probe_record(kind: str, record: Any,
                           now: float | None = None) -> dict[str, Any]:
     """Validate one probe record.  Returns a verdict dict; ``valid``
     is True only for a fresh, live-sourced, secret-free success."""
+    if now is not None and (isinstance(now, bool)
+                            or not isinstance(now, (int, float))):
+        raise TypeError("now must be epoch seconds (a number)")
     now = time.time() if now is None else now
     reasons: list[str] = []
     if kind not in REQUIRED_FIELDS:
@@ -118,7 +121,8 @@ def validate_probe_record(kind: str, record: Any,
             reasons.append(
                 f"stale:{int(age)}s_old_max_{FRESH_SECONDS[kind]}s")
     latency = record.get("latency_ms")
-    if latency is not None and (not isinstance(latency, (int, float))
+    if latency is not None and (isinstance(latency, bool)
+                                or not isinstance(latency, (int, float))
                                 or latency < 0):
         reasons.append("latency_ms_invalid")
     verdict: dict[str, Any] = {
@@ -165,6 +169,15 @@ def validate_live_proof(records: Mapping[str, Any] | Sequence[Any] | None = None
     is valid.  Invalid records are reported with reasons and never
     raise the ceiling.
     """
+    if records is not None and (isinstance(records, (str, bytes))
+                                or not isinstance(
+                                    records, (Mapping, Sequence))):
+        raise TypeError("records must be a mapping or a sequence "
+                        "of records (a bare string is never "
+                        "char-split)")
+    if now is not None and (isinstance(now, bool)
+                            or not isinstance(now, (int, float))):
+        raise TypeError("now must be epoch seconds (a number)")
     now = time.time() if now is None else now
     grouped = _normalise(records)
     kinds: dict[str, Any] = {}

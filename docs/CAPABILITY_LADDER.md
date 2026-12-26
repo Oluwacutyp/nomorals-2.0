@@ -173,3 +173,27 @@ and `daily-run` itself — record-history plus tech-radar stale/lag
 inputs when present (absent recorded as absent, never invented),
 velocity alert file + exit 2 on any non-evolving verdict. Full
 detail: `git history`.
+
+## Parity surface (wave 269)
+
+`GET/POST /v1/devon/capability-ladder`,
+`python -m nomorals.capability_ladder <action>` and `nm ladder`
+delegate to `nomorals.capability_ladder.query` — catalog reads
+paged, create-nothing and mission-free (counts only),
+mission/gate/ledger content, filters, supplied probe records and
+writes (run/run_mission/record/daily_run/schedule_install/qa/
+proof) POST-only behind tenant+owner, garbage/`"false"`/
+bare-string/falsy-zero types named (seed/hour/minute/
+stale_assumptions 0 honoured), path/provider/model/surface/
+account/evidence identity stripped, symlinked/corrupt ledger
+refused/unavailable for recording and never emptied or
+overwritten (scoped `store`/`history`/`velocity` name the
+damage). Local scores are never minted as live capability: the
+ceiling rises only on fresh live provider+deployment+surface
+probe records. Legacy CLI verbs run/gates/live-proof/velocity/
+history/daily-run/schedule-spec/schedule-install keep their
+exact shapes. No chat/brain tool surface exists for this organ,
+so none was invented.
+
+Tests: `tests/test_capability_ladder_query.py` (wave 269) plus
+the wave-17/19/20/21 ladder suites.
