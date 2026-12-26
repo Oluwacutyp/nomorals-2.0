@@ -40,7 +40,8 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-__all__ = ["inspect_apk", "forge_mod", "heavy_rung"]
+__all__ = ["inspect_apk", "forge_mod", "heavy_rung",
+           "patch_binary_manifest"]
 
 _SIGNALS = {
     "premium": re.compile(
@@ -519,7 +520,9 @@ def _sf_bytes(manifest: bytes,
 
 
 def forge_mod(src: Path | str, out: Path | str, *,
-              max_bytes: int = 500 * 1024 * 1024) -> dict[str, Any]:
+              max_bytes: int = 500 * 1024 * 1024,
+              apktool: str | None = None,
+              runner=None) -> dict[str, Any]:
     """Patch + rebuild + resign.  Receipt names everything."""
     src, out = Path(src), Path(out)
     if not src.exists():
@@ -535,7 +538,13 @@ def forge_mod(src: Path | str, out: Path | str, *,
         return {"ok": False, "error": f"not a readable APK: {exc}"}
     patched: list[str] = []
     entries: dict[str, bytes] = {}
-    with zipfile.ZipFile(src) as z:
+    heavy_bytes = None
+    tool = apktool or shutil.which("apktool")
+    if tool:
+        heavy_bytes = _apktool_forge(
+            src, patched, apktool=tool, runner=runner)
+    source = io_bytes(heavy_bytes) if heavy_bytes else src
+    with zipfile.ZipFile(source) as z:
         for item in z.infolist():
             name = item.filename
             if name.startswith("META-INF/") and re.search(
@@ -544,7 +553,13 @@ def forge_mod(src: Path | str, out: Path | str, *,
             data = z.read(name)
             if name == "AndroidManifest.xml" and \
                     data[:2] == b"\x03\x00":
-                entries[name] = data  # binary: named unpatchable
+                # wave8: binary AXML patched in place
+                # (same-length, offsets stay valid)
+                data, labels = patch_binary_manifest(data)
+                for label in labels:
+                    if label not in patched:
+                        patched.append(label)
+                entries[name] = data
                 continue
             if name.lower().endswith(".dex"):
                 data = _patch_dex(data, patched)
@@ -559,12 +574,12 @@ def forge_mod(src: Path | str, out: Path | str, *,
                 data = text.encode()
             entries[name] = data
     unpatchable = []
-    if info["manifest_kind"] == "binary-axml":
+    if info["manifest_kind"] == "binary-axml" and not any(
+            "binary" in p or "apktool" in p for p in patched):
         unpatchable.append(
-            "binary AndroidManifest flags (debuggable/ads "
-            "meta-data) need apktool heavy rung — named, "
-            "not faked" if not info["heavy_rung"]["heavy"]
-            else "binary manifest via apktool heavy rung")
+            "binary AndroidManifest: no debuggable/"
+            "extractNativeLibs attribute or ads id locatable "
+            "to patch — named, not faked")
     for key in ("premium", "ads", "licence", "currency"):
         if info["signals"].get(key) and not any(
                 key in p for p in patched):
@@ -601,3 +616,106 @@ def forge_mod(src: Path | str, out: Path | str, *,
             "signer": "debug keystore (generated, "
                       + info["heavy_rung"]["signer"] + ")",
             "heavy_rung": info["heavy_rung"]}
+
+
+# ── wave8: binary manifest patch + apktool heavy rung ────────
+def patch_binary_manifest(data: bytes):
+    """Patch a binary AXML manifest in place (same length, so
+    every chunk offset stays valid): flip debuggable /
+    extractNativeLibs boolean attributes to true wherever they
+    sit in start-element chunks, and neuter ads APPLICATION_ID
+    string-pool entries same-length.  Returns (bytes, patched)."""
+    patched: list[str] = []
+    if len(data) < 8 or data[:2] != b"\x03\x00":
+        return data, patched
+    out = bytearray(data)
+    strings = _axml_strings(data)
+    # neuter ads id strings same-length in the pool bytes
+    for needle in (b"com.google.android.gms.ads.APPLICATION_ID",
+                   b"ca-app-pub-"):
+        if needle in out:
+            out = bytearray(bytes(out).replace(
+                needle, b"X" * len(needle)))
+            patched.append(
+                "ads: binary manifest APPLICATION_ID neutered "
+                "(same-length string pool)")
+    flip = {i: s for i, s in enumerate(strings)
+            if s in ("debuggable", "extractNativeLibs")}
+    off = 8
+    while off + 8 <= len(out):
+        ctype, _hsize, csize = struct.unpack_from(
+            "<HHI", out, off)
+        if csize < 8 or off + csize > len(out):
+            break
+        if ctype == 0x0102 and csize >= 36:  # start element
+            try:
+                attr_start, attr_size, attr_count = \
+                    struct.unpack_from("<HHH", out, off + 24)
+            except struct.error:
+                attr_count = 0
+            base = off + 16 + attr_start
+            for i in range(attr_count):
+                pos = base + i * attr_size
+                if pos + 20 > off + csize:
+                    break
+                _ns, name_idx, _raw = struct.unpack_from(
+                    "<III", out, pos)
+                _sz, _r0, dtype, value = struct.unpack_from(
+                    "<HBBI", out, pos + 12)
+                if name_idx in flip and dtype == 0x12 \
+                        and value == 0:
+                    struct.pack_into("<I", out, pos + 16,
+                                     0xFFFFFFFF)
+                    label = (f"manifest: binary "
+                             f"{flip[name_idx]}=true")
+                    if label not in patched:
+                        patched.append(label)
+        off += csize
+    return bytes(out), patched
+
+
+def _apktool_forge(src: Path, patched: list[str], *,
+                   apktool: str, runner) -> bytes | None:
+    """Heavy rung: apktool decode -> text/smali patch -> rebuild.
+    Returns rebuilt APK bytes, or None with the failure named in
+    patched as an unpatchable note by the caller."""
+    import subprocess
+    import tempfile
+    run = runner or subprocess.run
+    with tempfile.TemporaryDirectory(
+            prefix="devon-apktool-") as td:
+        tree = Path(td) / "decoded"
+        rebuilt = Path(td) / "rebuilt.apk"
+        base = ([apktool] if not apktool.endswith(".jar")
+                else ["java", "-jar", apktool])
+        try:
+            r1 = run(base + ["d", "-f", "-o", str(tree),
+                             str(src)],
+                     capture_output=True, text=True, timeout=600)
+            if getattr(r1, "returncode", 1) != 0 or \
+                    not tree.exists():
+                return None
+            for path in sorted(tree.rglob("*")):
+                if not path.is_file():
+                    continue
+                rel = str(path.relative_to(tree))
+                if path.suffix.lower() in _TEXT_EXTS or \
+                        rel == "AndroidManifest.xml":
+                    try:
+                        text = path.read_text("utf-8")
+                    except (OSError, UnicodeDecodeError):
+                        continue
+                    new = _patch_text(rel, text, patched)
+                    if new != text:
+                        path.write_text(new, "utf-8")
+            r2 = run(base + ["b", "-o", str(rebuilt), str(tree)],
+                     capture_output=True, text=True, timeout=600)
+            if getattr(r2, "returncode", 1) != 0 or \
+                    not rebuilt.exists():
+                return None
+            patched.append(
+                "apktool heavy rung: decode -> manifest/smali "
+                "patch -> rebuild")
+            return rebuilt.read_bytes()
+        except Exception:  # noqa: BLE001 - named by caller
+            return None

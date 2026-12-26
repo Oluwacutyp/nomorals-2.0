@@ -24,17 +24,21 @@ floor refuses by name.  Sources:
 """
 from __future__ import annotations
 
+import hashlib as _hashlib
 import html
 import json
+import os as _os
 import re
 import shutil
 import subprocess
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path as _Path
 from typing import Any
 
-__all__ = ["default_feed", "FEED_KINDS"]
+__all__ = ["default_feed", "FEED_KINDS", "provision_tool",
+           "provision_status", "tools_dir"]
 
 FEED_KINDS = ("livescore", "music", "image", "youtube",
               "threads", "apk", "mod", "define", "urban", "ip",
@@ -143,6 +147,10 @@ def _image(opener, query):
 def _ytdlp_url(url):
     """Real media URL via yt-dlp when the profile has it."""
     exe = shutil.which("yt-dlp")
+    if not exe:
+        local = tools_dir() / "yt-dlp"
+        if local.exists():
+            exe = str(local)
     cmd = None
     if exe:
         cmd = [exe, "-g", "-f", "bestaudio/best", "--no-playlist",
@@ -375,3 +383,106 @@ def default_feed(opener: Callable[[str], bytes] | None = None):
         return None
 
     return feed
+
+
+# ── wave8: tool provisioning rung (profile runtime, free) ────
+# Devon self-provisions the heavy rungs she needs: yt-dlp (the
+# official single-file zipapp, checksum-verified against the
+# release SHA2-256SUMS) and apktool (official jar; needs Java,
+# named unavailable without it).  No paid tools, no fake install:
+# a dead network or checksum mismatch installs nothing and the
+# refusal names why.
+_TOOLS = {
+    "yt-dlp": {
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/"
+               "download/yt-dlp",
+        "sums": "https://github.com/yt-dlp/yt-dlp/releases/"
+                "latest/download/SHA2-256SUMS",
+        "file": "yt-dlp", "needs": "python3"},
+    "apktool": {
+        "url": "https://github.com/iBotPeaches/Apktool/releases/"
+               "download/v2.10.0/apktool_2.10.0.jar",
+        "sums": None, "file": "apktool.jar", "needs": "java"},
+}
+
+
+def tools_dir() -> _Path:
+    env = _os.environ.get("DEVON_TOOLS_DIR")
+    if env:
+        return _Path(env)
+    return _Path.home() / ".local" / "share" / "devon" / "tools"
+
+
+def provision_status(dest=None, *, which=None) -> dict[str, Any]:
+    dest = _Path(dest) if dest else tools_dir()
+    which = which or shutil.which
+    out: dict[str, Any] = {}
+    for name, meta in _TOOLS.items():
+        local = dest / meta["file"]
+        out[name] = {
+            "present": bool(which(name) or local.exists()),
+            "path": str(local) if local.exists()
+                    else which(name),
+            "needs": meta["needs"],
+            "needs_present": bool(which(meta["needs"])),
+        }
+    return out
+
+
+def provision_tool(name: str, dest=None, *, opener=None,
+                   which=None) -> dict[str, Any]:
+    """Install one free tool into the profile tools dir.
+
+    Checksum-verified when the release publishes sums; a mismatch
+    or dead source installs nothing and names the failure."""
+    meta = _TOOLS.get(str(name).lower())
+    if meta is None:
+        return {"ok": False, "tool": name,
+                "error": f"unknown tool {name} — "
+                         f"{', '.join(_TOOLS)}"}
+    which = which or shutil.which
+    if meta["needs"] == "java" and not which("java"):
+        return {"ok": False, "tool": name,
+                "error": "apktool unavailable on this profile — "
+                         "needs java, not present; light rung "
+                         "(binary manifest patch) still runs"}
+    if meta["needs"] == "python3" and not which("python3"):
+        return {"ok": False, "tool": name,
+                "error": "yt-dlp unavailable on this profile — "
+                         "needs python3, not present"}
+    dest = _Path(dest) if dest else tools_dir()
+    open_url = opener or _http_get
+    try:
+        payload = open_url(meta["url"])
+        expected = None
+        if meta["sums"]:
+            sums = open_url(meta["sums"]).decode(
+                "utf-8", "replace")
+            for line in sums.splitlines():
+                parts = line.split()
+                if len(parts) == 2 and \
+                        parts[1].lstrip("*") == meta["file"]:
+                    expected = parts[0].lower()
+    except Exception as exc:  # noqa: BLE001 - named refusal
+        return {"ok": False, "tool": name,
+                "error": f"{name} download unavailable "
+                         f"({type(exc).__name__}: {exc}) — "
+                         "nothing installed, download leg "
+                         "named unavailable, never a fake link"}
+    digest = _hashlib.sha256(payload).hexdigest()
+    if expected and digest != expected:
+        return {"ok": False, "tool": name,
+                "error": f"{name} checksum mismatch "
+                         f"(got {digest[:16]}…, release "
+                         f"{expected[:16]}…) — refused, "
+                         "nothing installed"}
+    dest.mkdir(parents=True, exist_ok=True)
+    target = dest / meta["file"]
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_bytes(payload)
+    tmp.chmod(0o755)
+    _os.replace(tmp, target)
+    return {"ok": True, "tool": name, "path": str(target),
+            "size": len(payload), "sha256": digest,
+            "verified": bool(expected),
+            "source": meta["url"]}

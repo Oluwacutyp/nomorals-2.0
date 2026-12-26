@@ -18550,6 +18550,10 @@ class PartnerRuntime(
                     "arena_floor_upgrade",
                     "arena_floor_bridgequeue",
                     "arena_floor_councilspend",
+                    "arena_floor_dashboard",
+                    "arena_floor_landmap",
+                    "arena_floor_bridgedrain",
+                    "arena_floor_provision",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",

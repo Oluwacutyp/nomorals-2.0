@@ -431,7 +431,11 @@ WAVE7_COMMANDS = (
     "antigroupstatus", "antiviewchannel", "sellplot",
     "giftplot", "upgrade", "bridgequeue", "councilspend",
 )
-FLOOR_COMMANDS = FLOOR_COMMANDS + WAVE6_COMMANDS + WAVE7_COMMANDS
+WAVE8_COMMANDS = (
+    "dashboard", "landmap", "bridgedrain", "provision",
+)
+FLOOR_COMMANDS = (FLOOR_COMMANDS + WAVE6_COMMANDS
+                  + WAVE7_COMMANDS + WAVE8_COMMANDS)
 
 
 # ── wave5 census data ────────────────────────────────────────
@@ -627,6 +631,17 @@ _HELP_CATS["land"] = _HELP_CATS["land"][0], (
         "sellplot", "giftplot", "upgrade", "taxes"))
 _HELP_CATS["combat"] = _HELP_CATS["combat"][0], (
     _HELP_CATS["combat"][1] + ("heist",))
+_HELP_CATS["economy"] = _HELP_CATS["economy"][0], (
+    _HELP_CATS["economy"][1] + ("dashboard",))
+_HELP_CATS["land"] = _HELP_CATS["land"][0], (
+    _HELP_CATS["land"][1] + ("landmap",))
+_HELP_CATS["admin"] = _HELP_CATS["admin"][0], (
+    _HELP_CATS["admin"][1] + ("bridgedrain", "provision"))
+_HELP_DESC.update({
+    "dashboard": "Citizen dashboard: money/land/tier/benefits",
+    "landmap": "Land map by district + country",
+    "bridgedrain": "Execute bridge queue via bridge (admin)",
+    "provision": "Provision free tools: yt-dlp/apktool"})
 _HELP_DESC.update({
     "heist": "City heist, odds/heat before commit",
     "taxes": "Taxes + fines cleared, split receipt",
@@ -1012,6 +1027,13 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
         return "daily", []
     if low in ("show help", "help menu", "commands"):
         return "help", []
+    if re.search(r"\b(my\s+)?dashboard\b", low):
+        return "dashboard", []
+    if re.search(r"\bland\s*map\b|\bmap\s+my\s+land\b", low):
+        return "landmap", []
+    m = re.search(r"\bprovision\s+(yt-?dlp|apktool)\b", low)
+    if m:
+        return "provision", [m.group(1).replace("ytdlp", "yt-dlp")]
     if re.search(r"\b(make|forge|create)\b.*\bmod\b", low) \
             or low in ("modmake", "forge"):
         parts = raw.split()
@@ -1082,7 +1104,8 @@ class Floor:
                  score_fn: Callable[[str], Any] | None = None,
                  feed_fn: Callable[[str, str], Any] | None
                  = None,
-                 economy: Any = None) -> None:
+                 economy: Any = None,
+                 bridge_executor: Callable | None = None) -> None:
         self.data_dir = Path(data_dir)
         self._price_fn = price_fn or _live_prices
         self._cacheable = price_fn is None
@@ -1094,6 +1117,7 @@ class Floor:
         self._score_fn = score_fn
         self._feed_fn = feed_fn
         self._economy = economy
+        self._bridge_executor = bridge_executor
 
     def bind_economy(self, economy: Any) -> None:
         """Unify floor wallet onto canonical GroupEconomy:
@@ -1673,7 +1697,11 @@ class Floor:
             return self._no("buy", ".buy gun|vest|drone|"
                             "bodyguard|nuke|bunker|insurance|"
                             "safe|penthouse|mansion|rod|pickaxe")
-        price = self._price(state, item, now)
+        list_price = self._price(state, item, now)
+        benefit_discount = int(
+            list_price * self._benefits(player)
+            ["shop_discount_pct"] / 100)
+        price = list_price - benefit_discount
         if price > player["wallet"]:
             return self._no(
                 "buy", f"₦{price:,} needed, wallet "
@@ -1702,6 +1730,8 @@ class Floor:
             f"{SHOP[item]['name']} ₦{price:,} · wallet "
             f"₦{player['wallet']:,}",
             {"item": item, "price": price,
+             "list_price": list_price,
+             "benefit_discount": benefit_discount,
              "wallet": player["wallet"]})
 
     # ── land / build / rent / tax ────────────────────────────
@@ -1937,6 +1967,9 @@ class Floor:
                  "property_tax_due": player["property_tax_due"],
                  "council_pool": state["council_pool"]})
         gross = int(daily * days)
+        rent_bonus = int(gross * self._benefits(player)
+                         ["rent_bonus_pct"] / 100)
+        gross += rent_bonus
         citizen_tax = round(gross * _CITIZEN_TAX)
         net = gross - citizen_tax
         accrued = round(gross * _PROPERTY_TAX)
@@ -1961,6 +1994,7 @@ class Floor:
             f"₦{player['property_tax_due']:,} (.paytax, "
             f"{_TAX_GRACE_DAYS}-day grace then penalties)",
             {"collected": net, "gross": gross,
+             "benefit_bonus": rent_bonus,
              "citizen_tax": citizen_tax, "net": net,
              "daily": int(daily), "days": days,
              "monopoly_sets": monopoly,
@@ -2944,21 +2978,35 @@ class Floor:
         return amount, None
 
     def _cmd_daily(self, state, player, member, args, *, role, now):
-        amount, left = self._claim(player, "daily", 5000, 86400, now)
+        bonus = int(5000 * self._benefits(player)
+                    ["daily_bonus_pct"] / 100)
+        amount, left = self._claim(
+            player, "daily", 5000 + bonus, 86400, now)
         if amount is None:
             return self._no("daily", f"🎁 Daily already claimed — {left} left")
-        return self._ok("daily", f"🎁 Daily +₦{amount:,} · wallet ₦{player['wallet']:,}",
-                        {"amount": amount, "wallet": player["wallet"]})
+        return self._ok(
+            "daily",
+            f"🎁 Daily +₦{amount:,} · wallet ₦{player['wallet']:,}"
+            + (f" (tier/VIP bonus +₦{bonus:,})" if bonus else ""),
+            {"amount": amount, "benefit_bonus": bonus,
+             "wallet": player["wallet"]})
 
     def _cmd_claim(self, state, player, member, args, *, role, now):
         return self._cmd_daily(state, player, member, args, role=role, now=now)
 
     def _cmd_weekly(self, state, player, member, args, *, role, now):
-        amount, left = self._claim(player, "weekly", 40000, 7 * 86400, now)
+        bonus = int(40000 * self._benefits(player)
+                    ["daily_bonus_pct"] / 100)
+        amount, left = self._claim(
+            player, "weekly", 40000 + bonus, 7 * 86400, now)
         if amount is None:
             return self._no("weekly", f"🎁 Weekly already claimed — {left} left")
-        return self._ok("weekly", f"🎁 Weekly +₦{amount:,} · wallet ₦{player['wallet']:,}",
-                        {"amount": amount, "wallet": player["wallet"]})
+        return self._ok(
+            "weekly",
+            f"🎁 Weekly +₦{amount:,} · wallet ₦{player['wallet']:,}"
+            + (f" (tier/VIP bonus +₦{bonus:,})" if bonus else ""),
+            {"amount": amount, "benefit_bonus": bonus,
+             "wallet": player["wallet"]})
 
     def _cmd_checkin(self, state, player, member, args, *, role, now):
         day = int(now // 86400)
@@ -3022,7 +3070,9 @@ class Floor:
                     * state_econ["work_mult"])
         tax_rate = float(state.get("federal_tax_rate") or 0.05)
         fed_tax = int(gross * tax_rate)
-        pay = gross - fed_tax
+        benefit_bonus = int(gross * self._benefits(player)
+                            ["work_bonus_pct"] / 100)
+        pay = gross - fed_tax + benefit_bonus
         state["council_pool"] = int(
             state.get("council_pool") or 0) + fed_tax
         player["wallet"] += pay
@@ -3033,6 +3083,7 @@ class Floor:
                         f"🛠️ {job['name']} x{count} +₦{pay:,} · wallet "
                         f"₦{player['wallet']:,} · level {player['job_level']}",
                         {"pay": pay, "gross": gross,
+                         "benefit_bonus": benefit_bonus,
                          "federal_tax": fed_tax,
                          "state": state_econ["name"],
                          "work_mult": state_econ["work_mult"],
@@ -3624,6 +3675,30 @@ class Floor:
                     for p in player.get("plots") or [])
         return (int(player["wallet"]) + int(player["bank"])
                 + int(player["safe"]) + plots)
+
+    def _tier_name(self, player):
+        worth = self._networth(player)
+        return ("Omega" if worth >= 100_000_000 else "Diamond"
+                if worth >= 10_000_000 else "Gold"
+                if worth >= 1_000_000 else "Silver"
+                if worth >= 100_000 else "Bronze")
+
+    def _benefits(self, player):
+        """VIP/tier benefits composed into the economy (wave8):
+        tier by net worth earns, VIP stacks — nothing gated,
+        every citizen can climb."""
+        tier_pct = {"Bronze": 0, "Silver": 2, "Gold": 5,
+                    "Diamond": 10, "Omega": 15}[
+                        self._tier_name(player)]
+        vip = bool(player.get("vip"))
+        return {
+            "tier": self._tier_name(player), "vip": vip,
+            "daily_bonus_pct": tier_pct + (25 if vip else 0),
+            "work_bonus_pct": tier_pct + (15 if vip else 0),
+            "shop_discount_pct": 10 if vip else 0,
+            "rent_bonus_pct": tier_pct + (10 if vip else 0),
+            "heist_loot_pct": tier_pct + (10 if vip else 0),
+        }
 
     def _board_rows(self, state, key="networth"):
         rows = []
@@ -5163,21 +5238,27 @@ class Floor:
         player["vip"] = True
         return self._ok(
             "buyvip", "👑 VIP unlocked — no 💎 gate, coins "
-            "only, everything stays ungated for all",
+            "only, everything stays ungated for all · "
+            "benefits: daily +25%, work +15%, shop -10%, "
+            "rent/heist +10% (stacks with tier)",
             {"vip": True, "cost": cost,
+             "benefits": self._benefits(player),
              "wallet": player["wallet"]})
 
     def _cmd_tier(self, state, player, member, args, *, role,
                   now):
         worth = self._networth(player)
-        tier = ("Omega" if worth >= 100_000_000 else "Diamond"
-                if worth >= 10_000_000 else "Gold"
-                if worth >= 1_000_000 else "Silver"
-                if worth >= 100_000 else "Bronze")
+        tier = self._tier_name(player)
+        benefits = self._benefits(player)
         return self._ok(
             "tier", f"🏅 Tier {tier} · net worth ₦{worth:,}"
-            + (" · 👑 VIP" if player.get("vip") else ""),
+            + (" · 👑 VIP" if player.get("vip") else "")
+            + f" · benefits daily +{benefits['daily_bonus_pct']}%"
+              f" work +{benefits['work_bonus_pct']}%"
+              f" shop -{benefits['shop_discount_pct']}%"
+              f" rent +{benefits['rent_bonus_pct']}%",
             {"tier": tier, "networth": worth,
+             "benefits": benefits,
              "vip": bool(player.get("vip"))})
 
     def _cmd_cap(self, state, player, member, args, *, role,
@@ -6539,3 +6620,354 @@ class Floor:
              "cost": cost, "paid_bank": paid_bank,
              "paid_wallet": cost - paid_bank,
              "rent_multiplier": STRUCTURES[nxt]["mult"]})
+
+    # ── wave8: bridge consumer / anti live wiring ────────────
+    def bind_bridge(self, executor) -> None:
+        """Bind the live bridge executor: callable(action dict)
+        -> {"ok": bool, "error": str} (whatsapp adapter verbs:
+        message_delete/message_purge/message_clean/send_message/
+        reject_call/member_remove)."""
+        self._bridge_executor = executor
+
+    _BRIDGE_CMDS = {
+        "purge": "message_purge", "clean": "message_clean",
+        "delete": "message_delete", "del": "message_delete",
+        "stealthsend": "send_message",
+        "remove": "member_remove",
+    }
+
+    def consume_bridge_queue(self, tenant, executor=None, *,
+                             now=None, limit=50):
+        """Execute queued purge/clean/del/stealthsend/remove via
+        the bridge and ack each receipt done/failed with the
+        bridge's own error named.  Failed rows stay retryable
+        (attempts counted, dead after 5).  No executor = named
+        failure, nothing silently dropped."""
+        now = time.time() if now is None else float(now)
+        executor = executor or self._bridge_executor
+        with self._lock:
+            state = self._load(tenant)
+            queue = state.setdefault("bridge_queue", [])
+            pending = [r for r in queue
+                       if r["status"] in ("queued", "failed")
+                       and int(r.get("attempts") or 0) < 5]
+            if executor is None:
+                return {"ok": False, "done": 0, "failed": 0,
+                        "pending": len(pending),
+                        "error": "no bridge executor bound — "
+                                 f"{len(pending)} receipt(s) "
+                                 "stay queued, named not dropped"}
+            done = failed = 0
+            results = []
+            for row in pending[:limit]:
+                action = {"cmd": self._BRIDGE_CMDS.get(
+                              row["action"], row["action"]),
+                          "action": row["action"],
+                          "chat": tenant,
+                          "queue_id": row["id"],
+                          **(row.get("payload") or {})}
+                row["attempts"] = int(row.get("attempts") or 0) + 1
+                try:
+                    res = executor(action)
+                except Exception as exc:  # noqa: BLE001
+                    res = {"ok": False,
+                           "error": f"{type(exc).__name__}: {exc}"}
+                if isinstance(res, bool):
+                    res = {"ok": res}
+                if res and res.get("ok"):
+                    row["status"] = "done"
+                    row["acked_at"] = now
+                    row.pop("error", None)
+                    if res.get("message_id"):
+                        row["message_id"] = res["message_id"]
+                    done += 1
+                else:
+                    row["status"] = "failed"
+                    row["error"] = str(
+                        (res or {}).get("error")
+                        or "bridge refused without a reason")
+                    row["acked_at"] = now
+                    failed += 1
+                results.append({"id": row["id"],
+                                "action": row["action"],
+                                "status": row["status"],
+                                "error": row.get("error")})
+            self._save(tenant, state)
+            return {"ok": failed == 0, "done": done,
+                    "failed": failed, "results": results,
+                    "pending": len([r for r in queue
+                                    if r["status"] == "queued"])}
+
+    def _cmd_bridgedrain(self, state, player, member, args, *,
+                         role, now):
+        denied = self._admin_only("bridgedrain", role)
+        if denied:
+            return denied
+        # dispatch already holds state; drain through the same
+        # rows so the ack lands in this save
+        queue = state.setdefault("bridge_queue", [])
+        if self._bridge_executor is None:
+            pending = len([r for r in queue
+                           if r["status"] == "queued"])
+            return self._no(
+                "bridgedrain",
+                "📡 no bridge executor bound — "
+                f"{pending} receipt(s) stay queued, named "
+                "not dropped (.bridgequeue lists them)")
+        done = failed = 0
+        for row in [r for r in queue
+                    if r["status"] in ("queued", "failed")
+                    and int(r.get("attempts") or 0) < 5]:
+            action = {"cmd": self._BRIDGE_CMDS.get(
+                          row["action"], row["action"]),
+                      "action": row["action"],
+                      "chat": row.get("chat"),
+                      "queue_id": row["id"],
+                      **(row.get("payload") or {})}
+            row["attempts"] = int(row.get("attempts") or 0) + 1
+            try:
+                res = self._bridge_executor(action)
+            except Exception as exc:  # noqa: BLE001
+                res = {"ok": False,
+                       "error": f"{type(exc).__name__}: {exc}"}
+            if isinstance(res, bool):
+                res = {"ok": res}
+            if res and res.get("ok"):
+                row["status"] = "done"
+                row["acked_at"] = now
+                row.pop("error", None)
+                done += 1
+            else:
+                row["status"] = "failed"
+                row["error"] = str((res or {}).get("error")
+                                   or "bridge refused")
+                failed += 1
+        return self._ok(
+            "bridgedrain",
+            f"🧾 Bridge drain: {done} done, {failed} failed "
+            "(errors named on receipts, .bridgequeue)",
+            {"done": done, "failed": failed})
+
+    def handle_bridge_event(self, tenant, event, *, now=None):
+        """Live anti wiring on real bridge shapes (wave8).
+
+        call_offer + anticall -> reject_call via bound executor;
+        *@newsletter forward + antichannel, view-channel link +
+        antiviewchannel, status@broadcast + antigroupstatus ->
+        delete queued (bridge consumer executes) + warn action.
+        Ordinary events return None untouched.  Executor refusal
+        is named, never a fake reject."""
+        now = time.time() if now is None else float(now)
+        if not isinstance(event, dict):
+            return None
+        with self._lock:
+            state = self._load(tenant)
+            anti = state.setdefault("anti", {})
+            etype = str(event.get("type") or "")
+            chat = str((event.get("chat") or {}).get("id")
+                       or (event.get("key") or {})
+                       .get("remoteJid") or tenant)
+            sender = str((event.get("from") or {}).get("id")
+                         or (event.get("key") or {})
+                         .get("participant") or "")
+            if etype == "call_offer":
+                if not anti.get("anticall"):
+                    return None
+                action = {"cmd": "reject_call",
+                          "call_id": str(event.get("id") or ""),
+                          "from": sender, "chat": chat}
+                if self._bridge_executor is None:
+                    return {"ok": False, "action": "reject_call",
+                            "error": "anticall ON but no bridge "
+                                     "executor bound — call not "
+                                     "rejected, named"}
+                try:
+                    res = self._bridge_executor(action)
+                except Exception as exc:  # noqa: BLE001
+                    res = {"ok": False,
+                           "error": f"{type(exc).__name__}: {exc}"}
+                if isinstance(res, bool):
+                    res = {"ok": res}
+                if res and res.get("ok"):
+                    return {"ok": True, "action": "reject_call",
+                            **action}
+                return {"ok": False, "action": "reject_call",
+                        "error": str((res or {}).get("error")
+                                     or "bridge refused "
+                                        "reject_call")}
+            text = str(event.get("text") or "")
+            reason = None
+            if sender.endswith("@newsletter") and \
+                    anti.get("antichannel"):
+                reason = "antichannel: channel forward"
+            elif "whatsapp.com/channel/" in text and \
+                    anti.get("antiviewchannel"):
+                reason = "antiviewchannel: view-channel promo"
+            elif (chat == "status@broadcast"
+                    or sender == "status@broadcast") and \
+                    anti.get("antigroupstatus"):
+                reason = "antigroupstatus: status post"
+            if reason is None:
+                return None
+            qid = self._bridge_enqueue(
+                state, "delete",
+                {"message_id": str(event.get("id") or ""),
+                 "chat": chat, "reason": reason},
+                sender or "bridge", now)
+            self._save(tenant, state)
+            return {"ok": True, "action": "delete_warn",
+                    "queue_id": qid, "reason": reason,
+                    "chat": chat, "from": sender,
+                    "warn": f"🛡️ {reason} — message queued "
+                            f"for deletion ({qid})"}
+
+    # ── wave8: dashboard + land map ──────────────────────────
+    def _cmd_dashboard(self, state, player, member, args, *,
+                       role, now):
+        self._ensure_plots(state, player, now)
+        daily, monopoly = self._plot_daily(player)
+        benefits = self._benefits(player)
+        worth = self._networth(player)
+        pending_bq = len([r for r in
+                          state.get("bridge_queue", [])
+                          if r["status"] == "queued"])
+        result = {
+            "wallet": player["wallet"], "bank": player["bank"],
+            "safe": player["safe"], "networth": worth,
+            "tier": benefits["tier"], "vip": benefits["vip"],
+            "benefits": benefits,
+            "plots": len(player["plots"]),
+            "daily_rent_gross": int(daily),
+            "monopoly_sets": monopoly,
+            "property_tax_due": player["property_tax_due"],
+            "fbi_fines": int(player.get("fbi_fines") or 0),
+            "heat": int(player.get("heat") or 0),
+            "job": player.get("job"),
+            "location_state": player.get("location_state"),
+            "home_state": player.get("home_state"),
+            "council_pool": int(state.get("council_pool") or 0),
+            "bridge_pending": pending_bq,
+            "season": state.get("season", 3),
+        }
+        lines = [
+            f"📊 @{member} dashboard — Season "
+            f"{result['season']}",
+            f"💼 Wallet ₦{player['wallet']:,} · 🏦 Bank "
+            f"₦{player['bank']:,} · 🔐 Safe ₦{player['safe']:,}",
+            f"🏅 {benefits['tier']} · net worth ₦{worth:,}"
+            + (" · 👑 VIP" if benefits["vip"] else ""),
+            f"✨ Benefits daily +{benefits['daily_bonus_pct']}%"
+            f" · work +{benefits['work_bonus_pct']}% · shop "
+            f"-{benefits['shop_discount_pct']}% · rent "
+            f"+{benefits['rent_bonus_pct']}%",
+            f"🌍 {len(player['plots'])} plot(s) · rent "
+            f"₦{int(daily):,}/day gross"
+            + (f" · {monopoly} Monopoly 1.8x" if monopoly
+               else ""),
+        ]
+        if result["property_tax_due"] or result["fbi_fines"]:
+            lines.append(
+                f"🧾 Owed: tax ₦{result['property_tax_due']:,}"
+                f" · FBI fines ₦{result['fbi_fines']:,} "
+                "(.taxes clears both)")
+        if pending_bq:
+            lines.append(f"🧾 Bridge queue: {pending_bq} "
+                         "pending (.bridgedrain)")
+        return self._ok(
+            "dashboard", "\n".join(lines), result,
+            menu=_menu("Dashboard", [
+                {"id": "floor:landmap", "label": "🗺️ Land map"},
+                {"id": "floor:wallet", "label": "💼 Wallet"},
+                {"id": "floor:rent", "label": "💰 Collect rent"},
+                {"id": "floor:tier", "label": "🏅 Tier/VIP"},
+                {"id": "floor:travel", "label": "🛫 Travel"}]))
+
+    def _cmd_landmap(self, state, player, member, args, *,
+                     role, now):
+        self._ensure_plots(state, player, now)
+        districts: dict[str, dict[str, Any]] = {}
+        countries: dict[str, int] = {}
+        for pl in player["plots"]:
+            d = districts.setdefault(
+                pl["district"],
+                {"district": pl["district"],
+                 "country": pl["country"], "plots": 0,
+                 "structures": {}, "ids": []})
+            d["plots"] += 1
+            d["ids"].append(pl["id"])
+            if pl.get("structure"):
+                d["structures"][pl["structure"]] = \
+                    d["structures"].get(pl["structure"], 0) + 1
+            countries[pl["country"]] = \
+                countries.get(pl["country"], 0) + 1
+        daily, monopoly = self._plot_daily(player)
+        lines = [f"🗺️ Land map — {len(player['plots'])} plot(s)"
+                 f" · rent ₦{int(daily):,}/day gross"]
+        for d in sorted(districts.values(),
+                        key=lambda x: -x["plots"]):
+            mono = " · 🏆 Monopoly 1.8x" \
+                if d["plots"] >= _MONOPOLY_SET else ""
+            structs = ", ".join(
+                f"{k}x{v}" for k, v in
+                sorted(d["structures"].items())) or "empty"
+            lines.append(
+                f"📍 {d['district']} district "
+                f"({COUNTRIES[d['country']]['name']}): "
+                f"{d['plots']} plot(s) [{structs}] "
+                f"{', '.join(d['ids'][:6])}{mono}")
+        if not districts:
+            lines.append("No land yet — .buyland nigeria 3 "
+                         "starts a district (3 = Monopoly)")
+        return self._ok(
+            "landmap", "\n".join(lines),
+            {"plots": len(player["plots"]),
+             "districts": sorted(districts.values(),
+                                 key=lambda x: -x["plots"]),
+             "countries": countries,
+             "daily_rent_gross": int(daily),
+             "monopoly_sets": monopoly},
+            menu=_menu("Land map", [
+                {"id": "floor:lands", "label": "🌍 View lands"},
+                {"id": "floor:buyland:nigeria",
+                 "label": "🇳🇬 Buy Nigeria plot"},
+                {"id": "floor:rent", "label": "💰 Collect rent"},
+                {"id": "floor:dashboard",
+                 "label": "📊 Dashboard"}]))
+
+    # ── wave8: provisioning surface ──────────────────────────
+    def _cmd_provision(self, state, player, member, args, *,
+                       role, now):
+        from .floor_feeds import provision_status, provision_tool
+        verb = args[0].lower() if args else "status"
+        if verb == "status":
+            status = provision_status(
+                self.data_dir / "tools")
+            lines = ["🧰 Tool provisioning (free, profile "
+                     "runtime)"]
+            for name, row in status.items():
+                lines.append(
+                    f"• {name}: "
+                    + ("✅ present" if row["present"]
+                       else "⬜ absent")
+                    + f" · needs {row['needs']}"
+                    + ("" if row["needs_present"]
+                       else " (missing — named unavailable)"))
+            lines.append(".provision yt-dlp · .provision "
+                         "apktool (admin)")
+            return self._ok("provision", "\n".join(lines),
+                            {"tools": status})
+        denied = self._admin_only("provision", role)
+        if denied:
+            return denied
+        out = provision_tool(verb, self.data_dir / "tools")
+        if not out.get("ok"):
+            return self._no("provision",
+                            f"🧰 {out.get('error')}")
+        return self._ok(
+            "provision",
+            f"🧰 {verb} provisioned: {out['size']:,} bytes · "
+            f"sha256 {out['sha256'][:16]}… · "
+            + ("checksum verified" if out["verified"]
+               else "source publishes no checksum — hash "
+                    "recorded"),
+            out)
