@@ -235,6 +235,9 @@ __all__ = [
 
 from .department import (
     TOOL_SPEC as RESEARCH_TOOL_SPEC,
+)
+from .department import (
     run_research_department,
 )
+
 __all__ = [*__all__, "RESEARCH_TOOL_SPEC", "run_research_department"]

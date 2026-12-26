@@ -6,14 +6,13 @@ adds slipped / blocked / carry-overs, aggregates weeks into months.
 
 from __future__ import annotations
 
-from .archive import (ArchiveError, ReviewArchive,
-                      archive_path, build_period_review)
+from .archive import ArchiveError, ReviewArchive, archive_path, build_period_review
 from .review import (
-    MonthlyReview,
-    WeeklyReview,
-    build_monthly_review,
-    build_weekly_review,
-    render_markdown,
+                      MonthlyReview,
+                      WeeklyReview,
+                      build_monthly_review,
+                      build_weekly_review,
+                      render_markdown,
 )
 
 __all__ = [

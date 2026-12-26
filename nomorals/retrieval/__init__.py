@@ -7,9 +7,17 @@ corporation and tool/CLI surface.  ``python -m nomorals.retrieval
 
 from .chunking import Chunk, chunk_document, chunk_documents, chunk_text
 from .index import IndexError_, RetrievalIndex, index_path
-from .spine import (Hit, HashEmbedder, RetrievalSpine, adapt_corpus,
-                    adapt_library, cosine_sim, mmr_rerank, rrf_fuse,
-                    tokenize)
+from .spine import (
+                    HashEmbedder,
+                    Hit,
+                    RetrievalSpine,
+                    adapt_corpus,
+                    adapt_library,
+                    cosine_sim,
+                    mmr_rerank,
+                    rrf_fuse,
+                    tokenize,
+)
 
 __all__ = [
     "Chunk", "chunk_document", "chunk_documents", "chunk_text",

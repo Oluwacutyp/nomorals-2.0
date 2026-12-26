@@ -162,7 +162,7 @@ def integrity_report(store: Any, *, parallel: bool = True,
 
     if parallel and len(checks) > 1:
         try:
-            from ..core.lanes import PriorityLaneExecutor, STANDARD
+            from ..core.lanes import STANDARD, PriorityLaneExecutor
 
             with PriorityLaneExecutor(
                     workers=workers(),
@@ -295,8 +295,7 @@ def repair(store: Any, *, retier_all: bool = False,
             vacancies = store.list_vacancies()
             if len(vacancies) > 1:
                 try:
-                    from ..core.lanes import (
-                        PriorityLaneExecutor, STANDARD)
+                    from ..core.lanes import STANDARD, PriorityLaneExecutor
 
                     with PriorityLaneExecutor(
                             workers=workers(),

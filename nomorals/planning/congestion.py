@@ -1171,6 +1171,7 @@ def guarded_fanout(monitor: ContentionMonitor | None,
     outcome is reported, never raised through.
     """
     import time as _time
+
     from ..core.lanes import PriorityLaneExecutor
 
     sleep = sleep_fn or _time.sleep

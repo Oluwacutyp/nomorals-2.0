@@ -4,8 +4,8 @@ from __future__ import annotations
 import json
 import sys
 
-from .hotpath import benchmark, native
 from .contract import WORK_KINDS
+from .hotpath import benchmark, native
 from .matrix import matrix_as_dicts, recommend_for_work_kind
 from .toolchain import detect_all, provision_plan
 

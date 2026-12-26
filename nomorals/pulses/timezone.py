@@ -42,7 +42,8 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
-from datetime import date, datetime, time as _time, timedelta, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
+from datetime import time as _time
 from typing import Any
 
 _log = logging.getLogger(__name__)

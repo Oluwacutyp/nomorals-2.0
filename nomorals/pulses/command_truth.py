@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from typing import Any, Callable
+from typing import Any
 
 __all__ = ["audit_surfaces", "normalize_output", "outputs_collide",
            "audit_command_scopes"]

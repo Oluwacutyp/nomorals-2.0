@@ -280,8 +280,9 @@ class LexiconFeed:
             return report
         try:
             import time as _time
-            from ..agents.research_lexicon import LexiconStore
             from types import SimpleNamespace
+
+            from ..agents.research_lexicon import LexiconStore
             _ensure_usage_table(self.db)
             cutoff = _time.time() - max_age_days * 86400.0
             rows = self.db.query(

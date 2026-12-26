@@ -27,8 +27,7 @@ from typing import Any
 
 from . import config as _config
 from .adapters import get_adapter
-from .store import (DEFAULT_PERSON_ID, DOMAIN_DESCRIPTORS,
-                    PreferenceStore, extract_axis_values)
+from .store import DEFAULT_PERSON_ID, DOMAIN_DESCRIPTORS, PreferenceStore, extract_axis_values
 
 __all__ = [
     "APPROVE_WEIGHT",

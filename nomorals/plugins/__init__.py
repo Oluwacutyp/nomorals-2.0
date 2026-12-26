@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .bridge import PluginBridge, conflict_policy, derive_capability
 from .errors import (
     AlreadyInstalled,
     DependencyError,
@@ -14,7 +15,6 @@ from .errors import (
     PluginTestFailed,
     PluginTimeout,
 )
-from .bridge import PluginBridge, conflict_policy, derive_capability
 from .loader import (
     HookCall,
     HookResults,
@@ -35,16 +35,16 @@ from .manifest import (
     ContributedCommand,
     ContributedTool,
     PluginDependency,
-    effective_limits,
-    env_limit,
-    validate_tool_schema,
     PluginHook,
     PluginManifest,
+    effective_limits,
+    env_limit,
     load_manifest,
     load_manifest_file,
     parse_version_spec,
     satisfies_version,
     validate_against_schema,
+    validate_tool_schema,
     version_key,
 )
 from .marketplace import Marketplace, run_plugin_tests, test_timeout_s
@@ -59,8 +59,8 @@ from .render import (
     THEMES,
     render_health,
     render_plugin_card,
-    render_status,
     render_plugin_table,
+    render_status,
 )
 from .shipping import list_skill_packs
 from .wiring import (

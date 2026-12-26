@@ -11,9 +11,15 @@ Stdlib only; sibling-relative imports only.
 
 from __future__ import annotations
 
-from .insights import (closeness_distribution, duplicate_candidates,
-                       fresh_closeness, neighbours, path_between,
-                       reconnect_plan, relationship_graph)
+from .insights import (
+                       closeness_distribution,
+                       duplicate_candidates,
+                       fresh_closeness,
+                       neighbours,
+                       path_between,
+                       reconnect_plan,
+                       relationship_graph,
+)
 from .migrate import migrate_from_relationships, migration_preview
 from .service import PeopleService, people_config
 from .store import PersonStore

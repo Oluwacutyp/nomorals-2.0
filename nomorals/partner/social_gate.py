@@ -27,7 +27,7 @@ chat kinds. Prompt injection can't reach it.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from ..core.policy import Capability

@@ -24,8 +24,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from ..core.logging_setup import get_logger
 from ..core.ids import ulid_now
+from ..core.logging_setup import get_logger
 from ..storage.db import Database
 
 __all__ = [

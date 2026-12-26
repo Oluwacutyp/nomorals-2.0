@@ -41,11 +41,11 @@ from __future__ import annotations
 import os
 import re
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from . import content as _content
 from .store import RelayError, TicketLink, TicketRelayStore
 
@@ -402,8 +402,7 @@ class RelayEngine:
                 or len(links) == 1:
             results = [one(link) for link in links]
         else:
-            from ..core.lanes import INTERACTIVE, STANDARD
-            from ..core.lanes import PriorityLaneExecutor
+            from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
 
             width = _sync_workers(workers, len(links), owner)
             lanes = PriorityLaneExecutor(

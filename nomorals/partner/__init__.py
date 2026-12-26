@@ -21,7 +21,7 @@ from .affect import (
     affect_to_events,
     score_affect,
 )
-from .background import BackgroundFact, BackgroundPack, BackgroundSelector, GATE_MODES
+from .background import GATE_MODES, BackgroundFact, BackgroundPack, BackgroundSelector
 from .chat_profile import build_context_lines, get_profile, refresh_profile
 from .context import PLATFORM_NOTES, SHRINK_ORDER, PartnerContextBuilder
 from .gating import (
@@ -96,10 +96,10 @@ from .social_gate import (
 )
 from .style import (
     MINED_SECTION_MARKERS,
-    StyleMeasurement,
-    StyleProfile,
     VOICE_THEMES,
     GuardVerdict,
+    StyleMeasurement,
+    StyleProfile,
     apply_texting_voice,
     apply_voice_theme,
     clamp_to_budget,

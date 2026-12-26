@@ -32,7 +32,7 @@ import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Optional
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..core.paths import nm_path
@@ -724,7 +724,7 @@ class RouteSolver:
     def _solve_ortools(self, stops: list[Stop], cost: CostModel,
                        t0: float) -> list[Stop]:
         try:
-            from ortools.constraint_solver import routing_enums_pb2, pywrapcp
+            from ortools.constraint_solver import pywrapcp, routing_enums_pb2
             n = len(stops)
             matrix = [[int(round(cost.estimate(stops[i], stops[j])[0] * 60))
                        for j in range(n)] for i in range(n)]

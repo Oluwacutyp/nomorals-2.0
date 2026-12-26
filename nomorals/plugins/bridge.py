@@ -65,7 +65,14 @@ from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from .errors import PluginError
-from .loader import LoadedPlugin, PluginCapabilities, PluginHookBus, call_with_timeout, load_plugin, unload_plugin
+from .loader import (
+    LoadedPlugin,
+    PluginCapabilities,
+    PluginHookBus,
+    call_with_timeout,
+    load_plugin,
+    unload_plugin,
+)
 from .manifest import ContributedCommand, ContributedTool, effective_limits
 from .registry import InstalledPlugin, PluginRegistry, consent_mode
 from .shipping import list_plugins as _shipping_list
@@ -651,8 +658,7 @@ class PluginBridge:
                 self._commands[kind] = displaced
             elif kind not in self._commands:
                 try:
-                    from ..social.chat.control import \
-                        unregister_dynamic_command
+                    from ..social.chat.control import unregister_dynamic_command
                     unregister_dynamic_command(kind)
                 except Exception:  # noqa: BLE001
                     _log.debug("dynamic catalog unregister failed",

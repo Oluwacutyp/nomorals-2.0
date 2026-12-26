@@ -21,7 +21,7 @@ import random
 import re
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from ..core.logging_setup import get_logger
 from ..llm.base import LLMResponse, Message, SamplingParams
@@ -45,8 +45,8 @@ from .style import (
     normalize_formatting,
     parrot_check,
     repair_echo,
-    split_messages,
     should_answer_short,
+    split_messages,
     strip_assistant_framing,
     strip_robotic,
 )

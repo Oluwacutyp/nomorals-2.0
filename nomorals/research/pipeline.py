@@ -471,7 +471,6 @@ def _learned_domain_score(db: Any, url: str) -> float | None:
     evidence-demonstrated noise is. Never raises.
     """
     try:
-        from urllib.parse import urlparse
         domain = _domain_of(url)
         if not domain:
             return None
@@ -573,7 +572,6 @@ def _rerank_by_learned_quality(findings: list[ResearchFinding],
 
 def _domain_runs(db: Any, url: str) -> int:
     try:
-        from urllib.parse import urlparse
         domain = _domain_of(url)
         row = db.query_one(
             "SELECT runs FROM source_quality WHERE domain = ?", (domain,))

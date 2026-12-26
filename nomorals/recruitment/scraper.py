@@ -377,7 +377,7 @@ def scrape_all(
             backoff_s=backoff_s, sleep=sleep)
     else:
         try:
-            from ..core.lanes import PriorityLaneExecutor, STANDARD
+            from ..core.lanes import STANDARD, PriorityLaneExecutor
             from .operations import workers
 
             with PriorityLaneExecutor(

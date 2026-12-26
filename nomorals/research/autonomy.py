@@ -35,8 +35,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-from ..core.logging_setup import get_logger
 from .. import organs as _bus
+from ..core.logging_setup import get_logger
 from .pipeline import ResearchContext, ResearchJob
 from .scheduler import default_jobs
 
@@ -456,7 +456,7 @@ class ResearchOrgan:
     def _run_one_watch(self, watch: dict[str, Any],
                        report: OrganTickReport, now: float) -> dict[str, Any]:
         """Run one watch job (shared by tick and :meth:`run_watch`)."""
-        from .pipeline import run_job, assess_worth, deliver
+        from .pipeline import assess_worth, deliver, run_job
         rctx = self._rctx()
         job = self._job_for_watch(watch)
         errors: list[str] = []
@@ -566,7 +566,7 @@ class ResearchOrgan:
     def _work_one_gap(self, gap: dict[str, Any],
                       report: OrganTickReport) -> Any | None:
         """Investigate one gap row (shared by tick and :meth:`investigate_gap`)."""
-        from .pipeline import research_deep, _router_llm_fn
+        from .pipeline import _router_llm_fn, research_deep
         rctx = self._rctx()
         llm_fn = _router_llm_fn(getattr(self.context, "router", None))
         attempts = int(gap.get("attempts", 0) or 0) + 1
