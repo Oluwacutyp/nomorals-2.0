@@ -1088,7 +1088,39 @@ XRAY_SECONDARY_6HOUR = [
     "malformed",
 ]
 
+RTSW_EPHEMERIDES = [
+    {"time_tag": "2026-12-26T11:00:00", "active": False,
+     "source": "ACE", "cadence": 3600, "x_gci": 161772,
+     "y_gci": -1415913, "z_gci": -591029, "vx_gci": None,
+     "vy_gci": None, "vz_gci": None, "x_gse": 1543476,
+     "y_gse": 44646, "z_gse": 19134, "vx_gse": -1.5,
+     "vy_gse": 2.5, "vz_gse": None},
+    {"time_tag": "2026-12-26T12:00:00", "active": True,
+     "source": "DSCOVR", "cadence": "x", "x_gci": None,
+     "y_gci": None, "z_gci": None, "vx_gci": None,
+     "vy_gci": None, "vz_gci": None, "x_gse": 1500000,
+     "y_gse": None, "z_gse": None, "vx_gse": None,
+     "vy_gse": None, "vz_gse": None},
+    "malformed",
+]
+TRACKED_SATELLITES = [
+    {"name": "iss", "id": 25544},
+    {"name": "unknown", "id": None},
+    "malformed",
+]
+COORDINATES_LOOKUP = {
+    "latitude": "6.45", "longitude": "3.39",
+    "timezone_id": "Africa/Lagos", "offset": 1,
+    "country_code": "NG",
+    "map_url": "https://maps.google.com/maps?q=6.45,3.39&z=4"}
+
 def fetch(url):
+    if "rtsw_ephemerides_1h" in url:
+        return RTSW_EPHEMERIDES
+    if url.endswith("/v1/satellites"):
+        return TRACKED_SATELLITES
+    if "/v1/coordinates/" in url:
+        return COORDINATES_LOOKUP
     if "secondary/differential-electrons-6-hour" in url:
         return DIFF_ELECTRON_SECONDARY_6HOUR
     if "secondary/differential-protons-6-hour" in url:
@@ -5056,6 +5088,188 @@ class SpaceObservatorySuccessor14Tests(unittest.TestCase):
              "ll.thespacedevs.com",
              "services.swpc.noaa.gov",
              "ssd-api.jpl.nasa.gov"])
+
+
+class SpaceObservatorySuccessor26Tests(unittest.TestCase):
+    """RTSW ephemerides + tracked list + coordinates.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from services.swpc.noaa.gov/json/rtsw/
+    rtsw_ephemerides_1h.json,
+    api.wheretheiss.at/v1/satellites and
+    /v1/coordinates/6.45,3.39; injected evidence must
+    read injected_fixture, never live. Same tool, same
+    hosts, no keys, census delta zero. GOES 3-day
+    differential-proton/xray (primary+secondary),
+    differential-electron 7-day, RTSW and NHATS exceed
+    the sealed 1MB rung cap live and are not claimed;
+    cap not raised. LL2 launch_windows intermittent
+    429 debt named in the PR packet, no UUID guessed.
+    """
+
+    def test_rtsw_ephemerides(self):
+        out = call("rtsw_ephemerides", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 2)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["active_rows_derived"], 1)
+        self.assertEqual(out["sources_derived"],
+                         ["ACE", "DSCOVR"])
+        row = out["rows"][0]
+        self.assertEqual(row["source"], "ACE")
+        self.assertIsNone(row["vx_gci_km_s"])
+        self.assertEqual(row["x_gse_km"], 1543476.0)
+        self.assertIsNone(out["rows"][1]["cadence_s"])
+        self.assertIn("not solar-wind", out["note"])
+        self.assertEqual(
+            row["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_tracked_satellites(self):
+        out = call("tracked_satellites", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 2)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["norad_ids_derived"], [25544])
+        self.assertIsNone(out["rows"][1]["norad_id"])
+        self.assertIn("not the full", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_coordinates_lookup(self):
+        out = call("coordinates_lookup", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 1)
+        self.assertEqual(out["hemisphere_derived"],
+                         "north")
+        row = out["rows"][0]
+        self.assertEqual(row["timezone_id"],
+                         "Africa/Lagos")
+        self.assertEqual(row["country_code"], "NG")
+        self.assertEqual(row["utc_offset_hours"], 1.0)
+        self.assertIn("not an observing", out["note"])
+        self.assertEqual(
+            row["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_successor26_caps_guard(self):
+        self.assertFalse(call(
+            "rtsw_ephemerides", limit=26)["ok"])
+        self.assertFalse(call(
+            "rtsw_ephemerides", limit=True)["ok"])
+        self.assertFalse(call(
+            "tracked_satellites", limit=26)["ok"])
+        self.assertFalse(call(
+            "coordinates_lookup")["ok"])
+        self.assertFalse(call(
+            "coordinates_lookup", latitude=91,
+            longitude=0)["ok"])
+
+    def test_ask_parity_successor26(self):
+        self.assertEqual(
+            parse_ask("rtsw ephemerides 5 rows"),
+            {"action": "rtsw_ephemerides",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("tracked satellites"),
+            {"action": "tracked_satellites",
+             "limit": 10})
+        self.assertEqual(
+            parse_ask("coordinates lookup 6.45, 3.39"),
+            {"action": "coordinates_lookup",
+             "latitude": 6.45, "longitude": 3.39})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("satellite 25544")["action"],
+            "satellite")
+        self.assertEqual(
+            parse_ask("satellite search goes")["action"],
+            "satellite_search")
+        self.assertEqual(
+            parse_ask(
+                "secondary xray flux 6 hour")["action"],
+            "xray_flux_secondary_6hour")
+        out = call("ask", text="tracked satellites")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor26_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("rtsw_ephemerides",
+                     "tracked_satellites",
+                     "coordinates_lookup",
+                     "xray_flux_secondary_6hour"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("rtsw_ephemerides",
+                       "tracked_satellites",
+                       "coordinates_lookup"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+            self.assertIn(action + "_page_cap",
+                          status["caps"])
+        sources = call("sources")
+        for action in ("rtsw_ephemerides",
+                       "tracked_satellites",
+                       "coordinates_lookup"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn(action, sources["rungs"])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        for action in ("rtsw_ephemerides",
+                       "tracked_satellites",
+                       "coordinates_lookup"):
+            self.assertIn("space." + action,
+                          graph["outputs"])
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+            self.assertIn(action,
+                          captured["parameters"]["action"])
 
 
 if __name__ == "__main__":

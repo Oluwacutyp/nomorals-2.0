@@ -218,7 +218,9 @@ on every row, rung-down named, never invented:
   "secondary magnetometer 6 hour",
   "secondary differential electron flux 6 hour",
   "secondary differential proton flux 6 hour",
-  "secondary xray flux 6 hour".
+  "secondary xray flux 6 hour",
+  "rtsw ephemerides", "tracked satellites",
+  "coordinates lookup 6.45, 3.39".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -296,6 +298,8 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "differential_electron_flux_secondary_6hour",
            "differential_proton_flux_secondary_6hour",
            "xray_flux_secondary_6hour",
+           "rtsw_ephemerides", "tracked_satellites",
+           "coordinates_lookup",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -784,6 +788,27 @@ _SOURCES = {
         "derived; secondary cross-check, not "
         "primary, and a flare class is not "
         "declared here",
+    "rtsw_ephemerides":
+        "NOAA SWPC RTSW ephemerides 1-hour product "
+        "(keyless): spacecraft source/active flag and "
+        "GCI/GSE position/velocity components as "
+        "published, nulls stay null; active-row count "
+        "and source list derived here, labelled "
+        "derived; ephemeris position is not solar-wind "
+        "plasma/magnetic-field measurement",
+    "tracked_satellites":
+        "wheretheiss.at tracked-satellite list "
+        "(keyless): name and NORAD id as published, "
+        "nulls stay null; id list derived here, "
+        "labelled derived; the list is what that rung "
+        "tracks, not the full satellite catalog",
+    "coordinates_lookup":
+        "wheretheiss.at coordinates lookup (keyless): "
+        "timezone id, UTC offset hours, country code "
+        "and map URL for a latitude/longitude as "
+        "published, nulls stay null; hemisphere "
+        "derived here, labelled derived; a timezone/"
+        "country lookup is not an observing forecast",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -970,6 +995,13 @@ _RUNGS = {
     "xray_flux_secondary_6hour":
         "services.swpc.noaa.gov/json/goes/secondary/"
         "xrays-6-hour.json",
+    "rtsw_ephemerides":
+        "services.swpc.noaa.gov/json/rtsw/"
+        "rtsw_ephemerides_1h.json",
+    "tracked_satellites":
+        "api.wheretheiss.at/v1/satellites",
+    "coordinates_lookup":
+        "api.wheretheiss.at/v1/coordinates/<lat>,<lon>",
 }
 
 
@@ -9002,6 +9034,163 @@ def _xray_flux_secondary_6hour(limit, fetch, now, evidence):
         "provenance": _prov(
             "xray_flux_secondary_6hour", now, evidence)}
 
+def _rtsw_ephemerides(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/rtsw/"
+        "rtsw_ephemerides_1h.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "rtsw ephemerides rung returned no series")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("time_tag"), str):
+            skipped_malformed += 1
+            continue
+        active = raw.get("active")
+        cadence = raw.get("cadence")
+        rows.append({
+            "time_tag": raw["time_tag"],
+            "active": active
+                if isinstance(active, bool) else None,
+            "source": raw.get("source")
+                if isinstance(raw.get("source"), str)
+                and raw.get("source") else None,
+            "cadence_s": cadence
+                if isinstance(cadence, int)
+                and not isinstance(cadence, bool)
+                else None,
+            "x_gci_km": _to_float(raw.get("x_gci")),
+            "y_gci_km": _to_float(raw.get("y_gci")),
+            "z_gci_km": _to_float(raw.get("z_gci")),
+            "vx_gci_km_s": _to_float(raw.get("vx_gci")),
+            "vy_gci_km_s": _to_float(raw.get("vy_gci")),
+            "vz_gci_km_s": _to_float(raw.get("vz_gci")),
+            "x_gse_km": _to_float(raw.get("x_gse")),
+            "y_gse_km": _to_float(raw.get("y_gse")),
+            "z_gse_km": _to_float(raw.get("z_gse")),
+            "vx_gse_km_s": _to_float(raw.get("vx_gse")),
+            "vy_gse_km_s": _to_float(raw.get("vy_gse")),
+            "vz_gse_km_s": _to_float(raw.get("vz_gse")),
+            "provenance": _prov(
+                "rtsw_ephemerides", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "rtsw ephemerides rung returned no series")
+    rows.sort(key=lambda r: (r["time_tag"],
+                             r["source"] or ""))
+    page = rows[-limit:]
+    return {
+        "ok": True, "action": "rtsw_ephemerides",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "active_rows_derived": sum(
+            1 for r in rows if r["active"] is True),
+        "sources_derived": sorted({
+            r["source"] for r in rows if r["source"]}),
+        "rows": page,
+        "note": "NOAA SWPC RTSW ephemerides 1-hour "
+                "series as published; null position/"
+                "velocity components, a non-bool "
+                "active flag and a non-int cadence "
+                "stay null; active-row count and "
+                "source list are derived here and "
+                "labelled derived; ephemeris position "
+                "is not solar-wind plasma or "
+                "magnetic-field measurement",
+        "provenance": _prov(
+            "rtsw_ephemerides", now, evidence)}
+
+
+def _tracked_satellites(limit, fetch, now, evidence):
+    data = fetch("https://api.wheretheiss.at/v1/satellites")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "tracked satellites rung returned no list")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("name"), str):
+            skipped_malformed += 1
+            continue
+        sat_id = raw.get("id")
+        rows.append({
+            "name": raw["name"],
+            "norad_id": sat_id
+                if isinstance(sat_id, int)
+                and not isinstance(sat_id, bool)
+                else None,
+            "provenance": _prov(
+                "tracked_satellites", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "tracked satellites rung returned no list")
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "tracked_satellites",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "norad_ids_derived": [
+            r["norad_id"] for r in rows
+            if r["norad_id"] is not None],
+        "rows": page,
+        "note": "wheretheiss.at tracked-satellite list "
+                "as published; a non-int id stays "
+                "null; the id list is derived here "
+                "and labelled derived; this is what "
+                "that rung tracks, not the full "
+                "satellite catalog",
+        "provenance": _prov(
+            "tracked_satellites", now, evidence)}
+
+
+def _coordinates_lookup(latitude, longitude, fetch, now,
+                        evidence):
+    data = fetch(
+        "https://api.wheretheiss.at/v1/coordinates/"
+        f"{latitude},{longitude}")
+    if not isinstance(data, dict) or not data:
+        raise ValueError(
+            "coordinates lookup rung returned no record")
+    def _s(key):
+        value = data.get(key)
+        return value if isinstance(value, str) \
+            and value else None
+    row = {
+        "latitude": _to_float(data.get("latitude")),
+        "longitude": _to_float(data.get("longitude")),
+        "timezone_id": _s("timezone_id"),
+        "utc_offset_hours": _to_float(data.get("offset")),
+        "country_code": _s("country_code"),
+        "map_url": _s("map_url"),
+        "provenance": _prov(
+            "coordinates_lookup", now, evidence)}
+    return {
+        "ok": True, "action": "coordinates_lookup",
+        "count": 1, "matched_rows": 1,
+        "skipped_malformed_rows": 0,
+        "latest": row,
+        "hemisphere_derived": (
+            "north" if latitude > 0 else
+            "south" if latitude < 0 else "equator"),
+        "rows": [row],
+        "note": "wheretheiss.at coordinates lookup as "
+                "published; null fields stay null; "
+                "hemisphere is derived here and "
+                "labelled derived; a timezone/country "
+                "lookup is not an observing forecast",
+        "provenance": _prov(
+            "coordinates_lookup", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -9075,6 +9264,28 @@ def parse_ask(text: str) -> dict[str, Any]:
         return {"action": "close_approach_detail",
                 "query": m.group(1).strip(), "days": 366,
                 "max_dist_au": 0.5}
+    if re.search(r"\b(rtsw ephemerides|real time solar "
+                 r"wind ephemerides|solar wind "
+                 r"ephemerides)\b", low):
+        out = {"action": "rtsw_ephemerides",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(tracked satellites|satellites "
+                 r"tracked|wheretheiss satellites)\b",
+                 low):
+        out = {"action": "tracked_satellites",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(coordinates lookup|timezone for "
+                 r"coordinates|country for coordinates)\b",
+                 low):
+        return {"action": "coordinates_lookup", **point}
     if re.search(r"\b(secondary differential electron "
                  r"flux 6 hour|secondary differential "
                  r"electrons 6 hour)\b", low):
@@ -9932,6 +10143,11 @@ def space_observatory(
                              MAX_LIMIT,
                          "xray_flux_secondary_6hour_page_cap":
                              MAX_LIMIT,
+                         "rtsw_ephemerides_page_cap":
+                             MAX_LIMIT,
+                         "tracked_satellites_page_cap":
+                             MAX_LIMIT,
+                         "coordinates_lookup_page_cap": 1,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -10515,6 +10731,19 @@ def space_observatory(
         if action == "xray_flux_secondary_6hour":
             return _xray_flux_secondary_6hour(
                 limit_v, fetch, now, evidence)
+        if action == "rtsw_ephemerides":
+            return _rtsw_ephemerides(
+                limit_v, fetch, now, evidence)
+        if action == "tracked_satellites":
+            return _tracked_satellites(
+                limit_v, fetch, now, evidence)
+        if action == "coordinates_lookup":
+            point = _point(latitude, longitude,
+                           required=True)
+            if isinstance(point, dict):
+                return point
+            return _coordinates_lookup(
+                point[0], point[1], fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -10725,6 +10954,12 @@ def space_observatory(
                 ("xray_flux_secondary_6hour",
                  lambda: _xray_flux_secondary_6hour(
                      5, fetch, now, evidence)),
+                ("rtsw_ephemerides",
+                 lambda: _rtsw_ephemerides(
+                     5, fetch, now, evidence)),
+                ("tracked_satellites",
+                 lambda: _tracked_satellites(
+                     5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -10736,6 +10971,16 @@ def space_observatory(
                              + "; ".join(
                                  f"{k}: {v}" for k, v
                                  in brief["rungs_failed"].items()))
+            if point[0] is not None:
+                try:
+                    brief["coordinates_lookup"] = \
+                        _coordinates_lookup(
+                            point[0], point[1], fetch, now,
+                            evidence)
+                except Exception as exc:  # noqa: BLE001
+                    brief["rungs_failed"][
+                        "coordinates_lookup"] = \
+                        str(exc)[:300]
             # Local lanes: computed, never a rung; labelled
             # local_computed inside their own provenance.
             brief["moon"] = _moon(point[0], point[1], now)
@@ -10898,7 +11143,10 @@ def register(registry: Any) -> None:
             "(NOAA SWPC), GOES secondary 6-hour "
             "differential electron/proton flux and "
             "xray flux series as published "
-            "(NOAA SWPC), "
+            "NOAA SWPC RTSW ephemerides, wheretheiss "
+            "tracked satellites and "
+            "coordinates timezone/country lookup "
+            "(keyless), "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -10971,6 +11219,9 @@ def register(registry: Any) -> None:
             "'secondary differential electron flux 6 hour', "
             "'secondary differential proton flux 6 hour', "
             "'secondary xray flux 6 hour', "
+            "'rtsw ephemerides', "
+            "'tracked satellites', "
+            "'coordinates lookup 6.45, 3.39', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -11020,6 +11271,8 @@ def register(registry: Any) -> None:
             "differential_electron_flux_secondary_6hour|"
             "differential_proton_flux_secondary_6hour|"
             "xray_flux_secondary_6hour|"
+            "rtsw_ephemerides|tracked_satellites|"
+            "coordinates_lookup|"
             "ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
@@ -11107,6 +11360,9 @@ def register(registry: Any) -> None:
             "differential_electron_flux_secondary_6hour": Capability.NET_OUT,
             "differential_proton_flux_secondary_6hour": Capability.NET_OUT,
             "xray_flux_secondary_6hour": Capability.NET_OUT,
+            "rtsw_ephemerides": Capability.NET_OUT,
+            "tracked_satellites": Capability.NET_OUT,
+            "coordinates_lookup": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -11185,7 +11441,10 @@ def register(registry: Any) -> None:
                         "space.magnetometer_secondary_6hour",
                         "space.differential_electron_flux_secondary_6hour",
                         "space.differential_proton_flux_secondary_6hour",
-                        "space.xray_flux_secondary_6hour"],
+                        "space.xray_flux_secondary_6hour",
+                        "space.rtsw_ephemerides",
+                        "space.tracked_satellites",
+                        "space.coordinates_lookup"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -11244,7 +11503,10 @@ def register(registry: Any) -> None:
                       "magnetometer_secondary_6hour|"
                       "differential_electron_flux_secondary_6hour|"
                       "differential_proton_flux_secondary_6hour|"
-                      "xray_flux_secondary_6hour|ask",
+                      "xray_flux_secondary_6hour|"
+                      "rtsw_ephemerides|"
+                      "tracked_satellites|"
+                      "coordinates_lookup|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
