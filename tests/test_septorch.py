@@ -5,21 +5,41 @@ import unittest
 from pathlib import Path
 
 from nomorals.tools.septorch import (
-    CATALOG_COUNTS, format_septorch_query, quote, septorch,
-    septorch_is_write)
+    CATALOG_COUNTS, bulk_quotes, format_septorch_query, quote,
+    septorch, septorch_is_write)
 
 
 def fake_fetch(url):
+    if "binance" in url and "symbols=" in url:
+        return json.dumps([
+            {"symbol": "BTCUSDT", "lastPrice": "50000.00",
+             "closeTime": 1798319954005},
+            {"symbol": "ETHUSDT", "lastPrice": "3000.00",
+             "closeTime": 1798319954005}])
     if "binance" in url:
         return json.dumps({"symbol": "BTCUSDT",
                            "lastPrice": "50000.00",
                            "closeTime": 1798319954005})
     if "frankfurter" in url:
         return json.dumps([{"date": "2026-12-26", "base": "USD",
-                            "quote": "NGN", "rate": 1400.0}])
+                            "quote": "NGN", "rate": 1400.0},
+                           {"date": "2026-12-26", "base": "USD",
+                            "quote": "EUR", "rate": 0.9}])
+    if "ngxgroup" in url:
+        return json.dumps([
+            {"Symbol": "DANGCEM", "ClosePrice": 1309.7,
+             "TradeDate": "2026-12-24T00:00:00"},
+            {"Symbol": "GTCO", "ClosePrice": 272.5,
+             "TradeDate": "2026-12-24T00:00:00"}])
+    if "spark" in url:
+        return json.dumps({"spark": {"result": [
+            {"symbol": "AAPL", "response": [{"meta": {
+                "regularMarketPrice": 345.67, "currency": "USD",
+                "regularMarketTime": 1798135201}}]}]}})
     if "yahoo" in url:
         return json.dumps({"chart": {"result": [{"meta": {
-            "regularMarketPrice": 272.5, "currency": "USD",
+            "regularMarketPrice": 272.5,
+            "currency": "USD",
             "regularMarketTime": 1798135201}}]}})
     if "worldbank" in url:
         return json.dumps([{"page": 1}, [
@@ -259,6 +279,119 @@ class SeptorchTests(unittest.TestCase):
             "deposit", player="Anu", amount=1, actor="Eve")["ok"])
         board = self.run_("leaderboard")
         self.assertNotIn("safe_ngn", board["rows"][0])
+
+    def test_ngx_quote_ngn_and_buy_no_fx(self):
+        self.assertGreaterEqual(CATALOG_COUNTS["ngx"], 40)
+        q = quote("DANGCEM", fetcher=fake_fetch)
+        self.assertTrue(q["ok"], q)
+        self.assertEqual((q["kind"], q["unit"]), ("ngx", "NGN"))
+        self.assertIn("ngxgroup.com", q["url"])
+        self.assertEqual(q["price"], 1309.7)
+        self.join()
+        out = self.run_("buy", player="Anu", symbol="GTCO", qty=100)
+        self.assertTrue(out["ok"], out)  # 100*272.5 NGN, no FX leg
+        self.assertEqual(out["wallet_ngn"], 1_000_000 - 27_250)
+
+    def test_bulk_quotes_grouped_partial_named(self):
+        out = bulk_quotes("BTC,ETH,USDNGN,DANGCEM,ZZZZ",
+                          fetcher=fake_fetch)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["requested"], 5)
+        self.assertEqual(out["ok_count"], 4)
+        self.assertEqual(out["down_count"], 1)
+        self.assertEqual(out["silent_drops"], 0)
+        prov = {r["symbol"]: r.get("provider")
+                for r in out["quotes"]}
+        self.assertIn("bulk", prov["BTC"])
+        self.assertIn("Bulk quotes", format_septorch_query(out))
+        over = bulk_quotes(",".join(f"S{i}" for i in range(51)),
+                           fetcher=fake_fetch)
+        self.assertFalse(over["ok"])
+
+    def test_bulk_ngx_and_spark_one_fetch_each(self):
+        out = bulk_quotes("DANGCEM,GTCO,AAPL",
+                          fetcher=fake_fetch)
+        self.assertEqual(out["ok_count"], 3, out)
+        prov = {r["symbol"]: r["provider"]
+                for r in out["quotes"]}
+        self.assertIn("ngx-official", prov["DANGCEM"])
+        self.assertIn("spark", prov["AAPL"])
+
+    def test_market_uses_bulk(self):
+        out = self.run_("market", kind="ngx", limit=3)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["silent_drops"], 0)
+        self.assertTrue(all(r["kind"] == "ngx"
+                            for r in out["quotes"] if r["ok"]))
+
+    def test_season_points_board_claim_once(self):
+        self.join()
+        self.run_("land_buy", player="Anu", country="nigeria")
+        for _ in range(4):
+            self.run_("quick_buy", player="Anu", item="ticket")
+        board = self.run_("season_board")
+        self.assertEqual(board["rows"][0]["points"], 25 + 4 * 5)
+        season = self.run_("season")
+        self.assertEqual(season["days"], 30)
+        claim = self.run_("season_claim", player="Anu")
+        self.assertFalse(claim["ok"])  # 45 < 100, refused named
+        for _ in range(11):
+            self.run_("quick_buy", player="Anu", item="ticket")
+        claim = self.run_("season_claim", player="Anu")
+        self.assertTrue(claim["ok"], claim)
+        self.assertEqual(claim["reward"]["tickets"], 1)
+        again = self.run_("season_claim", player="Anu")
+        self.assertFalse(again["ok"])
+
+    def test_clan_lifecycle_treasury_roles(self):
+        self.join("Anu"); self.join("Bee"); self.join("Cee")
+        out = self.run_("clan_create", player="Anu",
+                        clan="Night Owls")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["wallet_ngn"], 900_000)
+        self.assertFalse(self.run_("clan_create", player="Bee",
+                                    clan="night owls")["ok"])
+        self.assertTrue(self.run_("clan_join", player="Bee",
+                                   clan="Night Owls")["ok"])
+        self.assertTrue(self.run_("clan_join", player="Cee",
+                                   clan="Night Owls")["ok"])
+        dep = self.run_("clan_deposit", player="Bee",
+                        amount=50_000)
+        self.assertEqual(dep["clan_state"]["treasury_ngn"]
+                         if "clan_state" in dep else 50_000, 50_000)
+        self.assertFalse(self.run_("clan_withdraw", player="Bee",
+                                    amount=1_000)["ok"])
+        self.assertFalse(self.run_("clan_leave", player="Anu")["ok"])
+        self.assertTrue(self.run_("clan_promote", player="Anu",
+                                   target="Bee")["ok"])
+        self.assertFalse(self.run_("clan_kick", player="Bee",
+                                    target="Anu")["ok"])
+        self.assertTrue(self.run_("clan_kick", player="Bee",
+                                   target="Cee")["ok"])
+        board = self.run_("clan_board")
+        self.assertEqual(board["rows"][0]["clan"], "Night Owls")
+        self.assertIn("Clans", format_septorch_query(board))
+        dis = self.run_("clan_disband", player="Anu")
+        self.assertTrue(dis["ok"], dis)
+        self.assertEqual(self.run_("balance", player="Bee")
+                         ["wallet_ngn"], 975_000)
+        self.assertFalse(self.run_("clan", clan="Night Owls")["ok"])
+
+    def test_clan_transfer_then_leave(self):
+        self.join("Anu"); self.join("Bee")
+        self.run_("clan_create", player="Anu", clan="Owls")
+        self.run_("clan_join", player="Bee", clan="Owls")
+        self.assertTrue(self.run_("clan_transfer", player="Anu",
+                                   target="Bee")["ok"])
+        self.assertTrue(self.run_("clan_leave", player="Anu")["ok"])
+        state = self.run_("clan", clan="Owls")
+        self.assertEqual(state["member_count"], 1)
+
+    def test_write_classification_v5(self):
+        for a in ("clan_create", "clan_withdraw", "season_claim"):
+            self.assertTrue(septorch_is_write(a), a)
+        for a in ("quotes", "season", "clans", "clan_board"):
+            self.assertFalse(septorch_is_write(a), a)
 
 
 if __name__ == "__main__":

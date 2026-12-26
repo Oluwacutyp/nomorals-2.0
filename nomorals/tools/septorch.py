@@ -45,7 +45,7 @@ from typing import Any
 
 __all__ = ["register", "septorch", "septorch_query",
            "format_septorch_query", "SEPTORCH_ACTIONS",
-           "septorch_is_write"]
+           "septorch_is_write", "bulk_quotes", "CATALOG_COUNTS"]
 
 _LOCK = threading.RLock()
 _UA = "nomorals-devon-septorch/1.0"
@@ -62,6 +62,16 @@ ICU_COST_NGN = 50_000
 TICKET_PRICE_NGN = 5_000
 MAX_ORDER_NGN = 50_000_000
 MAX_QTY = 1_000_000
+SEASON_DAYS = 30
+SEASON_EPOCH = 1767225600  # 2026-01-01T00:00:00Z
+MAX_BULK_QUOTES = 50
+CLAN_MAX_MEMBERS = 50
+CLAN_CREATE_NGN = 100_000
+_SEASON_POINTS = {"buy": 10, "sell": 10, "long": 15, "short": 15,
+    "close": 15, "quick_buy": 5, "ticket_buy": 5, "land_buy": 25,
+    "land_sell": 10, "rent": 5, "nuke": 50, "bunker": 10,
+    "insurance": 5, "icu": 5, "transfer": 2,
+    "clan_deposit": 5}
 
 #: V4 catalog hundreds: admission is quote-rung truth at trade
 #: time (delisted/down named rung_down, never invented price).
@@ -95,11 +105,23 @@ _STOCKS = ("AAPL MSFT NVDA AVGO ORCL CRM ADBE AMD INTC CSCO ACN IBM "
  "UNP UPS FDX MMM BA RTX LMT NOC GD EMR ETN ITW CSX NSC DAL UAL SPY "
  "QQQ DIA IWM VTI VOO IVV GLD SLV USO TLT IEF LQD HYG XLF XLK XLE "
  "XLV ARKK EEM").split()
+#: NGX (Nigerian Exchange) listed names, official NGX REST
+#: rung (doclib.ngxgroup.com, whole market one call), NGN unit.
+#: Yahoo .LG is dead (404 proven 2026-12-26), never substituted.
+_NGX = ("DANGCEM MTNN GTCO ZENITHBANK ACCESSCORP UBA FBNH STANBIC "
+ "BUAFOODS BUACEMENT SEPLAT ARADEL TOTALNG OANDO CONOIL ETERNA "
+ "NESTLE NB GUINNESS DANGSUGAR FLOURMILL HONYFLOUR PZ UNILEVER "
+ "CADBURY VITAFOAM CHAMPION INTBREW NASCON PRESCO OKOMUOIL LIVESTOCK "
+ "TRANSCORP UACN JBERGER WAPCO ASHAKACEM CCNN AIICO CORNERST CUSTODIAN "
+ "MANSARD NEM LASACO SOVRENINS ROYALEX WEMABANK FIDELITYBK JAIZBANK "
+ "UNITYBNK STERLINGNG FCMB ETI AFRIPRUD UCAP NGXGROUP MEYER CUTIX "
+ "CHAMS CWG DAARCOMM TIP AIRTELAFRI MTNNG").split()
 MARKETS: dict[str, tuple[str, str]] = {}
 for _s in _CRYPTO: MARKETS[_s] = ("crypto", _s + "USDT")
 for _c in _FX_NGN: MARKETS[_c + "NGN"] = ("forex", _c + "/NGN")
 for _s in _FX_MAJ: MARKETS[_s] = ("forex", _s[:3] + "/" + _s[3:])
 for _s in _STOCKS: MARKETS[_s] = ("stock", _s)
+for _s in _NGX: MARKETS[_s] = ("ngx", _s)
 _SHOP_ROWS = [
  ("defense","bunker bunker2 shield sandbags watchtower air-defense missile-defense vault safe-upgrade guard-dog"),
  ("health","icu medkit antibiotics vaccine clinic-bed ambulance surgery health-insurance vitamins therapy"),
@@ -153,7 +175,7 @@ COUNTRIES.update({"nigeria":(100,300_000,3_000),"ghana":(60,450_000,4_200),
  "australia":(40,2_600_000,26_500)})
 CATALOG_COUNTS = {"markets":len(MARKETS),"crypto":len(_CRYPTO),
  "forex":len(_FX_NGN)+len(_FX_MAJ),"stocks":len(_STOCKS),
- "shop":len(SHOP),"land":len(COUNTRIES),
+ "shop":len(SHOP),"land":len(COUNTRIES),"ngx":len(_NGX),
  "total":len(MARKETS)+len(SHOP)+len(COUNTRIES)}
 
 SEPTORCH_ACTIONS = (
@@ -163,13 +185,20 @@ SEPTORCH_ACTIONS = (
     "quick_buy", "inflation", "cbn", "tickets", "ticket_buy",
     "land", "land_buy", "land_sell", "rent", "nuke", "insurance",
     "bunker", "icu", "leaderboard", "verify", "help", "catalog",
-    "history", "portfolio",
+    "history", "portfolio", "quotes", "season", "season_board",
+    "season_claim", "clans", "clan", "clan_board", "clan_create",
+    "clan_join", "clan_leave", "clan_kick", "clan_promote",
+    "clan_transfer", "clan_deposit", "clan_withdraw",
+    "clan_disband",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
     "transfer", "buy", "sell", "long", "short", "close", "quick_buy",
     "ticket_buy", "land_buy", "land_sell", "rent", "nuke",
-    "insurance", "bunker", "icu",
+    "insurance", "bunker", "icu", "season_claim", "clan_create",
+    "clan_join", "clan_leave", "clan_kick", "clan_promote",
+    "clan_transfer", "clan_deposit", "clan_withdraw",
+    "clan_disband",
 })
 
 _SECRET = re.compile(
@@ -249,6 +278,7 @@ def _empty() -> dict[str, Any]:
     return {"players": {}, "ledger": [], "ops": {},
             "inflation_index": 1.0, "shop_sales": 0,
             "land_owners": {}, "land_counter": {},
+            "clans": {}, "season_id": None, "season_archive": [],
             "last_hash": "genesis"}
 
 
@@ -280,6 +310,8 @@ def _new_player(name: str) -> dict[str, Any]:
             "insurance_until": 0.0, "icu": False, "hp": 100,
             "positions": [], "holdings": {}, "land": [],
             "inventory": {}, "last_nuke_at": 0.0,
+            "clan": "", "season_points": 0,
+            "season_claimed": -1,
             "joined_at": _iso(_now())}
 
 
@@ -313,8 +345,63 @@ def _public(p: dict[str, Any]) -> dict[str, Any]:
         "holdings": p["holdings"], "land": p["land"],
         "inventory": p["inventory"],
         "open_positions": len(p["positions"]),
+        "clan": p.get("clan", ""),
+        "season_points": p.get("season_points", 0),
         "real_money": False,
     }
+
+
+def _season_id(now: float | None = None) -> int:
+    return int(((now or _now()) - SEASON_EPOCH)
+               // (SEASON_DAYS * 86400))
+
+
+def _season_window(sid: int) -> dict[str, Any]:
+    start = SEASON_EPOCH + sid * SEASON_DAYS * 86400
+    return {"season_id": sid, "starts_at": _iso(start),
+            "ends_at": _iso(start + SEASON_DAYS * 86400),
+            "days": SEASON_DAYS}
+
+
+def _roll_season(state: dict[str, Any]) -> None:
+    """Lazy rollover: freeze standings, reset points, never lose."""
+    sid = _season_id()
+    if state.get("season_id") is None:
+        state["season_id"] = sid
+        return
+    if sid <= state["season_id"]:
+        return
+    rows = sorted(
+        ({"player": p["name"],
+          "points": p.get("season_points", 0)}
+         for p in state["players"].values()
+         if p.get("season_points", 0) > 0),
+        key=lambda r: (-r["points"], r["player"]))
+    body = {"season_id": state["season_id"], "standings": rows,
+            "archived_at": _iso(_now())}
+    body["hash"] = hashlib.sha256(json.dumps(
+        body, sort_keys=True).encode()).hexdigest()
+    state.setdefault("season_archive", []).append(body)
+    for p in state["players"].values():
+        p["season_points"] = 0
+    state["season_id"] = sid
+
+
+def _clan_public(state: dict[str, Any], clan: dict[str, Any],
+                 ) -> dict[str, Any]:
+    members = clan["members"]
+    points = sum(state["players"][m].get("season_points", 0)
+                 for m in members if m in state["players"])
+    return {"clan": clan["name"], "leader": clan["leader"],
+            "members": [state["players"][m]["name"]
+                        if m in state["players"] else m
+                        for m in members],
+            "member_count": len(members),
+            "officers": list(clan.get("officers", [])),
+            "treasury_ngn": _ngn(clan["treasury_kobo"]),
+            "season_points": points,
+            "created_at": clan["created_at"],
+            "real_money": False}
 
 
 # ---------------------------------------------------------------- rungs
@@ -354,6 +441,20 @@ def quote(symbol: str, *, fetcher: Any = None) -> dict[str, Any]:
             as_of = str(row.get("date") or "")
             unit = quote_ccy
             provider = "frankfurter-v2"
+        elif kind == "ngx":
+            url = ("https://doclib.ngxgroup.com/REST/api/"
+                   "statistics/equities/?market=&sector=&orderby="
+                   "&pageSize=500&pageNo=0")
+            rows = json.loads(_fetch(url, fetcher))
+            row = next((r for r in rows
+                        if r.get("Symbol") == rung_id), None)
+            if row is None:
+                return _err("rung_down", f"{sym} not in NGX "
+                            "official list — no price invented")
+            price = float(row["ClosePrice"])
+            as_of = str(row.get("TradeDate") or "")[:10]
+            unit = "NGN"
+            provider = "ngx-official-rest"
         else:
             # Stooq free CSV is bot-walled (proven 2026-12-26) and
             # ends 2027-01-01; Yahoo chart is the pinned rung.
@@ -376,6 +477,147 @@ def quote(symbol: str, *, fetcher: Any = None) -> dict[str, Any]:
             "unit": unit, "provider": provider, "url": url,
             "fetched_at": fetched, "as_of": as_of,
             "live": kind == "crypto", "real_money": False}
+
+
+def bulk_quotes(symbols: Any, *, fetcher: Any = None,
+                ) -> dict[str, Any]:
+    """Bulk rung: one fetch per provider group where the rung
+    supports it (Binance symbols list, Frankfurter multi-quote
+    same base), per-symbol Yahoo chart otherwise. Every symbol
+    accounted: ok row or named rung_down, silent_drops=0."""
+    if isinstance(symbols, str):
+        raw = re.split(r"[\s,;]+", symbols.strip())
+    elif isinstance(symbols, (list, tuple)):
+        raw = [str(x) for x in symbols]
+    else:
+        return _err("bad_input", "symbols must be a list or "
+                                 "comma-separated string")
+    syms = []
+    for x in raw:
+        x = x.strip().upper().replace("/", "")
+        if x and x not in syms:
+            syms.append(x)
+    if not syms:
+        return _err("bad_input", "symbols required — e.g. "
+                                 "BTC,ETH,USDNGN,DANGCEM")
+    if len(syms) > MAX_BULK_QUOTES:
+        return _err("refused", f"bulk cap {MAX_BULK_QUOTES} "
+                    "symbols — refused, not truncated")
+    rows: dict[str, dict[str, Any]] = {}
+    fetched = _iso(_now())
+    crypto = [s for s in syms
+              if MARKETS.get(s, ("", ""))[0] == "crypto"]
+    if crypto:
+        ids = [MARKETS[s][1] for s in crypto]
+        url = ("https://data-api.binance.vision/api/v3/ticker/"
+               "24hr?symbols=" + urllib.parse.quote(
+                   json.dumps(ids, separators=(",", ":"))))
+        try:
+            data = json.loads(_fetch(url, fetcher))
+            by_id = {d["symbol"]: d for d in data}
+            for s in crypto:
+                d = by_id.get(MARKETS[s][1])
+                if d and float(d["lastPrice"]) > 0:
+                    rows[s] = {"ok": True, "symbol": s,
+                        "kind": "crypto",
+                        "price": float(d["lastPrice"]),
+                        "unit": "USDT",
+                        "provider": "binance-vision-mirror-bulk",
+                        "url": url, "fetched_at": fetched,
+                        "as_of": _iso(int(d["closeTime"]) / 1000),
+                        "live": True, "real_money": False}
+        except Exception:
+            pass  # per-symbol fallback below names each down rung
+    fx_by_base: dict[str, list[str]] = {}
+    for s in syms:
+        if MARKETS.get(s, ("", ""))[0] == "forex":
+            fx_by_base.setdefault(
+                MARKETS[s][1].split("/")[0], []).append(s)
+    for base, group in fx_by_base.items():
+        quotes = ",".join(MARKETS[s][1].split("/")[1]
+                          for s in group)
+        url = ("https://api.frankfurter.dev/v2/rates"
+               f"?base={base}&quotes={quotes}")
+        try:
+            data = json.loads(_fetch(url, fetcher))
+            by_q = {r["quote"]: r for r in data}
+            for s in group:
+                r = by_q.get(MARKETS[s][1].split("/")[1])
+                if r and float(r["rate"]) > 0:
+                    rows[s] = {"ok": True, "symbol": s,
+                        "kind": "forex", "price": float(r["rate"]),
+                        "unit": r["quote"],
+                        "provider": "frankfurter-v2-bulk",
+                        "url": url, "fetched_at": fetched,
+                        "as_of": str(r.get("date") or ""),
+                        "live": False, "real_money": False}
+        except Exception:
+            pass
+    ngx = [s for s in syms
+           if MARKETS.get(s, ("", ""))[0] == "ngx"]
+    if ngx:
+        url = ("https://doclib.ngxgroup.com/REST/api/statistics/"
+               "equities/?market=&sector=&orderby=&pageSize=500"
+               "&pageNo=0")
+        try:
+            data = json.loads(_fetch(url, fetcher))
+            by_sym = {r.get("Symbol"): r for r in data}
+            for s in ngx:
+                r = by_sym.get(s)
+                if r and float(r["ClosePrice"]) > 0:
+                    rows[s] = {"ok": True, "symbol": s,
+                        "kind": "ngx",
+                        "price": float(r["ClosePrice"]),
+                        "unit": "NGN",
+                        "provider": "ngx-official-rest-bulk",
+                        "url": url, "fetched_at": fetched,
+                        "as_of": str(r.get("TradeDate")
+                                     or "")[:10],
+                        "live": False, "real_money": False}
+        except Exception:
+            pass
+    stocks = [s for s in syms
+              if MARKETS.get(s, ("", ""))[0] == "stock"]
+    for i in range(0, len(stocks), 20):  # spark cap 20 proven
+        chunk = stocks[i:i + 20]
+        url = ("https://query1.finance.yahoo.com/v7/finance/"
+               "spark?symbols=" + ",".join(chunk)
+               + "&range=1d&interval=15m")
+        try:
+            data = json.loads(_fetch(url, fetcher))
+            for entry in data["spark"]["result"]:
+                meta = entry["response"][0]["meta"]
+                s = entry["symbol"]
+                if s in chunk and float(
+                        meta["regularMarketPrice"]) > 0:
+                    rows[s] = {"ok": True, "symbol": s,
+                        "kind": "stock",
+                        "price": float(
+                            meta["regularMarketPrice"]),
+                        "unit": str(meta.get("currency")
+                                    or "USD"),
+                        "provider": "yahoo-spark-bulk",
+                        "url": url, "fetched_at": fetched,
+                        "as_of": _iso(int(
+                            meta["regularMarketTime"])),
+                        "live": False, "real_money": False}
+        except Exception:
+            pass  # fallback names each down rung; diff is rows
+    for s in syms:
+        if s not in rows:
+            q = quote(s, fetcher=fetcher)
+            rows[s] = q if q.get("ok") else {
+                "ok": False, "symbol": s,
+                "error_kind": q.get("error_kind"),
+                "error": q["error"]}
+    ordered = [rows[s] for s in syms]
+    return {"ok": True, "action": "quotes", "quotes": ordered,
+            "requested": len(syms),
+            "ok_count": sum(1 for r in ordered if r.get("ok")),
+            "down_count": sum(1 for r in ordered
+                              if not r.get("ok")),
+            "silent_drops": 0, "fetched_at": fetched,
+            "real_money": False}
 
 
 def cbn_rate(*, fetcher: Any = None) -> dict[str, Any]:
@@ -426,7 +668,7 @@ def septorch(action: str = "status", *, player: str = "",
              qty: Any = 0, leverage: Any = 1, item: str = "",
              country: str = "", op_id: str = "", actor: str = "",
              query: str = "", page: Any = 1, limit: Any = 20,
-             kind: str = "",
+             kind: str = "", symbols: Any = "", clan: str = "",
              store_path: str = "", fetcher: Any = None,
              **_kw: Any) -> dict[str, Any]:
     action = str(action or "status").strip().lower()
@@ -434,7 +676,9 @@ def septorch(action: str = "status", *, player: str = "",
         return _err("refused", "secret-shaped input refused, not echoed")
     if action not in SEPTORCH_ACTIONS:
         return _err("bad_input", "unknown action — use action=help")
-    for raw in (player, target, item, country, symbol, actor, query):
+    for raw in (player, target, item, country, symbol, actor,
+                query, clan, symbols if isinstance(symbols, str)
+                else ""):
         if raw and _SECRET.search(str(raw)):
             return _err("refused",
                         "secret-shaped input refused, not echoed")
@@ -480,14 +724,15 @@ def septorch(action: str = "status", *, player: str = "",
         syms = [s for s in sorted(MARKETS)
                 if not kind or MARKETS[s][0] == kind.lower()]
         syms, meta = _page(syms, query, page, limit)
-        rows = []
-        for sym in syms:
-            q = quote(sym, fetcher=fetcher)
-            rows.append(q if q.get("ok") else
-                        {"symbol": sym, "ok": False,
-                         "error": q["error"]})
-        return {"ok": True, "action": action, "quotes": rows,
-                **meta, "real_money": False}
+        bulk = bulk_quotes(syms, fetcher=fetcher)
+        return {"ok": True, "action": action,
+                "quotes": bulk["quotes"],
+                "ok_count": bulk["ok_count"],
+                "down_count": bulk["down_count"],
+                "silent_drops": 0, **meta, "real_money": False}
+    if action == "quotes":
+        return bulk_quotes(symbols or symbol or query,
+                           fetcher=fetcher)
     if action == "quote":
         q = quote(symbol, fetcher=fetcher)
         return {**q, "action": action} if q.get("ok") else q
@@ -506,6 +751,50 @@ def septorch(action: str = "status", *, player: str = "",
                 "note": "shop index rises 0.1% per sale, decays "
                         "toward 1.0; CPI is annual macro context"}
 
+    if action in ("season", "season_board", "clans", "clan",
+                  "clan_board"):
+        with _LOCK:
+            state = _load(_store_path(store_path))
+            if state.get("_corrupt"):
+                return _err("store_corrupt",
+                            "septorch store corrupt — named")
+            _roll_season(state)
+            if action == "season":
+                return {"ok": True, "action": action,
+                        **_season_window(state["season_id"]),
+                        "archive": state.get("season_archive", []),
+                        "points_table": _SEASON_POINTS,
+                        "claim": "season_claim once per season: "
+                        ">=100pts 1 ticket, >=250pts +250k play "
+                        "NGN, >=500pts +1m play NGN + ticket",
+                        "real_money": False}
+            if action == "season_board":
+                rows = sorted(
+                    ({"player": x["name"],
+                      "points": x.get("season_points", 0),
+                      "clan": x.get("clan", "")}
+                     for x in state["players"].values()),
+                    key=lambda r: (-r["points"], r["player"]))
+                rows, meta = _page(rows, query, page, limit)
+                return {"ok": True, "action": action,
+                        **_season_window(state["season_id"]),
+                        "rows": rows, **meta, "real_money": False}
+            clans = state.get("clans", {})
+            if action == "clan":
+                ckey = _canon(str(clan or query or ""))
+                if ckey not in clans:
+                    return _err("not_found", "no such clan — "
+                                "action=clans lists them")
+                return {"ok": True, "action": action,
+                        **_clan_public(state, clans[ckey])}
+            rows = [_clan_public(state, c)
+                    for c in clans.values()]
+            rows.sort(key=lambda r: (-r["season_points"],
+                                     -r["treasury_ngn"],
+                                     r["clan"]))
+            rows, meta = _page(rows, query, page, limit)
+            return {"ok": True, "action": action, "rows": rows,
+                    **meta, "real_money": False}
     if action in ("shop", "land", "leaderboard") and not player:
         with _LOCK:
             state = _load(_store_path(store_path))
@@ -549,6 +838,7 @@ def septorch(action: str = "status", *, player: str = "",
         if state.get("_corrupt"):
             return _err("store_corrupt",
                         "septorch store corrupt — named, not reset")
+        _roll_season(state)
         scoped = f"{key}|{action}|{op_id}"
         if op_id and scoped in state["ops"]:
             return {"ok": True, "action": action, "deduped": True,
@@ -659,6 +949,11 @@ def septorch(action: str = "status", *, player: str = "",
 
         def finish(detail: dict[str, Any],
                    extra: dict[str, Any] | None = None):
+            pts = _SEASON_POINTS.get(action, 0)
+            if pts:
+                p["season_points"] = p.get("season_points", 0) + pts
+                detail = {**detail, "season_points_awarded": pts,
+                          "season_id": state["season_id"]}
             rec = _receipt(state, key, action, detail, op_id)
             _save(path, state)
             return {"ok": True, "action": action, **rec,
@@ -882,6 +1177,158 @@ def septorch(action: str = "status", *, player: str = "",
             p["wallet_kobo"] += price
             return finish({"plot": plot["plot"], "country": ctry,
                            "sold_ngn": _ngn(price)})
+        if action == "season_claim":
+            sid = state["season_id"]
+            if p.get("season_claimed", -1) >= sid:
+                return _err("refused", "season reward already "
+                            "claimed this season")
+            pts = p.get("season_points", 0)
+            if pts < 100:
+                return _err("refused", f"season claim needs "
+                            f"100 points, have {pts}")
+            p["season_claimed"] = sid
+            reward = {"points": pts, "season_id": sid}
+            if pts >= 500:
+                p["wallet_kobo"] += 1_000_000 * 100
+                p["tickets"] += 1
+                reward.update({"ngn": 1_000_000, "tickets": 1})
+            elif pts >= 250:
+                p["wallet_kobo"] += 250_000 * 100
+                reward.update({"ngn": 250_000, "tickets": 0})
+            else:
+                p["tickets"] += 1
+                reward.update({"ngn": 0, "tickets": 1})
+            return finish(reward, {"reward": reward})
+        if action.startswith("clan_"):
+            clans = state.setdefault("clans", {})
+            cname = " ".join(str(clan or item or "").split())
+            ckey = _canon(cname)
+            mine = p.get("clan", "")
+            if action == "clan_create":
+                if mine:
+                    return _err("refused", "already in a clan — "
+                                "clan_leave first")
+                if not 2 <= len(cname) <= 40:
+                    return _err("bad_input", "clan name 2-40 chars")
+                if ckey in clans:
+                    return _err("refused", "clan name taken")
+                bad = spend("wallet_kobo", CLAN_CREATE_NGN * 100)
+                if bad:
+                    return bad
+                clans[ckey] = {"name": cname, "leader": key,
+                    "members": [key], "officers": [],
+                    "treasury_kobo": 0,
+                    "created_at": _iso(_now())}
+                p["clan"] = ckey
+                return finish({"clan": cname,
+                               "cost_ngn": CLAN_CREATE_NGN},
+                              {"clan_state": _clan_public(
+                                  state, clans[ckey])})
+            if action == "clan_join":
+                if mine:
+                    return _err("refused", "already in a clan — "
+                                "clan_leave first")
+                if ckey not in clans:
+                    return _err("not_found", "no such clan")
+                c = clans[ckey]
+                if len(c["members"]) >= CLAN_MAX_MEMBERS:
+                    return _err("refused", f"clan full "
+                                f"({CLAN_MAX_MEMBERS})")
+                c["members"].append(key)
+                p["clan"] = ckey
+                return finish({"clan": c["name"]},
+                              {"clan_state": _clan_public(state, c)})
+            if not mine or mine not in clans:
+                return _err("not_found", "not in a clan — "
+                            "clan_create or clan_join first")
+            c = clans[mine]
+            is_leader = c["leader"] == key
+            is_officer = key in c.get("officers", [])
+            if action == "clan_leave":
+                if is_leader:
+                    return _err("refused", "leader must "
+                                "clan_transfer or clan_disband")
+                c["members"].remove(key)
+                if key in c.get("officers", []):
+                    c["officers"].remove(key)
+                p["clan"] = ""
+                return finish({"clan": c["name"]})
+            if action == "clan_disband":
+                if not is_leader:
+                    return _err("refused", "leader only")
+                share = c["treasury_kobo"] // len(c["members"])
+                rest = c["treasury_kobo"] - share * len(c["members"])
+                for m in c["members"]:
+                    if m in players:
+                        players[m]["wallet_kobo"] += share
+                        players[m]["clan"] = ""
+                p["wallet_kobo"] += rest
+                name_ = c["name"]
+                del clans[mine]
+                return finish({"clan": name_,
+                               "treasury_split_ngn": _ngn(share),
+                               "members": len(c["members"])})
+            if action in ("clan_kick", "clan_promote",
+                          "clan_transfer"):
+                tname = _player(target)
+                if isinstance(tname, dict):
+                    return tname
+                tkey = _canon(tname)
+                if tkey not in c["members"]:
+                    return _err("not_found", "target not in clan")
+                if action == "clan_transfer":
+                    if not is_leader:
+                        return _err("refused", "leader only")
+                    if tkey == key:
+                        return _err("bad_input", "already leader")
+                    c["leader"] = tkey
+                    if tkey in c.get("officers", []):
+                        c["officers"].remove(tkey)
+                    return finish({"clan": c["name"],
+                                   "leader": tkey})
+                if not (is_leader or is_officer):
+                    return _err("refused", "leader/officer only")
+                if tkey == c["leader"]:
+                    return _err("refused", "cannot touch leader")
+                if action == "clan_promote":
+                    if not is_leader:
+                        return _err("refused", "leader only")
+                    if tkey not in c.setdefault("officers", []):
+                        c["officers"].append(tkey)
+                    return finish({"clan": c["name"],
+                                   "officer": tkey})
+                if tkey in c.get("officers", []) and not is_leader:
+                    return _err("refused", "officer cannot kick "
+                                "officer")
+                c["members"].remove(tkey)
+                if tkey in c.get("officers", []):
+                    c["officers"].remove(tkey)
+                if tkey in players:
+                    players[tkey]["clan"] = ""
+                return finish({"clan": c["name"], "kicked": tkey})
+            if action == "clan_deposit":
+                bad = spend("wallet_kobo", kobo)
+                if bad:
+                    return bad
+                c["treasury_kobo"] += kobo
+                return finish({"clan": c["name"],
+                               "amount_ngn": _ngn(kobo),
+                               "treasury_ngn":
+                               _ngn(c["treasury_kobo"])})
+            if action == "clan_withdraw":
+                if not is_leader:
+                    return _err("refused", "leader only — "
+                                "treasury is not a wallet")
+                if kobo <= 0 or kobo > MAX_ORDER_NGN * 100:
+                    return _err("refused", "amount cap refused")
+                if c["treasury_kobo"] < kobo:
+                    return _err("insufficient", "treasury short")
+                c["treasury_kobo"] -= kobo
+                p["wallet_kobo"] += kobo
+                return finish({"clan": c["name"],
+                               "amount_ngn": _ngn(kobo),
+                               "treasury_ngn":
+                               _ngn(c["treasury_kobo"])})
         if action == "nuke":
             tname = _player(target)
             if isinstance(tname, dict):
@@ -986,6 +1433,32 @@ def format_septorch_query(out: dict[str, Any]) -> str:
             f"• {r['country']}: ₦{r['price_ngn']:,} "
             f"rent ₦{r['rent_ngn_day']:,}/day"
             for r in out["countries"]])
+    if action == "quotes":
+        lines = [f"📈 Bulk quotes {out['ok_count']}/"
+                 f"{out['requested']} live"]
+        for q in out["quotes"]:
+            lines.append(
+                f"• {q['symbol']}: {q['price']:,} {q['unit']} "
+                f"({q['provider']})" if q.get("ok")
+                else f"• {q['symbol']}: rung down")
+        return "\n".join(lines)
+    if action in ("season", "season_board"):
+        lines = [f"🏁 Season {out['season_id']} "
+                 f"({out['starts_at'][:10]} → "
+                 f"{out['ends_at'][:10]})"]
+        lines += [f"• {r['player']}: {r['points']} pts"
+                  for r in out.get("rows", [])]
+        return "\n".join(lines)
+    if action in ("clans", "clan_board"):
+        return "\n".join(["🛡 Clans"] + [
+            f"• {r['clan']}: {r['member_count']} members, "
+            f"treasury ₦{r['treasury_ngn']:,.0f}, "
+            f"{r['season_points']} pts" for r in out["rows"]])
+    if action == "clan":
+        return (f"🛡 {out['clan']} — {out['member_count']} "
+                f"members, treasury ₦{out['treasury_ngn']:,.0f}, "
+                f"{out['season_points']} season pts\n"
+                + ", ".join(out["members"]))
     if action in ("quote", "positions", "history", "portfolio"):
         return f"Septorch {action}: {out}"
     if out.get("receipt_hash"):
@@ -1011,10 +1484,19 @@ def register(registry: Any) -> None:
             "only, real_money=False on every receipt. Plain words: "
             "'my septorch balance', 'shop', 'quick buy bunker', "
             "'long btc 50000 5x', 'buy land in ghana', "
-            "'nuke <player>'. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
+            "'nuke <player>'. NGX listed names in NGN, bulk "
+            "quotes one fetch per provider group, 30-day seasons "
+            "with points/archive/claim, clans with treasury and "
+            "roles. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
         capability=Capability.SOCIAL_PLAY,
         action_capabilities={
             "market": Capability.NET_OUT, "quote": Capability.NET_OUT,
+            "quotes": Capability.NET_OUT,
+            "season": Capability.DB_READ,
+            "season_board": Capability.DB_READ,
+            "clans": Capability.DB_READ,
+            "clan": Capability.DB_READ,
+            "clan_board": Capability.DB_READ,
             "cbn": Capability.NET_OUT, "inflation": Capability.NET_OUT,
             "state": Capability.DB_READ, "balance": Capability.DB_READ,
             "leaderboard": Capability.DB_READ,
@@ -1048,7 +1530,10 @@ def register(registry: Any) -> None:
             "actor": "str — platform:sender, must match player on writes",
             "query": "str — catalog/market/shop search",
             "page": "int — page", "limit": "int — 1..50",
-            "kind": "str — crypto|forex|stock|shop|land",
+            "kind": "str — crypto|forex|stock|ngx|shop|land",
+            "symbols": "str — bulk quotes BTC,ETH,USDNGN,DANGCEM "
+                       "(cap 50, refused not truncated)",
+            "clan": "str — clan name for clan_* actions",
         },
         examples=["my septorch balance", "quick buy bunker",
                   "long btc 50000 5x", "buy land in ghana"],
@@ -1059,9 +1544,11 @@ def register(registry: Any) -> None:
                       leverage: float = 1, item: str = "",
                       country: str = "", op_id: str = "", actor: str = "",
                       query: str = "", page: int = 1,
-                      limit: int = 20, kind: str = "") -> dict[str, Any]:
+                      limit: int = 20, kind: str = "",
+                      symbols: str = "", clan: str = "",
+                      ) -> dict[str, Any]:
         return septorch(action=action, player=player, target=target,
                         symbol=symbol, amount=amount, qty=qty,
                         leverage=leverage, item=item, country=country, op_id=op_id, actor=actor,
                         query=query, page=page, limit=limit,
-                        kind=kind)
+                        kind=kind, symbols=symbols, clan=clan)
