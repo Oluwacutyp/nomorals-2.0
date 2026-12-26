@@ -70,6 +70,11 @@ def register_domain(name: str, seeder: Any, *, risk: str = "",
     ``seeder(root: Path) -> list[Row]`` runs on the parallel intake
     lanes with error isolation like every built-in specialist.
     """
+    if name is not None and not isinstance(name, str):
+        raise ValueError(f"domain name must be a string, "
+                         f"got {name!r}")
+    if not isinstance(risk, str):
+        raise ValueError(f"risk must be a string, got {risk!r}")
     name = (name or "").strip().lower()
     if not name or not callable(seeder):
         raise ValueError("register_domain needs a name and a "
@@ -122,6 +127,8 @@ def _record(action: str, success: bool, *, detail: str = "",
 
 def unregister_domain(name: str) -> bool:
     """Remove an owner-registered domain (built-ins remain)."""
+    if name is not None and not isinstance(name, str):
+        return False
     key = (name or "").strip().lower()
     with _registry_lock:
         removed = _REGISTERED_DOMAINS.pop(key, None) is not None
@@ -138,17 +145,19 @@ def unregister_domain(name: str) -> bool:
 
 def domain_weight(domain: str) -> int:
     """Gap-ranking weight: registered override wins over charter."""
+    key = domain.strip().lower() if isinstance(domain, str) else ""
     with _registry_lock:
-        spec = _REGISTERED_DOMAINS.get(domain)
+        spec = _REGISTERED_DOMAINS.get(key)
     if spec is not None:
         return int(spec["weight"])
-    return _DOMAIN_WEIGHT.get(domain, 0)
+    return _DOMAIN_WEIGHT.get(key, 0)
 
 
 def domain_risk(domain: str) -> str:
     """Risk statement for a domain (registered override wins)."""
+    key = domain.strip().lower() if isinstance(domain, str) else ""
     with _registry_lock:
-        spec = _REGISTERED_DOMAINS.get(domain)
+        spec = _REGISTERED_DOMAINS.get(key)
     if spec is not None and spec.get("risk"):
         return str(spec["risk"])
-    return _RISK.get(domain, "")
+    return _RISK.get(key, "")

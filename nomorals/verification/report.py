@@ -18,7 +18,11 @@ __all__ = [
 
 def render_human(matrix: dict[str, Any]) -> str:
     """Human summary of a build_matrix output (missing-key safe)."""
+    if not isinstance(matrix, dict):
+        matrix = {}
     summary = matrix.get("summary") or {}
+    if not isinstance(summary, dict):
+        summary = {}
     summary.setdefault("total", len(matrix.get("rows", []) or []))
     summary.setdefault("by_status", {})
     summary.setdefault("weakest_domains", [])
@@ -31,12 +35,20 @@ def render_human(matrix: dict[str, Any]) -> str:
         "By domain (weakest first):",
     ]
     for bucket in summary["weakest_domains"]:
+        if not isinstance(bucket, dict):
+            continue
+        try:
+            score = float(bucket.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0.0
         lines.append(
-            f"  {bucket['domain']:<8} score {bucket['score']:.3f}  "
-            f"live {bucket['verified_live']}/{bucket['total']}  "
-            f"docs {bucket['docs_verified']}  "
-            f"unverified {bucket['unverified']}  "
-            f"unknown {bucket['unknown']}")
+            f"  {str(bucket.get('domain', '?')):<8} "
+            f"score {score:.3f}  "
+            f"live {bucket.get('verified_live', 0)}/"
+            f"{bucket.get('total', 0)}  "
+            f"docs {bucket.get('docs_verified', 0)}  "
+            f"unverified {bucket.get('unverified', 0)}  "
+            f"unknown {bucket.get('unknown', 0)}")
     ledger = matrix.get("ledger") or {}
     lines += ["",
               f"Ledger: {ledger.get('path', '?')} "
@@ -97,13 +109,17 @@ def render_markdown(matrix: dict[str, Any]) -> str:
     lines = ["# Capability verification matrix", "",
              "| Domain | Capability | Status | Last verified |",
              "|---|---|---|---|"]
-    for row in matrix.get("rows", []):
+    rows = matrix.get("rows", []) \
+        if isinstance(matrix, dict) else []
+    for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
             continue
-        lines.append(
-            f"| {row.get('domain', '')} | {row.get('name', '')} "
-            f"| {row.get('status', '')} "
-            f"| {row.get('last_verified', '')} |")
+        cells = [str(row.get(key, "") or "")
+                 .replace("|", "\\|").replace("\n", " ")
+                 .replace("\r", " ")
+                 for key in ("domain", "name", "status",
+                             "last_verified")]
+        lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 
 
@@ -113,7 +129,9 @@ def render_csv(matrix: dict[str, Any]) -> str:
     writer = csv.writer(buffer)
     writer.writerow(["domain", "name", "status", "last_verified",
                      "stale", "origin", "source", "evidence"])
-    for row in matrix.get("rows", []):
+    rows = matrix.get("rows", []) \
+        if isinstance(matrix, dict) else []
+    for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
             continue
         writer.writerow([row.get(k, "") for k in (

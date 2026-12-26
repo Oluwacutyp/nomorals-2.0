@@ -32,9 +32,16 @@ __all__ = [
 
 LEDGER_SCHEMA = 2
 
-def _nm_home(home: Path | None = None) -> Path:
+def _nm_home(home: Path | str | None = None) -> Path:
     if home is not None:
-        return Path(home)
+        if not isinstance(home, (str, Path)):
+            raise ValueError(
+                f"home must be a string path, got {home!r}")
+        # An empty/blank home is "not given", never the cwd: a
+        # ledger silently landing in ./verification is a store
+        # nobody will find again.
+        if str(home).strip():
+            return Path(str(home).strip()).expanduser()
     try:
         from ..core.paths import nm_home
         return nm_home()
@@ -157,9 +164,10 @@ def load_ledger(home: Path | None = None) -> tuple[list[dict[str, Any]],
         version = data.get("version", 1)
         if not isinstance(version, int) \
                 or isinstance(version, bool) \
-                or version > LEDGER_SCHEMA:
+                or version < 1 or version > LEDGER_SCHEMA:
             return [], (f"ledger at {path} has schema "
-                        f"{version!r} newer than {LEDGER_SCHEMA}; "
+                        f"{version!r} outside 1..{LEDGER_SCHEMA} "
+                        "(newer than supported, or invalid); "
                         "refusing to read/append")
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, list):
@@ -186,6 +194,16 @@ def record_verification(name: str, domain: str, status: str,
     evidence note; a failed check may be recorded only as
     ``unverified`` / ``unknown``.
     """
+    for label, value in (("name", name), ("domain", domain),
+                         ("status", status), ("evidence", evidence),
+                         ("result", result),
+                         ("recorded_by", recorded_by)):
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{label} must be a string, "
+                             f"got {value!r}")
+    if when is not None and not isinstance(when, str):
+        raise ValueError(f"recorded_at must be a string, "
+                         f"got {when!r}")
     name = (name or "").strip()
     domain = (domain or "").strip().lower()
     status = (status or "").strip().lower()
@@ -274,10 +292,19 @@ def ledger_history(name: str = "", domain: str = "",
                    home: Path | None = None) -> list[dict[str, Any]]:
     """Recorded checks, oldest first, optionally filtered — the
     audit trail behind a row's current status."""
+    for label, value in (("name", name), ("domain", domain)):
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{label} must be a string, "
+                             f"got {value!r}")
     entries, _error = load_ledger(home)
+    want_name = (name or "").strip()
+    want_domain = (domain or "").strip().lower()
     return [e for e in entries
-            if (not name or e.get("name") == name)
-            and (not domain or e.get("domain") == domain)]
+            if (not want_name
+                or str(e.get("name") or "").strip() == want_name)
+            and (not want_domain
+                 or str(e.get("domain") or "").strip().lower()
+                 == want_domain)]
 
 
 def ledger_stats(home: Path | None = None) -> dict[str, Any]:
@@ -353,13 +380,62 @@ def import_ledger(bundle: Any, home: Path | None = None,
             or not isinstance(bundle.get("entries"), list):
         raise ValueError("ledger bundle needs an entries list")
     schema = bundle.get("schema", LEDGER_SCHEMA)
-    if not isinstance(schema, int) or schema > LEDGER_SCHEMA:
-        raise ValueError(f"ledger bundle schema {schema!r} newer "
-                         f"than {LEDGER_SCHEMA}")
-    incoming = [dict(e) for e in bundle["entries"]
-                if isinstance(e, dict) and e.get("name")
-                and e.get("domain")
-                and e.get("status") in STATUSES]
+    if not isinstance(schema, int) or isinstance(schema, bool) \
+            or schema < 1 or schema > LEDGER_SCHEMA:
+        raise ValueError(f"ledger bundle schema {schema!r} "
+                         f"outside 1..{LEDGER_SCHEMA}")
+    if not isinstance(replace, bool):
+        raise ValueError(f"replace must be true or false, "
+                         f"got {replace!r}")
+
+    def _valid_entry(entry: Any) -> dict[str, Any] | None:
+        # Import mirrors the record gate exactly: a bundle cannot
+        # launder a verified mark past evidence QA that record
+        # would have refused (no result / failed result / no
+        # evidence), and garbage-typed fields are malformed,
+        # never coerced into a row.
+        if not isinstance(entry, dict):
+            return None
+        name = entry.get("name")
+        domain = entry.get("domain")
+        status = entry.get("status")
+        result = entry.get("result")
+        evidence = entry.get("evidence")
+        if not all(isinstance(v, str) and v.strip()
+                   for v in (name, domain, status, evidence)):
+            return None
+        status = status.strip().lower()
+        result = result.strip().lower() \
+            if isinstance(result, str) else ""
+        if status not in STATUSES or result not in ("passed",
+                                                    "failed"):
+            return None
+        if status in ("verified_live", "docs_verified") \
+                and result != "passed":
+            return None
+        recorded_at = entry.get("recorded_at", "")
+        if recorded_at:
+            if not isinstance(recorded_at, str):
+                return None
+            try:
+                parsed = date.fromisoformat(recorded_at[:10])
+            except ValueError:
+                return None
+            if parsed > date.today():
+                return None
+        recorded_by = entry.get("recorded_by", "")
+        if not isinstance(recorded_by, str):
+            return None
+        return {**entry, "name": name.strip(),
+                "domain": domain.strip().lower(),
+                "status": status, "result": result,
+                "evidence": evidence.strip(),
+                "recorded_by": recorded_by.strip(),
+                "recorded_at": recorded_at}
+
+    incoming = [valid for valid in
+                (_valid_entry(e) for e in bundle["entries"])
+                if valid is not None]
     malformed = len(bundle["entries"]) - len(incoming)
     with _LedgerLock(home):
         existing, error = load_ledger(home)

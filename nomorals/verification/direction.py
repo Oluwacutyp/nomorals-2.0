@@ -70,6 +70,13 @@ def gaps(rows: list[Row], limit: int = 0, *,
     """Everything not freshly verified_live, worst first:
     stated-unverified before silence before docs-only before stale
     verified, weighted by domain risk."""
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 0:
+        raise ValueError(f"limit must be a non-negative int "
+                         f"(0 = all), got {limit!r}")
+    if not isinstance(include_stale, bool):
+        raise ValueError(f"include_stale must be true or false, "
+                         f"got {include_stale!r}")
     ranked = [r for r in rows if r.status != "verified_live"
               or (include_stale and r.stale)]
 
@@ -96,10 +103,6 @@ def gaps(rows: list[Row], limit: int = 0, *,
             f"(severity {_SEVERITY.get(row.status, 0)}, "
             f"domain weight {domain_weight(row.domain)})")
         out.append(entry)
-    if isinstance(limit, bool) or not isinstance(limit, int) \
-            or limit < 0:
-        raise ValueError(f"limit must be a non-negative int "
-                         f"(0 = all), got {limit!r}")
     return out[:limit] if limit > 0 else out
 
 
@@ -117,9 +120,17 @@ def query_rows(rows: list[Row], *, domain: str = "", status: str = "",
             or offset < 0:
         raise ValueError(f"offset must be a non-negative int, "
                          f"got {offset!r}")
-    needle = text.strip().lower()
-    want_domain = domain.strip().lower()
-    want_status = status.strip().lower()
+    for label, value in (("domain", domain), ("status", status),
+                         ("text", text)):
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{label} must be a string, "
+                             f"got {value!r}")
+    if not isinstance(stale_only, bool):
+        raise ValueError(f"stale_only must be true or false, "
+                         f"got {stale_only!r}")
+    needle = (text or "").strip().lower()
+    want_domain = (domain or "").strip().lower()
+    want_status = (status or "").strip().lower()
     out = []
     for row in rows:
         if want_domain and row.domain.lower() != want_domain:
@@ -142,6 +153,13 @@ def diff_matrices(before: dict[str, Any],
                   after: dict[str, Any]) -> dict[str, Any]:
     """What changed between two build_matrix outputs: added,
     removed, status transitions (upgrades AND downgrades named)."""
+    for label, matrix in (("before", before), ("after", after)):
+        if not isinstance(matrix, dict):
+            raise ValueError(f"{label} must be a matrix object, "
+                             f"got {matrix!r}")
+        if matrix.get("rows") is not None \
+                and not isinstance(matrix.get("rows"), list):
+            raise ValueError(f"{label}.rows must be a list")
     def _index(matrix: dict[str, Any]) -> dict[tuple, dict]:
         out: dict[tuple, dict] = {}
         for r in matrix.get("rows", []) or []:
