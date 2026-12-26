@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/self-evolving-dev", "devon_self_evolving_dev"),
+    ("POST", "/v1/devon/self-evolving-dev", "devon_self_evolving_dev"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -583,6 +585,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/self-evolving-dev": "Self-evolving Dev status/ask/recall only (?action=ask&text=what+capability+gaps+should+we+fix+next&limit=20; structured evidence requires POST)",
+    "POST /v1/devon/self-evolving-dev": "Self-evolving Dev gaps/experiment/propose/evaluate/verify/remember/recall (JSON {action, text, snapshot, gap, evidence, memory, lesson, receipt, limit}; strongest verdict promote_to_review, never silent merge)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2470,6 +2474,75 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_self_evolving_dev(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import self_evolving_dev as evolve_tool
+
+        # GET carries status/ask/recall only, with plain text and
+        # limit in the query string; structured snapshot/gap/
+        # evidence/memory/lesson/receipt objects ride POST JSON
+        # only, so evidence never lands in a query string or log.
+        # The organ proposes and evaluates only: no route here can
+        # merge, deploy or claim an unproven gain.
+        method = request.handler.command
+        if method == "GET":
+            params = dict(request.query)
+            structured = sorted(
+                {"snapshot", "gap", "evidence", "memory",
+                 "lesson", "receipt"} & set(params))
+            if structured:
+                raise HttpError(
+                    400, "bad_input",
+                    "structured parameters require POST: "
+                    + ", ".join(structured))
+        else:
+            params = request.json()
+            if not isinstance(params, dict):
+                raise HttpError(400, "bad_input",
+                                "request body must be a JSON object")
+        action = params.get("action", "status")
+        text = params.get("text", params.get("q", ""))
+        if not isinstance(action, str) or not isinstance(text, str):
+            raise HttpError(400, "bad_input",
+                            "action and text must be strings")
+        action = action.strip().lower() or "status"
+        if method == "GET" and action not in ("status", "ask",
+                                              "recall"):
+            raise HttpError(
+                400, "bad_input",
+                "GET carries status/ask/recall only; "
+                f"'{action}' requires POST")
+        raw_limit = params.get("limit", 20)
+        if method == "GET" and isinstance(raw_limit, str) \
+                and re.fullmatch(r"-?\d+", raw_limit.strip()):
+            limit = int(raw_limit.strip())
+        elif type(raw_limit) is int:
+            limit = raw_limit
+        else:
+            raise HttpError(
+                400, "bad_input",
+                "limit must be an integer, refused not coerced")
+        out = evolve_tool.self_evolving_dev(
+            action=action,
+            text=text.strip(),
+            snapshot=params.get("snapshot"),
+            gap=params.get("gap"),
+            evidence=params.get("evidence"),
+            memory=params.get("memory"),
+            lesson=params.get("lesson"),
+            receipt=params.get("receipt"),
+            limit=limit,
+            surface="get" if method == "GET" else "full")
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "self_evolving_dev_failed")
+            raise HttpError(
+                status, code,
+                str(out.get("error")
+                    or "self-evolving dev failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:

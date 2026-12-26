@@ -1,0 +1,1293 @@
+"""Self-evolving Dev organ: capability-gap discovery, experiment
+design, candidate proposals, evaluator receipts and learned memory.
+
+This organ composes evidence the system already knows how to
+produce -- registry snapshots, graph declarations, proof levels,
+incidents, failed requests and goal capabilities -- into the next
+improvement cycle. It is deliberately not another evolution loop:
+``agents/evolution.py`` evolves agents, anticipation self-evolution
+builds curricula and change gates, capability-ladder runs claim
+attempts, and self-improvement experiments store runs. None of
+those expose one plain-word Devon surface that answers, from a
+snapshot: where are we weak, what experiment would prove a fix,
+what exact candidate change should a human/team review, did the
+evidence actually earn promotion, and what did we learn last time?
+
+Hard bounds, stated in every relevant output:
+
+* Propose and evaluate only. Nothing here merges, deploys, edits
+  code, or silently promotes a candidate. The strongest verdict is
+  ``promote_to_review``.
+* No unproven gains. A gain is claimed only when integer
+  successes/trials evidence at or above the hard minimum-trials
+  floor (10, or 30 for live proof -- a caller may raise the floor,
+  never lower it), regression and breaker gates, proof level, a
+  proposal bound to its receipt, and candidate/expected exact-head
+  SHA equality all pass; otherwise the verdict names why not.
+  Rates without trials, successes above trials, zero trials and
+  unknown proof values are refused, never clamped or downgraded.
+* Receipts are unsigned tamper-evidence, not provenance. A receipt
+  hash binds a payload (proposal, evaluation, lesson) so later
+  alteration is detectable, but anyone can mint a self-consistent
+  receipt: ``signed`` and ``provenance_verified`` are always
+  False, and a caller boolean such as ``exact_head_measured`` is
+  never accepted as evidence. External proof (exact-head CI,
+  reviewer seam clear, live tap-through) stays owed outside.
+* Deterministic and local. No model, network or file state. The
+  learned-chain memory is caller-owned JSON, chain-validated
+  before append and on recall, capped at 500 lessons (appending
+  to a full memory refuses). Secret-shaped keys and secret-shaped
+  values are refused by pattern scan over the full input; that
+  scan is a refusal net, not a proof that no secret can be
+  encoded past it, and refused values are never echoed.
+* Bounded inputs refuse named, never clamp and never crash:
+  nesting depth, node/string totals, field lengths and limits
+  are validated iteratively on every exported function.
+* Unknown stays unknown. Missing graph dimensions, proof levels
+  and capabilities are gaps to measure, never defaults dressed as
+  facts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from collections import Counter
+from typing import Any
+
+__all__ = [
+    "design_experiment", "discover_gaps", "evaluate_candidate",
+    "propose_candidate", "recall_lessons", "remember_lesson",
+    "self_evolving_dev", "verify_receipt", "register",
+]
+
+_MAX_TOOLS = 2000
+_MAX_GOALS = 200
+_MAX_FAILURES = 500
+_MAX_MEMORY = 500
+_MAX_TEXT = 4000
+_MAX_JSON_CHARS = 262144
+_MAX_DEPTH = 32
+_MAX_NODES = 200000
+_MAX_STRING = 100000
+_MAX_TOTAL_CHARS = 2000000
+_MAX_LIST = 10000
+_MAX_DICT = 1000
+_MAX_TRIALS = 10000000
+_GRAPH_DIMS = ("inputs", "outputs", "cost", "latency",
+               "idempotency", "surfaces")
+_PROOF_RANK = {"unknown": 0, "tree": 1, "fixture": 2,
+               "local": 3, "live": 4}
+#: Hard minimum-trials floor by required proof. The experiment
+#: design uses the same numbers; a caller-supplied minimum below
+#: the floor is refused, so zero-evidence promotion is impossible
+#: by construction rather than by caller honesty.
+_TRIAL_FLOOR = {"unknown": 10, "tree": 10, "fixture": 10,
+                "local": 10, "live": 30}
+_SECRET_KEY = re.compile(
+    r"(api[_-]?key|access[_-]?key|secret|token|password|passwd|"
+    r"passphrase|credential|private[_-]?key|authorization|cookie|"
+    r"session|bearer|jwt|ssh[_-]?key|signing[_-]?key|"
+    r"(^|[_-])auth($|[_-](key|token|header|value|secret|"
+    r"credential))|(^|[_-])(pwd|pass)($|[_-]))", re.I)
+_SECRET_VALUE = re.compile(
+    r"(-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"
+    r"|\bsk-[A-Za-z0-9_-]{16,}"
+    r"|\bgh[pousr]_[A-Za-z0-9]{20,}"
+    r"|\bgithub_pat_[A-Za-z0-9_]{20,}"
+    r"|\bAKIA[0-9A-Z]{16}\b"
+    r"|\bxox[baprs]-[A-Za-z0-9-]{10,}"
+    r"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r"\.[A-Za-z0-9_-]{10,}"
+    r"|(?i:\b(?:api[_-]?key|access[_-]?token|auth|bearer|pwd|"
+    r"password|passwd|secret|token)\s*[:=]\s*\S+))")
+_NAME = re.compile(r"^[A-Za-z0-9_.:/-]{1,160}$")
+_KIND = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_GAP_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_HEAD_SHA = re.compile(r"^[0-9a-fA-F]{40}$")
+_HASH = re.compile(r"^[0-9a-f]{64}$")
+_VERDICTS = ("promote_to_review", "reject", "inconclusive")
+_PROVENANCE = {
+    "signed": False,
+    "provenance_verified": False,
+    "receipt_kind": "tamper_evidence_only_unsigned",
+    "note": "hash binding detects alteration; it does not "
+            "authenticate who produced the evidence",
+}
+
+
+def _err(kind: str, message: str) -> dict[str, Any]:
+    return {"ok": False, "error_kind": kind, "error": message}
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False)
+
+
+def _hash(value: Any) -> str:
+    return hashlib.sha256(_canonical(value).encode()).hexdigest()
+
+
+def _receipt(kind: str, payload: Any, previous: str = "") -> dict[str, Any]:
+    body = {"kind": kind, "previous": previous,
+            "payload_hash": _hash(payload)}
+    return {**body, "receipt_hash": _hash(body)}
+
+
+def _validate_structure(value: Any, label: str) -> str | None:
+    """Iteratively bound depth/size and refuse secret shapes.
+
+    The whole input is scanned (no prefix slice), with an explicit
+    stack so deeply nested objects refuse named instead of raising
+    RecursionError. Error messages name the input and the refusal
+    class only -- never the refused key or value.
+    """
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    nodes = 0
+    chars = 0
+    while stack:
+        item, depth = stack.pop()
+        nodes += 1
+        if nodes > _MAX_NODES:
+            return f"{label} exceeds {_MAX_NODES} total values"
+        if depth > _MAX_DEPTH:
+            return f"{label} nesting exceeds {_MAX_DEPTH} levels"
+        if isinstance(item, dict):
+            if len(item) > _MAX_DICT:
+                return f"{label} object exceeds {_MAX_DICT} keys"
+            for key, sub in item.items():
+                if not isinstance(key, str):
+                    return f"{label} object keys must be strings"
+                if len(key) > 200:
+                    return f"{label} object key exceeds 200 chars"
+                if _SECRET_KEY.search(key):
+                    return f"secret-shaped key refused in {label}"
+                chars += len(key)
+                stack.append((sub, depth + 1))
+        elif isinstance(item, (list, tuple)):
+            if len(item) > _MAX_LIST:
+                return f"{label} list exceeds {_MAX_LIST} items"
+            stack.extend((sub, depth + 1) for sub in item)
+        elif isinstance(item, str):
+            if len(item) > _MAX_STRING:
+                return f"{label} string exceeds {_MAX_STRING} chars"
+            chars += len(item)
+            if _SECRET_VALUE.search(item):
+                return f"secret-shaped value refused in {label}"
+        elif isinstance(item, bool) or item is None:
+            pass
+        elif isinstance(item, int):
+            pass
+        elif isinstance(item, float):
+            if not math.isfinite(item):
+                return f"{label} numbers must be finite"
+        else:
+            return (f"{label} values must be JSON-shaped, "
+                    f"got {type(item).__name__}")
+        if chars > _MAX_TOTAL_CHARS:
+            return f"{label} exceeds {_MAX_TOTAL_CHARS} total chars"
+    return None
+
+
+def _coerce(value: Any, label: str, default: Any) -> tuple[Any, str | None]:
+    if value in (None, ""):
+        return default, None
+    if isinstance(value, str):
+        if len(value) > _MAX_JSON_CHARS:
+            return None, f"{label} exceeds {_MAX_JSON_CHARS} chars"
+        try:
+            value = json.loads(value)
+        except RecursionError:
+            return None, f"{label} nesting exceeds {_MAX_DEPTH} levels"
+        except json.JSONDecodeError as exc:
+            return None, f"{label} is not valid JSON: {exc.msg}"
+    problem = _validate_structure(value, label)
+    if problem:
+        return None, problem
+    return value, None
+
+
+def _is_int(value: Any) -> bool:
+    return type(value) is int
+
+
+def _limit(value: Any) -> tuple[int | None, str | None]:
+    if not _is_int(value):
+        return None, "limit must be an integer, refused not coerced"
+    if not 1 <= value <= 50:
+        return None, "limit must be 1..50, refused not clamped"
+    return value, None
+
+
+def _bounded_str(value: Any, label: str, cap: int,
+                 pattern: re.Pattern[str] | None = None,
+                 ) -> tuple[str | None, str | None]:
+    if not isinstance(value, str) or not value.strip():
+        return None, f"{label} must be a non-empty string"
+    text = value.strip()
+    if len(text) > cap:
+        return None, f"{label} exceeds {cap} chars, refused not truncated"
+    if pattern is not None and not pattern.match(text):
+        return None, f"{label} has an invalid shape"
+    return text, None
+
+
+def _strings(value: Any, label: str, cap: int = 100,
+             cap_len: int = 240) -> tuple[list[str] | None, str | None]:
+    if value is None:
+        return [], None
+    if isinstance(value, str):
+        raw: list[Any] = re.split(r"[,\n]", value)
+    elif isinstance(value, (list, tuple)):
+        raw = list(value)
+    else:
+        return None, f"{label} must be a string or list of strings"
+    if len(raw) > cap:
+        return None, f"{label} exceeds {cap} items, refused not truncated"
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            return None, f"{label} items must be strings"
+        text = item.strip()
+        if not text:
+            continue
+        if len(text) > cap_len:
+            return None, (f"{label} item exceeds {cap_len} chars, "
+                          "refused not truncated")
+        if text not in out:
+            out.append(text)
+    return out, None
+
+
+def _proof(value: Any, label: str) -> tuple[str | None, str | None]:
+    if not isinstance(value, str) or value.strip().lower() not in _PROOF_RANK:
+        return None, (f"{label} must be one of "
+                      f"{'|'.join(_PROOF_RANK)}, refused not downgraded")
+    return value.strip().lower(), None
+
+
+def _count(value: Any, label: str, cap: int = _MAX_TRIALS,
+           ) -> tuple[int | None, str | None]:
+    if not _is_int(value):
+        return None, f"{label} must be an integer, refused not coerced"
+    if value < 0:
+        return None, f"{label} must be >= 0"
+    if value > cap:
+        return None, f"{label} exceeds {cap}"
+    return value, None
+
+
+def verify_receipt(receipt: Any, payload: Any = None) -> dict[str, Any]:
+    """Check a receipt's hash binding (tamper-evidence only).
+
+    ``valid`` means the receipt is self-consistent and, when a
+    payload is supplied, bound to that payload. It never means the
+    receipt was authenticated: receipts are unsigned and anyone
+    can mint a self-consistent one.
+    """
+    value, problem = _coerce(receipt, "receipt", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(value, dict):
+        return _err("bad_input", "receipt must be an object")
+    if payload is not None:
+        problem = _validate_structure(payload, "payload")
+        if problem:
+            return _err("bad_input", problem)
+    findings: list[str] = []
+    if set(value) != {"kind", "previous", "payload_hash",
+                      "receipt_hash"}:
+        findings.append("receipt fields must be exactly kind, "
+                        "previous, payload_hash, receipt_hash")
+    kind = value.get("kind")
+    if not isinstance(kind, str) or not 1 <= len(kind) <= 64:
+        findings.append("receipt kind must be a string of 1..64 chars")
+    previous = value.get("previous")
+    if not isinstance(previous, str) or (
+            previous and not _HASH.match(previous)):
+        findings.append("receipt previous must be empty or a sha256 hash")
+    for field in ("payload_hash", "receipt_hash"):
+        field_value = value.get(field)
+        if not isinstance(field_value, str) or not _HASH.match(field_value):
+            findings.append(f"receipt {field} must be a sha256 hash")
+    if not findings:
+        body = {k: value.get(k) for k in
+                ("kind", "previous", "payload_hash")}
+        if value.get("receipt_hash") != _hash(body):
+            findings.append("receipt_hash mismatch: receipt was altered")
+        if payload is not None and value.get("payload_hash") != _hash(payload):
+            findings.append("payload_hash mismatch: payload differs")
+    return {"ok": True, "action": "verify", "valid": not findings,
+            "findings": findings, "provenance": dict(_PROVENANCE),
+            "merge_authorized": False}
+
+
+def _graph_state(tool: dict[str, Any], dim: str,
+                 ) -> tuple[str, Any, str | None]:
+    graph = tool.get("graph") if isinstance(tool.get("graph"), dict) else {}
+    if "graph" in tool and not isinstance(tool.get("graph"), dict):
+        return "unknown", None, "graph must be an object"
+    raw = graph.get(dim, tool.get(dim))
+    if isinstance(raw, dict):
+        state = raw.get("state")
+        if state is not None and not isinstance(state, str):
+            return "unknown", None, f"graph {dim} state must be a string"
+        state_s = str(state or "unknown").strip().lower()
+        if state_s not in ("declared", "derived", "unknown"):
+            # An unrecognised state is unknown, with the declared
+            # word preserved by the caller as evidence -- never
+            # silently upgraded to declared.
+            return "unknown", raw.get("value"), None
+        return state_s, raw.get("value"), None
+    if raw in (None, "", [], {}):
+        return "unknown", None, None
+    return "declared", raw, None
+
+
+def _gap(kind: str, subject: str, severity: float, evidence: Any,
+         experiment: str, proof_required: str) -> dict[str, Any]:
+    core = {"kind": kind, "subject": subject, "evidence": evidence}
+    return {"gap_id": _hash(core)[:16], **core,
+            "severity": round(max(0.0, min(100.0, severity)), 2),
+            "recommended_experiment": experiment,
+            "proof_required": proof_required}
+
+
+def discover_gaps(snapshot: Any, limit: int = 20) -> dict[str, Any]:
+    """Rank capability gaps in a registry/graph/proof snapshot."""
+    limit_i, problem = _limit(limit)
+    if problem:
+        return _err("bad_input", problem)
+    snap, problem = _coerce(snapshot, "snapshot", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(snap, dict):
+        return _err("bad_input", "snapshot must be an object")
+    tools_raw = snap.get("tools", [])
+    goals = snap.get("goals", [])
+    failures = snap.get("failed_requests", [])
+    if not isinstance(tools_raw, list) or len(tools_raw) > _MAX_TOOLS:
+        return _err("bad_input", f"tools must be a list of <= {_MAX_TOOLS}")
+    if not isinstance(goals, list) or len(goals) > _MAX_GOALS:
+        return _err("bad_input", f"goals must be a list of <= {_MAX_GOALS}")
+    if not isinstance(failures, list) or len(failures) > _MAX_FAILURES:
+        return _err("bad_input",
+                    f"failed_requests must be a list of <= {_MAX_FAILURES}")
+    tools: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for raw in tools_raw:
+        if not isinstance(raw, dict):
+            return _err("bad_input", "every tool snapshot must be an object")
+        name, problem = _bounded_str(raw.get("name"), "tool name",
+                                     160, _NAME)
+        if problem:
+            return _err("bad_input", problem)
+        assert name is not None
+        if name in seen:
+            duplicates.append(name)
+        seen.add(name)
+        tools.append(raw)
+
+    gaps: list[dict[str, Any]] = []
+    covered: set[str] = set()
+    producers: Counter[str] = Counter()
+    consumers: Counter[str] = Counter()
+    proof_counts: Counter[str] = Counter()
+    for tool in tools:
+        name = str(tool["name"]).strip()
+        capabilities, problem = _strings(
+            tool.get("capabilities"), f"tool {name} capabilities")
+        if problem:
+            return _err("bad_input", problem)
+        covered.update(capabilities or [])
+        for dim in _GRAPH_DIMS:
+            state, value, problem = _graph_state(tool, dim)
+            if problem:
+                return _err("bad_input", problem)
+            if state == "unknown":
+                gaps.append(_gap(
+                    "graph_unknown", f"{name}.{dim}",
+                    34 if dim in ("inputs", "outputs") else 22,
+                    {"tool": name, "dimension": dim, "state": state},
+                    "declare-or-derive-dimension", "fixture"))
+            if dim in ("inputs", "outputs"):
+                artifacts, problem = _strings(
+                    value, f"tool {name} graph {dim}")
+                if problem:
+                    return _err("bad_input", problem)
+                if dim == "outputs":
+                    producers.update(artifacts or [])
+                else:
+                    consumers.update(artifacts or [])
+        raw_proof = tool.get("proof_level", "unknown")
+        if not isinstance(raw_proof, str):
+            return _err("bad_input",
+                        f"tool {name} proof_level must be a string")
+        proof = raw_proof.strip().lower()
+        declared_proof = None
+        if proof not in _PROOF_RANK:
+            # Invalid snapshot proof is unknown (rank 0) with the
+            # declared word kept as evidence, never a mid rank.
+            declared_proof = raw_proof.strip()[:40]
+            proof = "unknown"
+        proof_counts[proof] += 1
+        if _PROOF_RANK[proof] < _PROOF_RANK["live"]:
+            evidence: dict[str, Any] = {"tool": name,
+                                        "proof_level": proof}
+            if declared_proof is not None:
+                evidence["declared_proof_level"] = declared_proof
+            gaps.append(_gap(
+                "proof_below_live", name,
+                18 + (4 - _PROOF_RANK[proof]) * 7,
+                evidence, "live-proof-probe", "live"))
+        incidents, problem = _count(
+            tool.get("incidents", 0), f"tool {name} incidents",
+            cap=1000000)
+        if problem:
+            return _err("bad_input", problem)
+        failed, problem = _count(
+            tool.get("failures", 0), f"tool {name} failures",
+            cap=1000000)
+        if problem:
+            return _err("bad_input", problem)
+        assert incidents is not None and failed is not None
+        if incidents or failed:
+            gaps.append(_gap(
+                "reliability_debt", name,
+                min(90, 30 + incidents * 8 + failed * 4),
+                {"tool": name, "incidents": incidents,
+                 "failures": failed},
+                "breaker-regression", "fixture"))
+        declared = tool.get("needs_brain_declared")
+        if declared is not None and not isinstance(declared, bool):
+            return _err("bad_input",
+                        f"tool {name} needs_brain_declared must be bool")
+        if declared is False:
+            gaps.append(_gap(
+                "brain_dispatch_undeclared", name, 26,
+                {"tool": name, "needs_brain_declared": False},
+                "declare-needs-brain", "fixture"))
+    for name in sorted(set(duplicates)):
+        gaps.append(_gap("duplicate_tool", name, 80,
+                         {"tool": name}, "registry-dedupe", "fixture"))
+    for artifact, count in sorted(producers.items()):
+        if consumers[artifact] == 0:
+            gaps.append(_gap(
+                "graph_dead_end", artifact, 28,
+                {"artifact": artifact, "producers": count,
+                 "consumers": 0},
+                "compose-consumer", "fixture"))
+    for artifact, count in sorted(consumers.items()):
+        if producers[artifact] == 0:
+            gaps.append(_gap(
+                "graph_orphan_input", artifact, 36,
+                {"artifact": artifact, "consumers": count,
+                 "producers": 0},
+                "compose-producer", "fixture"))
+    for goal in goals:
+        if not isinstance(goal, dict):
+            return _err("bad_input", "every goal must be an object")
+        goal_name, problem = _bounded_str(
+            goal.get("name", "goal"), "goal name", 160)
+        if problem:
+            return _err("bad_input", problem)
+        capabilities, problem = _strings(
+            goal.get("capabilities"), "goal capabilities")
+        if problem:
+            return _err("bad_input", problem)
+        for capability in capabilities or []:
+            if capability not in covered:
+                gaps.append(_gap(
+                    "missing_capability", capability, 72,
+                    {"goal": goal_name, "capability": capability},
+                    "capability-build", "live"))
+    failure_counts: Counter[str] = Counter()
+    for failure in failures:
+        if isinstance(failure, dict):
+            label_raw = failure.get("capability",
+                                    failure.get("request", "unknown"))
+        else:
+            label_raw = failure
+        label, problem = _bounded_str(label_raw, "failed request", 240)
+        if problem:
+            return _err("bad_input", problem)
+        assert label is not None
+        failure_counts[label] += 1
+    for label, count in sorted(failure_counts.items()):
+        gaps.append(_gap(
+            "failed_request", label, min(95, 42 + count * 9),
+            {"request": label, "count": count},
+            "capability-build", "live"))
+    gaps.sort(key=lambda g: (-g["severity"], g["kind"], g["subject"]))
+    assert limit_i is not None
+    selected = gaps[:limit_i]
+    summary = {
+        "tools": len(tools), "goals": len(goals),
+        "failed_requests": len(failures), "gaps_total": len(gaps),
+        "gaps_returned": len(selected),
+        "by_kind": dict(sorted(Counter(g["kind"] for g in gaps).items())),
+        "proof_levels": dict(sorted(proof_counts.items())),
+    }
+    return {"ok": True, "action": "gaps", "summary": summary,
+            "gaps": selected,
+            "receipt": _receipt("gap-report",
+                                {"summary": summary, "gaps": selected}),
+            "provenance": dict(_PROVENANCE),
+            "merge_authorized": False,
+            "gain_claimed": False}
+
+
+def _subject_gap(gap: Any) -> tuple[dict[str, Any] | None, str | None]:
+    value, problem = _coerce(gap, "gap", {})
+    if problem:
+        return None, problem
+    if not isinstance(value, dict):
+        return None, "gap object with kind and subject is required"
+    kind, problem = _bounded_str(value.get("kind"), "gap kind",
+                                 64, _KIND)
+    if problem:
+        return None, problem
+    subject, problem = _bounded_str(
+        value.get("subject", "unknown"), "gap subject", 240)
+    if problem:
+        return None, problem
+    proof, problem = _proof(value.get("proof_required", "fixture"),
+                            "gap proof_required")
+    if problem:
+        return None, problem
+    normalized: dict[str, Any] = {"kind": kind, "subject": subject,
+                                  "proof_required": proof}
+    if "gap_id" in value:
+        gap_id, problem = _bounded_str(value.get("gap_id"), "gap_id",
+                                       64, _GAP_ID)
+        if problem:
+            return None, problem
+        normalized["gap_id"] = gap_id
+    else:
+        normalized["gap_id"] = _hash(normalized)[:16]
+    return normalized, None
+
+
+def design_experiment(gap: Any) -> dict[str, Any]:
+    """Design a falsifiable experiment for one discovered gap."""
+    item, problem = _subject_gap(gap)
+    if problem:
+        return _err("bad_input", problem)
+    assert item is not None
+    kind, subject = str(item["kind"]), str(item["subject"])
+    proof = str(item["proof_required"])
+    experiment = {
+        "experiment_id": _hash({"gap": item["gap_id"], "v": 1})[:16],
+        "gap_id": item["gap_id"], "kind": kind, "subject": subject,
+        "hypothesis": (
+            f"A bounded change addressing {kind} for {subject} "
+            "improves the named metric without regressing existing "
+            "capabilities."),
+        "baseline": "Measure current behaviour on the same fixtures "
+                    "and live rungs before changing code.",
+        "intervention": "One candidate branch, one declared scope, "
+                        "no unrelated refactors.",
+        "controls": ["same inputs", "same proof rungs",
+                     "same census/graph snapshot",
+                     "exact-head measurement"],
+        "metrics": ["success_rate", "regression_failures",
+                    "breaker_failures", "proof_level",
+                    "latency_ms", "cost_units"],
+        "minimum_trials": _TRIAL_FLOOR[proof],
+        "success_threshold": {
+            "success_rate_delta_min": 0.05,
+            "regression_failures_max": 0,
+            "breaker_failures_max": 0,
+            "proof_level_min": proof,
+        },
+        "breaker_cases": [
+            "empty and oversized inputs", "duplicate names",
+            "unknown graph dimensions", "tampered receipts",
+            "secret-shaped keys and values", "rung-down/upstream failure",
+            "second-merger census recount",
+        ],
+        "stop_conditions": [
+            "any regression or breaker failure",
+            "proof below required level",
+            "sample below minimum trials",
+            "candidate widens scope beyond the gap",
+        ],
+        "rollback": "Discard the candidate branch; memory keeps the "
+                    "negative result so the chain does not retry it "
+                    "blindly.",
+        "merge_policy": "manual_review_only",
+    }
+    return {"ok": True, "action": "experiment",
+            "experiment": experiment,
+            "receipt": _receipt("experiment-design", experiment),
+            "provenance": dict(_PROVENANCE),
+            "merge_authorized": False, "gain_claimed": False}
+
+
+def propose_candidate(gap: Any) -> dict[str, Any]:
+    """Turn a gap into a reviewable candidate change proposal."""
+    item, problem = _subject_gap(gap)
+    if problem:
+        return _err("bad_input", problem)
+    assert item is not None
+    kind, subject = str(item["kind"]), str(item["subject"])
+    change_type = {
+        "missing_capability": "new_capability",
+        "failed_request": "new_capability",
+        "graph_unknown": "graph_declaration",
+        "graph_dead_end": "composition",
+        "graph_orphan_input": "composition",
+        "proof_below_live": "live_proof",
+        "reliability_debt": "reliability_fix",
+        "duplicate_tool": "registry_fix",
+        "brain_dispatch_undeclared": "dispatch_declaration",
+    }.get(kind, "bounded_improvement")
+    proposal = {
+        "proposal_id": _hash({"gap": item["gap_id"],
+                              "type": change_type})[:16],
+        "gap_id": item["gap_id"], "kind": kind, "subject": subject,
+        "change_type": change_type,
+        "title": f"{change_type.replace('_', ' ')}: {subject}",
+        "scope": "Smallest complete capability unit: registry entry, "
+                 "truthful schema, plain-word surface, endpoint where "
+                 "applicable, graph declarations, tests and census "
+                 "move together.",
+        "required_evidence": [
+            "exact-head measurement", "regression suite",
+            "breaker pass", "proof at required level",
+            "census/graph recount", "reviewer seam clear",
+        ],
+        "census_impact": "recount_required",
+        "risk": "high" if change_type in (
+            "new_capability", "registry_fix") else "medium",
+        "expected_gain": "unproven_until_evaluated",
+        "merge_policy": "manual_review_only",
+        "silent_merge": False,
+    }
+    designed = design_experiment(item)
+    proposal["experiment_id"] = designed["experiment"]["experiment_id"]
+    return {"ok": True, "action": "propose", "proposal": proposal,
+            "experiment": designed["experiment"],
+            "receipt": _receipt("candidate-proposal", proposal),
+            "provenance": dict(_PROVENANCE),
+            "merge_authorized": False, "gain_claimed": False}
+
+
+def _trial_block(block: Any, label: str,
+                 ) -> tuple[tuple[float, int] | None, str | None]:
+    """Strict successes/trials evidence; rates alone never count."""
+    if not isinstance(block, dict):
+        return None, f"{label} must be an object"
+    if "successes" not in block or "trials" not in block:
+        return None, (f"{label} must carry integer successes and "
+                      "trials; a success_rate without trials is "
+                      "refused, not promoted on")
+    successes, problem = _count(block.get("successes"),
+                                f"{label} successes")
+    if problem:
+        return None, problem
+    trials, problem = _count(block.get("trials"), f"{label} trials")
+    if problem:
+        return None, problem
+    assert successes is not None and trials is not None
+    if trials == 0:
+        return None, f"{label} trials must be > 0; zero evidence refused"
+    if successes > trials:
+        return None, (f"{label} successes exceeds trials, "
+                      "refused not clamped")
+    rate = successes / trials
+    if "success_rate" in block:
+        claimed = block["success_rate"]
+        if isinstance(claimed, bool) or not isinstance(
+                claimed, (int, float)) or not math.isfinite(claimed):
+            return None, f"{label} success_rate must be a finite number"
+        if not 0.0 <= float(claimed) <= 1.0:
+            return None, f"{label} success_rate must be 0..1"
+        if abs(float(claimed) - rate) > 1e-6:
+            return None, (f"{label} success_rate disagrees with "
+                          "successes/trials")
+    return (rate, trials), None
+
+
+def _head_sha(value: Any, label: str,
+              ) -> tuple[str | None, str | None]:
+    if value is None:
+        return None, None
+    if not isinstance(value, str) or not _HEAD_SHA.match(value.strip()):
+        return None, f"{label} must be a full 40-hex commit SHA"
+    return value.strip().lower(), None
+
+
+def evaluate_candidate(evidence: Any) -> dict[str, Any]:
+    """Evaluate baseline vs candidate evidence; never authorise merge.
+
+    Promotion to review requires every gate: integer trial evidence
+    at/above the hard floor for the required proof, effect size,
+    clean regression/breaker counts (present, not assumed), proof
+    at the required level, a proposal bound to its receipt, and
+    candidate head SHA equal to the expected head SHA. The
+    evaluation receipt binds proposal_id, head SHA and the evidence
+    hash together as unsigned tamper-evidence.
+    """
+    ev, problem = _coerce(evidence, "evidence", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(ev, dict):
+        return _err("bad_input", "evidence must be an object")
+    proposal_id, problem = _bounded_str(
+        ev.get("proposal_id"), "evidence proposal_id", 160, _NAME)
+    if problem:
+        return _err("bad_input", problem)
+    required, problem = _proof(ev.get("proof_required", "fixture"),
+                               "evidence proof_required")
+    if problem:
+        return _err("bad_input", problem)
+    assert required is not None and proposal_id is not None
+    floor = _TRIAL_FLOOR[required]
+    if "minimum_trials" in ev:
+        minimum, problem = _count(ev.get("minimum_trials"),
+                                  "evidence minimum_trials")
+        if problem:
+            return _err("bad_input", problem)
+        assert minimum is not None
+        if minimum < floor:
+            return _err(
+                "bad_input",
+                f"minimum_trials {minimum} is below the hard floor "
+                f"{floor} for proof_required={required}; the floor "
+                "may be raised, never lowered")
+    else:
+        minimum = floor
+    baseline = ev.get("baseline")
+    candidate = ev.get("candidate")
+    base, problem = _trial_block(baseline, "baseline")
+    if problem:
+        return _err("bad_input", problem)
+    cand, problem = _trial_block(candidate, "candidate")
+    if problem:
+        return _err("bad_input", problem)
+    assert base is not None and cand is not None
+    assert isinstance(candidate, dict)
+    base_rate, base_trials = base
+    cand_rate, cand_trials = cand
+    if "proof_level" in candidate:
+        proof, problem = _proof(candidate.get("proof_level"),
+                                "candidate proof_level")
+        if problem:
+            return _err("bad_input", problem)
+    else:
+        proof = "unknown"
+    assert proof is not None
+    failure_counts: dict[str, int | None] = {}
+    for field in ("regression_failures", "breaker_failures"):
+        if field in candidate:
+            value, problem = _count(candidate.get(field),
+                                    f"candidate {field}",
+                                    cap=1000000)
+            if problem:
+                return _err("bad_input", problem)
+            failure_counts[field] = value
+        else:
+            failure_counts[field] = None
+    expected_head, problem = _head_sha(ev.get("head_sha"),
+                                       "evidence head_sha")
+    if problem:
+        return _err("bad_input", problem)
+    candidate_head, problem = _head_sha(candidate.get("head_sha"),
+                                        "candidate head_sha")
+    if problem:
+        return _err("bad_input", problem)
+    claimed_exact = candidate.get("exact_head_measured")
+    if claimed_exact is not None and not isinstance(claimed_exact, bool):
+        return _err("bad_input",
+                    "candidate exact_head_measured must be bool")
+    proposal = ev.get("proposal")
+    proposal_receipt = ev.get("proposal_receipt")
+    if proposal is not None and not isinstance(proposal, dict):
+        return _err("bad_input", "evidence proposal must be an object")
+    proposal_bound = False
+    if isinstance(proposal, dict) and proposal_receipt is not None:
+        checked = verify_receipt(proposal_receipt, proposal)
+        proposal_bound = bool(
+            checked.get("valid")
+            and isinstance(proposal_receipt, dict)
+            and proposal_receipt.get("kind") == "candidate-proposal"
+            and proposal.get("proposal_id") == proposal_id)
+    delta = round(cand_rate - base_rate, 6)
+    gates = {
+        "metrics_present": True,
+        "sample_size": min(base_trials, cand_trials) >= minimum,
+        "effect_size": delta >= 0.05,
+        "regressions_clean": failure_counts["regression_failures"] == 0,
+        "breaker_clean": failure_counts["breaker_failures"] == 0,
+        "proof_level": _PROOF_RANK[proof] >= _PROOF_RANK[required],
+        "proposal_bound": proposal_bound,
+        "exact_head_bound": bool(
+            expected_head and candidate_head
+            and expected_head == candidate_head),
+    }
+    findings = [name for name, passed in gates.items() if not passed]
+    if delta < 0:
+        verdict = "reject"
+    elif not findings:
+        verdict = "promote_to_review"
+    else:
+        verdict = "inconclusive"
+    evaluation = {
+        "proposal_id": proposal_id,
+        "head_sha": candidate_head or expected_head,
+        "evidence_hash": _hash(ev),
+        "verdict": verdict, "gates": gates, "findings": findings,
+        "baseline_success_rate": round(base_rate, 6),
+        "candidate_success_rate": round(cand_rate, 6),
+        "success_rate_delta": delta,
+        "trials": {"baseline": base_trials, "candidate": cand_trials,
+                   "minimum": minimum, "hard_floor": floor},
+        "proof_level": proof, "proof_required": required,
+        "gain_claimed": verdict == "promote_to_review",
+        "merge_authorized": False,
+        "provenance": {
+            **_PROVENANCE,
+            "binding": ["proposal_receipt", "head_sha_equality",
+                        "evidence_hash", "evaluation_receipt"],
+            "exact_head_measured_boolean_accepted": False,
+        },
+        "next_step": ("human/team review of exact head"
+                      if verdict == "promote_to_review"
+                      else "fix findings or discard candidate; "
+                           "record the lesson"),
+    }
+    return {"ok": True, "action": "evaluate",
+            "evaluation": evaluation,
+            "receipt": _receipt("candidate-evaluation", evaluation),
+            "provenance": dict(_PROVENANCE),
+            "merge_authorized": False,
+            "gain_claimed": evaluation["gain_claimed"]}
+
+
+def _memory_list(memory: Any) -> tuple[list[dict[str, Any]] | None,
+                                       str | None]:
+    value, problem = _coerce(memory, "memory", [])
+    if problem:
+        return None, problem
+    if isinstance(value, dict):
+        value = value.get("lessons", [])
+    if not isinstance(value, list) or len(value) > _MAX_MEMORY:
+        return None, f"memory must be a list of <= {_MAX_MEMORY} lessons"
+    if any(not isinstance(item, dict) for item in value):
+        return None, "every lesson must be an object"
+    return value, None
+
+
+def _chain_problem(lessons: list[dict[str, Any]]) -> str | None:
+    """Validate the full hash chain; malformed lessons refuse named."""
+    previous = ""
+    for index, lesson in enumerate(lessons):
+        lesson_hash = lesson.get("lesson_hash")
+        if not isinstance(lesson_hash, str) or not _HASH.match(lesson_hash):
+            return (f"memory lesson {index} is malformed: "
+                    "lesson_hash must be a sha256 hash")
+        if lesson.get("previous") != previous:
+            return (f"memory lesson {index} breaks the chain: "
+                    "previous does not match the prior lesson_hash")
+        proposal_id = lesson.get("proposal_id")
+        if not isinstance(proposal_id, str) or not proposal_id \
+                or len(proposal_id) > 160:
+            return f"memory lesson {index} is malformed: proposal_id"
+        if lesson.get("verdict") not in _VERDICTS:
+            return f"memory lesson {index} is malformed: verdict"
+        body = {k: v for k, v in lesson.items() if k != "lesson_hash"}
+        if _hash(body) != lesson_hash:
+            return (f"memory lesson {index} is tampered: "
+                    "lesson_hash does not match its contents")
+        previous = lesson_hash
+    return None
+
+
+def remember_lesson(memory: Any, lesson: Any) -> dict[str, Any]:
+    """Append one evaluated lesson to caller-owned learned memory.
+
+    The lesson must carry the evaluation object and its receipt;
+    verdict, proposal, head, proof, delta and findings are taken
+    from that bound evaluation, never from free-standing caller
+    claims. The existing chain is validated before append, and a
+    full memory refuses instead of growing past the cap.
+    """
+    lessons, problem = _memory_list(memory)
+    if problem:
+        return _err("bad_input", problem)
+    assert lessons is not None
+    problem = _chain_problem(lessons)
+    if problem:
+        return _err("bad_input", problem)
+    item, problem = _coerce(lesson, "lesson", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(item, dict):
+        return _err("bad_input", "lesson must be an object")
+    evaluation = item.get("evaluation")
+    receipt = item.get("evaluation_receipt")
+    if not isinstance(evaluation, dict) or receipt is None:
+        return _err(
+            "bad_input",
+            "lesson must carry evaluation and evaluation_receipt; "
+            "a bare verdict is not remembered")
+    checked = verify_receipt(receipt, evaluation)
+    if not checked.get("valid") or not isinstance(receipt, dict) \
+            or receipt.get("kind") != "candidate-evaluation":
+        return _err(
+            "bad_input",
+            "evaluation_receipt does not bind the evaluation "
+            "(tamper-evidence check failed)")
+    verdict = evaluation.get("verdict")
+    if verdict not in _VERDICTS:
+        return _err("bad_input", "evaluation verdict is invalid")
+    proposal_id, problem = _bounded_str(
+        evaluation.get("proposal_id"), "evaluation proposal_id",
+        160, _NAME)
+    if problem:
+        return _err("bad_input", problem)
+    proof, problem = _proof(evaluation.get("proof_level", "unknown"),
+                            "evaluation proof_level")
+    if problem:
+        return _err("bad_input", problem)
+    head_sha, problem = _head_sha(evaluation.get("head_sha"),
+                                  "evaluation head_sha")
+    if problem:
+        return _err("bad_input", problem)
+    delta = evaluation.get("success_rate_delta")
+    if delta is not None and (isinstance(delta, bool)
+                              or not isinstance(delta, (int, float))
+                              or not math.isfinite(delta)
+                              or not -1.0 <= float(delta) <= 1.0):
+        return _err("bad_input",
+                    "evaluation success_rate_delta must be -1..1")
+    findings, problem = _strings(evaluation.get("findings"),
+                                 "evaluation findings")
+    if problem:
+        return _err("bad_input", problem)
+    # Legacy free-standing fields, when supplied, must agree with
+    # the bound evaluation instead of overriding it.
+    for field, bound in (("verdict", verdict),
+                         ("proposal_id", proposal_id),
+                         ("proof_level", proof),
+                         ("success_rate_delta", delta)):
+        if field in item and item[field] != bound:
+            return _err(
+                "bad_input",
+                f"lesson {field} disagrees with the bound evaluation")
+    gap_kind, problem = _bounded_str(
+        item.get("gap_kind", "unknown"), "lesson gap_kind", 64, _KIND)
+    if problem:
+        return _err("bad_input", problem)
+    subject, problem = _bounded_str(
+        item.get("subject", "unknown"), "lesson subject", 240)
+    if problem:
+        return _err("bad_input", problem)
+    capabilities, problem = _strings(item.get("capabilities"),
+                                     "lesson capabilities", cap=50,
+                                     cap_len=160)
+    if problem:
+        return _err("bad_input", problem)
+    core = {
+        "proposal_id": proposal_id,
+        "gap_kind": gap_kind,
+        "subject": subject,
+        "capabilities": capabilities,
+        "verdict": verdict,
+        "success_rate_delta": delta,
+        "proof_level": proof,
+        "head_sha": head_sha,
+        "findings": findings,
+        "evaluation_receipt_hash": receipt.get("receipt_hash"),
+    }
+    previous = lessons[-1]["lesson_hash"] if lessons else ""
+    entry = {**core, "previous": previous}
+    entry["lesson_hash"] = _hash(entry)
+    if any(old.get("lesson_hash") == entry["lesson_hash"]
+           for old in lessons):
+        return {"ok": True, "action": "remember", "added": False,
+                "reason": "identical lesson already remembered",
+                "memory": lessons, "provenance": dict(_PROVENANCE),
+                "merge_authorized": False}
+    if len(lessons) >= _MAX_MEMORY:
+        return _err(
+            "bad_input",
+            f"memory is full at {_MAX_MEMORY} lessons; archive "
+            "before remembering more, refused not truncated")
+    updated = [*lessons, entry]
+    return {"ok": True, "action": "remember", "added": True,
+            "lesson": entry, "memory": updated,
+            "receipt": _receipt("learned-lesson", entry, previous),
+            "provenance": dict(_PROVENANCE),
+            "merge_authorized": False, "gain_claimed": False}
+
+
+def recall_lessons(memory: Any, query: str = "",
+                   limit: int = 10) -> dict[str, Any]:
+    """Recall hash-verified lessons relevant to a query."""
+    limit_i, problem = _limit(limit)
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(query, str) or len(query) > _MAX_TEXT:
+        return _err("bad_input",
+                    f"query must be a string of <= {_MAX_TEXT} chars")
+    lessons, problem = _memory_list(memory)
+    if problem:
+        return _err("bad_input", problem)
+    assert lessons is not None and limit_i is not None
+    terms = set(re.findall(r"[a-z0-9_.:/-]+", query.lower()))
+    ranked: list[tuple[int, dict[str, Any]]] = []
+    invalid: list[str] = []
+    previous = ""
+    for lesson in lessons:
+        body = {k: v for k, v in lesson.items() if k != "lesson_hash"}
+        lesson_hash = lesson.get("lesson_hash")
+        valid = (isinstance(lesson_hash, str)
+                 and bool(_HASH.match(lesson_hash))
+                 and lesson_hash == _hash(body)
+                 and lesson.get("previous") == previous
+                 and lesson.get("verdict") in _VERDICTS)
+        if not valid:
+            proposal_id = lesson.get("proposal_id")
+            invalid.append(proposal_id if isinstance(proposal_id, str)
+                           and len(proposal_id) <= 160 else "unknown")
+            continue
+        previous = str(lesson_hash)
+        haystack = _canonical(lesson).lower()
+        score = sum(1 for term in terms if term in haystack)
+        ranked.append((score, lesson))
+    ranked.sort(key=lambda pair: -pair[0])
+    selected = [lesson for score, lesson in ranked
+                if not terms or score > 0][:limit_i]
+    return {"ok": True, "action": "recall", "lessons": selected,
+            "invalid_lessons": invalid,
+            "memory_total": len(lessons),
+            "provenance": dict(_PROVENANCE),
+            "merge_authorized": False, "gain_claimed": False}
+
+
+#: Plain-word intents, matched on word boundaries in order. Gaps
+#: precedes propose so "what capability gaps should we fix next"
+#: discovers gaps, and "prefix gaps" cannot route to propose via
+#: the "fix" substring inside "prefix".
+_ASK_ROUTES = (
+    ("remember", re.compile(r"\bremember\b")),
+    ("recall", re.compile(
+        r"\b(recall|remembered|learned|last time|"
+        r"what did we learn)\b")),
+    ("evaluate", re.compile(
+        r"\b(evaluate|verdict|promote|did it work)\b")),
+    ("experiment", re.compile(
+        r"\b(experiment|prove|test whether)\b")),
+    ("gaps", re.compile(
+        r"\b(capability gaps|gaps|weak|weakness|"
+        r"missing capabilities)\b")),
+    ("propose", re.compile(r"\b(propose|candidate|fix|improve)\b")),
+)
+_GET_ACTIONS = ("status", "ask", "recall")
+_GET_ASK_ROUTES = ("recall", "gaps")
+
+
+def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
+         memory: Any, lesson: Any, receipt: Any, limit: int,
+         surface: str) -> dict[str, Any]:
+    words = text.strip()
+    if not words or len(words) > _MAX_TEXT:
+        return _err("bad_input", f"text must be 1..{_MAX_TEXT} chars")
+    low = words.lower()
+    route = next((name for name, pattern in _ASK_ROUTES
+                  if pattern.search(low)), None)
+    if route is None:
+        return _err(
+            "bad_input",
+            "unrecognised request; try 'what capability gaps should "
+            "we fix next', 'design an experiment for this gap', "
+            "'propose a candidate fix', 'evaluate this evidence' or "
+            "'what did we learn last time'")
+    if surface == "get" and route not in _GET_ASK_ROUTES:
+        return _err(
+            "bad_input",
+            f"'{route}' requires POST; GET carries status/ask/recall "
+            "with gap discovery and recall only, so structured "
+            "evidence never rides a query string")
+    if route == "remember":
+        return remember_lesson(memory, lesson)
+    if route == "recall":
+        return recall_lessons(memory, words, limit)
+    if route == "evaluate":
+        return evaluate_candidate(evidence)
+    if route == "experiment":
+        return design_experiment(gap)
+    if route == "gaps":
+        return discover_gaps(snapshot, limit)
+    return propose_candidate(gap)
+
+
+def self_evolving_dev(action: str = "status", text: str = "",
+                      snapshot: Any = None, gap: Any = None,
+                      evidence: Any = None, memory: Any = None,
+                      lesson: Any = None, receipt: Any = None,
+                      limit: int = 20, *,
+                      surface: str = "full") -> dict[str, Any]:
+    """Plain-word self-evolving Dev surface.
+
+    Actions: status|gaps|experiment|propose|evaluate|verify|
+    remember|recall|ask. Structured inputs accept objects or JSON
+    strings so brain, HTTP and plain-word callers share one organ.
+    ``surface="get"`` (the HTTP GET route) carries only
+    status/ask/recall, and its ask routes only to gap discovery
+    and recall; everything structured requires POST.
+    """
+    if not isinstance(action, str):
+        return _err("bad_input", "action must be a string")
+    if not isinstance(text, str) or len(text) > _MAX_TEXT:
+        return _err("bad_input",
+                    f"text must be a string of <= {_MAX_TEXT} chars")
+    if surface not in ("full", "get"):
+        return _err("bad_input", "surface must be full|get")
+    action = action.strip().lower() or "status"
+    limit_i, problem = _limit(limit)
+    if problem:
+        return _err("bad_input", problem)
+    assert limit_i is not None
+    if surface == "get" and action not in _GET_ACTIONS:
+        return _err(
+            "bad_input",
+            "GET carries status/ask/recall only; "
+            f"'{action}' requires POST so structured evidence "
+            "never rides a query string")
+    if action == "status":
+        return {"ok": True, "action": "status",
+                "organ": "self_evolving_dev",
+                "actions": ["gaps", "experiment", "propose",
+                            "evaluate", "verify", "remember",
+                            "recall", "ask"],
+                "get_actions": list(_GET_ACTIONS),
+                "inputs": ["registry/graph/proof snapshot",
+                           "gap", "baseline+candidate evidence",
+                           "caller-owned learned memory"],
+                "bounds": {"max_tools": _MAX_TOOLS,
+                           "max_goals": _MAX_GOALS,
+                           "max_failures": _MAX_FAILURES,
+                           "max_memory": _MAX_MEMORY,
+                           "max_depth": _MAX_DEPTH,
+                           "minimum_trials_floor": dict(_TRIAL_FLOOR)},
+                "provenance": dict(_PROVENANCE),
+                "merge_policy": "manual_review_only",
+                "silent_merge": False, "gain_claimed": False}
+    if action == "gaps":
+        return discover_gaps(snapshot, limit_i)
+    if action == "experiment":
+        return design_experiment(gap)
+    if action == "propose":
+        return propose_candidate(gap)
+    if action == "evaluate":
+        return evaluate_candidate(evidence)
+    if action == "verify":
+        receipt_value, problem = _coerce(receipt, "receipt", {})
+        if problem:
+            return _err("bad_input", problem)
+        payload = None
+        if evidence is not None:
+            payload, problem = _coerce(evidence, "evidence", None)
+            if problem:
+                return _err("bad_input", problem)
+        return verify_receipt(receipt_value, payload)
+    if action == "remember":
+        return remember_lesson(memory, lesson)
+    if action == "recall":
+        return recall_lessons(memory, text, limit_i)
+    if action == "ask":
+        return _ask(text, snapshot, gap, evidence, memory, lesson,
+                    receipt, limit_i, surface)
+    return _err("bad_input",
+                "action must be status|gaps|experiment|propose|"
+                "evaluate|verify|remember|recall|ask")
+
+
+def register(registry: Any) -> None:
+    from ..core.policy import Capability
+
+    @registry.register(
+        "self_evolving_dev",
+        description=(
+            "Self-evolving Dev: discover capability gaps from a "
+            "registry/graph/proof snapshot, design falsifiable "
+            "experiments, propose candidate changes, evaluate "
+            "baseline-vs-candidate integer trial evidence (hard "
+            "minimum-trials floor, proposal-receipt and exact-head "
+            "SHA binding) with regression/breaker/proof gates, "
+            "verify unsigned tamper-evidence receipts, and recall "
+            "hash-chained learned lessons. Plain words: 'what "
+            "capability gaps should we fix next', 'design an "
+            "experiment for this gap', 'propose a candidate fix', "
+            "'evaluate this evidence', 'what did we learn last "
+            "time'. Proposes and evaluates only -- never silently "
+            "merges and never claims unproven gains; strongest "
+            "verdict is promote_to_review."),
+        capability=Capability.AGENT_PLAN,
+        action_capabilities={
+            name: Capability.AGENT_PLAN for name in (
+                "status", "gaps", "experiment", "propose",
+                "evaluate", "verify", "remember", "recall", "ask")
+        },
+        needs_brain=False,
+        annotations={"idempotent": True, "open_world": False},
+        metadata={"graph": {
+            "inputs": ["registry.snapshot", "graph.declarations",
+                       "proof.evidence", "memory.lessons"],
+            "outputs": ["capability.gap-report",
+                        "experiment.design",
+                        "candidate.proposal",
+                        "evaluation.receipt",
+                        "memory.lessons"],
+            "cost": ["local"], "latency": ["local"],
+            "idempotency": "true",
+            "surfaces": ["brain", "http"],
+        }},
+        parameters={
+            "action": "str — status|gaps|experiment|propose|"
+                      "evaluate|verify|remember|recall|ask",
+            "text": "str — plain-word request or recall query",
+            "snapshot": "object|JSON — {tools, goals, "
+                        "failed_requests} registry/graph/proof "
+                        "snapshot",
+            "gap": "object|JSON — one gap from the gaps action",
+            "evidence": "object|JSON — {proposal_id, proposal, "
+                        "proposal_receipt, head_sha, baseline"
+                        "{successes,trials}, candidate{successes,"
+                        "trials,head_sha,proof_level,"
+                        "regression_failures,breaker_failures}, "
+                        "proof_required, minimum_trials>=floor}",
+            "memory": "list|JSON — caller-owned learned lessons",
+            "lesson": "object|JSON — {evaluation, "
+                      "evaluation_receipt, gap_kind, subject, "
+                      "capabilities}",
+            "receipt": "object|JSON — receipt to verify",
+            "limit": "int — gaps/lessons returned, 1..50",
+        },
+        examples=[
+            "what capability gaps should we fix next",
+            "design an experiment for this gap",
+            "propose a candidate fix",
+            "evaluate this evidence",
+            "what did we learn last time",
+        ],
+    )
+    def self_evolving_dev_tool(action: str = "status", text: str = "",
+                               snapshot: Any = None, gap: Any = None,
+                               evidence: Any = None,
+                               memory: Any = None,
+                               lesson: Any = None,
+                               receipt: Any = None,
+                               limit: int = 20) -> dict[str, Any]:
+        return self_evolving_dev(
+            action=action, text=text, snapshot=snapshot, gap=gap,
+            evidence=evidence, memory=memory, lesson=lesson,
+            receipt=receipt, limit=limit)

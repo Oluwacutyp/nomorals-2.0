@@ -1,0 +1,632 @@
+import copy
+import hashlib
+import json
+import unittest
+from types import SimpleNamespace
+
+from nomorals.tools.self_evolving_dev import (
+    discover_gaps,
+    recall_lessons,
+    self_evolving_dev,
+)
+
+
+SNAPSHOT = {
+    "tools": [
+        {"name": "alpha", "capabilities": ["search.web"],
+         "proof_level": "fixture", "incidents": 2,
+         "needs_brain_declared": False,
+         "graph": {"inputs": {"state": "declared",
+                              "value": ["text.query"]},
+                   "outputs": {"state": "declared",
+                               "value": ["text.result"]},
+                   "cost": {"state": "unknown"}}},
+        {"name": "beta", "capabilities": ["media.video"],
+         "proof_level": "live",
+         "graph": {"inputs": ["image.raw"],
+                   "outputs": ["video.clip"],
+                   "cost": ["local"], "latency": ["local"],
+                   "idempotency": "true",
+                   "surfaces": ["brain", "http"]}},
+    ],
+    "goals": [{"name": "universal",
+               "capabilities": ["search.web", "robotics.plan"]}],
+    "failed_requests": [
+        {"capability": "robotics.plan"},
+        {"capability": "robotics.plan"},
+    ],
+}
+
+GAP = {"gap_id": "gap123", "kind": "missing_capability",
+       "subject": "robotics.plan", "proof_required": "live"}
+
+HEAD = "a" * 40
+
+
+def make_evidence():
+    proposed = self_evolving_dev("propose", gap=GAP)
+    return {
+        "proposal_id": proposed["proposal"]["proposal_id"],
+        "proposal": proposed["proposal"],
+        "proposal_receipt": proposed["receipt"],
+        "head_sha": HEAD,
+        "proof_required": "live",
+        "minimum_trials": 30,
+        "baseline": {"successes": 15, "trials": 30},
+        "candidate": {"successes": 24, "trials": 30,
+                      "regression_failures": 0, "breaker_failures": 0,
+                      "proof_level": "live",
+                      "head_sha": HEAD},
+    }
+
+
+def make_lesson(evidence=None, subject="robotics.plan"):
+    evaluated = self_evolving_dev(
+        "evaluate", evidence=evidence or make_evidence())
+    assert evaluated["ok"], evaluated
+    return {
+        "evaluation": evaluated["evaluation"],
+        "evaluation_receipt": evaluated["receipt"],
+        "gap_kind": "missing_capability",
+        "subject": subject,
+        "capabilities": ["robotics.plan"],
+    }
+
+
+def full_memory(count=500):
+    lessons = []
+    previous = ""
+    for index in range(count):
+        entry = {
+            "proposal_id": f"prop{index}",
+            "gap_kind": "missing_capability",
+            "subject": "robotics.plan",
+            "capabilities": ["robotics.plan"],
+            "verdict": "inconclusive",
+            "success_rate_delta": 0.0,
+            "proof_level": "fixture",
+            "head_sha": HEAD,
+            "findings": ["sample_size"],
+            "evaluation_receipt_hash": "b" * 64,
+            "previous": previous,
+        }
+        canonical = json.dumps(entry, sort_keys=True,
+                               separators=(",", ":"),
+                               ensure_ascii=False)
+        entry["lesson_hash"] = hashlib.sha256(
+            canonical.encode()).hexdigest()
+        previous = entry["lesson_hash"]
+        lessons.append(entry)
+    return lessons
+
+
+class SelfEvolvingDevTests(unittest.TestCase):
+    def test_status_bounds_and_no_silent_merge(self):
+        out = self_evolving_dev()
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["silent_merge"])
+        self.assertEqual(out["merge_policy"], "manual_review_only")
+        self.assertEqual(out["get_actions"],
+                         ["status", "ask", "recall"])
+        self.assertEqual(
+            out["bounds"]["minimum_trials_floor"]["live"], 30)
+        self.assertFalse(out["provenance"]["signed"])
+
+    def test_gap_discovery_ranks_missing_and_failed_first(self):
+        out = self_evolving_dev("gaps", snapshot=SNAPSHOT, limit=50)
+        self.assertTrue(out["ok"], out)
+        kinds = [g["kind"] for g in out["gaps"]]
+        self.assertIn("missing_capability", kinds)
+        self.assertIn("failed_request", kinds)
+        self.assertIn("graph_unknown", kinds)
+        self.assertIn("proof_below_live", kinds)
+        self.assertIn("reliability_debt", kinds)
+        self.assertIn("brain_dispatch_undeclared", kinds)
+        self.assertFalse(out["gain_claimed"])
+        self.assertFalse(out["merge_authorized"])
+
+    def test_gap_graph_dead_end_and_orphan(self):
+        out = self_evolving_dev("gaps", snapshot=SNAPSHOT, limit=50)
+        subjects = {(g["kind"], g["subject"]) for g in out["gaps"]}
+        self.assertIn(("graph_dead_end", "text.result"), subjects)
+        self.assertIn(("graph_orphan_input", "image.raw"), subjects)
+
+    def test_gap_discovery_deterministic(self):
+        one = self_evolving_dev("gaps", snapshot=SNAPSHOT)
+        two = self_evolving_dev("gaps", snapshot=copy.deepcopy(SNAPSHOT))
+        self.assertEqual(one["receipt"], two["receipt"])
+        self.assertEqual([g["gap_id"] for g in one["gaps"]],
+                         [g["gap_id"] for g in two["gaps"]])
+
+    def test_duplicate_tools_are_gaps(self):
+        snap = {"tools": [{"name": "alpha"}, {"name": "alpha"}]}
+        out = self_evolving_dev("gaps", snapshot=snap, limit=50)
+        self.assertIn("duplicate_tool",
+                      [g["kind"] for g in out["gaps"]])
+
+    def test_experiment_is_falsifiable(self):
+        out = self_evolving_dev("experiment", gap=GAP)
+        exp = out["experiment"]
+        self.assertEqual(exp["minimum_trials"], 30)
+        self.assertEqual(exp["success_threshold"]["proof_level_min"],
+                         "live")
+        self.assertIn("tampered receipts", exp["breaker_cases"])
+        self.assertEqual(exp["merge_policy"], "manual_review_only")
+
+    def test_proposal_never_claims_gain(self):
+        out = self_evolving_dev("propose", gap=GAP)
+        self.assertEqual(out["proposal"]["change_type"],
+                         "new_capability")
+        self.assertEqual(out["proposal"]["expected_gain"],
+                         "unproven_until_evaluated")
+        self.assertFalse(out["proposal"]["silent_merge"])
+        self.assertFalse(out["gain_claimed"])
+
+    def test_evaluate_promotes_only_to_review(self):
+        out = self_evolving_dev("evaluate", evidence=make_evidence())
+        ev = out["evaluation"]
+        self.assertEqual(ev["verdict"], "promote_to_review")
+        self.assertAlmostEqual(ev["success_rate_delta"], 0.3)
+        self.assertTrue(ev["gain_claimed"])
+        self.assertFalse(ev["merge_authorized"])
+        self.assertTrue(all(ev["gates"].values()))
+        self.assertEqual(ev["head_sha"], HEAD)
+        self.assertFalse(ev["provenance"]["provenance_verified"])
+
+    def test_evaluate_rejects_negative_delta(self):
+        ev = make_evidence()
+        ev["candidate"]["successes"] = 10
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertEqual(out["evaluation"]["verdict"], "reject")
+        self.assertFalse(out["gain_claimed"])
+
+    def test_evaluate_inconclusive_on_regression(self):
+        ev = make_evidence()
+        ev["candidate"]["regression_failures"] = 1
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertEqual(out["evaluation"]["verdict"], "inconclusive")
+        self.assertIn("regressions_clean",
+                      out["evaluation"]["findings"])
+
+    def test_evaluate_inconclusive_on_small_sample(self):
+        ev = make_evidence()
+        ev["baseline"] = {"successes": 1, "trials": 2}
+        ev["candidate"].update({"successes": 2, "trials": 2})
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertEqual(out["evaluation"]["verdict"], "inconclusive")
+        self.assertIn("sample_size", out["evaluation"]["findings"])
+
+    def test_evaluate_inconclusive_below_proof(self):
+        ev = make_evidence()
+        ev["candidate"]["proof_level"] = "fixture"
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertIn("proof_level", out["evaluation"]["findings"])
+        self.assertFalse(out["gain_claimed"])
+
+    def test_zero_trial_evidence_refused_not_promoted(self):
+        ev = make_evidence()
+        ev["minimum_trials"] = 0
+        ev["baseline"] = {"success_rate": 0.0, "trials": 0}
+        ev["candidate"].update({"success_rate": 1.0, "trials": 0})
+        ev["candidate"].pop("successes")
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertFalse(out["ok"], out)
+        self.assertEqual(out["error_kind"], "bad_input")
+
+    def test_minimum_trials_below_hard_floor_refused(self):
+        for minimum in (0, 1, 29):
+            ev = make_evidence()
+            ev["minimum_trials"] = minimum
+            out = self_evolving_dev("evaluate", evidence=ev)
+            self.assertFalse(out["ok"], (minimum, out))
+            self.assertIn("hard floor", out["error"])
+        ev = make_evidence()
+        ev["proof_required"] = "fixture"
+        ev["minimum_trials"] = 9
+        self.assertFalse(
+            self_evolving_dev("evaluate", evidence=ev)["ok"])
+
+    def test_rates_without_trials_refused(self):
+        ev = make_evidence()
+        ev["baseline"] = {"success_rate": 0.5}
+        ev["candidate"] = {"success_rate": 1.0, "proof_level": "live",
+                           "head_sha": HEAD,
+                           "regression_failures": 0,
+                           "breaker_failures": 0}
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertFalse(out["ok"], out)
+        self.assertIn("without trials", out["error"])
+
+    def test_successes_above_trials_refused_not_clamped(self):
+        ev = make_evidence()
+        ev["candidate"]["successes"] = 31
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertFalse(out["ok"], out)
+        self.assertIn("refused not clamped", out["error"])
+
+    def test_non_integer_trial_counts_refused(self):
+        for bad in (30.0, True, "30", -1):
+            ev = make_evidence()
+            ev["candidate"]["trials"] = bad
+            out = self_evolving_dev("evaluate", evidence=ev)
+            self.assertFalse(out["ok"], (bad, out))
+
+    def test_invalid_proof_values_refused_not_downgraded(self):
+        ev = make_evidence()
+        ev["proof_required"] = "livee"
+        ev["candidate"]["proof_level"] = "fixture"
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertFalse(out["ok"], out)
+        self.assertIn("refused not downgraded", out["error"])
+        ev = make_evidence()
+        ev["candidate"]["proof_level"] = "livee"
+        self.assertFalse(
+            self_evolving_dev("evaluate", evidence=ev)["ok"])
+        gap = dict(GAP, proof_required="livee")
+        self.assertFalse(
+            self_evolving_dev("experiment", gap=gap)["ok"])
+
+    def test_exact_head_boolean_alone_never_promotes(self):
+        ev = make_evidence()
+        del ev["head_sha"]
+        del ev["candidate"]["head_sha"]
+        ev["candidate"]["exact_head_measured"] = True
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["evaluation"]["verdict"], "inconclusive")
+        self.assertIn("exact_head_bound",
+                      out["evaluation"]["findings"])
+        self.assertFalse(out["gain_claimed"])
+
+    def test_head_mismatch_and_malformed_head(self):
+        ev = make_evidence()
+        ev["candidate"]["head_sha"] = "c" * 40
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertIn("exact_head_bound",
+                      out["evaluation"]["findings"])
+        self.assertFalse(out["gain_claimed"])
+        ev = make_evidence()
+        ev["candidate"]["head_sha"] = "abc123"
+        self.assertFalse(
+            self_evolving_dev("evaluate", evidence=ev)["ok"])
+
+    def test_proposal_binding_required_for_promotion(self):
+        ev = make_evidence()
+        del ev["proposal"]
+        del ev["proposal_receipt"]
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertIn("proposal_bound",
+                      out["evaluation"]["findings"])
+        self.assertFalse(out["gain_claimed"])
+        ev = make_evidence()
+        ev["proposal"] = dict(ev["proposal"], subject="other.plan")
+        out = self_evolving_dev("evaluate", evidence=ev)
+        self.assertIn("proposal_bound",
+                      out["evaluation"]["findings"])
+        self.assertFalse(out["gain_claimed"])
+
+    def test_receipt_verify_and_tamper(self):
+        out = self_evolving_dev("propose", gap=GAP)
+        good = self_evolving_dev(
+            "verify", receipt=out["receipt"],
+            evidence=out["proposal"])
+        self.assertTrue(good["valid"], good)
+        bad_receipt = dict(out["receipt"], kind="forged")
+        bad = self_evolving_dev("verify", receipt=bad_receipt,
+                                evidence=out["proposal"])
+        self.assertFalse(bad["valid"])
+
+    def test_forged_receipt_is_tamper_evidence_not_provenance(self):
+        payload = {"proposal_id": "forged"}
+        body = {
+            "kind": "candidate-proposal", "previous": "",
+            "payload_hash": hashlib.sha256(json.dumps(
+                payload, sort_keys=True,
+                separators=(",", ":")).encode()).hexdigest(),
+        }
+        receipt = {**body, "receipt_hash": hashlib.sha256(json.dumps(
+            body, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()}
+        out = self_evolving_dev("verify", receipt=receipt,
+                                evidence=payload)
+        self.assertTrue(out["valid"], out)
+        self.assertFalse(out["provenance"]["signed"])
+        self.assertFalse(out["provenance"]["provenance_verified"])
+        self.assertEqual(out["provenance"]["receipt_kind"],
+                         "tamper_evidence_only_unsigned")
+
+    def test_remember_and_recall_lessons(self):
+        remembered = self_evolving_dev(
+            "remember", memory=[], lesson=make_lesson())
+        self.assertTrue(remembered["added"], remembered)
+        self.assertEqual(remembered["lesson"]["head_sha"], HEAD)
+        recalled = self_evolving_dev(
+            "recall", text="robotics.plan",
+            memory=remembered["memory"])
+        self.assertEqual(len(recalled["lessons"]), 1)
+        self.assertEqual(recalled["invalid_lessons"], [])
+
+    def test_recall_rejects_tampered_lesson(self):
+        remembered = self_evolving_dev(
+            "remember", memory=[], lesson=make_lesson())
+        forged = [dict(remembered["memory"][0], verdict="reject")]
+        recalled = self_evolving_dev(
+            "recall", text="robotics.plan", memory=forged)
+        self.assertEqual(recalled["lessons"], [])
+        self.assertEqual(len(recalled["invalid_lessons"]), 1)
+
+    def test_remember_requires_bound_evaluation(self):
+        out = self_evolving_dev(
+            "remember", memory=[],
+            lesson={"proposal_id": "p", "verdict": "promote_to_review"})
+        self.assertFalse(out["ok"])
+        lesson = make_lesson()
+        lesson["verdict"] = "reject"
+        out = self_evolving_dev("remember", memory=[], lesson=lesson)
+        self.assertFalse(out["ok"], out)
+        self.assertIn("disagrees with the bound evaluation",
+                      out["error"])
+        lesson = make_lesson()
+        lesson["evaluation"] = dict(
+            lesson["evaluation"], verdict="reject")
+        out = self_evolving_dev("remember", memory=[], lesson=lesson)
+        self.assertFalse(out["ok"], out)
+
+    def test_remember_malformed_memory_named_not_keyerror(self):
+        out = self_evolving_dev(
+            "remember",
+            memory=[{"proposal_id": "p", "verdict": "reject"}],
+            lesson=make_lesson())
+        self.assertFalse(out["ok"], out)
+        self.assertEqual(out["error_kind"], "bad_input")
+        self.assertIn("malformed", out["error"])
+
+    def test_remember_tampered_chain_refused(self):
+        remembered = self_evolving_dev(
+            "remember", memory=[], lesson=make_lesson())
+        tampered = [dict(remembered["memory"][0],
+                         subject="other.plan")]
+        out = self_evolving_dev("remember", memory=tampered,
+                                lesson=make_lesson())
+        self.assertFalse(out["ok"], out)
+        self.assertIn("tampered", out["error"])
+
+    def test_remember_full_memory_refuses_at_cap(self):
+        memory = full_memory(500)
+        out = self_evolving_dev("remember", memory=memory,
+                                lesson=make_lesson())
+        self.assertFalse(out["ok"], out)
+        self.assertIn("full at 500", out["error"])
+        recalled = recall_lessons(memory, "robotics.plan", limit=5)
+        self.assertTrue(recalled["ok"], recalled)
+        self.assertEqual(recalled["memory_total"], 500)
+        self.assertEqual(recalled["invalid_lessons"], [])
+
+    def test_secret_shaped_keys_refused(self):
+        out = self_evolving_dev(
+            "gaps", snapshot={"tools": [], "api_key": "nope"})
+        self.assertFalse(out["ok"])
+        self.assertIn("secret-shaped", out["error"])
+
+    def test_secret_beyond_item_1000_refused(self):
+        tools = [{"name": f"t{i}"} for i in range(1001)]
+        tools[1000]["api_key"] = "nope"
+        out = self_evolving_dev("gaps", snapshot={"tools": tools})
+        self.assertFalse(out["ok"], out)
+        self.assertIn("secret-shaped key", out["error"])
+
+    def test_secret_key_variants_refused(self):
+        for key in ("bearer", "auth", "auth_token", "pwd",
+                    "passphrase", "client_secret"):
+            out = self_evolving_dev(
+                "gaps", snapshot={"tools": [], key: "nope"})
+            self.assertFalse(out["ok"], (key, out))
+        # Ordinary metadata keys are not secret-shaped.
+        out = self_evolving_dev(
+            "gaps",
+            snapshot={"tools": [{"name": "alpha",
+                                 "author": "team"}]})
+        self.assertTrue(out["ok"], out)
+
+    def test_secret_shaped_values_refused_and_not_echoed(self):
+        secret = "sk-" + "x" * 32
+        out = self_evolving_dev(
+            "remember", memory=[],
+            lesson=make_lesson(subject=secret))
+        self.assertFalse(out["ok"], out)
+        self.assertIn("secret-shaped value", out["error"])
+        self.assertNotIn(secret, json.dumps(out))
+        out = self_evolving_dev(
+            "gaps",
+            snapshot={"tools": [{"name": "alpha",
+                                 "note": f"Bearer {'y' * 24}"}]})
+        self.assertFalse(out["ok"], out)
+        self.assertNotIn("y" * 24, json.dumps(out))
+
+    def test_caps_refuse_not_clamp(self):
+        self.assertFalse(self_evolving_dev("gaps", snapshot={},
+                                           limit=0)["ok"])
+        self.assertFalse(self_evolving_dev("gaps", snapshot={},
+                                           limit=51)["ok"])
+        big = {"tools": [{"name": f"t{i}"} for i in range(2001)]}
+        self.assertFalse(self_evolving_dev("gaps", snapshot=big)["ok"])
+
+    def test_direct_function_limits_refuse(self):
+        for bad in ("x", 0, 51, True, 1.5, None):
+            self.assertFalse(discover_gaps({}, limit=bad)["ok"], bad)
+            self.assertFalse(recall_lessons([], limit=bad)["ok"], bad)
+            self.assertFalse(
+                self_evolving_dev("gaps", snapshot={},
+                                  limit=bad)["ok"], bad)
+
+    def test_deep_nesting_refused_named(self):
+        nested = current = {}
+        for _ in range(100):
+            current["child"] = {}
+            current = current["child"]
+        out = self_evolving_dev("gaps", snapshot=nested)
+        self.assertFalse(out["ok"], out)
+        self.assertIn("nesting exceeds", out["error"])
+        deep_json = '{"a":' * 200 + "1" + "}" * 200
+        out = self_evolving_dev("gaps", snapshot=deep_json)
+        self.assertFalse(out["ok"], out)
+
+    def test_gap_and_lesson_fields_capped(self):
+        gap = dict(GAP, subject="x" * 100000)
+        out = self_evolving_dev("propose", gap=gap)
+        self.assertFalse(out["ok"], out)
+        self.assertIn("refused not truncated", out["error"])
+        gap = dict(GAP, kind="k" * 100)
+        self.assertFalse(
+            self_evolving_dev("experiment", gap=gap)["ok"])
+        lesson = make_lesson(subject="x" * 241)
+        self.assertFalse(self_evolving_dev(
+            "remember", memory=[], lesson=lesson)["ok"])
+
+    def test_negative_incidents_refused(self):
+        snap = {"tools": [{"name": "alpha", "incidents": -3,
+                           "failures": -1}]}
+        out = self_evolving_dev("gaps", snapshot=snap)
+        self.assertFalse(out["ok"], out)
+        self.assertIn(">= 0", out["error"])
+
+    def test_invalid_snapshot_proof_is_unknown_gap(self):
+        snap = {"tools": [{"name": "alpha",
+                           "proof_level": "livee"}]}
+        out = self_evolving_dev("gaps", snapshot=snap, limit=50)
+        self.assertTrue(out["ok"], out)
+        proof_gaps = [g for g in out["gaps"]
+                      if g["kind"] == "proof_below_live"]
+        self.assertEqual(proof_gaps[0]["evidence"]["proof_level"],
+                         "unknown")
+        self.assertEqual(
+            proof_gaps[0]["evidence"]["declared_proof_level"],
+            "livee")
+        self.assertEqual(out["summary"]["proof_levels"],
+                         {"unknown": 1})
+
+    def test_plain_word_ask_routes(self):
+        gaps = self_evolving_dev(
+            "ask", text="what capability gaps should we fix next",
+            snapshot=SNAPSHOT)
+        self.assertEqual(gaps["action"], "gaps")
+        exp = self_evolving_dev(
+            "ask", text="design an experiment for this gap", gap=GAP)
+        self.assertEqual(exp["action"], "experiment")
+        verdict = self_evolving_dev(
+            "ask", text="evaluate this evidence",
+            evidence=make_evidence())
+        self.assertEqual(verdict["action"], "evaluate")
+        propose = self_evolving_dev(
+            "ask", text="propose a candidate fix", gap=GAP)
+        self.assertEqual(propose["action"], "propose")
+
+    def test_plain_word_prefix_gaps_routes_to_gaps(self):
+        out = self_evolving_dev("ask", text="prefix gaps",
+                                snapshot=SNAPSHOT)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["action"], "gaps")
+        out = self_evolving_dev("ask", text="hello there")
+        self.assertFalse(out["ok"], out)
+
+    def test_get_surface_restricted(self):
+        out = self_evolving_dev("evaluate",
+                                evidence=make_evidence(),
+                                surface="get")
+        self.assertFalse(out["ok"], out)
+        self.assertIn("GET carries status/ask/recall only",
+                      out["error"])
+        out = self_evolving_dev("ask", text="evaluate this evidence",
+                                evidence=make_evidence(),
+                                surface="get")
+        self.assertFalse(out["ok"], out)
+        self.assertIn("requires POST", out["error"])
+        out = self_evolving_dev(
+            "ask", text="what capability gaps should we fix next",
+            snapshot=SNAPSHOT, surface="get")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(self_evolving_dev(
+            "recall", memory=[], surface="get")["ok"])
+
+    def test_json_string_inputs(self):
+        out = self_evolving_dev("gaps",
+                                snapshot=json.dumps(SNAPSHOT))
+        self.assertTrue(out["ok"], out)
+
+
+class SelfEvolvingDevEndpointTests(unittest.TestCase):
+    def _service(self):
+        from nomorals.api.devon_endpoints import DevonEndpoints
+        return object.__new__(DevonEndpoints)
+
+    def _request(self, method, query=None, body=None):
+        return SimpleNamespace(
+            query=query or {},
+            json=lambda: body or {},
+            handler=SimpleNamespace(command=method))
+
+    def _call(self, method, query=None, body=None):
+        return self._service().h_devon_self_evolving_dev(
+            self._request(method, query, body))
+
+    def test_get_status_ask_recall_only(self):
+        from nomorals.api.devon_endpoints import HttpError
+        status, _ctype, raw = self._call("GET", {"action": "status"})
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw)["ok"])
+        status, _ctype, raw = self._call(
+            "GET", {"action": "recall", "text": "robotics"})
+        self.assertEqual(status, 200)
+        for action in ("gaps", "experiment", "propose", "evaluate",
+                       "verify", "remember"):
+            with self.assertRaises(HttpError) as caught:
+                self._call("GET", {"action": action})
+            self.assertEqual(caught.exception.status, 400, action)
+
+    def test_get_ask_cannot_reach_evaluate(self):
+        from nomorals.api.devon_endpoints import HttpError
+        with self.assertRaises(HttpError) as caught:
+            self._call("GET", {"action": "ask",
+                               "text": "evaluate this evidence"})
+        self.assertEqual(caught.exception.status, 400)
+
+    def test_get_structured_params_refused(self):
+        from nomorals.api.devon_endpoints import HttpError
+        for key in ("snapshot", "gap", "evidence", "memory",
+                    "lesson", "receipt"):
+            with self.assertRaises(HttpError) as caught:
+                self._call("GET", {"action": "status", key: "{}"})
+            self.assertEqual(caught.exception.status, 400, key)
+
+    def test_endpoint_limit_rejects_float_and_bool(self):
+        from nomorals.api.devon_endpoints import HttpError
+        for query, body, method in (
+                ({"action": "status", "limit": "1.5"}, None, "GET"),
+                ({"action": "status", "limit": "x"}, None, "GET"),
+                (None, {"action": "status", "limit": 1.5}, "POST"),
+                (None, {"action": "status", "limit": True}, "POST"),
+                (None, {"action": "status", "limit": "20"}, "POST")):
+            with self.assertRaises(HttpError) as caught:
+                self._call(method, query, body)
+            self.assertEqual(caught.exception.status, 400,
+                             (method, query, body))
+        status, _ctype, _raw = self._call(
+            "GET", {"action": "status", "limit": "20"})
+        self.assertEqual(status, 200)
+        status, _ctype, _raw = self._call(
+            "POST", body={"action": "status", "limit": 20})
+        self.assertEqual(status, 200)
+
+    def test_post_evaluate_round_trip(self):
+        status, _ctype, raw = self._call(
+            "POST", body={"action": "evaluate",
+                          "evidence": make_evidence()})
+        self.assertEqual(status, 200)
+        data = json.loads(raw)
+        self.assertEqual(data["evaluation"]["verdict"],
+                         "promote_to_review")
+        self.assertFalse(data["merge_authorized"])
+
+
+if __name__ == "__main__":
+    unittest.main()
