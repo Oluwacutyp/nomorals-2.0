@@ -7,9 +7,20 @@ Two registry tools (coordinator wires ``register`` into
   semantic search over caller docs or the durable index, index
   upsert/remove/list/stats/doctor, batch search on parallel lanes,
   qrels evaluation (recall@k/MRR/nDCG), tokenize/embed/fuse/rerank.
-* ``retrieval_department`` (``fs.read``) — corporation verbs:
+* ``retrieval_department`` (``fs.read``) — corporation verbs ONLY:
   health/qa/speed/parallel/demo/learning/status/capabilities/
-  backends/metrics.
+  backends/metrics. Domain/index verbs are refused here — an
+  ``fs.read`` grant must never reach index write/clear/export.
+
+Audience (claim #16 layer-3 shape): the durable index is a
+private store and ``path`` is model-supplied, so every
+index-touching verb requires a private audience (owner DM,
+``context_scope.allow_cross_chat``); restricted/absent scope is
+refused ``audience_restricted`` before the index is constructed.
+Pure caller-data verbs (search over supplied docs, chunk,
+tokenize, embed, fuse, rerank) and corporation verbs stay
+available restricted. CLI is the local operator: explicit
+private. Direct callers must opt in explicitly.
 
 Every dispatch returns a plain dict, records true-label department
 learning (success / ``errored``; unknown action is an honest error
@@ -45,7 +56,10 @@ TOOL_SPECS = (
                     "parallel batch search, qrels evaluation "
                     "(recall@k/MRR/nDCG), tokenize/embed/fuse/rerank. "
                     "action=<verb> plus verb fields (query, docs, "
-                    "doc, top, mode, path, qrels)."},
+                    "doc, top, mode, path, qrels). Durable-index verbs "
+                    "are private-audience only (owner DM); "
+                    "restricted audiences are refused "
+                    "audience_restricted."},
     {"name": "retrieval_department", "capability": "fs.read",
      "description": "Retrieval department: health, QA, speed, "
                     "parallel lanes, demo, learning, status, "
@@ -53,6 +67,45 @@ TOOL_SPECS = (
                     "corporation, standalone-proven, true-label "
                     "learning."},
 )
+
+
+CORPORATION_ACTIONS = (
+    "health", "qa", "speed", "parallel", "demo", "learning",
+    "status", "capabilities", "backends", "metrics",
+)
+
+#: Verbs that touch the durable index (private store, model-chosen
+#: path). ``search`` joins them only when no caller docs are given.
+_INDEX_ACTIONS = frozenset({
+    "batch_search", "evaluate", "index_upsert", "index_upsert_many",
+    "index_get", "index_remove", "index_list", "index_stats",
+    "index_doctor", "index_export", "index_import", "index_clear",
+})
+
+
+def _tool_audience(registry: Any) -> str:
+    """Private only when the turn scope allows cross-chat reads
+    (owner DM); absent/malformed scope restricted, fail closed.
+    Reads ``registry.context`` per call so the per-call loop_ctx
+    copy is seen, never a register-time capture."""
+    context = getattr(registry, "context", None)
+    loop_ctx = getattr(context, "loop_ctx", None) or {}
+    if not isinstance(loop_ctx, dict):
+        return "restricted"
+    scope = loop_ctx.get("context_scope")
+    if isinstance(scope, dict) and scope.get("allow_cross_chat"):
+        return "private"
+    return "restricted"
+
+
+def _audience_refused(action: str) -> dict[str, Any]:
+    return {"ok": False, "department": "retrieval",
+            "action": action, "restricted": True,
+            "audience": "private_index_only",
+            "code": "audience_restricted",
+            "error": "audience_restricted: the durable retrieval "
+                     "index is not reachable from this audience",
+            "hits": [], "documents": []}
 
 
 def _index(path: str = "") -> Any:
@@ -183,9 +236,21 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_retrieval_tool(action: str = "health",
+                       audience: str = "restricted",
                        **kwargs: Any) -> dict[str, Any]:
-    """Dispatch one retrieval verb; true-label learning, never raises."""
+    """Dispatch one retrieval verb; true-label learning, never raises.
+
+    ``audience`` defaults restricted (fail closed): index verbs
+    need an explicit private opt-in from a caller that has
+    established owner-DM/local-operator truth. Model-supplied
+    kwargs can never widen it — it is not read from ``kwargs``.
+    """
     verb = (action or "health").strip().lower()
+    kwargs.pop("audience", None)
+    if audience != "private" and (
+            verb in _INDEX_ACTIONS
+            or (verb == "search" and kwargs.get("docs") is None)):
+        return _audience_refused(verb)
     started = time.perf_counter()
     try:
         result = _dispatch(verb, kwargs)
@@ -225,7 +290,19 @@ def register(registry: Any) -> dict[str, Any]:
             parameters={"action": "str — " + "|".join(ACTIONS)})
         def _tool(action: str = "health", _name: str = name,
                   **kwargs: Any) -> dict[str, Any]:
-            return run_retrieval_tool(action, **kwargs)
+            verb = (action or "health").strip().lower()
+            if _name == "retrieval_department" \
+                    and verb not in CORPORATION_ACTIONS:
+                # fs.read must not reach domain/index verbs.
+                return {"ok": False, "department": "retrieval",
+                        "action": verb,
+                        "code": "capability_restricted",
+                        "error": "capability_restricted: "
+                                 "retrieval_department serves "
+                                 "corporation verbs only",
+                        "actions": list(CORPORATION_ACTIONS)}
+            return run_retrieval_tool(
+                verb, audience=_tool_audience(registry), **kwargs)
 
         tools[name] = _tool
     return tools
@@ -264,7 +341,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     action = args.action
     if action in ("doctor", "json"):
         action = "qa" if action == "doctor" else "demo"
-    result = run_retrieval_tool(action, **payload)
+    result = run_retrieval_tool(action, audience="private",
+                                **payload)
     print(json.dumps(result, indent=2, default=str))
     return 0 if result.get("ok", True) is not False else 1
 

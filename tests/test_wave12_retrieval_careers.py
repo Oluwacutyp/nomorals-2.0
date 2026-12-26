@@ -337,10 +337,12 @@ def test_tool_registration_shape(tools_mod, names):
 def test_retrieval_tool_dispatch(tmp_path):
     path = str(tmp_path / "idx.json")
     out = retrieval_tools.run_retrieval_tool(
-        "index_upsert_many", path=path, docs=DOCS)
+        "index_upsert_many", path=path, docs=DOCS,
+        audience="private")
     assert out["ok"] and out["upserted"] == 4
     out = retrieval_tools.run_retrieval_tool(
-        "search", path=path, query="quantum entanglement")
+        "search", path=path, query="quantum entanglement",
+        audience="private")
     assert out["hits"][0]["key"] == "quantum"
     out = retrieval_tools.run_retrieval_tool("bogus")
     assert out["ok"] is False and "search" in out["actions"]
@@ -425,3 +427,77 @@ def test_true_label_learning_recorded(tmp_path, monkeypatch):
     local = retrieval_dept.metrics()
     assert local["actions"]["tool:search"]["failure"] >= 1
     assert local["actions"]["tool:search"]["success"] >= 1
+
+
+def test_retrieval_index_audience_canary(tmp_path):
+    """Restricted/absent audience never reaches the durable index;
+    fs.read department tool never reaches domain verbs."""
+    path = str(tmp_path / "canary.json")
+    seed = retrieval_tools.run_retrieval_tool(
+        "index_upsert", path=path, audience="private",
+        doc={"id": "canary", "text": "zqxcanary private note"})
+    assert seed["ok"]
+    for verb, kw in [
+            ("search", {"query": "zqxcanary"}),
+            ("index_list", {}), ("index_export", {}),
+            ("index_get", {"id": "canary"}),
+            ("index_clear", {}), ("index_stats", {}),
+            ("batch_search", {"queries": ["zqxcanary"]})]:
+        out = retrieval_tools.run_retrieval_tool(
+            verb, path=path, **kw)
+        assert out["ok"] is False, verb
+        assert out["code"] == "audience_restricted", verb
+        assert "zqxcanary" not in str(out), verb
+    # Model kwargs cannot widen: audience inside kwargs is dropped
+    # by the explicit parameter defaulting restricted via register
+    # path shape (direct callers opt in by parameter only).
+    out = retrieval_tools.run_retrieval_tool(
+        "index_list", path=path, audience="restricted")
+    assert out["code"] == "audience_restricted"
+    # Index untouched by refused clear; owner-private still works.
+    out = retrieval_tools.run_retrieval_tool(
+        "search", path=path, query="zqxcanary",
+        audience="private")
+    assert out["hits"] and "zqxcanary" in str(out["hits"])
+    # Pure caller-data verb stays available restricted.
+    out = retrieval_tools.run_retrieval_tool(
+        "search", docs=DOCS, query="quantum")
+    assert out["ok"] and out["hits"]
+
+
+def test_retrieval_department_capability_canary(tmp_path):
+    """retrieval_department (fs.read) serves corporation verbs only."""
+    class _Ctx:
+        loop_ctx = {"context_scope": {"allow_cross_chat": True}}
+
+    class _Reg:
+        context = _Ctx()
+
+        def __init__(self):
+            self.tools = {}
+
+        def register(self, name, description="", capability=None,
+                     parameters=None):
+            def deco(fn):
+                self.tools[name] = {"fn": fn,
+                                    "capability": capability}
+                return fn
+            return deco
+
+    reg = _Reg()
+    retrieval_tools.register(reg)
+    dept = reg.tools["retrieval_department"]["fn"]
+    assert reg.tools["retrieval_department"]["capability"] == "fs.read"
+    for verb in ("index_clear", "index_export", "search",
+                 "index_upsert"):
+        out = dept(verb, path=str(tmp_path / "x.json"),
+                   query="zqxcanary")
+        assert out["ok"] is False, verb
+        assert out["code"] == "capability_restricted", verb
+    assert dept("health")["ok"] is not False
+    # Restricted turn through the db.write tool: refused, canary absent.
+    reg.context = type("C", (), {"loop_ctx": {
+        "context_scope": {"allow_cross_chat": False}}})()
+    out = reg.tools["retrieval"]["fn"](
+        "index_list", path=str(tmp_path / "x.json"))
+    assert out["code"] == "audience_restricted"
