@@ -57,8 +57,10 @@ def archive_path(settings: Any = None) -> Path:
     if settings is not None:
         home = getattr(settings, "home_path", None) or getattr(
             settings, "home", None)
-        if home:
-            return Path(home) / "reviews" / "archive.json"
+        if home is not None and not isinstance(home, (str, Path)):
+            raise ArchiveError("home_path must be a path string")
+        if home and str(home).strip():
+            return Path(home).expanduser() / "reviews" / "archive.json"
     home = (os.environ.get("NM_HOME") or "").strip() or "~/.nomorals"
     return Path(home).expanduser() / "reviews" / "archive.json"
 
@@ -179,10 +181,18 @@ class ReviewArchive:
             first = review.weeks[0].week_start if review.weeks else 0
             return f"monthly:{int(first)}:{review.week_count}"
         if isinstance(review, dict):
-            if review.get("id"):
-                return str(review["id"])
-            kind = str(review.get("kind") or "weekly")
-            return f"{kind}:{int(review.get('week_start') or 0)}"
+            rid = review.get("id")
+            if rid is not None:
+                if not isinstance(rid, str) or not rid.strip():
+                    raise ArchiveError("review id must be a non-empty string")
+                return rid
+            kind = review.get("kind") or "weekly"
+            if not isinstance(kind, str) or not kind.strip():
+                raise ArchiveError("review kind must be a non-empty string")
+            start = review.get("week_start") or 0
+            if isinstance(start, bool) or not isinstance(start, (int, float)):
+                raise ArchiveError("week_start must be a number")
+            return f"{kind}:{int(start)}"
         raise ArchiveError(f"cannot archive {type(review).__name__}")
 
     def put(self, review: Any, *, kind: str | None = None) -> dict[str, Any]:
@@ -195,7 +205,9 @@ class ReviewArchive:
             payload["markdown"] = render_markdown(review)
         elif isinstance(review, dict):
             payload = dict(review)
-            kind = kind or str(payload.get("kind") or "weekly")
+            kind = kind or payload.get("kind") or "weekly"
+            if not isinstance(kind, str) or not kind.strip():
+                raise ArchiveError("review kind must be a non-empty string")
         else:
             raise ArchiveError(
                 f"cannot archive {type(review).__name__}")
@@ -249,22 +261,30 @@ class ReviewArchive:
                 "errors": errors, "total": len(rows_in)}
 
     def get(self, review_id: str) -> dict[str, Any] | None:
+        if not isinstance(review_id, str) or not review_id.strip():
+            raise ArchiveError("review id must be a non-empty string")
         with self._lock:
-            row = self._load().get(str(review_id))
+            row = self._load().get(review_id)
         return dict(row) if row else None
 
     def remove(self, review_id: str) -> bool:
+        if not isinstance(review_id, str) or not review_id.strip():
+            raise ArchiveError("review id must be a non-empty string")
         with self._lock:
             rows = self._load()
-            if str(review_id) not in rows:
+            if review_id not in rows:
                 return False
-            del rows[str(review_id)]
+            del rows[review_id]
             self._save(rows)
         return True
 
     def list(self, *, kind: str = "",
              limit: int = 0) -> list[dict[str, Any]]:
         """Archived reviews, chronological. ``limit<=0`` = all."""
+        if not isinstance(kind, str):
+            raise ArchiveError("kind must be a string")
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ArchiveError("limit must be an integer")
         with self._lock:
             rows = [dict(r) for r in self._load().values()]
         if kind:
@@ -274,7 +294,9 @@ class ReviewArchive:
         return rows if limit <= 0 else rows[-limit:]
 
     def search(self, query: str) -> list[dict[str, Any]]:
-        needle = (query or "").casefold()
+        if not isinstance(query, str):
+            raise ArchiveError("query must be a string")
+        needle = query.casefold()
         if not needle:
             return self.list()
         return [r for r in self.list()
@@ -292,6 +314,8 @@ class ReviewArchive:
     def prune(self, *, keep: int) -> int:
         """Owner-asked retention: keep the newest ``keep`` reviews.
         ``keep <= 0`` keeps everything (unlimited default)."""
+        if isinstance(keep, bool) or not isinstance(keep, int):
+            raise ArchiveError("keep must be an integer")
         if keep <= 0:
             return 0
         with self._lock:
@@ -328,7 +352,7 @@ class ReviewArchive:
         first, second = self.get(first_id), self.get(second_id)
         if first is None or second is None:
             missing = first_id if first is None else second_id
-            raise ArchiveError(f"unknown archived review {missing!r}")
+            raise ArchiveError("unknown archived review")
 
         def facts(row: dict[str, Any]) -> dict[str, Any]:
             return {"id": row["id"], "week_label": row.get("week_label"),
@@ -349,6 +373,8 @@ class ReviewArchive:
 
     def period(self, *, weeks: int = 4) -> dict[str, Any]:
         """Aggregate the newest ``weeks`` archived weeks."""
+        if isinstance(weeks, bool) or not isinstance(weeks, int):
+            raise ArchiveError("weeks must be an integer")
         archived = self.weeks()
         selected = archived[-weeks:] if weeks > 0 else archived
         return build_period_review(selected,

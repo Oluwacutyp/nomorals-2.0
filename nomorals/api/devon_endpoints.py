@@ -615,6 +615,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/property", "devon_property"),
     ("GET", "/v1/devon/legal", "devon_legal"),
     ("POST", "/v1/devon/legal", "devon_legal"),
+    ("GET", "/v1/devon/reviews", "devon_reviews"),
+    ("POST", "/v1/devon/reviews", "devon_reviews"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -846,6 +848,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/property": "Property scamcheck/passport/truecost/value/valuepick/assess/batch + reads (JSON {action, text, area, listings, workers, limit, offset}; listing/passport content POST-only never a query string, listings is a list never char-split, garbage/false types named, symlinked/damaged store refused/unavailable never emptied)",
     "GET /v1/devon/legal": "Legal status/home/actions/commands/citations/caps/types/languages/regulators/specialists/health/doctor/metrics/learning/qa reads paged (?action=regulators&limit=2&offset=2; reads create nothing, information never legal advice, provenance the legal organ, no path echoed)",
     "POST /v1/devon/legal": "Legal contract/portfolio/regulatory/aid/ask/research + reads (JSON {action, text, limit, offset}; contract/question content POST-only never a query string, garbage/false types named, symlinked/damaged store refused/unavailable never emptied, disclaimer on every reply)",
+    "GET /v1/devon/reviews": "Reviews status/home/actions/list/search/show/trend/compare/period/weekly/monthly/quarterly/yearly/health/doctor/metrics/learning/qa/capabilities/job_status reads paged (?action=list&limit=2&offset=2; reads create nothing, provenance reviews organ, no path echoed)",
+    "POST /v1/devon/reviews": "Reviews archive/remove/prune/tick + reads (JSON {action, query, id, kind, first, second, weeks, keep, limit, offset}; search/id content POST-only never a query string, garbage/false types named, symlinked/damaged archive refused/unavailable never emptied)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -11746,6 +11750,55 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "legal_failed"), str(out.get("error") or "legal failed")[:400])
         return 200, "application/json", _json_bytes(_legal_public(out, include_content=is_post))
 
+
+    def h_devon_reviews(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 239: composed reviews query; GET reads only,
+        # archive/remove/prune/tick POST-only so search/id content
+        # never rides a query string. Store <home>/reviews/archive.json;
+        # reads create nothing.
+        from types import SimpleNamespace
+        from nomorals.reviews.query import reviews_is_write, reviews_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","query","id","kind","first","second","weeks","keep","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in ("text","args","query","id","first","second"):
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if reviews_is_write(action):
+                raise HttpError(400, "bad_input", f"reviews {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("weeks", None), ("keep", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in allowed - {"action","limit","offset","weeks","keep"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home))
+        out = reviews_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "reviews_failed"), str(out.get("error") or "reviews failed")[:400])
+        return 200, "application/json", _json_bytes(_reviews_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -12606,6 +12659,21 @@ def _legal_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_legal_public(item, include_content=include_content) for item in value]
+    return value
+
+
+def _reviews_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("path", "store_path", "db_path", "home", "doc_text"):
+                continue
+            if not include_content and key in ("reply",):
+                continue
+            out[key] = _reviews_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_reviews_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:

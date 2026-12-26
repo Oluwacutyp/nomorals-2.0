@@ -82,11 +82,15 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
 
     if action in _CORP:
         return dept.run_reviews_department(action)
-    path = str(kw.get("path") or "")
+    if kw.get("path") is not None and not isinstance(kw.get("path"), str):
+        return {"ok": False, "department": "reviews", "error": "path must be a string"}
+    path = kw.get("path") or ""
     if action == "weekly":
         review = _build_weekly(kw)
         out: dict[str, Any] = {"ok": True, "review": review.to_dict(),
                                "markdown": review.render_markdown()}
+        if kw.get("archive") is not None and not isinstance(kw.get("archive"), bool):
+            return {"ok": False, "department": "reviews", "error": "archive must be a boolean"}
         if kw.get("archive"):
             out["archived"] = _archive(path).put(review)
         return out
@@ -100,8 +104,10 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
             archive = _archive(path)
             archived = archive.weeks()
             counts = {"monthly": 4, "quarterly": 13, "yearly": 52}
-            n = int(kw.get("weeks_count")
-                    or counts.get(action, 0) or 0)
+            raw_n = kw.get("weeks_count")
+            if raw_n is not None and (isinstance(raw_n, bool) or not isinstance(raw_n, int)):
+                return {"ok": False, "department": "reviews", "error": "weeks_count must be an integer"}
+            n = raw_n or counts.get(action, 0) or 0
             selected = archived[-n:] if n > 0 else archived
             if action == "period" and not n:
                 selected = archived
@@ -113,6 +119,8 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
             now=kw.get("now"), weeks=weeks)
         out = {"ok": True, "review": monthly.to_dict(),
                "markdown": render_markdown(monthly)}
+        if kw.get("archive") is not None and not isinstance(kw.get("archive"), bool):
+            return {"ok": False, "department": "reviews", "error": "archive must be a boolean"}
         if kw.get("archive"):
             out["archived"] = _archive(path).put(monthly)
         return out
@@ -129,33 +137,39 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
             review = _build_weekly(kw)
         return {"ok": True, "archived": _archive(path).put(review)}
     if action == "archive_list":
-        rows = _archive(path).list(kind=str(kw.get("kind") or ""),
-                                   limit=int(kw.get("limit") or 0))
+        if kw.get("kind") is not None and not isinstance(kw.get("kind"), str):
+            return {"ok": False, "department": "reviews", "error": "kind must be a string"}
+        if kw.get("limit") is not None and (isinstance(kw.get("limit"), bool) or not isinstance(kw.get("limit"), int)):
+            return {"ok": False, "department": "reviews", "error": "limit must be an integer"}
+        rows = _archive(path).list(kind=kw.get("kind") or "",
+                                   limit=kw.get("limit") or 0)
         return {"ok": True, "count": len(rows), "reviews": rows}
     if action == "archive_get":
-        row = _archive(path).get(str(kw.get("id") or ""))
+        row = _archive(path).get(kw.get("id") or "")
         return {"ok": row is not None, "review": row}
     if action == "archive_remove":
-        removed = _archive(path).remove(str(kw.get("id") or ""))
+        removed = _archive(path).remove(kw.get("id") or "")
         return {"ok": removed, "removed": removed}
     if action == "archive_search":
-        rows = _archive(path).search(str(kw.get("query") or ""))
+        rows = _archive(path).search(kw.get("query") or "")
         return {"ok": True, "count": len(rows), "reviews": rows}
     if action == "archive_trend":
         return {"ok": True, "trend": _archive(path).trend()}
     if action == "archive_compare":
         return {"ok": True, **_archive(path).compare(
-            str(kw.get("first") or ""), str(kw.get("second") or ""))}
+            kw.get("first") or "", kw.get("second") or "")}
     if action == "archive_prune":
         return {"ok": True,
                 "pruned": _archive(path).prune(
-                    keep=int(kw.get("keep") or 0))}
+                    keep=kw.get("keep") or 0)}
     if action == "archive_doctor":
         return _archive(path).doctor()
     if action == "tick":
         from .jobs import run_weekly_review_tick_once
 
-        home = str(kw.get("home") or "")
+        if kw.get("home") is not None and not isinstance(kw.get("home"), str):
+            return {"ok": False, "department": "reviews", "error": "home must be a string"}
+        home = kw.get("home") or ""
         context = SimpleNamespace(
             settings=SimpleNamespace(home_path=home)) if home else None
         return run_weekly_review_tick_once(
@@ -168,13 +182,16 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
                 "spec": WEEKLY_REVIEW_SPEC, "tool": WEEKLY_REVIEW_TOOL,
                 "archive": _archive(path).stats()}
     return {"ok": False, "department": "reviews",
-            "error": f"unknown action {action!r}",
+            "error": "unknown reviews action",
             "actions": list(ACTIONS)}
 
 
 def run_reviews_tool(action: str = "weekly",
                      **kwargs: Any) -> dict[str, Any]:
     """Dispatch one reviews verb; true-label learning, never raises."""
+    if action is not None and not isinstance(action, str):
+        return {"ok": False, "department": "reviews",
+                "error": "action must be a string"}
     verb = (action or "weekly").strip().lower()
     started = time.perf_counter()
     try:
@@ -235,13 +252,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             payload = json.loads(args.json)
         except ValueError as exc:
-            print(json.dumps({"ok": False,
-                              "error": f"bad --json: {exc}"}))
+            print(json.dumps({"ok": False, "error": "bad --json"}))
+            return 2
+        if not isinstance(payload, dict):
+            print(json.dumps({"ok": False, "error": "--json must be an object"}))
             return 2
     for field in ("path", "home", "query", "id"):
         if getattr(args, field):
             payload[field] = getattr(args, field)
     action = "demo" if args.action == "json" else args.action
+    from .query import REVIEWS_QUERY_ACTIONS, reviews_query
+    if action in REVIEWS_QUERY_ACTIONS and action not in ACTIONS:
+        qkw = {k: v for k, v in payload.items()
+               if k in ("query", "id", "kind", "first", "second",
+                        "weeks", "keep", "limit", "offset")}
+        result = reviews_query(action, root=payload.get("home") or None, **qkw)
+        print(json.dumps(result, indent=2, default=str))
+        return 0 if result.get("ok") else 1
     result = run_reviews_tool(action, **payload)
     if action in ("weekly", "monthly", "render") \
             and result.get("ok") and not args.json \

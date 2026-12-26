@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from .archive import (ArchiveError, ReviewArchive,
                       archive_path, build_period_review)
+from .query import (REVIEWS_QUERY_ACTIONS, control_reviews,
+                    format_reviews_query, reviews_is_write,
+                    reviews_query)
 from .review import (
     MonthlyReview,
     WeeklyReview,
@@ -26,4 +29,6 @@ __all__ = [
     "ArchiveError",
     "archive_path",
     "build_period_review",
+    "REVIEWS_QUERY_ACTIONS", "reviews_query", "reviews_is_write",
+    "format_reviews_query", "control_reviews",
 ]

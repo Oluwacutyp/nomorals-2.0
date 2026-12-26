@@ -610,6 +610,9 @@ def speed_proof() -> dict[str, Any]:
 
 def run_reviews_department(action: str = "health",
                            **kwargs: Any) -> dict[str, Any]:
+    if action is not None and not isinstance(action, str):
+        return {"ok": False, "department": DEPARTMENT,
+                "error": "action must be a string"}
     verb = (action or "health").strip().lower()
     verbs = {"health": health, "qa": qa_self_check,
              "speed": speed_proof, "parallel": parallel_proof,
@@ -627,5 +630,5 @@ def run_reviews_department(action: str = "health",
     if verb in ACTIONS:
         return run_reviews_tool(verb, **kwargs)
     return {"ok": False, "department": DEPARTMENT,
-            "error": f"unknown action {action!r}",
+            "error": "unknown reviews action",
             "actions": sorted(set(verbs) | set(ACTIONS))}
