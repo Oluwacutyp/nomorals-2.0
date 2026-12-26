@@ -369,6 +369,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
     ("GET", "/v1/devon/plain-word", "devon_plain_word"),
     ("POST", "/v1/devon/plain-word", "devon_plain_word"),
+    ("GET", "/v1/devon/plain-word-census", "devon_plain_word_census"),
+    ("POST", "/v1/devon/plain-word-census", "devon_plain_word_census"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -2473,6 +2475,52 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "plain_word_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "compile failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_plain_word_census(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import plain_word_census as census_tool
+
+        # Declared-vs-reachable census. Bool/non-dict bodies and
+        # bool limit/offset refuse by name (finding 10); specs
+        # source is named in the organ output (cached builtins
+        # on this HTTP path, never dressed as live registry).
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            body = request.json()
+            if not isinstance(body, dict):
+                raise HttpError(400, "bad_input",
+                                "JSON body must be an object")
+            params.update(body)
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 50), ("offset", 0)):
+            raw = params.get(name)
+            if raw in (None, ""):
+                numbers[name] = default
+            elif isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer, "
+                                f"got {raw!r}")
+            else:
+                try:
+                    numbers[name] = int(raw)
+                except (TypeError, ValueError):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name} must be an integer, got "
+                        f"{raw!r}") from None
+        out = census_tool.plain_word_census(
+            action=str(params.get("action") or "status").strip(),
+            tool=str(params.get("tool") or "").strip(),
+            klass=str(params.get("klass")
+                      or params.get("class") or "").strip(),
+            offset=numbers["offset"], limit=numbers["limit"])
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(
+                str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "census_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "census failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_card_arena(self, request: Request) -> tuple[int, str, bytes]:

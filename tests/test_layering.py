@@ -655,6 +655,7 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.temp_comms": 5,    # tempmail/tempnumber surface over mail rungs + accounts.temp_sms
     "nomorals.tools.sports": 5,        # sports surface over ESPN/TheSportsDB rungs
     "nomorals.tools.plain_word": 5,  # plain-word intent compiler over registry/graph declarations
+    "nomorals.tools.plain_word_census": 5,  # plain-word reachability census over plain_word index
     "nomorals.tools.card_arena": 5,    # card-game surface over AniList catalog rung + local store
     "nomorals.tools.workspace": 5,     # tool surface over workspace/goals/projects
     # Slice 116: tools.stream is a tool surface over the L5 stream

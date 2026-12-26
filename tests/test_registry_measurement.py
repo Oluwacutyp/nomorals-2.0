@@ -98,8 +98,10 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # recomputed from the measured 1187-name list (base re-hashes to
 # d5a0fe20...) plus that one name, 1188 names. Rebased on current main (video_brief_query/shorts_query added no new tool
 # names; census 1187 there), so the pin is unchanged by rebase.
+# Plain-word census adds exactly plain_word_census: hash from
+# the 1188-name list (57c64eb5...) plus that one name, 1189.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "57c64eb59c9a461b30043fd20383d8e7e62f12864d66642157f7e52678c54b02")
+    "fed10f0d722c83163c5d1fa55320914af76a2feaa57e1451a8525be59563374d")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 

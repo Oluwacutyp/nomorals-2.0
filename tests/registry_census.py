@@ -127,7 +127,9 @@ from __future__ import annotations
 #: declared needs_brain=False, graph author-declared; rebased on
 #: current main where video_brief_query/shorts_query ride the
 #: existing video_brief/shorts tools, so census stays 1187+1).
-TOOL_CENSUS = 1188
+#: 1189 after plain-word census (+ plain_word_census tool,
+#: declared needs_brain=False, graph author-declared).
+TOOL_CENSUS = 1189
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -177,8 +179,10 @@ NEEDS_BRAIN_CENSUS = 83
 #: ceiling unchanged (1187 - 8 - 12 = 1167).
 #: Plain-word: +1 declared-False (12 -> 13), undeclared ceiling
 #: unchanged (1188 - 8 - 13 = 1167).
+#: Plain-word census: +1 declared-False (13 -> 14), undeclared
+#: ceiling unchanged (1189 - 8 - 14 = 1167).
 NEEDS_BRAIN_DECLARED_TRUE = 8
-NEEDS_BRAIN_DECLARED_FALSE = 13
+NEEDS_BRAIN_DECLARED_FALSE = 14
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -238,13 +242,16 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: Plain-word (1188 tools): author-declares every graph dimension,
 #: each declared count +1 (idempotency 14 -> 15), unknown ceilings
 #: unchanged.
+#: Plain-word census (1189 tools): author-declares every graph
+#: dimension, each declared count +1 (idempotency 15 -> 16),
+#: unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 2,
-    "outputs": 2,
-    "cost": 2,
-    "latency": 2,
-    "idempotency": 15,
-    "surfaces": 2,
+    "inputs": 3,
+    "outputs": 3,
+    "cost": 3,
+    "latency": 3,
+    "idempotency": 16,
+    "surfaces": 3,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,

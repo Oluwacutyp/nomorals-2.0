@@ -4016,6 +4016,7 @@ class ToolRegistry:
             "card_arena",  # native anime card game: packs/collection/trades/profile (Wave-1 shoob parity)
             "federated_search",  # federated search + retrieval spine brain tools
             "plain_word",  # universal plain-word intent compiler over registry/graph, surface parity
+            "plain_word_census",  # declared-vs-reachable plain-word census over registry/graph
             "webgames",  # autonomous web-game farming — Life Sim runner (craft-webgames round)
             "webnav",  # non-visual DOM driver (browser-nav slice C)
             "security",
