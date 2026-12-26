@@ -1512,6 +1512,10 @@ class DrillRange:
               seed: int = 60, guards: GuardSet | None = None,
               claimed_guards: Iterable[str] = (),
               profile: str = "standard") -> DrillReport:
+        if isinstance(mechanisms, (str, bytes)):
+            raise TypeError(
+                "mechanisms must be an iterable of names, "
+                "not a bare string")
         budget = PROFILES.get(profile, PROFILES["standard"])[
             "drill_budget"]
         mechs = list(mechanisms) if mechanisms is not None \

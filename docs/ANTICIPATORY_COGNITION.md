@@ -113,3 +113,21 @@ simulation of likely actions (900s), evals foresight scoring
 refresh (86400s). Scheduler callbacks only submit to the farm idle
 lane; abandoning a generator mid-cycle is a clean preemption.
 Detail: `git history`.
+
+## Parity surface (wave 265)
+
+`GET/POST /v1/devon/anticipation`,
+`python -m nomorals.anticipation <action>` and plain
+`anticipation <verb>` delegate to `nomorals.anticipation.query` —
+catalog reads paged and create-nothing (counts only), scoped
+reads/writes POST-only behind tenant+owner,
+garbage/`"false"`/bare-string/falsy-zero types named (budget 0 =
+owner-unlimited rehearsal, weight 0 honoured), guard-claim status
+derived at read time and `proven` never minted without the wiring
+leg + live proof, symlinked/corrupt proof store
+refused/unavailable and never emptied or quarantined (scoped
+`store` names the damage). No brain-tool surface exists for this
+organ; none was invented.
+
+Tests: `tests/test_anticipation_query.py` (wave 265) plus the
+wave-17/36/37/38/60 anticipation suites.

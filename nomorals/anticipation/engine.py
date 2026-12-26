@@ -16,6 +16,7 @@ owner work (wave-15/17 idle contract: labelled, useful, preemptible).
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -115,6 +116,12 @@ class AnticipationEngine:
         """An incident happened (or nearly): rehearse its mechanism
         harder forever after, and record the causal edge in the world
         model so predictions can cite it."""
+        if not isinstance(mechanism, str) or not mechanism.strip():
+            raise TypeError("mechanism must be a non-empty string")
+        if isinstance(weight, bool) or not isinstance(
+                weight, (int, float)) or not math.isfinite(
+                float(weight)) or float(weight) < 0:
+            raise TypeError("weight must be a number at least 0")
         with self._lock:
             self._priors[mechanism] = min(
                 0.6, self._priors.get(mechanism, 0.0) + weight)
@@ -147,6 +154,13 @@ class AnticipationEngine:
         a catastrophic scenario (impact ≥ 0.95, likelihood ≥ 0.40)
         with no guard forces ``hold`` and names itself.  Everything
         else proceeds — with the prepared mitigations attached."""
+        if isinstance(budget, bool) or not isinstance(budget, int) \
+                or budget < 1:
+            raise TypeError("budget must be an integer at least 1")
+        if isinstance(guards_in_place, (str, bytes)):
+            raise TypeError(
+                "guards_in_place must be an iterable of mechanism "
+                "names, not a bare string")
         if isinstance(action, str):
             action = ActionSpec(action)
         guards = set(guards_in_place)

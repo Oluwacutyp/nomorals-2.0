@@ -46,6 +46,8 @@ from .evolution_loop import (EvolutionLoop, JournalEntry,
 from .scenarios import (COUNTERFACTUALS, DIMENSIONS, MECHANISMS,
                         Mechanism, Scenario, adversarial_variants,
                         counterfactuals, enumerate_scenarios)
+from .query import (anticipation_is_write, anticipation_query,
+                    format_anticipation_query)
 from .world import (ActionSpec, CausalEdge, Entity, Invariant,
                     WorldModel, derive_traits)
 
@@ -79,6 +81,9 @@ __all__ = [
     # wave 61 live drill wiring: claims against real guards
     "GUARD_CLAIMS", "GuardClaim", "LiveDrillWiring", "ProofStore",
     "probe_live_guard",
+    # wave 265 parity query
+    "anticipation_is_write", "anticipation_query",
+    "format_anticipation_query",
 ]
 
 

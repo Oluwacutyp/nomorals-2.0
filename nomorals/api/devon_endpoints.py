@@ -667,6 +667,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/execbox", "devon_execbox"),
     ("GET", "/v1/devon/self-improvement", "devon_self_improvement"),
     ("POST", "/v1/devon/self-improvement", "devon_self_improvement"),
+    ("GET", "/v1/devon/anticipation", "devon_anticipation"),
+    ("POST", "/v1/devon/anticipation", "devon_anticipation"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -950,6 +952,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/execbox": "Execbox run/run_many/until_green/proof/command + languages/language/detect/version/metrics/learning/health/qa/workers/caps scoped reads (JSON {action, text, code, stdin, lang, filename, contains, status, expected, argv, jobs, refresh, available_only, timeout_s, max_rounds, workers, proof_jobs, sleep_s, tenant_id, owner_id, limit, offset}; code/stdin/argv/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, timeout_s=0 owner ceiling and workers=0 unlimited honoured, file/project/env/egress stay code-surface only, no code/path/binary/tenant echoed)",
     "GET /v1/devon/self-improvement": "Self-improvement status/home/actions/help/specialists/capabilities catalog reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance self_improvement organ, no path/detail echoed)",
     "POST /v1/devon/self-improvement": "Self-improvement proof/command/record/search_demo + pipeline/brief/targets/deep_eval/verification/experiments/store/metrics/learning/health/qa/workers scoped reads (JSON {action, text, contains, department, outcome_action, detail, success, gate_passed, promoted, forced, measurable, threshold, timeout_s, workers, full, tenant_id, owner_id, limit, offset}; filters/detail/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false types named, workers=0/timeout_s=0 unlimited honoured, deep-eval without responder honest UNVERIFIED, symlinked/corrupt metrics store refused/unavailable never emptied)",
+    "GET /v1/devon/anticipation": "Anticipation status/home/actions/help/mechanisms/capabilities catalog reads paged (?action=mechanisms&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance anticipation organ, no path/text echoed)",
+    "POST /v1/devon/anticipation": "Anticipation pre_mortem/deploy/learn/drill/drill_live/tick/proof/command + dimensions/counterfactuals/curriculum/held_out/claims/claim/store/health/idle/evaluate scoped reads (JSON {action, text, contains, mechanism, mechanisms, guards, components, detail, weight, budget, seed, profile, full, tenant_id, owner_id, limit, offset}; text/detail/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, budget=0 unlimited and weight=0 honoured, guard-claim status derived never stored-trusted, proven never minted without wiring+live, symlinked/corrupt proof store refused/unavailable never emptied)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -13109,6 +13113,51 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "self_improvement_failed"), str(out.get("error") or "self_improvement failed")[:400])
         return 200, "application/json", _json_bytes(_self_improvement_public(out, include_content=is_post))
 
+    def h_devon_anticipation(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.anticipation.query import GET_READS, anticipation_is_write, anticipation_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","contains","mechanism","mechanisms","guards","components","detail","weight","budget","seed","profile","full","tenant_id","owner_id","actor_id","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if anticipation_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"anticipation {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("budget", None), ("seed", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in allowed - {"action","limit","offset","budget","seed"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = anticipation_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "anticipation_failed"), str(out.get("error") or "anticipation failed")[:400])
+        return 200, "application/json", _json_bytes(_anticipation_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -14397,6 +14446,27 @@ def _self_improvement_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_self_improvement_public(item, include_content=include_content) for item in value]
+    return value
+
+def _anticipation_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("path", "proof_path", "store", "home", "root",
+                       "detail", "description", "tenant_id",
+                       "owner_id", "api_key", "secret", "token",
+                       "password", "authorization",
+                       "quarantined_store"):
+                continue
+            if not include_content and key in ("reply", "items",
+                    "claims", "claim", "health", "evaluate",
+                    "pre_mortem", "drill", "tick", "proof",
+                    "commands", "surfaces"):
+                continue
+            out[key] = _anticipation_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_anticipation_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:
