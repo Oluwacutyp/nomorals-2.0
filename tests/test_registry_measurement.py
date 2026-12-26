@@ -417,6 +417,24 @@ class RegistryMeasurementTests(unittest.TestCase):
                     "watch-delivery-audit-watch-delivery-"
                     "audit-watch-delivery-audit-watch-"
                     "delivery-audit-watch-delivery"),
+                # Delivery audit (stacked on PR #348):
+                # read-only audit + verify, recipient-
+                # breach naming and payload counts
+                # audited, closed findings, CLI
+                # verify-only.
+                "delegated_ceiling_pin_audit_watch_"
+                "delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit=" + (
+                    "delivery-audit-owed:exact-head-artifact"
+                    if SCHEMA_HANDLER_CEILING[
+                        "undeclared_delegated"]
+                    is None else
+                    "idempotent-audit-watch-delivery-audit-"
+                    "watch-delivery-audit-watch-delivery-"
+                    "audit-watch-delivery-audit-watch-"
+                    "delivery-audit-watch-delivery-audit"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",
