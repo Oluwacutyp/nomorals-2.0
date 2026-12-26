@@ -310,11 +310,64 @@ LAUNCH_WINDOWS = {"count": 469, "next": None, "results": [
     {"id": "win-nameless", "name": None},
 ]}
 
+TIANGONG_ELEMENTS = [{
+    "OBJECT_NAME": "CSS (TIANHE)", "OBJECT_ID": "2021-035A",
+    "EPOCH": "2026-12-25T16:00:00",
+    "MEAN_MOTION": 15.6, "ECCENTRICITY": 0.0005,
+    "INCLINATION": 41.5, "RA_OF_ASC_NODE": 40.0,
+    "ARG_OF_PERICENTER": 90.0, "MEAN_ANOMALY": 200.0,
+    "NORAD_CAT_ID": 48274,
+}]
+SBDB_APOPHIS = {
+    "signature": {"source": "NASA/JPL Small-Body Database",
+                  "version": "1.3"},
+    "object": {"des": "99942", "fullname": "99942 Apophis "
+               "(2004 MN4)", "shortname": "99942 Apophis",
+               "kind": "an", "prefix": None,
+               "spkid": "20099942", "orbit_id": "220",
+               "neo": True, "pha": True,
+               "orbit_class": {"code": "ATE",
+                               "name": "Aten"}},
+    "orbit": {"epoch": "2461200.5", "moid": "0.00029",
+              "first_obs": "2004-03-15",
+              "last_obs": "2025-01-01",
+              "elements": [
+                  {"name": "e", "value": "0.191",
+                   "sigma": "1.8e-09", "units": None,
+                   "title": "eccentricity"},
+                  {"name": "a", "value": "0.922",
+                   "sigma": "1.6e-09", "units": "au",
+                   "title": "semi-major axis"}]},
+    "phys_par": [
+        {"name": "H", "value": "19.09", "sigma": "0.19",
+         "units": None, "title": "absolute magnitude"},
+        {"name": "diameter", "value": "0.34",
+         "sigma": "0.04", "units": "km",
+         "title": "diameter"}],
+}
+SBDB_AMBIGUOUS = {"list": [{"name": "2026 AA"},
+                           {"name": "2026 AB"}]}
+SOLAR_WIND = [
+    ["time_tag", "speed", "density", "temperature", "bx",
+     "by", "bz", "bt", "vx", "vy", "vz",
+     "propagated_time_tag"],
+    ["2026-12-26T00:00:00Z", 400.0, 5.0, 80000.0, 1.0, 2.0,
+     3.0, 3.7, -400.0, 0.0, 0.0, "2026-12-26T00:40:00Z"],
+    ["2026-12-26T05:00:00Z", 520.0, 2.0, 120000.0, -1.0,
+     3.0, -6.5, 7.2, -520.0, 10.0, 20.0,
+     "2026-12-26T05:35:00Z"],
+    ["2026-12-26T05:30:00Z", None, 1.5, None, 0.5, 1.0,
+     -2.0, 2.3, None, None, None, "2026-12-26T06:05:00Z"],
+    ["bad-row"],
+]
+
 
 def fetch(url):
     if "celestrak.org" in url:
         if "CATNR=20580" in url:
             return HST_ELEMENTS
+        if "CATNR=48274" in url:
+            return TIANGONG_ELEMENTS
         if "CATNR=41866" in url:
             return GEO_ELEMENTS
         if "CATNR=999999" in url:
@@ -334,6 +387,12 @@ def fetch(url):
         return ISS_FIX
     if "ll.thespacedevs.com" in url:
         return LAUNCHES
+    if "sbdb.api" in url and "sstr=99942" in url:
+        return SBDB_APOPHIS
+    if "sbdb.api" in url:
+        return SBDB_AMBIGUOUS
+    if "propagated-solar-wind" in url:
+        return SOLAR_WIND
     if "ssd-api.jpl.nasa.gov" in url and "kind=c" in url:
         return COMETS
     if "ssd-api.jpl.nasa.gov" in url:
@@ -2149,3 +2208,135 @@ class SpaceObservatoryCometsAuroraAlertsWindowsTests(
              "ll.thespacedevs.com", "services.swpc.noaa.gov",
              "ssd-api.jpl.nasa.gov"])
         self.assertIn("comets", ACTIONS)
+
+
+class SpaceObservatoryAsteroidWindStationTests(
+        unittest.TestCase):
+    """asteroid_detail / solar_wind_detail / station_passes."""
+
+    def test_asteroid_detail_rows_moid_no_derived_diameter(self):
+        out = call("asteroid_detail", query="99942")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["fullname"],
+                         "99942 Apophis (2004 MN4)")
+        self.assertEqual(out["orbit_class_code"], "ATE")
+        self.assertTrue(out["pha"])
+        self.assertAlmostEqual(out["moid_au"], 0.00029)
+        self.assertGreater(out["moid_lunar"], 0)
+        self.assertEqual(
+            out["elements"]["a"]["value"], 0.922)
+        self.assertEqual(
+            out["elements"]["a"]["provenance"]["evidence"],
+            "injected_fixture")
+        self.assertEqual(out["diameter_km_as_published"], 0.34)
+        self.assertIn("not derived", out["diameter_note"])
+        self.assertIn("not a predicted close approach",
+                      out["note"])
+        self.assertEqual(out["provenance"]["evidence"],
+                         "injected_fixture")
+
+    def test_asteroid_detail_ambiguous_and_caps(self):
+        out = call("asteroid_detail", query="2026")
+        self.assertFalse(out["ok"])
+        self.assertIn("candidates", out["error"])
+        self.assertFalse(call("asteroid_detail")["ok"])
+        self.assertFalse(
+            call("asteroid_detail", query="x" * 201)["ok"])
+
+    def test_solar_wind_detail_window_stats_nulls(self):
+        out = call("solar_wind_detail", hours=1, limit=10)
+        self.assertTrue(out["ok"], out)
+        # 00:00 row is outside the 1h window from 06:00;
+        # window keeps >= cutoff, malformed row counted.
+        self.assertEqual(out["matched_in_window"], 2)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["latest"]["bz_nt"], -2.0)
+        self.assertTrue(out["latest"]["bz_southward"])
+        self.assertIsNone(out["latest"]["speed_km_s"])
+        self.assertEqual(out["speed_km_s_max"], 520.0)
+        self.assertEqual(out["bz_nt_min"], -6.5)
+        self.assertEqual(out["southward_bz_samples"], 2)
+        self.assertIn("no storm forecast", out["note"])
+        self.assertEqual(
+            out["samples"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_solar_wind_caps_refuse_named(self):
+        self.assertFalse(call("solar_wind_detail", hours=2)["ok"])
+        self.assertFalse(call("solar_wind_detail", hours=0)["ok"])
+        self.assertFalse(
+            call("solar_wind_detail", hours="1")["ok"])
+
+    def test_station_passes_all_stations_next(self):
+        out = call("station_passes", latitude=6.45,
+                   longitude=3.39, hours=24)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(
+            [s["station"] for s in out["stations"]],
+            ["iss", "tiangong", "hubble"])
+        self.assertEqual(out["stations_failed"], {})
+        self.assertEqual(
+            out["total_passes"],
+            sum(s["pass_count"] for s in out["stations"]))
+        if out["next_pass"] is not None:
+            self.assertIn(out["next_pass"]["station"],
+                          ("iss", "tiangong", "hubble"))
+        self.assertIn("not a visible-pass promise",
+                      out["note"])
+        self.assertEqual(out["provenance"]["evidence"],
+                         "injected_fixture")
+
+    def test_station_passes_point_and_caps(self):
+        self.assertFalse(call("station_passes", hours=24)["ok"])
+        self.assertFalse(call(
+            "station_passes", latitude=6.45, longitude=3.39,
+            hours=73)["ok"])
+        self.assertFalse(call(
+            "station_passes", latitude=91, longitude=3.39)["ok"])
+
+    def test_ask_parity_new_actions(self):
+        self.assertEqual(
+            parse_ask("asteroid 99942"),
+            {"action": "asteroid_detail", "query": "99942"})
+        self.assertEqual(
+            parse_ask("solar wind last 1 hours"),
+            {"action": "solar_wind_detail", "hours": 1})
+        out = parse_ask("station passes at 6.45, 3.39")
+        self.assertEqual(out["action"], "station_passes")
+        self.assertEqual(out["latitude"], 6.45)
+        # Existing neo phrasing still routes to neo.
+        self.assertEqual(
+            parse_ask("asteroids near earth")["action"], "neo")
+
+    def test_sky_brief_includes_new_lanes(self):
+        out = call("sky_brief", latitude=6.45, longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["solar_wind_detail"]["ok"])
+        self.assertTrue(out["station_passes"]["ok"])
+        self.assertNotIn("solar_wind_detail",
+                         out["rungs_failed"])
+        self.assertNotIn("station_passes", out["rungs_failed"])
+
+    def test_status_sources_register_new_surface(self):
+        out = call("status")
+        for action in ("asteroid_detail", "solar_wind_detail",
+                       "station_passes"):
+            self.assertIn(action, out["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(out["caps"]["solar_wind_hours"],
+                         "1..1")
+        self.assertEqual(
+            out["caps"]["station_pass_objects"],
+            ["iss", "tiangong", "hubble"])
+        out = call("sources")
+        for action in ("asteroid_detail", "solar_wind_detail",
+                       "station_passes"):
+            self.assertIn(action, out["sources"])
+            self.assertNotIn(
+                action, out["local_actions_no_network"])
+        self.assertEqual(
+            sorted(out["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com", "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])

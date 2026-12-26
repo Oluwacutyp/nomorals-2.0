@@ -195,11 +195,14 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "sun", "seasons", "people_in_space", "stations",
            "conjunctions", "observing_plan", "comets",
            "aurora", "space_weather_alerts",
-           "launch_windows", "ask")
+           "launch_windows", "asteroid_detail",
+           "solar_wind_detail", "station_passes", "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
 MAX_AURORA_HOURS = 72
 MAX_ALERT_DAYS = 30
+MAX_SOLAR_WIND_HOURS = 1
+MAX_STATION_PASS_HOURS = 72
 MAX_LIMIT = 25
 MAX_QUERY = 200
 MAX_NEO_DAYS = 60
@@ -306,6 +309,17 @@ _SOURCES = {
     "launch_windows": "Launch Library 2 upcoming launches, "
                       "detailed mode (thespacedevs, keyless; "
                       "anonymous tier is rate-limited)",
+    "asteroid_detail": "NASA/JPL SBDB object lookup "
+                       "(sbdb.api, keyless): orbit class, "
+                       "elements, MOID, physical parameters "
+                       "as published",
+    "solar_wind_detail": "NOAA SWPC propagated solar wind "
+                         "series (keyless): speed, density, "
+                         "temperature, IMF Bz/Bt at L1 "
+                         "propagated to Earth",
+    "station_passes": "local composition over ISS/Tiangong/"
+                      "Hubble CelesTrak elements + Kepler "
+                      "pass prediction (keyless rung)",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -345,6 +359,11 @@ _RUNGS = {
                             "products/alerts.json",
     "launch_windows": "ll.thespacedevs.com/2.2.0/launch/"
                       "upcoming/?mode=detailed",
+    "asteroid_detail": "ssd-api.jpl.nasa.gov/sbdb.api?sstr=",
+    "solar_wind_detail": "services.swpc.noaa.gov/products/"
+                         "geospace/propagated-solar-wind-1-hour.json",
+    "station_passes": "celestrak.org/NORAD/elements/gp.php"
+                      "?CATNR=<station id>",
 }
 
 
@@ -4353,6 +4372,242 @@ def _launch_windows(query: str, limit: int, fetch: Callable,
 
 
 
+# ------------------------------------------------- successor 7 actions
+
+_STATION_PASS_OBJECTS = (("iss", 25544), ("tiangong", 48274),
+                         ("hubble", 20580))
+_SOLAR_WIND_FIELDS = ("time_tag", "speed", "density",
+                      "temperature", "bx", "by", "bz", "bt",
+                      "propagated_time_tag")
+
+
+def _asteroid_detail(query: str, fetch: Callable, now: float,
+                     evidence: str) -> dict:
+    qs = urllib.parse.urlencode(
+        {"sstr": query, "full-prec": "true",
+         "phys-par": "true"})
+    data = fetch(f"https://ssd-api.jpl.nasa.gov/sbdb.api?{qs}")
+    if not isinstance(data, dict):
+        raise ValueError("SBDB rung returned non-object JSON")
+    obj = data.get("object")
+    if not isinstance(obj, dict) or not obj.get("des"):
+        # SBDB answers an ambiguous/unknown search with a
+        # candidate list or an error body; name it, never
+        # pick a candidate silently.
+        candidates = data.get("list") or []
+        names = [c.get("name") for c in candidates
+                 if isinstance(c, dict)][:10]
+        raise ValueError(
+            "SBDB rung resolved no single object for "
+            f"{query!r}; candidates as published: {names}")
+    orbit = data.get("orbit") or {}
+    elements = {}
+    for row in orbit.get("elements") or []:
+        if isinstance(row, dict) and row.get("name"):
+            elements[row["name"]] = {
+                "value": _to_float(row.get("value")),
+                "sigma": _to_float(row.get("sigma")),
+                "units": row.get("units"),
+                "title": row.get("title"),
+                "provenance": _prov("asteroid_detail", now,
+                                    evidence)}
+    phys = {}
+    for row in data.get("phys_par") or []:
+        if isinstance(row, dict) and row.get("name"):
+            phys[row["name"]] = {
+                "value": _to_float(row.get("value")),
+                "sigma": _to_float(row.get("sigma")),
+                "units": row.get("units"),
+                "title": row.get("title"),
+                "provenance": _prov("asteroid_detail", now,
+                                    evidence)}
+    orbit_class = obj.get("orbit_class") or {}
+    h_mag = (phys.get("H") or {}).get("value")
+    diameter = (phys.get("diameter") or {}).get("value")
+    return {
+        "ok": True, "action": "asteroid_detail",
+        "query": query,
+        "designation": obj.get("des"),
+        "fullname": obj.get("fullname"),
+        "shortname": obj.get("shortname"),
+        "kind": obj.get("kind"),
+        "prefix": obj.get("prefix"),
+        "spkid": obj.get("spkid"),
+        "orbit_id": obj.get("orbit_id"),
+        "neo": obj.get("neo"), "pha": obj.get("pha"),
+        "orbit_class_code": orbit_class.get("code"),
+        "orbit_class_name": orbit_class.get("name"),
+        "moid_au": _to_float(orbit.get("moid")),
+        "moid_lunar": (
+            round(_to_float(orbit.get("moid")) * AU_KM
+                  / LUNAR_KM, 2)
+            if _to_float(orbit.get("moid")) is not None
+            else None),
+        "elements": elements,
+        "physical_parameters": phys,
+        "absolute_magnitude_h": h_mag,
+        "diameter_km_as_published": diameter,
+        "diameter_note": (
+            "diameter is the rung's published value with its "
+            "sigma, not derived here from H and an assumed "
+            "albedo" if diameter is not None else
+            "no diameter published by the rung; none derived "
+            "from H with an assumed albedo"),
+        "orbit_epoch_jd": _to_float(orbit.get("epoch")),
+        "first_observation": orbit.get("first_obs"),
+        "last_observation": orbit.get("last_obs"),
+        "note": "SBDB object record as published; MOID is a "
+                "minimum orbit intersection distance, not a "
+                "predicted close approach (use neo for dated "
+                "approaches); nulls are unpublished, never "
+                "filled; PHA/NEO flags are the rung's "
+                "classification, not a hazard verdict here",
+        "provenance": _prov("asteroid_detail", now, evidence)}
+
+
+def _solar_wind_detail(hours: int, limit: int, fetch: Callable,
+                       now: float, evidence: str) -> dict:
+    data = fetch(
+        "https://services.swpc.noaa.gov/products/geospace/"
+        "propagated-solar-wind-1-hour.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "propagated solar wind rung returned no series")
+    header = data[0]
+    if not isinstance(header, list) or not set(
+            _SOLAR_WIND_FIELDS) <= set(header):
+        raise ValueError(
+            "propagated solar wind rung header changed: "
+            f"{header!r}")
+    idx = {name: header.index(name)
+           for name in _SOLAR_WIND_FIELDS}
+    cutoff = now - hours * 3600
+    rows = []
+    skipped_malformed = 0
+    for raw in data[1:]:
+        if not isinstance(raw, list) \
+                or len(raw) != len(header):
+            skipped_malformed += 1
+            continue
+        when = _parse_utc(raw[idx["time_tag"]])
+        if when is None:
+            skipped_malformed += 1
+            continue
+        if when.timestamp() < cutoff:
+            continue
+        bz = _to_float(raw[idx["bz"]])
+        rows.append({
+            "time_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "speed_km_s": _to_float(raw[idx["speed"]]),
+            "density_per_cm3": _to_float(raw[idx["density"]]),
+            "temperature_k": _to_float(
+                raw[idx["temperature"]]),
+            "bx_nt": _to_float(raw[idx["bx"]]),
+            "by_nt": _to_float(raw[idx["by"]]),
+            "bz_nt": bz,
+            "bt_nt": _to_float(raw[idx["bt"]]),
+            "bz_southward": (bz < 0 if bz is not None
+                             else None),
+            "propagated_time_utc_raw":
+                raw[idx["propagated_time_tag"]],
+            "provenance": _prov("solar_wind_detail", now,
+                                evidence)})
+    rows.sort(key=lambda r: r["time_utc"])
+    matched = len(rows)
+    latest = rows[-1] if rows else None
+    speeds = [r["speed_km_s"] for r in rows
+              if r["speed_km_s"] is not None]
+    bzs = [r["bz_nt"] for r in rows if r["bz_nt"] is not None]
+    southward = [r for r in rows if r["bz_southward"]]
+    # Evenly stride the page so limit bounds the payload
+    # without hiding the window shape; latest always kept.
+    page = rows
+    if matched > limit:
+        stride = matched / float(limit)
+        page = [rows[int(i * stride)] for i in range(limit)]
+        if page[-1] is not latest:
+            page[-1] = latest
+    return {
+        "ok": True, "action": "solar_wind_detail",
+        "window_hours": hours, "count": len(page),
+        "matched_in_window": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": latest,
+        "speed_km_s_min": min(speeds) if speeds else None,
+        "speed_km_s_max": max(speeds) if speeds else None,
+        "bz_nt_min": min(bzs) if bzs else None,
+        "southward_bz_samples": len(southward),
+        "samples": page,
+        "note": "L1 measurements propagated to Earth by "
+                "SWPC as published (propagated_time is the "
+                "rung's estimate, not observed arrival); "
+                "southward Bz favours geomagnetic coupling "
+                "but no storm forecast is derived here; "
+                "nulls are unpublished, never filled",
+        "provenance": _prov("solar_wind_detail", now,
+                            evidence)}
+
+
+def _station_passes(lat: float, lon: float, hours: int,
+                    min_elevation: float, fetch: Callable,
+                    now: float, evidence: str) -> dict:
+    stations = []
+    failed = {}
+    upcoming = []
+    for name, norad_id in _STATION_PASS_OBJECTS:
+        try:
+            if name == "iss":
+                out = _iss(lat, lon, hours, min_elevation,
+                           fetch, now, evidence)
+            else:
+                out = _satellite(norad_id, name, lat, lon,
+                                 hours, min_elevation, fetch,
+                                 now, evidence)
+        except Exception as exc:  # noqa: BLE001 - named lane
+            failed[name] = str(exc)[:300]
+            continue
+        passes = out.get("passes") or []
+        stations.append({
+            "station": name, "norad_id": norad_id,
+            "object": out.get("satellite") or name,
+            "mode": out.get("mode"),
+            "passes": passes,
+            "pass_count": len(passes),
+            "zero_passes_named": len(passes) == 0,
+            "passes_note": out.get("passes_note"),
+            "provenance": _prov("station_passes", now,
+                                evidence)})
+        for row in passes:
+            upcoming.append({"station": name, **row})
+    if not stations:
+        raise ValueError(
+            "station_passes: every station lane failed: "
+            + "; ".join(f"{k}: {v}"
+                        for k, v in failed.items()))
+    upcoming.sort(key=lambda r: r["rise_utc"])
+    return {
+        "ok": True, "action": "station_passes",
+        "observer": {"latitude": lat, "longitude": lon},
+        "window_hours": hours,
+        "min_elevation_deg": min_elevation,
+        "stations": stations,
+        "stations_failed": failed,
+        "next_pass": upcoming[0] if upcoming else None,
+        "total_passes": len(upcoming),
+        "zero_passes_named": len(upcoming) == 0,
+        "note": "geometric elevation passes from GP mean "
+                "elements (Kepler/J2, not SGP4) for ISS, "
+                "Tiangong and Hubble; daylight/twilight "
+                "visibility not assessed, so a geometric "
+                "pass is not a visible-pass promise; a "
+                "failed station lane is named, never faked "
+                "from another object",
+        "provenance": _prov("station_passes", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -4410,6 +4665,29 @@ def parse_ask(text: str) -> dict[str, Any]:
                     "planets": "planet", "stars": "star",
                     "moon": "moon"}[kind]
                 break
+        return out
+    m = re.search(r"\b(?:asteroid detail|asteroid|"
+                  r"small body)\s+(.+)$", low)
+    if m and "near earth" not in low \
+            and "close approach" not in low:
+        return {"action": "asteroid_detail",
+                "query": m.group(1).strip()}
+    if re.search(r"\b(solar wind|imf bz|bz component)\b",
+                 low):
+        out = {"action": "solar_wind_detail", "hours": 1}
+        h = re.search(r"(?:last|past)\s+(\d+)\s+hours?",
+                      low)
+        if h:
+            out["hours"] = int(h.group(1))
+        return out
+    if re.search(r"\b(station passes|passes overhead|"
+                 r"what passes overhead)\b", low):
+        out = {"action": "station_passes", "hours": 24,
+               **point}
+        h = re.search(r"(?:next|for)\s+(\d+)\s+hours?",
+                      low)
+        if h:
+            out["hours"] = int(h.group(1))
         return out
     if re.search(r"\bcomets?\b", low):
         out = {"action": "comets", "days": 180,
@@ -4672,6 +4950,13 @@ def space_observatory(
                              f"1..{MAX_AURORA_HOURS}",
                          "alert_days": f"1..{MAX_ALERT_DAYS}",
                          "launch_window_page_cap": MAX_LIMIT,
+                         "solar_wind_hours":
+                             f"1..{MAX_SOLAR_WIND_HOURS}",
+                         "station_pass_hours":
+                             f"1..{MAX_STATION_PASS_HOURS}",
+                         "station_pass_objects":
+                             [n for n, _i in
+                              _STATION_PASS_OBJECTS],
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -4947,6 +5232,39 @@ def space_observatory(
                             f"<= {MAX_QUERY} chars")
             return _launch_windows(query or "", limit_v,
                                    fetch, now, evidence)
+        if action == "asteroid_detail":
+            if not isinstance(query, str) \
+                    or not query.strip() \
+                    or len(query.strip()) > MAX_QUERY:
+                return _bad(
+                    "asteroid_detail query must be a "
+                    "designation/name string "
+                    f"1..{MAX_QUERY} chars")
+            return _asteroid_detail(query.strip(), fetch,
+                                    now, evidence)
+        if action == "solar_wind_detail":
+            hours_v = _int("hours", hours, 1,
+                           MAX_SOLAR_WIND_HOURS)
+            if isinstance(hours_v, dict):
+                return hours_v
+            return _solar_wind_detail(hours_v, limit_v,
+                                      fetch, now, evidence)
+        if action == "station_passes":
+            point = _point(latitude, longitude,
+                           required=True)
+            if isinstance(point, dict):
+                return point
+            hours_v = _int("hours", hours, 1,
+                           MAX_STATION_PASS_HOURS)
+            if isinstance(hours_v, dict):
+                return hours_v
+            elev_v = _num("min_elevation", min_elevation,
+                          0.0, 80.0)
+            if isinstance(elev_v, dict):
+                return elev_v
+            return _station_passes(point[0], point[1],
+                                   hours_v, elev_v, fetch,
+                                   now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -4997,6 +5315,9 @@ def space_observatory(
                 ("aurora", lambda: _aurora(
                     48, 8, point[0], point[1], fetch, now,
                     evidence)),
+                ("solar_wind_detail",
+                 lambda: _solar_wind_detail(
+                     1, 5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -5028,6 +5349,14 @@ def space_observatory(
             brief["conjunctions"] = _conjunctions(
                 "", 60, 3, "date", point[0], point[1], now)
             if point[0] is not None:
+                try:
+                    brief["station_passes"] = \
+                        _station_passes(
+                            point[0], point[1], 24, 10.0,
+                            fetch, now, evidence)
+                except Exception as exc:  # noqa: BLE001
+                    brief["rungs_failed"][
+                        "station_passes"] = str(exc)[:300]
                 brief["observing_plan"] = _observing_plan(
                     "", 5, point[0], point[1], now)
             else:
@@ -5078,7 +5407,12 @@ def register(registry: Any) -> None:
             "weather alert/watch/warning messages parsed "
             "(NOAA SWPC), launch windows with probability/"
             "weather as published (Launch Library 2 "
-            "detailed), "
+            "detailed), asteroid/small-body detail by "
+            "designation (NASA/JPL SBDB: orbit class, "
+            "elements, MOID, physical parameters), "
+            "propagated solar-wind detail series (NOAA "
+            "SWPC: speed/density/IMF Bz), ISS+Tiangong+"
+            "Hubble station passes for an observer, "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -5097,6 +5431,8 @@ def register(registry: Any) -> None:
             "at 6.45, 3.39', 'comets near earth next 180 "
             "days', 'aurora tonight at 64.1, -21.9', "
             "'space weather alerts', 'launch windows', "
+            "'asteroid 99942', 'solar wind last 1 hours', "
+            "'station passes at 6.45, 3.39', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -5104,7 +5440,9 @@ def register(registry: Any) -> None:
             "eclipses|stars|constellations|deep_sky|sun|"
             "seasons|people_in_space|stations|conjunctions|"
             "observing_plan|comets|aurora|"
-            "space_weather_alerts|launch_windows|ask."),
+            "space_weather_alerts|launch_windows|"
+            "asteroid_detail|solar_wind_detail|"
+            "station_passes|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -5134,6 +5472,9 @@ def register(registry: Any) -> None:
             "aurora": Capability.NET_OUT,
             "space_weather_alerts": Capability.NET_OUT,
             "launch_windows": Capability.NET_OUT,
+            "asteroid_detail": Capability.NET_OUT,
+            "solar_wind_detail": Capability.NET_OUT,
+            "station_passes": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -5155,7 +5496,10 @@ def register(registry: Any) -> None:
                         "space.observing_plan",
                         "space.comets", "space.aurora",
                         "space.space_weather_alerts",
-                        "space.launch_windows"],
+                        "space.launch_windows",
+                        "space.asteroid_detail",
+                        "space.solar_wind_detail",
+                        "space.station_passes"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -5169,7 +5513,8 @@ def register(registry: Any) -> None:
                       "deep_sky|sun|seasons|people_in_space|"
                       "stations|conjunctions|observing_plan|"
                       "comets|aurora|space_weather_alerts|"
-                      "launch_windows|ask",
+                      "launch_windows|asteroid_detail|"
+                      "solar_wind_detail|station_passes|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
@@ -5182,7 +5527,9 @@ def register(registry: Any) -> None:
                      "designation/fullname filter, alert "
                      "class alert|warning|watch|summary or "
                      "scale family g|r|s, or launch-window "
-                     "page filter (<=200 chars)",
+                     "page filter, or asteroid "
+                     "designation/name for asteroid_detail "
+                     "(<=200 chars)",
             "text": "str — plain words for ask",
             "latitude": "float — observer -90..90",
             "longitude": "float — observer -180..180",
@@ -5190,7 +5537,8 @@ def register(registry: Any) -> None:
                     "conjunctions/comets 1..366, alerts "
                     "1..30, eclipses/seasons 1..1095",
             "limit": "int — page size 1..25",
-            "hours": "int — pass/aurora horizon 1..72",
+            "hours": "int — pass/aurora horizon 1..72, "
+                     "solar_wind_detail window 1 (1-hour product; longer series exceeds rung cap, refused named)",
             "min_elevation": "float — pass elevation floor 0..80",
             "max_dist_au": "float — NEO/comet distance cap "
                            "0.001..0.5",
