@@ -2174,6 +2174,324 @@ class TeamOSTests(unittest.TestCase):
             del os.environ["NOMORALS_TEAM_OS_PATH"]
 
 
+    # --------------------------------------- delivery reconcile/batch
+
+    def _dead_letter_board(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+
+        def failing(packet):
+            raise RuntimeError("channel down")
+
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "striker", "channel": "file"},
+             {"recipient": "vrede", "channel": "whatsapp"}],
+            sender={"file": failing, "whatsapp": failing},
+            max_attempts=1, sleeper=lambda s: None)
+        assert out["ok"], out
+        assert out["summary"]["counts"]["dead_lettered"] == 2, out
+        return path, envelope
+
+    def test_delivery_reconcile_healthy_per_recipient(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+
+        def sender(packet):
+            if packet["recipient"] == "striker":
+                raise RuntimeError("channel down")
+            return {"accepted": True, "receipt_id": "f1"}
+
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"},
+             {"recipient": "striker", "channel": "file"},
+             {"recipient": "vrede", "channel": "whatsapp"}],
+            sender={"file": sender}, max_attempts=1,
+            sleeper=lambda s: None)
+        self.assertTrue(out["ok"], out)
+        # Board moves after pack: observation, not discrepancy.
+        moved = team_os(action="claim", member="merlin",
+                        title="post-pack lane",
+                        department="team-os", files=[],
+                        path=path, now=self.now)
+        self.assertTrue(moved["ok"], moved)
+        rec = team_os(action="delivery_reconcile", path=path,
+                      now=self.now + 7200,
+                      stale_after_seconds=3600)
+        self.assertTrue(rec["ok"], rec)
+        self.assertTrue(rec["healthy"], rec["discrepancies"])
+        self.assertEqual(rec["error_count"], 0)
+        kinds = {d["kind"] for d in rec["discrepancies"]}
+        self.assertIn("stale_pending_delivery", kinds)
+        by_name = {r["recipient"]: r
+                   for r in rec["per_recipient"]}
+        self.assertEqual(
+            by_name["merlin"]["proof_levels"],
+            {"handed_off_fixture": 1})
+        self.assertEqual(by_name["striker"]["dead_letters"], 1)
+        self.assertEqual(
+            by_name["vrede"]["proof_levels"],
+            {"encoded_not_delivered": 1})
+        self.assertTrue(all(
+            r["is_board_member"]
+            for r in rec["per_recipient"]))
+        obs = rec["observability"]
+        self.assertEqual(obs["records"], 3)
+        self.assertEqual(obs["dead_letters"], 1)
+        self.assertEqual(obs["receipt_chains_broken"], 0)
+        self.assertEqual(len(obs["stale_pending"]), 1)
+        self.assertEqual(obs["stale_pending"][0]["recipient"],
+                         "vrede")
+        self.assertTrue(obs["board_moved_since_pack"])
+        self.assertEqual(rec["summary"]["overall"], "partial")
+        # Pure read: reconciling again changes nothing.
+        again = team_os(action="delivery_reconcile", path=path,
+                        now=self.now + 7200,
+                        stale_after_seconds=3600)
+        self.assertEqual(rec["discrepancies"],
+                         again["discrepancies"])
+        plain = team_os(action="plain",
+                        query="reconcile sync delivery",
+                        path=path, now=self.now)
+        self.assertTrue(plain["ok"], plain)
+        self.assertEqual(plain["action"], "delivery_reconcile")
+
+    def test_delivery_reconcile_names_forged_ledger(self):
+        path, _envelope = self._dead_letter_board()
+        with open(path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        records = state["transport"]["delivery"]["records"]
+        striker = next(r for r in records.values()
+                       if r["recipient"] == "striker")
+        striker["status"] = "delivered"
+        striker["proof_level"] = "applied_by_peer"
+        striker["evidence_class"] = "fixture"
+        striker["ack_envelope_hash"] = None
+        striker["chunk_receipts"] = [{
+            "chunk_index": 1, "chunk_count": 1,
+            "chunk_hash": "0" * 64, "attempt": 1,
+            "at": self.now, "sender_receipt_id": "forged",
+            "evidence_class": "fixture",
+            "prev": "0" * 64, "hash": "f" * 64}]
+        vrede = next(r for r in records.values()
+                     if r["recipient"] == "vrede")
+        vrede["recipient"] = "ghost"
+        # Dead-letter entry for striker now unpaired, and
+        # vrede's entry points at a non-member record.
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        rec = team_os(action="delivery_reconcile", path=path,
+                      now=self.now)
+        self.assertTrue(rec["ok"], rec)
+        self.assertFalse(rec["healthy"])
+        kinds = {d["kind"] for d in rec["discrepancies"]}
+        for expected in ("delivered_without_ack",
+                         "live_proof_without_live_evidence",
+                         "chunk_receipt_chain_broken",
+                         "recipient_not_board_member",
+                         "dead_letter_entry_without_status"):
+            self.assertIn(expected, kinds)
+        self.assertGreaterEqual(rec["error_count"], 4)
+        self.assertEqual(
+            rec["observability"]["receipt_chains_broken"], 1)
+
+    def test_delivery_replay_batch_partial_named(self):
+        path, _envelope = self._dead_letter_board()
+        calls = []
+
+        def file_sender(packet):
+            calls.append(packet["recipient"])
+            return {"accepted": True, "receipt_id": "replay-1"}
+
+        for bad in ("true", 1, None, False):
+            refused = team_os(
+                action="delivery_replay_batch", authorized=bad,
+                delivery_sender={"file": file_sender},
+                path=path, now=self.now)
+            self.assertFalse(refused["ok"], refused)
+            self.assertEqual(refused["error_kind"],
+                             "unauthorized")
+        self.assertEqual(calls, [])
+        out = team_os(action="delivery_replay_batch",
+                      authorized=True,
+                      delivery_sender={"file": file_sender},
+                      delivery_sleeper=lambda s: None,
+                      max_attempts=1, path=path, now=self.now)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["overall"], "partial")
+        by_name = {r["recipient"]: r for r in out["outcomes"]}
+        self.assertEqual(by_name["striker"]["outcome"],
+                         "handed_off")
+        self.assertEqual(by_name["striker"]["proof_level"],
+                         "handed_off_fixture")
+        self.assertEqual(by_name["striker"]["evidence_class"],
+                         "fixture")
+        self.assertEqual(
+            by_name["vrede"]["outcome"],
+            "skipped_sender_not_injected")
+        # Skipped letter keeps its dead-letter entry.
+        self.assertEqual(out["dead_letter_count"], 1)
+        dead = team_os(action="delivery_dead_letters",
+                       path=path, now=self.now)
+        self.assertEqual(dead["dead_letters"][0]["recipient"],
+                         "vrede")
+        # Plain words route but can never authorize.
+        plain = team_os(action="plain",
+                        query="replay dead letters",
+                        path=path, now=self.now)
+        self.assertFalse(plain["ok"])
+        self.assertEqual(plain["error_kind"], "unauthorized")
+
+    def test_delivery_replay_batch_live_ack_delivered(self):
+        path, envelope = self._dead_letter_board()
+        ack = self._ack_envelope("striker", envelope)
+
+        def live_sender(packet):
+            return {"accepted": True, "receipt_id": "live-1"}
+        live_sender.evidence_class = "live"
+
+        def live_waiter(request):
+            return ack
+        live_waiter.evidence_class = "live"
+        dead = team_os(action="delivery_dead_letters",
+                       path=path, now=self.now)
+        key = next(e["delivery_key"]
+                   for e in dead["dead_letters"]
+                   if e["recipient"] == "striker")
+        out = team_os(
+            action="delivery_replay_batch", authorized=True,
+            delivery_keys=[key],
+            delivery_sender={"file": live_sender},
+            delivery_ack_waiter={"file": live_waiter},
+            ack_timeout_seconds=30, max_attempts=1,
+            delivery_sleeper=lambda s: None,
+            path=path, now=self.now)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["overall"], "delivered_all")
+        row = out["outcomes"][0]
+        self.assertEqual(row["outcome"], "delivered")
+        self.assertEqual(row["proof_level"], "applied_by_peer")
+        self.assertEqual(row["evidence_class"], "live")
+        self.assertEqual(out["dead_letter_count"], 1)
+        rec = team_os(action="delivery_reconcile", path=path,
+                      now=self.now)
+        self.assertTrue(rec["healthy"], rec["discrepancies"])
+        by_name = {r["recipient"]: r
+                   for r in rec["per_recipient"]}
+        self.assertEqual(by_name["striker"]["proof_levels"],
+                         {"applied_by_peer": 1})
+
+    def test_delivery_replay_batch_skips_and_refusals(self):
+        path, _envelope = self._dead_letter_board()
+        dead = team_os(action="delivery_dead_letters",
+                       path=path, now=self.now)
+        keys = [e["delivery_key"] for e in dead["dead_letters"]]
+        dup = team_os(action="delivery_replay_batch",
+                      authorized=True,
+                      delivery_keys=[keys[0], keys[0]],
+                      path=path, now=self.now)
+        self.assertFalse(dup["ok"])
+        self.assertIn("duplicates", dup["error"])
+        missing = team_os(action="delivery_replay_batch",
+                          authorized=True,
+                          delivery_keys=["no|such|key|file"],
+                          path=path, now=self.now)
+        self.assertTrue(missing["ok"], missing)
+        self.assertEqual(missing["overall"], "none_executed")
+        self.assertEqual(missing["outcomes"][0]["outcome"],
+                         "not_found")
+        self.assertEqual(missing["dead_letter_count"], 2)
+        # Replay-cap and non-member letters skip named, kept.
+        with open(path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        entries = state["transport"]["delivery"][
+            "dead_letters"]
+        for entry in entries.values():
+            if entry["recipient"] == "striker":
+                entry["replay_count"] = 8
+            if entry["recipient"] == "vrede":
+                entry["recipient"] = "ghost"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+
+        def sender(packet):
+            return {"accepted": True, "receipt_id": "x"}
+
+        out = team_os(action="delivery_replay_batch",
+                      authorized=True,
+                      delivery_sender=sender,
+                      delivery_sleeper=lambda s: None,
+                      path=path, now=self.now)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["overall"], "none_executed")
+        outcomes = {r["outcome"] for r in out["outcomes"]}
+        self.assertEqual(
+            outcomes, {"skipped_replay_cap",
+                       "skipped_recipient_not_member"})
+        self.assertEqual(out["dead_letter_count"], 2)
+
+    def test_delivery_reconcile_register_endpoint_parity(self):
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("delivery_reconcile", endpoint)
+        self.assertIn("delivery_replay_batch", endpoint)
+        self.assertIn('delivery_keys=src.get("delivery_keys")',
+                      endpoint)
+        from nomorals.tools import team_os as team_module
+        self.assertIn("delivery_reconcile",
+                      team_module.READ_ACTIONS)
+        captured = {}
+
+        class Registry:
+            def register(self, name, **kw):
+                captured.update(kw)
+                captured["name"] = name
+
+                def deco(fn):
+                    captured["func"] = fn
+                    return fn
+                return deco
+
+        import enum
+        import sys
+        import types
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["DB_READ", "DB_WRITE"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            team_module.register(Registry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        self.assertIn("delivery_reconcile",
+                      captured["action_capabilities"])
+        self.assertIn("delivery_keys", captured["parameters"])
+        self.assertIn("stale_after_seconds",
+                      captured["parameters"])
+        self.assertIn(
+            "team.delivery-reconciliation",
+            captured["metadata"]["graph"]["outputs"])
+        os.environ["NOMORALS_TEAM_OS_PATH"] = self.path
+        try:
+            out = captured["func"](
+                action="delivery_reconcile")
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["healthy"])
+
+
 
 
 class TeamOSBreakerRegressionTests(unittest.TestCase):

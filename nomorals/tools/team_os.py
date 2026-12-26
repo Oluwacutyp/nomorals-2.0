@@ -65,6 +65,18 @@ default ``~/.nomorals/team_os.json``):
   exhaustion dead-letters with a reason and a bounded replay
   plan (``delivery_replay``). ``delivery_plan``/
   ``delivery_status``/``delivery_dead_letters`` are pure reads.
+- delivery observability: ``delivery_reconcile`` is a pure
+  read checking the delivery ledger against board membership,
+  tracked outbound envelopes, dead-letter pairing, chunk
+  receipt chains and status/proof coherence -- every mismatch
+  a named discrepancy, per-recipient proof levels, stale
+  pending and board-moved-since-pack named, nothing repaired
+  silently or proof-upgraded by observation.
+  ``delivery_replay_batch`` executes dead letters through the
+  injected sender seam under strict-boolean authorization,
+  preflighting seam/member/replay-cap per letter so a letter
+  that cannot run keeps its entry, with partial outcomes
+  named per recipient.
 
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
@@ -4518,6 +4530,420 @@ def _delivery_replay(state, params, now):
 
 
 
+# ------------------------------------------------- delivery observability
+# Reconciliation is a pure read: the delivery ledger is checked
+# against board state (members), tracked outbound envelopes
+# (existence, hash, proof), dead-letter pairing, chunk-receipt
+# chains and status/proof coherence. Every mismatch is a named
+# discrepancy with a severity; nothing is repaired silently and
+# no proof level is upgraded by observing it. Batch replay
+# executes dead letters through the injected sender seam only,
+# preflighting seam/member/cap per letter so a letter that
+# cannot run keeps its dead-letter entry instead of being
+# popped into pending, and partial outcomes are named per
+# recipient. Fixture evidence stays fixture; handed_off is
+# never delivered; delivered requires a peer ack.
+
+MAX_REPLAY_BATCH = 32
+_PROOF_BY_STATUS = {
+    "delivered": ("applied_fixture", "applied_by_peer"),
+    "handed_off": ("handed_off_fixture", "handed_off_by_sender"),
+    "received_not_applied": ("received_fixture",
+                             "received_by_peer",
+                             "rejected_fixture",
+                             "rejected_by_peer"),
+    "pending": ("encoded_not_delivered",),
+    "pending_ack": ("handed_off_fixture",
+                    "handed_off_by_sender"),
+    "pending_retry": ("encoded_not_delivered",
+                      "handed_off_fixture",
+                      "handed_off_by_sender"),
+    "failed": DELIVERY_PROOF_LEVELS,
+    "dead_lettered": DELIVERY_PROOF_LEVELS,
+}
+_LIVE_PROOFS = ("handed_off_by_sender", "received_by_peer",
+                "applied_by_peer", "rejected_by_peer")
+
+
+def _delivery_reconcile(state, params, now):
+    stale_after = _int_param(params, "stale_after_seconds",
+                             3600, 60, 2592000)
+    delivery = _delivery_state(state)
+    records = [delivery["records"][key]
+               for key in sorted(delivery["records"])]
+    dead = delivery["dead_letters"]
+    board_hash = _board_state_hash(state)
+    discrepancies = []
+
+    def flag(kind, severity, record, detail):
+        discrepancies.append({
+            "kind": kind, "severity": severity,
+            "delivery_key": (record or {}).get("delivery_key"),
+            "recipient": (record or {}).get("recipient"),
+            "channel": (record or {}).get("channel"),
+            "detail": detail})
+
+    per_recipient = {}
+    per_channel = {}
+    proof_counts = {}
+    evidence_counts = {}
+    stale_pending = []
+    board_moved = []
+    oldest_pending_age = None
+    for record in records:
+        recipient = record.get("recipient")
+        row = per_recipient.setdefault(recipient, {
+            "recipient": recipient,
+            "is_board_member": recipient in state["members"],
+            "records": 0, "statuses": {}, "proof_levels": {},
+            "attempts": 0, "dead_letters": 0})
+        row["records"] += 1
+        row["statuses"][record["status"]] = \
+            row["statuses"].get(record["status"], 0) + 1
+        row["proof_levels"][record["proof_level"]] = \
+            row["proof_levels"].get(record["proof_level"], 0) + 1
+        row["attempts"] += record.get("attempts", 0)
+        channel_row = per_channel.setdefault(
+            record.get("channel"), {"channel":
+                                    record.get("channel"),
+                                    "records": 0, "statuses": {}})
+        channel_row["records"] += 1
+        channel_row["statuses"][record["status"]] = \
+            channel_row["statuses"].get(record["status"], 0) + 1
+        proof_counts[record["proof_level"]] = \
+            proof_counts.get(record["proof_level"], 0) + 1
+        evidence = record.get("evidence_class") or "none"
+        evidence_counts[evidence] = \
+            evidence_counts.get(evidence, 0) + 1
+        # -- ledger vs board membership ----------------------
+        if recipient not in state["members"]:
+            flag("recipient_not_board_member", "error", record,
+                 "delivery record names a recipient who is not "
+                 "on the board; replay would be refused")
+        if record.get("sender") not in state["members"]:
+            flag("sender_not_board_member", "error", record,
+                 "delivery record sender is not on the board")
+        # -- ledger vs tracked outbound envelope -------------
+        outbound = _find_outbound(state, record.get("sender"),
+                                  record.get("stream"),
+                                  record.get("sequence"))
+        if outbound is None:
+            flag("envelope_not_tracked_outbound", "error",
+                 record,
+                 "no tracked outbound envelope for this "
+                 "sender/stream/sequence; delivery evidence "
+                 "cannot be tied to a packed envelope")
+        else:
+            envelope = outbound["envelope"]
+            if envelope["envelope_hash"] \
+                    != record.get("envelope_hash"):
+                flag("envelope_hash_mismatch", "error", record,
+                     "tracked outbound envelope hash differs "
+                     "from the delivery record")
+            if record.get("evidence_class") == "fixture" \
+                    and outbound.get("proof_level") \
+                    in _LIVE_PROOFS \
+                    and record["status"] == "delivered":
+                flag("fixture_record_live_outbound", "error",
+                     record,
+                     "fixture delivery claims an outbound proof "
+                     "only live evidence may earn")
+            if record.get("evidence_class") == "live" \
+                    and record["status"] == "delivered" \
+                    and outbound.get("ack_status") != "applied":
+                flag("live_delivered_outbound_not_applied",
+                     "error", record,
+                     "live delivered record but tracked "
+                     "outbound ack is not applied")
+            payload_board = (envelope.get("payload") or {}) \
+                .get("board")
+            if isinstance(payload_board, dict):
+                envelope_board_hash = _hash({
+                    "members": payload_board.get("members"),
+                    "lanes": payload_board.get("lanes"),
+                    "decisions": payload_board.get("decisions"),
+                    "train": payload_board.get("train")})
+                if envelope_board_hash != board_hash:
+                    # Board movement since pack is an
+                    # observation, not a discrepancy: the
+                    # envelope carries a snapshot, and the
+                    # recipient applies that snapshot, not
+                    # today's board.
+                    board_moved.append({
+                        "delivery_key": record["delivery_key"],
+                        "recipient": recipient,
+                        "envelope_board_hash":
+                            envelope_board_hash,
+                        "current_board_state_hash": board_hash})
+        # -- status/proof coherence --------------------------
+        allowed = _PROOF_BY_STATUS.get(record["status"], ())
+        if record["proof_level"] not in allowed:
+            flag("status_proof_mismatch", "error", record,
+                 f"status {record['status']} cannot carry "
+                 f"proof {record['proof_level']}")
+        if record["proof_level"] in _LIVE_PROOFS \
+                and record.get("evidence_class") != "live":
+            flag("live_proof_without_live_evidence", "error",
+                 record,
+                 "peer/sender proof claimed without live "
+                 "evidence class; fixture is never live")
+        if record["status"] == "delivered" \
+                and not record.get("ack_envelope_hash"):
+            flag("delivered_without_ack", "error", record,
+                 "delivered requires a peer ack envelope "
+                 "naming the envelope hash")
+        if record["status"] in ("handed_off", "delivered") \
+                and record.get("attempts", 0) < 1:
+            flag("proof_without_attempt", "error", record,
+                 "handed-off/delivered proof with zero attempts")
+        # -- chunk receipts ----------------------------------
+        if not _receipt_chain_ok(record):
+            flag("chunk_receipt_chain_broken", "error", record,
+                 "hash-chained chunk receipts do not verify; "
+                 "receipt evidence is tampered or corrupt")
+        receipted = record.get("receipted_chunks") or []
+        if record.get("chunk_count") is not None and (
+                len(receipted) > record["chunk_count"]
+                or any(not isinstance(c, int)
+                       or c < 1 or c > record["chunk_count"]
+                       for c in receipted)):
+            flag("chunk_receipts_out_of_range", "error", record,
+                 "receipted chunks exceed the encoded chunk "
+                 "count")
+        # -- dead-letter pairing -----------------------------
+        key = record["delivery_key"]
+        if record["status"] == "dead_lettered" \
+                and key not in dead:
+            flag("dead_lettered_without_entry", "error", record,
+                 "record is dead_lettered but the dead-letter "
+                 "queue has no entry; replay plan is lost")
+        if record["status"] != "dead_lettered" and key in dead:
+            flag("dead_letter_entry_without_status", "warning",
+                 record,
+                 "dead-letter entry exists for a record that "
+                 "is not dead_lettered")
+        # -- staleness ---------------------------------------
+        updated = record.get("updated_at")
+        if record["status"] in ("pending", "pending_ack",
+                                "pending_retry") \
+                and isinstance(updated, (int, float)):
+            age = now - updated
+            if oldest_pending_age is None \
+                    or age > oldest_pending_age:
+                oldest_pending_age = age
+            if age > stale_after:
+                stale_pending.append({
+                    "delivery_key": key,
+                    "recipient": recipient,
+                    "status": record["status"],
+                    "age_seconds": int(age),
+                    "last_error": record.get("last_error")})
+                flag("stale_pending_delivery", "warning",
+                     record,
+                     f"pending for {int(age)}s "
+                     f"(> {stale_after}s); named, not "
+                     "auto-retried by a read")
+    for key in sorted(dead):
+        entry = dead[key]
+        per_recipient_row = per_recipient.get(
+            entry.get("recipient"))
+        if per_recipient_row is not None:
+            per_recipient_row["dead_letters"] += 1
+        if key not in delivery["records"]:
+            flag("dead_letter_without_record", "error", entry,
+                 "dead-letter entry has no delivery record")
+        if entry.get("replay_count", 0) \
+                >= MAX_DEAD_LETTER_REPLAYS:
+            flag("dead_letter_replay_cap_reached", "warning",
+                 entry,
+                 "replay cap reached; further replay refused")
+    errors = [d for d in discrepancies
+              if d["severity"] == "error"]
+    warnings = [d for d in discrepancies
+                if d["severity"] == "warning"]
+    return {
+        "healthy": not errors,
+        "board_state_hash": board_hash,
+        "board_members": sorted(state["members"]),
+        "summary": _delivery_summary(records) if records else
+        {"overall": "none", "counts": {}, "total": 0,
+         "duplicates": 0},
+        "per_recipient": [per_recipient[k]
+                          for k in sorted(per_recipient,
+                                          key=lambda v: str(v))],
+        "per_channel": [per_channel[k]
+                        for k in sorted(per_channel,
+                                        key=lambda v: str(v))],
+        "observability": {
+            "records": len(records),
+            "dead_letters": len(dead),
+            "attempts_total": sum(
+                r.get("attempts", 0) for r in records),
+            "chunk_receipts_total": sum(
+                len(r.get("chunk_receipts") or [])
+                for r in records),
+            "receipt_chains_broken": sum(
+                1 for r in records
+                if not _receipt_chain_ok(r)),
+            "proof_counts": proof_counts,
+            "evidence_counts": evidence_counts,
+            "stale_after_seconds": stale_after,
+            "stale_pending": stale_pending,
+            "oldest_pending_age_seconds":
+                int(oldest_pending_age)
+                if oldest_pending_age is not None else None,
+            "board_moved_since_pack": board_moved,
+            "replay_counts": {
+                key: dead[key].get("replay_count", 0)
+                for key in sorted(dead)},
+        },
+        "discrepancies": discrepancies,
+        "error_count": len(errors),
+        "warning_count": len(warnings),
+        "proof_note": "reconciliation is a pure read: it "
+                      "upgrades no proof, repairs nothing "
+                      "silently, and sends nothing; "
+                      "handed_off != received != applied, "
+                      "fixture != live"}
+
+
+def _delivery_replay_batch(state, params, now):
+    """Execute dead-letter replays through the injected seam.
+
+    Strict-boolean authorization for the whole batch. Letters
+    are preflighted (seam present for the channel, recipient
+    still a board member, replay cap, tracked envelope) and a
+    letter that cannot run is skipped named with its
+    dead-letter entry intact -- never popped into pending.
+    Letters that run go through the same bounded delivery
+    engine as delivery_replay; per-recipient outcomes and
+    proof levels are named, partial success is partial.
+    """
+    _strict_authorized(params)
+    delivery = _delivery_state(state, create=True)
+    raw_keys = _object_param(params.get("delivery_keys"),
+                             "delivery_keys")
+    if raw_keys is None:
+        keys = sorted(delivery["dead_letters"])
+    else:
+        if not isinstance(raw_keys, list) \
+                or not 1 <= len(raw_keys) <= MAX_REPLAY_BATCH \
+                or any(not isinstance(k, str) or not k
+                       for k in raw_keys):
+            raise TeamOSError(
+                f"delivery_keys must be a list of "
+                f"1..{MAX_REPLAY_BATCH} dead-letter keys")
+        if len(set(raw_keys)) != len(raw_keys):
+            raise TeamOSError(
+                "delivery_keys contains duplicates; refusing "
+                "double replay in one batch", "conflict")
+        keys = list(raw_keys)
+    if len(keys) > MAX_REPLAY_BATCH:
+        raise TeamOSError(
+            f"{len(keys)} dead letters exceed replay batch "
+            f"cap {MAX_REPLAY_BATCH}; name delivery_keys to "
+            "bound the batch (refused, never truncated)",
+            "cap")
+    outcomes = []
+    for key in keys:
+        entry = delivery["dead_letters"].get(key)
+        if entry is None:
+            outcomes.append({
+                "delivery_key": key, "outcome": "not_found",
+                "recipient": None, "proof_level": None,
+                "detail": "no such dead letter; nothing sent"})
+            continue
+        base = {"delivery_key": key,
+                "recipient": entry.get("recipient"),
+                "channel": entry.get("channel")}
+        if entry.get("replay_count", 0) \
+                >= MAX_DEAD_LETTER_REPLAYS:
+            outcomes.append({**base,
+                             "outcome": "skipped_replay_cap",
+                             "proof_level":
+                                 entry.get("proof_level"),
+                             "detail": "replay cap reached; "
+                                       "entry retained"})
+            continue
+        if entry.get("recipient") not in state["members"]:
+            outcomes.append({**base,
+                             "outcome":
+                                 "skipped_recipient_not_member",
+                             "proof_level":
+                                 entry.get("proof_level"),
+                             "detail": "recipient no longer a "
+                                       "board member; entry "
+                                       "retained, nothing sent"})
+            continue
+        sender_fn = _seam_for(params.get("_delivery_sender"),
+                              entry.get("channel"))
+        if sender_fn is None:
+            outcomes.append({**base,
+                             "outcome":
+                                 "skipped_sender_not_injected",
+                             "proof_level":
+                                 entry.get("proof_level"),
+                             "detail": "no injected sender seam "
+                                       "for this channel; entry "
+                                       "retained, nothing sent, "
+                                       "no proof advanced"})
+            continue
+        try:
+            result = _delivery_replay(
+                state, {**params, "delivery_key": key}, now)
+        except TeamOSError as exc:
+            outcomes.append({**base, "outcome": "refused",
+                             "proof_level":
+                                 entry.get("proof_level"),
+                             "detail": str(exc),
+                             "error_kind": exc.kind})
+            continue
+        record = result["delivery"]
+        outcomes.append({
+            **base,
+            "outcome": ("still_dead_lettered"
+                        if result["still_dead_lettered"]
+                        else record["status"]),
+            "status": record["status"],
+            "proof_level": record["proof_level"],
+            "evidence_class": record.get("evidence_class"),
+            "replay_count": result["replay_count"],
+            "attempts": record.get("attempts"),
+            "last_error": record.get("last_error")})
+    counts = {}
+    for row in outcomes:
+        counts[row["outcome"]] = counts.get(row["outcome"], 0) + 1
+    executed = [r for r in outcomes if r["outcome"] not in (
+        "not_found", "skipped_replay_cap",
+        "skipped_recipient_not_member",
+        "skipped_sender_not_injected", "refused")]
+    if outcomes and len(executed) == len(outcomes) and all(
+            r["outcome"] == "delivered" for r in outcomes):
+        overall = "delivered_all"
+    elif executed and all(
+            r["outcome"] != "still_dead_lettered"
+            for r in executed) and len(executed) == len(outcomes):
+        overall = "replayed_all_not_delivered"
+    elif not executed:
+        overall = "none_executed"
+    else:
+        overall = "partial"
+    receipt = _receipt(
+        state, "transport_delivery_replay_batch", "team_os",
+        {"overall": overall, "counts": counts,
+         "outcomes": [{k: r.get(k) for k in (
+             "delivery_key", "recipient", "outcome",
+             "proof_level")} for r in outcomes]}, now)
+    return {"outcomes": outcomes, "counts": counts,
+            "overall": overall,
+            "dead_letter_count":
+                len(_delivery_state(state)["dead_letters"]),
+            "receipt_hash": receipt["hash"],
+            "proof_note": "batch replay proof follows the same "
+                          "ladder per recipient; fixture "
+                          "replay is never live delivery and "
+                          "handed_off != delivered"}
+
 _LEGACY_STATES = {
     "open": "active", "in_progress": "active", "active": "active",
     "claimed": "active", "waiting": "blocked", "blocked": "blocked",
@@ -4783,6 +5209,14 @@ _PLAIN = (
     # Plain words can never authorize a send: this routes to the
     # delivery action, which refuses without strict-boolean
     # authorization and an injected sender seam.
+    (re.compile(r"^(?:reconcile sync delivery|delivery reconcile|"
+                r"delivery observability|sync delivery "
+                r"observability)$"),
+     "delivery_reconcile", {}),
+    # Plain words can never authorize a replay either.
+    (re.compile(r"^(?:replay dead letters|replay sync dead "
+                r"letters|delivery replay batch)$"),
+     "delivery_replay_batch", {}),
     (re.compile(r"^(?:deliver sync envelope|sync deliver)$"),
      "delivery_deliver", {}),
     (re.compile(r"^(?:sync board|board sync)$", re.IGNORECASE),
@@ -4831,7 +5265,9 @@ def _plain(query: str) -> tuple[str, dict[str, Any]]:
         "'sync board dry run', 'pack sync snapshot', "
         "'pack sync diff', 'sync transport status', "
         "'sync retry plan', 'sync delivery status', "
-        "'sync dead letters', 'plan sync delivery', 'claim <title> for <member>', "
+        "'sync dead letters', 'plan sync delivery', "
+        "'reconcile sync delivery', 'replay dead letters', "
+        "'claim <title> for <member>', "
         "'heartbeat <lane> by <member>', "
         "'block <lane> on ci by <member>: <detail>', "
         "'land <lane> by <member>: <evidence>', 'handover <lane> "
@@ -4852,6 +5288,7 @@ _ACTIONS = {
     "transport_mark_sent": _transport_mark_sent,
     "delivery_deliver": _delivery_deliver,
     "delivery_replay": _delivery_replay,
+    "delivery_replay_batch": _delivery_replay_batch,
     "migrate_claims": _migrate_claims,
 }
 
@@ -4864,7 +5301,8 @@ TRANSPORT_READ_ACTIONS = ("transport_status",
                           "transport_decode",
                           "delivery_status",
                           "delivery_plan",
-                          "delivery_dead_letters")
+                          "delivery_dead_letters",
+                          "delivery_reconcile")
 _TRANSPORT_READS = {
     "transport_status": _transport_status,
     "transport_retry_plan": _transport_retry_plan,
@@ -4873,6 +5311,7 @@ _TRANSPORT_READS = {
     "delivery_status": _delivery_status,
     "delivery_plan": _delivery_plan,
     "delivery_dead_letters": _delivery_dead_letters,
+    "delivery_reconcile": _delivery_reconcile,
 }
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
                 "decisions") + TRANSPORT_READ_ACTIONS
@@ -4923,6 +5362,8 @@ def team_os(action: str = "snapshot", query: str = "",
             ack_timeout_seconds: int = 0,
             max_total_sleep_seconds: int = 0,
             delivery_key: str = "", envelope_hash: str = "",
+            delivery_keys: Any = None,
+            stale_after_seconds: int = 0,
             delivery_sender: Any = None,
             delivery_ack_waiter: Any = None,
             delivery_clock: Any = None,
@@ -4969,6 +5410,9 @@ def team_os(action: str = "snapshot", query: str = "",
                   "sync_delivery": "delivery_deliver",
                   "delivery": "delivery_deliver",
                   "replay_dead_letter": "delivery_replay",
+                  "replay_dead_letters":
+                      "delivery_replay_batch",
+                  "reconcile_delivery": "delivery_reconcile",
                   "dead_letters": "delivery_dead_letters",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
@@ -5008,6 +5452,8 @@ def team_os(action: str = "snapshot", query: str = "",
                       max_total_sleep_seconds,
                   "delivery_key": delivery_key,
                   "envelope_hash": envelope_hash,
+                  "delivery_keys": delivery_keys,
+                  "stale_after_seconds": stale_after_seconds,
                   # Injected seams are Python-caller only; they
                   # never ride JSON, receipts, or the endpoint.
                   "_delivery_sender": delivery_sender,
@@ -5109,7 +5555,15 @@ def register(registry: Any) -> None:
             "bounded ack-timeout retry with injected "
             "clock/sleeper, per-recipient partial delivery "
             "named, idempotent duplicates, dead-letter queue "
-            "with bounded replay; fixture evidence is never "
+            "with bounded replay, delivery reconciliation/"
+            "observability (ledger vs board membership, "
+            "tracked outbound envelopes, dead-letter "
+            "pairing, receipt chains, status/proof "
+            "coherence; named discrepancies, per-recipient "
+            "proof levels, pure read) and batch dead-letter "
+            "replay execution through the injected seam "
+            "(preflighted per letter, partial outcomes "
+            "named); fixture evidence is never "
             "live and delivered requires a peer ack, and "
             "legacy claim "
             "migration (import/sync/migration require a named member "
@@ -5144,6 +5598,7 @@ def register(registry: Any) -> None:
             "delivery_status": Capability.DB_READ,
             "delivery_plan": Capability.DB_READ,
             "delivery_dead_letters": Capability.DB_READ,
+            "delivery_reconcile": Capability.DB_READ,
         },        needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
         metadata={"graph": {
@@ -5161,7 +5616,8 @@ def register(registry: Any) -> None:
                         "team.sync-envelope",
                         "team.sync-ack",
                         "team.sync-delivery",
-                        "team.dead-letter"],
+                        "team.dead-letter",
+                        "team.delivery-reconciliation"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -5174,7 +5630,7 @@ def register(registry: Any) -> None:
                       "export_board|render_board|import_board|"
                       "sync_board|transport_pack|"
                       "transport_receive|transport_mark_sent|"
-                      "delivery_deliver|delivery_replay|"
+                      "delivery_deliver|delivery_replay|delivery_replay_batch|delivery_reconcile|"
                       "migrate_claims (writes) | "
                       "snapshot|train|verify|members|lanes|"
                       "decisions|transport_status|"
@@ -5271,12 +5727,22 @@ def register(registry: Any) -> None:
                             "(delivery_replay)",
             "envelope_hash": "str — dead-letter lookup with "
                              "recipient/channel/sequence",
+            "delivery_keys": "list — dead-letter keys for "
+                             "delivery_replay_batch (omit = "
+                             "all, batch cap 32 refused not "
+                             "truncated); strict authorized "
+                             "and injected seam required, "
+                             "skipped letters keep entries",
+            "stale_after_seconds": "int — pending-delivery "
+                                   "staleness threshold "
+                                   "(delivery_reconcile)"
         },
         examples=["status board", "who is idle", "export board",
                   "diff board", "sync board dry run",
                   "pack sync snapshot", "sync transport status",
                   "sync retry plan", "sync delivery status",
                   "sync dead letters", "plan sync delivery",
+                  "reconcile sync delivery",
                   "render board as markdown",
                   "render board as html",
                   "claim ci queue audit for Striker",
@@ -5318,7 +5784,9 @@ def register(registry: Any) -> None:
                      ack_timeout_seconds: int = 0,
                      max_total_sleep_seconds: int = 0,
                      delivery_key: str = "",
-                     envelope_hash: str = "") -> dict[str, Any]:
+                     envelope_hash: str = "",
+                     delivery_keys: Any = None,
+                     stale_after_seconds: int = 0) -> dict[str, Any]:
         return team_os(            action=action, query=query, member=member, lane=lane,
             title=title, department=department,
             departments=departments, files=files,
@@ -5346,4 +5814,6 @@ def register(registry: Any) -> None:
             ack_timeout_seconds=ack_timeout_seconds,
             max_total_sleep_seconds=max_total_sleep_seconds,
             delivery_key=delivery_key,
-            envelope_hash=envelope_hash)
+            envelope_hash=envelope_hash,
+            delivery_keys=delivery_keys,
+            stale_after_seconds=stale_after_seconds)
