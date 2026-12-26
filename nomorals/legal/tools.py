@@ -65,11 +65,13 @@ def register(registry: Any) -> None:
         },
     )
     def legal(action: str, *, args: str = "") -> dict[str, Any]:
-        act = (action or "").strip().lower()
+        if not isinstance(action, str) or not isinstance(args, str):
+            raise ValueError("legal action and args must be strings")
+        act = action.strip().lower()
         if act not in ACTIONS:
             raise ValueError(
-                f"unknown legal action {action!r} — " + " | ".join(ACTIONS))
-        rest = (args or "").strip()
+                "unknown legal action — " + " | ".join(ACTIONS))
+        rest = args.strip()
         if act == "help":
             tail = "help"
         elif act in ("citations", "status", "caps", "health",

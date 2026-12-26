@@ -82,7 +82,9 @@ def _control_legal_full_inner(tail: str, context: Any = None, chat: Any = None,
                        scheduler: Any = None) -> str:
     """``/legal`` router — subcommands + unchanged aid fallback. Never raises."""
     try:
-        rest = (tail or "").strip()
+        if not isinstance(tail, str):
+            return "Legal needs text. " + DISCLAIMER
+        rest = tail.strip()
         if not rest or rest.lower() == "help":
             return LEGAL_USAGE()
         verb, _, sub = rest.partition(" ")
@@ -147,7 +149,7 @@ def control_legal_full(tail: str, context: Any = None, chat: Any = None,
     import time as _time
 
     started = _time.perf_counter()
-    rest = (tail or "").strip()
+    rest = tail.strip() if isinstance(tail, str) else ""
     verb = rest.partition(" ")[0].lower() if rest else "help"
     known = {"contract", "portfolio", "contracts", "regulatory",
              "regwatch", "aid", "ask", "research", "citations",

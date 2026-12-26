@@ -702,7 +702,11 @@ def qa_self_check() -> dict[str, Any]:
 def department_action(action: str, **kwargs: Any) -> dict[str, Any]:
     """One dispatch for health/doctor/metrics/learning/specialists/
     help. Unknown actions fail named, and the failure teaches."""
-    act = (action or "").strip().lower()
+    if not isinstance(action, str):
+        return {"ok": False, "action": "",
+                "error": "legal department action must be a string",
+                "disclaimer": DISCLAIMER}
+    act = action.strip().lower()
     started = time.perf_counter()
     try:
         if act == "help":
@@ -722,7 +726,7 @@ def department_action(action: str, **kwargs: Any) -> dict[str, Any]:
             result = {"ok": True, "specialists": SPECIALISTS}
         else:
             raise ValueError(
-                f"unknown legal department action {action!r} — "
+                "unknown legal department action — "
                 + " | ".join(ACTIONS))
     except Exception as exc:  # noqa: BLE001 — named failure surface
         record_outcome(f"department_action:{act or 'unknown'}", False,

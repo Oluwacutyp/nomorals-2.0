@@ -31,6 +31,23 @@ def _cmd_legal(args: Any, context: Any) -> int:
               "       nm legal [en|pcm|yo|ha|ig] <question> — ask directly (aid)",
               file=sys.stderr)
         return 2
+    action = words[0].strip().lower().replace("-", "_")
+    from ...legal.query import LEGAL_QUERY_ACTIONS, legal_query
+    if action in LEGAL_QUERY_ACTIONS and action not in (
+            "contract", "portfolio", "contracts", "regulatory",
+            "regwatch", "aid", "ask", "research"):
+        result = legal_query(action, text=" ".join(words[1:]),
+                             context=context)
+        if not result.get("ok"):
+            print(str(result.get("error")), file=sys.stderr)
+            return 2
+        if getattr(args, "json", False):
+            import json as _json
+            print(_json.dumps(result, indent=2, default=str))
+        else:
+            from ...legal.query import format_legal_query
+            print(format_legal_query(result))
+        return 0
     from ...legal.chat import control_legal_full
     print(control_legal_full(" ".join(words), context=context))
     return 0

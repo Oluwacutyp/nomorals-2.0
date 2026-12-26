@@ -100,6 +100,8 @@ from .regulatory import (
 )
 
 from .limits import caps as legal_caps, format_caps
+from .query import (LEGAL_QUERY_ACTIONS, format_legal_query,
+                    legal_is_write, legal_query)
 from .status import format_status, legal_status
 from .jobs import ensure_legal_jobs
 from .department import (
@@ -121,6 +123,10 @@ from .department import (
 )
 
 __all__ = [
+    "LEGAL_QUERY_ACTIONS",
+    "format_legal_query",
+    "legal_is_write",
+    "legal_query",
     "LEGAL_SPECIALISTS",
     "aid_batch",
     "legal_caps",
