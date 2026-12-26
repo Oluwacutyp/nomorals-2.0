@@ -39,7 +39,8 @@ def handle_plain_command(tail: str, chat_key: str,
     line proving the Telegram and WhatsApp compilations of the
     same words hash identically, and the not-executed bound.
     """
-    from ...tools.plain_word import compile_intent
+    from ...tools.plain_word import (compile_intent,
+                                   execution_handoff)
 
     surface = surface_for_chat_key(chat_key)
     if surface is None:
@@ -73,4 +74,9 @@ def handle_plain_command(tail: str, chat_key: str,
               "parity: BROKEN — telegram/whatsapp plan hashes differ "
               f"({plans['telegram']['plan_hash'][:12]} vs "
               f"{plans['whatsapp']['plan_hash'][:12]})")
-    return mine["rendered"] + "\n" + parity
+    packet = execution_handoff(mine)
+    handoff = (f"handoff: {packet['status']} "
+               f"({len(packet['blockers'])} blocker(s), "
+               f"id {packet['handoff_id'][:12]}); brain layer "
+               "validates + dry-runs before any execution")
+    return mine["rendered"] + "\n" + parity + "\n" + handoff

@@ -58,8 +58,9 @@ import re
 from collections import Counter
 from typing import Any
 
-__all__ = ["compile_intent", "extract_entities", "plain_word",
-           "register", "render_plan"]
+__all__ = ["compile_intent", "execution_handoff",
+           "extract_entities", "plain_word", "register",
+           "render_plan"]
 
 _MAX_TEXT_CHARS = 2000
 _MAX_CLAUSES = 8
@@ -737,6 +738,161 @@ def render_plan(plan: dict[str, Any], surface: str) -> str:
     return "\n".join(lines)
 
 
+def _plan_hash(plan: dict[str, Any]) -> str:
+    steps = plan.get("steps") or []
+    return _sha(
+        {"steps": [{k: s.get(k) for k in
+                    ("index", "clause", "tool", "status",
+                     "receipt_hash", "parameters",
+                     "graph_unknown_dimensions")} for s in steps],
+         "edges": plan.get("edges"), "entities": plan.get("entities"),
+         "questions": plan.get("questions"),
+         "unknowns": plan.get("unknowns"),
+         "redactions": plan.get("redactions")})
+
+
+def _composition_seams() -> dict[str, str]:
+    """Name composition organs present in-tree; never invent them."""
+    import importlib.util
+    seams = {}
+    for name in ("composition", "composition_execution",
+                 "composition_goal"):
+        try:
+            found = importlib.util.find_spec(
+                f"{__package__}.{name}") is not None
+        except (ImportError, ValueError):
+            found = False
+        seams[name] = "present" if found else "absent-in-tree"
+    return seams
+
+
+def execution_handoff(plan: Any, authorize: Any = False,
+                      goal: str = "",
+                      have: Any = ()) -> dict[str, Any]:
+    """Brain-layer execution packet for a compiled plain-word plan.
+
+    This is the composition handoff, not execution: the packet
+    carries the exact brain chain, filled parameters with
+    provenance, declared edges and every blocker, hash-bound to
+    the plan receipt. The brain/mission layer must validate and
+    dry-run (composition_execution) before any runner is called;
+    ``executed`` is always False here and authorization alone
+    never executes.
+    """
+    if not isinstance(authorize, bool):
+        return _err("bad_input",
+                    "authorize must be a strict bool, got "
+                    f"{authorize!r} — authorization is never "
+                    "inferred from truthiness")
+    if not isinstance(plan, dict) or not plan.get("ok"):
+        return _err("bad_input",
+                    "handoff needs a compiled plan receipt; "
+                    "compile first, nothing handed off")
+    blockers: list[dict[str, Any]] = []
+    if plan.get("plan_hash") != _plan_hash(plan):
+        blockers.append({"kind": "plan_hash_mismatch",
+                         "detail": "plan receipt does not re-hash; "
+                                   "tampered or stale, refused"})
+    if plan.get("status") != "ready":
+        blockers.append({"kind": "plan_not_ready",
+                         "detail": f"plan status "
+                                   f"{plan.get('status')!r}; "
+                                   "clarification comes first"})
+    for question in plan.get("questions") or []:
+        blockers.append({"kind": "open_question",
+                         "clause_index": question.get("clause_index"),
+                         "detail": question.get("question")})
+    for unknown in plan.get("unknowns") or []:
+        blockers.append({"kind": "unknown",
+                         "clause_index": unknown.get("clause_index"),
+                         "detail": unknown.get("detail")})
+    steps: list[dict[str, Any]] = []
+    for step in plan.get("steps") or []:
+        filled = (step.get("parameters") or {}).get("filled") or {}
+        if step.get("status") != "ready" or not step.get("tool"):
+            blockers.append(
+                {"kind": "step_not_ready",
+                 "clause_index": step.get("index"),
+                 "detail": f"step status {step.get('status')!r}, "
+                           f"tool {step.get('tool')!r}"})
+        for param, value in filled.items():
+            if value == "[redacted]":
+                blockers.append(
+                    {"kind": "redacted_parameter",
+                     "clause_index": step.get("index"),
+                     "detail": f"parameter {param!r} was redacted "
+                               "before receipt; the brain must "
+                               "re-collect it, never execute the "
+                               "redaction"})
+        steps.append({
+            "index": step.get("index"), "tool": step.get("tool"),
+            "clause": step.get("clause"),
+            "parameters": filled,
+            "parameter_provenance":
+                (step.get("parameters") or {}).get("provenance") or {},
+            "receipt_hash": step.get("receipt_hash")})
+    for edge in plan.get("edges") or []:
+        if edge.get("status") != "declared":
+            blockers.append(
+                {"kind": "edge_not_declared",
+                 "detail": f"{edge.get('from')} -> {edge.get('to')}: "
+                           f"{edge.get('status')}; order is the "
+                           "caller's words, not a proven data "
+                           "dependency — brain must re-plan or "
+                           "accept explicitly"})
+    goal_artifacts: list[str] = []
+    if steps:
+        last = (plan.get("steps") or [])[-1]
+        cand = next((c for c in last.get("candidates") or []
+                     if c.get("tool") == last.get("tool")), None)
+        if cand:
+            goal_artifacts = sorted(
+                ((cand.get("graph") or {}).get("outputs") or {})
+                .get("value") or [])
+    have_list = [str(h) for h in (have or ())]
+    seams = _composition_seams()
+    if seams["composition_execution"] != "present":
+        blockers.append(
+            {"kind": "composition_absent",
+             "detail": "composition_execution absent-in-tree on "
+                       "this stack; packet is ready to hand to "
+                       "the brain layer once PR35 lands, not "
+                       "executable here"})
+    ready = not blockers
+    packet: dict[str, Any] = {
+        "ok": True, "action": "handoff",
+        "schema": "plain-word-execution-handoff/1",
+        "status": ("ready_for_brain_execution"
+                   if ready and authorize else
+                   "awaiting_authorization" if ready
+                   else "blocked"),
+        "executed": False,
+        "plan_hash": plan.get("plan_hash"),
+        "surface": plan.get("surface"),
+        "brain_chain": [s["tool"] for s in steps],
+        "steps": steps, "edges": plan.get("edges") or [],
+        "goal": goal or None, "goal_artifacts": goal_artifacts,
+        "have": have_list,
+        "authorization": {"required": True, "authorized": authorize,
+                          "note": "authorization permits the brain "
+                                  "layer to validate + dry-run; "
+                                  "it never executes here"},
+        "composition_seams": seams,
+        "next_actions": [
+            "composition_execution.validate_receipt",
+            "composition_execution.dry_run",
+            "composition_goal.execute_goal (brain runner only)"],
+        "blockers": blockers,
+        "honesty": "handoff packet only; no tool was invoked, "
+                   "no result claimed",
+    }
+    packet["handoff_id"] = _sha(
+        {k: packet[k] for k in
+         ("schema", "plan_hash", "brain_chain", "steps", "edges",
+          "goal", "goal_artifacts", "have", "blockers")})
+    return packet
+
+
 _DEFAULT_SPECS: list[Any] | None = None
 
 
@@ -753,12 +909,14 @@ def _default_specs() -> list[Any]:
 def plain_word(action: str = "status", text: str = "",
                surface: str = "plain", max_candidates: int = 5,
                answers: dict[str, Any] | None = None,
-               specs: Any = None) -> dict[str, Any]:
+               specs: Any = None, authorize: Any = False,
+               goal: str = "", have: Any = ()) -> dict[str, Any]:
     act = str(action or "status").strip().lower()
-    if act not in {"status", "compile", "render", "parity"}:
+    if act not in {"status", "compile", "render", "parity",
+                   "handoff"}:
         return _err("bad_input",
-                    "action must be status|compile|render|parity, "
-                    f"got {act!r}")
+                    "action must be status|compile|render|parity|"
+                    f"handoff, got {act!r}")
     if act == "status":
         return {"ok": True, "action": "status",
                 "surfaces": list(_SURFACES),
@@ -776,6 +934,9 @@ def plain_word(action: str = "status", text: str = "",
                           answers=answers)
     if not plan.get("ok") or act == "compile":
         return plan
+    if act == "handoff":
+        return execution_handoff(plan, authorize=authorize,
+                                 goal=goal, have=have)
     if act == "render":
         return {"ok": True, "action": "render", "surface": surface,
                 "plan_hash": plan["plan_hash"],
@@ -826,7 +987,7 @@ def register(registry: Any) -> None:
             "charts then summarise', 'what would you do if I say "
             "open card arena', 'render this plan for whatsapp'. "
             "Unknowns and missing parameters are named and asked, "
-            "never silently defaulted. Plans only — execution "
+            "never silently defaulted. Plans + brain handoff packet only — execution "
             "stays with the brain/mission layer."),
         capability=Capability.AGENT_PLAN,
         action_capabilities={
@@ -834,6 +995,7 @@ def register(registry: Any) -> None:
             "compile": Capability.AGENT_PLAN,
             "render": Capability.AGENT_PLAN,
             "parity": Capability.AGENT_PLAN,
+            "handoff": Capability.AGENT_PLAN,
         },
         needs_brain=False,
         annotations={"idempotent": True, "read_only": True,
@@ -841,14 +1003,15 @@ def register(registry: Any) -> None:
         metadata={"graph": {
             "inputs": ["text.query", "text.utterance"],
             "outputs": ["plan.receipt", "intent.candidates",
-                        "intent.questions"],
+                        "intent.questions",
+                        "plan.execution_handoff"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
             "surfaces": ["brain", "http", "telegram", "whatsapp"],
         }},
         parameters={
-            "action": "str — status|compile|render|parity",
+            "action": "str — status|compile|render|parity|handoff",
             "text": "str — plain-word utterance (cap 2000 chars, "
                     "8 clauses)",
             "surface": "str — plain|telegram|whatsapp|http|brain",
