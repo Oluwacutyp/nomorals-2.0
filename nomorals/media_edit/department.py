@@ -29,12 +29,13 @@ __all__ = [
     "record_media_edit_outcome", "learning_stats", "backend_status",
     "department_status", "health", "qa_self_check", "speed_proof",
     "parallel_proof", "demo", "run_media_edit_department", "main",
+    "metrics", "doctor", "media_edit_sizing",
 ]
 
 DEPARTMENT = "media_edit"
 SCHEMA = "media_edit-department/1"
-MODULES = ('__init__', '_model_cache', 'avatar', 'captions', 'chat', 'clothes', 'comfy', 'cv_ops', 'cv_video', 'edittext', 'faceswap', 'faceswap_guard', 'generate', 'images', 'intent', 'jobs', 'layers', 'limits', 'models', 'productclip', 'productshot', 'segment', 'standalone', 'studio', 'transcript_edit', 'upscale', 'video_models', 'videos', 'department')
-CAPABILITIES = ('images', 'videos', 'cv_ops', 'cv_video', 'studio', 'layers', 'intent', 'jobs', 'generate', 'avatar', 'captions', 'transcript_edit', 'segment', 'upscale', 'faceswap', 'clothes', 'edittext', 'product', 'comfy', 'models', 'limits', 'chat', 'standalone_status', 'learning', 'health_qa', 'speed_proof', 'parallel_lanes', 'backend_honesty')
+MODULES = ('__init__', '_model_cache', 'avatar', 'captions', 'chat', 'clothes', 'comfy', 'cv_ops', 'cv_video', 'edittext', 'faceswap', 'faceswap_guard', 'generate', 'images', 'intent', 'jobs', 'layers', 'limits', 'models', 'productclip', 'productshot', 'segment', 'standalone', 'studio', 'transcript_edit', 'upscale', 'video_models', 'videos', 'department', 'query', '__main__')
+CAPABILITIES = ('images', 'videos', 'cv_ops', 'cv_video', 'studio', 'layers', 'intent', 'jobs', 'generate', 'avatar', 'captions', 'transcript_edit', 'segment', 'upscale', 'faceswap', 'clothes', 'edittext', 'product', 'comfy', 'models', 'limits', 'chat', 'standalone_status', 'learning', 'health_qa', 'speed_proof', 'parallel_lanes', 'backend_honesty', 'parity_query')
 
 
 def _spec(name: str, unit: str, caps: tuple[str, ...],
@@ -98,6 +99,8 @@ SPECIALISTS = (
           'nomorals.media_edit.video_models', 'Local text-to-video model router (build-map #26).'),
     _spec('videos', 'videos', ('videos',),
           'nomorals.media_edit.videos', 'ffmpeg-backed video editing engine.'),
+    _spec('parity-query', 'query', ('parity_query',),
+          'nomorals.media_edit.query.media_edit_query', 'One validated parity surface: catalog counts create nothing, caller ops/instructions tenant+owner scoped, corrupt/symlinked store refused never emptied.'),
     _spec("department", "department",
           ("learning", "health_qa", "speed_proof", "parallel_lanes",
            "backend_honesty"),
@@ -131,7 +134,7 @@ def capability_matrix() -> dict[str, Any]:
                           if c not in covered],
             "modules_uncovered": [m for m in MODULES
                                   if m not in units
-                                  and m != "__init__"],
+                                  and m not in ("__init__", "__main__")],
             "specialists": specialist_registry()}
 
 
@@ -147,6 +150,21 @@ def record_media_edit_outcome(action: str, success: bool, *,
     (access-path blocked, department untested), ``stale``
     (abandoned/cancelled — silence is failure), ``permission``
     (allowed, no work yet — never success)."""
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     try:
         from ..core.department_learning import record_outcome
         return record_outcome(DEPARTMENT, action, success,
@@ -171,13 +189,13 @@ def learning_stats() -> dict[str, Any]:
 
 
 
-def backend_status() -> dict[str, Any]:
+def backend_status(*, probe_generative: bool = True) -> dict[str, Any]:
     """The standalone report, verbatim — engines present/missing
     with the named fix; generative/avatar state as reported by
     their own backend probes, never invented."""
     from .jobs import resolve_job_workers
     from .standalone import media_edit_status
-    status = media_edit_status()
+    status = media_edit_status(probe_generative=probe_generative)
     return {"ok": bool(status.get("ok")),
             "core": status.get("core"),
             "engines": status.get("engines"),
@@ -379,17 +397,64 @@ def health() -> dict[str, Any]:
             "backends_missing": qa["backends"].get("missing")}
 
 
-def run_media_edit_department(action: str = "health") -> dict[str, Any]:
+def metrics() -> dict[str, Any]:
+    stats = learning_stats()
+    return {"department": DEPARTMENT, "learning": stats.get("stats", {}),
+            "evolution_targets": len(stats.get("evolution_targets", []))}
+
+
+def media_edit_sizing(profile_kind: str = "") -> dict[str, Any]:
+    """Job lane widths adapt; capabilities never do. Owner pins
+    win and are unlimited: ``NM_MEDIA_EDIT_JOB_WORKERS``."""
+    if profile_kind is not None and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
+    from .jobs import resolve_job_workers
+    return {"workers": resolve_job_workers(), "owner_reserve": 1,
+            "capability_invariant": True}
+
+
+def doctor() -> dict[str, Any]:
+    matrix = capability_matrix()
+    ok = not matrix["uncovered"] and not matrix["modules_uncovered"]
+    return {"ok": ok, "department": DEPARTMENT,
+            "uncovered_capabilities": matrix["uncovered"],
+            "modules_uncovered": matrix["modules_uncovered"],
+            "specialists": len(SPECIALISTS),
+            "modules": len(MODULES)}
+
+
+def run_media_edit_department(action: str = "health",
+                              args: str = "",
+                              **kwargs: Any) -> dict[str, Any]:
+    if action is not None and not isinstance(action, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "args must be a string"}
     verbs = {"health": health, "qa": qa_self_check,
              "speed": speed_proof, "parallel": parallel_proof,
              "demo": demo, "learning": learning_stats,
              "status": department_status,
              "capabilities": capability_matrix,
-             "backends": backend_status}
-    fn = verbs.get((action or "health").strip().lower())
+             "backends": backend_status,
+             "metrics": metrics, "doctor": doctor}
+    _act = (action or "health").strip().lower().replace("-", "_")
+    if _act not in verbs or kwargs:
+        from .query import MEDIA_EDIT_QUERY_ACTIONS, media_edit_query
+        if _act in MEDIA_EDIT_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            if args and "text" not in kwargs:
+                kwargs["text"] = args
+            return media_edit_query(_act, **kwargs)
+    fn = verbs.get(_act)
     if fn is None:
         return {"ok": False, "department": DEPARTMENT,
-                "error": f"unknown action {action!r}",
+                "error_kind": "bad_input",
+                "error": "unknown media_edit action",
                 "actions": sorted(verbs)}
     return fn()
 

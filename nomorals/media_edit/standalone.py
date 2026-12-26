@@ -43,7 +43,7 @@ def _probe_bin(name: str, fix: str) -> dict[str, Any]:
             "fix": None if path else fix}
 
 
-def media_edit_status() -> dict[str, Any]:
+def media_edit_status(*, probe_generative: bool = True) -> dict[str, Any]:
     """Full standalone report (JSON-serializable)."""
     from .limits import limits_status, smart_crop_mode
     engines = {
@@ -87,11 +87,18 @@ def media_edit_status() -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         avatar = {"error": f"{type(exc).__name__}: {exc}"}
     generative: dict[str, Any]
-    try:
-        from .generate import backend_status
-        generative = backend_status()
-    except Exception as exc:  # noqa: BLE001
-        generative = {"error": f"{type(exc).__name__}: {exc}"}
+    if not probe_generative:
+        # Read-only parity probe: never open the credential
+        # vault (which creates home state) for a status read.
+        generative = {"probed": False,
+                      "reason": "generative backends not probed "
+                                "on this read-only surface"}
+    else:
+        try:
+            from .generate import backend_status
+            generative = backend_status()
+        except Exception as exc:  # noqa: BLE001
+            generative = {"error": f"{type(exc).__name__}: {exc}"}
     core_ok = engines["pillow"]["present"] and engines["ffmpeg"]["present"]
     missing = [name for name, e in engines.items() if not e["present"]]
     return {

@@ -923,6 +923,8 @@ def validate_ops(ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not isinstance(op, dict) or "op" not in op:
             raise MediaEditError(f"bad op entry {op!r}: needs an 'op' key")
         name = op["op"]
+        if not isinstance(name, str):
+            raise MediaEditError("op name must be a string")
         if name not in OP_ALLOWLIST:
             raise MediaEditError(
                 f"op {name!r} is not allowed; allowed: {sorted(OP_ALLOWLIST)}")
@@ -930,8 +932,19 @@ def validate_ops(ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # Non-finite numbers and non-positive dimensions used to pass
         # validation and explode (or silently no-op) inside Pillow.
         for key, value in op.items():
-            if key == "op" or isinstance(value, bool):
+            if key == "op":
                 continue
+            if isinstance(value, bool):
+                raise MediaEditError(
+                    f"op {name!r} parameter {key!r} must not be "
+                    "a boolean ('false' is never a number)")
+            if key in ("width", "height", "size", "cols",
+                       "target_w", "target_h", "radius",
+                       "border_width", "angle") and not isinstance(
+                           value, (int, float)):
+                raise MediaEditError(
+                    f"op {name!r} parameter {key!r} must be "
+                    "a number")
             if isinstance(value, (int, float)):
                 if not math.isfinite(float(value)):
                     raise MediaEditError(
