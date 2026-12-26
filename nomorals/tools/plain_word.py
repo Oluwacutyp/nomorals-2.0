@@ -25,18 +25,22 @@ Honesty rules, enforced in code:
   receipt, and the redaction is named: label variants with or
   without "is"/":"/"=" ("password is: ...", "Bearer: ...",
   "token ...", "otp ...", "authorization ...", "my password
-  ...", filler words like "otp code ..."), and caller answers
-  scrubbed recursively through nested dicts/lists/tuples/sets
+  ...", filler words like "otp code ..."), JSON-quoted labels
+  (``"password": "..."``), URL userinfo
+  (``https://user:...@host``), and caller answers scrubbed
+  recursively through nested dicts/lists/tuples/sets
   (secret-shaped keys at any depth, secret-shaped strings).
+  Bound: label-shaped secrets only — a bare unlabeled value
+  is indistinguishable from ordinary words, not claimed.
 * Caps refuse by name, never clamp: utterance length, clause
   count, candidate count.
 * Surface parity is measured, not asserted: ``parity`` compiles
   the same words independently for plain/telegram/whatsapp/http/
   brain and compares canonical plan hashes (steps, parameters,
   entities, questions, unknowns, redactions, edges). Telegram/
-  WhatsApp are render formats here; no chat handler wiring is
-  claimed until a handler lane proves it, so declared graph
-  surfaces are brain/http only.
+  WhatsApp handler wiring is the ``/plain`` control command
+  (``social.chat.plain_word_handler``) both adapters feed;
+  declared graph surfaces are brain/http/telegram/whatsapp.
 """
 
 from __future__ import annotations
@@ -98,21 +102,34 @@ _SECRET_PROSE = (r"reset|recovery|manager|policy|expired|change|"
                  r"forgot|login|authentication|count|limit|usage|"
                  r"economics|recipe|board|flow|required|field|"
                  r"protection|protected|is|the|a|an|for|to|and|or")
+# (pattern, redaction name or None to derive from group 1,
+# replacement template). Group 1 is the label/prefix kept,
+# group 2 the secret value dropped where the template needs
+# it. URL userinfo and JSON-quoted labels first (Striker
+# PR69 Break 1), then Bearer before authorization.
 _SECRET_PATTERNS = (
+    (re.compile(r"(\bhttps?://[^\s/@:]+):([^\s/@]+)@", re.I),
+     "url_password", r"\1:[redacted]@"),
+    (re.compile(r"[\"'](" + _SECRET_LABEL + r")[\"']\s*:\s*"
+                r"[\"']([^\"']+)[\"']", re.I),
+     None, r"\1=[redacted]"),
     # Bearer first, so "authorization: Bearer <v>" loses <v> here
     # before the authorization pattern can consume only "Bearer".
-    re.compile(r"\b(bearer)\s*[:=]?\s*" + _SECRET_VALUE, re.I),
-    re.compile(r"\b(" + _SECRET_LABEL + r"|auth)" + _SECRET_SEP
-               + _SECRET_VALUE, re.I),
+    (re.compile(r"\b(bearer)\s*[:=]?\s*" + _SECRET_VALUE, re.I),
+     None, r"\1=[redacted]"),
+    (re.compile(r"\b(" + _SECRET_LABEL + r"|auth)" + _SECRET_SEP
+                + _SECRET_VALUE, re.I),
+     None, r"\1=[redacted]"),
     # Bare label, optional filler ("otp code 123456", "token value
     # <v>", "my password <v>"); filler may carry its own separator
     # ("otp code is 123456"). Backtracking keeps a lone trailing
     # filler word itself redactable ("password value" at end).
-    re.compile(r"\b(" + _SECRET_LABEL + r")"
-               r"(?:\s+(?:code|value|number|header)"
-               r"(?:\s*(?:is\b\s*[:=]?|[:=]))?)?"
-               r"\s+(?!(?:" + _SECRET_PROSE + r")\b)"
-               + _SECRET_VALUE, re.I),
+    (re.compile(r"\b(" + _SECRET_LABEL + r")"
+                r"(?:\s+(?:code|value|number|header)"
+                r"(?:\s*(?:is\b\s*[:=]?|[:=]))?)?"
+                r"\s+(?!(?:" + _SECRET_PROSE + r")\b)"
+                + _SECRET_VALUE, re.I),
+     None, r"\1=[redacted]"),
 )
 _SECRET_KEYS = frozenset({
     "password", "passwd", "pwd", "token", "api_key", "apikey",
@@ -205,11 +222,12 @@ def _is_secret_key(key: Any) -> bool:
 def _redact_string(value: str) -> tuple[str, list[str]]:
     clean = value
     labels: list[str] = []
-    for pattern in _SECRET_PATTERNS:
-        def _sub(match: re.Match[str]) -> str:
-            labels.append(re.sub(r"[ _-]+", "_",
-                                 match.group(1).lower()))
-            return f"{match.group(1)}=[redacted]"
+    for pattern, name, template in _SECRET_PATTERNS:
+        def _sub(match: re.Match[str], _name=name,
+                 _template=template) -> str:
+            labels.append(_name or re.sub(
+                r"[ _-]+", "_", match.group(1).lower()))
+            return match.expand(_template)
         clean = pattern.sub(_sub, clean)
     return clean, labels
 
@@ -740,11 +758,10 @@ def plain_word(action: str = "status", text: str = "",
                       "surface; canonical plan hashes compared "
                       "(steps/parameters/entities/questions/"
                       "unknowns/redactions/edges). Telegram/"
-                      "WhatsApp are render formats; chat handler "
-                      "wiring is not claimed by this organ.",
-            "handler_wiring": "brain/http declared; telegram/"
-                              "whatsapp handler wiring unproven, "
-                              "named not claimed",
+                      "WhatsApp handler wiring is /plain in the "
+                      "shared control dispatch.",
+            "handler_wiring": "brain/http plus /plain control "
+                              "command on telegram/whatsapp",
             "questions": plan["questions"],
             "unknowns": plan["unknowns"]}
 
@@ -783,7 +800,7 @@ def register(registry: Any) -> None:
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
-            "surfaces": ["brain", "http"],
+            "surfaces": ["brain", "http", "telegram", "whatsapp"],
         }},
         parameters={
             "action": "str — status|compile|render|parity",

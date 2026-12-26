@@ -990,6 +990,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "help": (0, None),  # /help [command | words…] — multi-word is a help search (helpdesk)
     "status": (0, 2),  # /status | /status errors [page] — the errors drill-in
     "ping": (0, 0),
+    "plain": (1, None),  # /plain <words> — plain-word intent compiler plan receipt (owner-only; telegram/whatsapp handler wiring)
     "platforms": (0, 0),
     "start": (1, 1),
     "stop": (0, None),  # /stop [platform|all] — bare stops the platform
@@ -4141,6 +4142,9 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "ping": {"what": "the life of this very message — when it arrived, when she took it in, when processing started, how long the reply took — plus her system condition.",
              "usage": "/ping", "example": "/ping",
              "related": "/status /platforms"},
+    "plain": {"what": "compile plain words into a multi-tool plan receipt over the registry — candidate tools, filled parameters, ambiguity questions, unknowns named, secrets redacted; telegram/whatsapp parity hash in the reply. Plans only, never executes. Owner-only.",
+              "usage": "/plain <words>", "example": "/plain search memory for tide charts then summarise",
+              "related": "/registry /search"},
     "platforms": {"what": "which chat platforms are running in this session.",
                   "usage": "/platforms", "example": "/platforms",
                   "related": "/start /stop"},
@@ -8475,7 +8479,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "proposals", "approve", "deny", "start", "stop", "quit",
       "mode", "agent", "chatmode", "style", "stylepin", "doctor", "registry", "core", "context", "organs", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
       "spend", "budget", "spending", "mandate", "balances", "fx", "goal",
-      "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "errors", "diagnose", "tour", "pulse", "motivation", "briefing", "stream"]),
+      "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "errors", "diagnose", "tour", "pulse", "motivation", "briefing", "stream", "plain"]),
     ("search & research",
      ["search", "searchdeep", "searchleads", "money", "searchhist", "research",
       "news", "osint", "dns", "scan", "audit", "whois", "ports",

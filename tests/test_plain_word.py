@@ -183,6 +183,27 @@ class PlainWordTests(unittest.TestCase):
         self.assertNotIn("hunter2", str(plan))
         self.assertIn("password", plan["redactions"])
 
+
+    def test_secret_label_space_json_url_shapes(self):
+        # Striker PR69 Break 1 shapes at compiler level; nested
+        # answers covered by test_f2_nested_answers_* above.
+        for text, secret in [
+                ("password hunter2x", "hunter2x"),
+                ("token hunter2x", "hunter2x"),
+                ("secret hunter2x", "hunter2x"),
+                ("authorization hunter2x", "hunter2x"),
+                ('"password": "hunter2x"', "hunter2x"),
+                ("https://user:hunter2x@example.com/p", "hunter2x"),
+                ("password is: hunter2x", "hunter2x"),
+                ("Bearer: hunter2x", "hunter2x"),
+                ("otp 123456", "123456"),
+                ("my password hunter2x", "hunter2x")]:
+            out = extract_entities(text)
+            self.assertNotIn(secret, out["text"], text)
+            self.assertTrue(out["redactions"], text)
+            plan = compile_intent("search memory " + text, SPECS)
+            self.assertNotIn(secret, str(plan), text)
+
     def test_f3_ambiguous_tool_and_edge_unresolved(self):
         twins = [spec("alpha_search", "search things quickly",
                       {"query": "str"}, outputs=["search.results"]),
@@ -203,7 +224,7 @@ class PlainWordTests(unittest.TestCase):
         self.assertTrue(out["parity_identical"])
         self.assertEqual(len(set(out["surface_plan_hashes"].values())),
                          1)
-        self.assertIn("unproven", out["handler_wiring"])
+        self.assertIn("/plain", out["handler_wiring"])
 
     def test_f5_graph_error_named(self):
         bad = spec("bad_tool", "bad tool things")
