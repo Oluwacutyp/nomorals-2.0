@@ -59,7 +59,7 @@ SPECS = [ALPHA, BETA, ZZQX]
 
 class OverlayTests(unittest.TestCase):
     def test_tranche_shape(self):
-        self.assertEqual(len(PLAIN_WORD_EXAMPLES), 65)
+        self.assertEqual(len(PLAIN_WORD_EXAMPLES), 130)
         self.assertFalse(NON_TOOLS & set(PLAIN_WORD_EXAMPLES))
         for name, examples in PLAIN_WORD_EXAMPLES.items():
             self.assertEqual(len(examples), 4, name)

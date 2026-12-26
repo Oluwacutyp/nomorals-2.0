@@ -32,7 +32,21 @@ variety and pairwise token overlap, and the census
 examples field excluded and name tokens stripped, so a
 paraphrase cannot grade itself through the overlay. Live
 human phrasing remains a breaker/live-proof job, named
-rather than claimed here.
+rather than claimed here. Tranche 3 (stacked on tranche 2)
+adds the next 65 tools, four utterances each in the same
+forms, selected at PR95 prior head 31c0495 by static literal-register
+extraction (1,087 non-dunder specs; description-head probe,
+name tokens stripped, examples field excluded, description
+included as compiler evidence): 13 unknown, 19 rival_wins
+and 33 name_dependent, in severity/margin order, with
+identical-description ``*_department`` surfaces excluded
+and named. Static limits: dynamic registrations,
+actions/parameters/graph words and site examples beyond
+literal extraction are not recovered, so the ranking is
+selection evidence, not registry truth. Compiler evidence
+over those static specs ranks 248/260 tranche-3 utterances
+first for their tool; the 12 misses are rival collisions
+the census paraphrase action keeps visible.
 
 The overlay is applied at registration (so catalogs and every
 surface see the examples on the spec), in the plain-word
@@ -120,6 +134,71 @@ PLAIN_WORD_EXAMPLES: dict[str, tuple[str, ...]] = {
     "tgbot_delete": ("delete that telegram message through the bot", "remove this bot message from the chat", "can the bot delete that message", "remove it from the chat through the bot"),
     "vision_metadata": ("read image format dimensions and size without a model", "show this picture width height and file size", "how wide and tall is this image file", "picture dimensions and size without ai analysis"),
     "tgbot_restrict": ("mute that user through the telegram bot", "restrict this member using the bot", "can the bot mute that user for a while", "restrict their posting through the bot"),
+    "macro_show": ("show the steps recorded in that macro", "list every action inside this macro", "what does that macro do step by step", "display the recorded macro sequence please"),
+    "macro_delete": ("delete that recorded macro permanently", "remove this macro from the library", "can you erase that saved macro", "discard the macro recording please"),
+    "whatsapp_group_leave": ("leave that whatsapp group now", "exit the whatsapp group chat", "can you remove me from that whatsapp group", "quit this whatsapp group please"),
+    "whatsapp_group_rename": ("rename that whatsapp group to lagos foodies", "change the whatsapp group title", "can you give that whatsapp group a new name", "update the group name on whatsapp"),
+    "whatsapp_channel_post": ("post this update to the whatsapp channel", "publish an announcement on whatsapp channel", "can you send that message to channel followers", "channel broadcast on whatsapp please"),
+    "whatsapp_community_create": ("create a whatsapp community for the neighbourhood", "start a new community on whatsapp", "can you set up a whatsapp community space", "new community hub on whatsapp please"),
+    "whatsapp_channel_create": ("create a whatsapp channel newsletter", "start a broadcast channel on whatsapp", "can you open a new whatsapp channel", "new follower channel on whatsapp please"),
+    "whatsapp_groups": ("list my whatsapp groups", "show every whatsapp group i belong to", "which whatsapp groups am i in", "display the whatsapp group list please"),
+    "card_check": ("check whether this card number is structurally valid", "validate that payment card through the gateway", "is this card number legitimate", "run a structural card check please"),
+    "studio_grade_curves": ("lift the shadows with rgb curves", "apply an s curve colour grade", "can you adjust red green blue curves on this clip", "curve grade the footage please"),
+    "memory_tune_weights": ("tune the memory recall weights within bounds", "adjust how strongly memories rank in recall", "can you change the recall weighting safely", "rebalance memory ranking weights please"),
+    "whatsapp_group_create": ("create a whatsapp group called lagos foodies", "make a new whatsapp group for the project team", "can you start a whatsapp group with ada", "new whatsapp group chat please"),
+    "craftlauncher": ("verify then install that component update from the catalog", "check package hashes before installing the update", "can you safely upgrade that component", "trusted catalog install with attestation please"),
+    "unzip_send": ("extract this zip and send each file to the chat", "unzip the archive and deliver the contents here", "can you unpack that zip into this conversation", "send me the files inside that archive"),
+    "library_progress": ("where did i stop reading that book", "show my reading progress and next chapter", "can you resume that book where i left off", "record my chapter progress please"),
+    "whatsapp_group_invite": ("revoke that whatsapp invite link and issue a fresh one", "reset the whatsapp group join link", "can you replace the whatsapp invitation url", "fresh whatsapp invite link please"),
+    "library_tag": ("tag that library book as science fiction", "show every tag on my library books", "which books carry the history tag", "organise library books with tags please"),
+    "scope_check": ("check whether this url is inside the case scope", "is that domain allowed by the scope file", "can you test this link against scope rules", "scope membership check for that url"),
+    "social_send": ("send this text message to that chat", "message her on whatsapp with this update", "can you deliver that reply to the telegram chat", "proactive outreach message please"),
+    "story_following": ("list every story i follow with progress", "show followed stories and where i stopped", "which serials am i following", "followed story progress list please"),
+    "telegram_delete": ("delete that message from the telegram group as admin", "remove this telegram channel message directly", "can you erase that telegram post", "take down that telegram message please"),
+    "lint": ("run ruff lint and format checks on these paths", "check code style violations with ruff", "are those files lint clean", "format gate check please"),
+    "index_repo": ("index this repository for semantic code search", "build a searchable index of functions and classes", "can you catalogue the codebase for search", "repository indexing for code questions please"),
+    "telegram_forum_topic": ("create a forum topic in that telegram supergroup", "open a new discussion topic on telegram", "can you add a topic thread to the supergroup", "new telegram forum thread please"),
+    "finance_trade": ("open the exness trading desk with risk controls", "place a risk managed trade on exness", "what is my trading desk exposure", "canonical exness desk please"),
+    "model": ("which llm provider will answer next", "show the language model routing chain", "can you route this prompt to a model provider", "provider chain status please"),
+    "library_read": ("read the next chapter of that ingested book", "open chapter five from the library book", "can you show the table of contents for that book", "continue reading the ingested novel please"),
+    "branch_list": ("list all what if timelines for this story", "show every alternate branch of the story", "which story timelines exist", "alternate timeline list please"),
+    "library_declassify": ("take that book off the class shelf", "remove the library classification from this book", "can you unshelve that classified book", "declassify the library book please"),
+    "studio_rough_cut": ("rough cut this video by removing silences", "auto edit the footage and list scenes", "can you make a first cut of that video", "silence removal rough edit please"),
+    "tempnumber": ("list temporary numbers that can receive sms", "check texts arriving on that temporary number", "which countries have disposable numbers available", "temporary sms inbox please"),
+    "story_prev": ("read the previous chapter of that followed story", "go back one chapter in the serial", "can you open the chapter before this one", "earlier story chapter please"),
+    "service_call": ("call that action on the github connector", "run the binance service action with these params", "can you invoke the mono connector operation", "connector action execution please"),
+    "branch_write": ("write a chapter in that what if timeline", "continue the alternate story branch", "can you draft the next branch chapter", "what if timeline writing please"),
+    "telegram_members": ("list members of that telegram group", "show who belongs to the telegram channel", "who is in that telegram group", "telegram membership roster please"),
+    "telegram_pin": ("pin that message in the telegram group directly", "stick this announcement at the top of telegram", "can you pin it as my telegram account", "pinned telegram announcement please"),
+    "apply_patch": ("apply this unified diff to that file", "patch the code with this diff safely", "can you apply the patch and compile check it", "merge that diff into the file please"),
+    "music": ("compose and perform a complete afrobeats song", "draft a song with beat and vocals", "can you produce that track end to end", "full music studio session please"),
+    "story_next": ("read the next chapter of that followed story", "continue the serial from where i stopped", "can you open the following chapter", "newest followed chapter please"),
+    "studio_render_timeline": ("render that edit timeline to a video file", "export the timeline json as mp4", "can you turn those clips into a finished video", "render the timeline please now"),
+    "whatsapp_group_info": ("show the info card for that whatsapp group", "display whatsapp group details and members", "what do we know about that whatsapp group", "group information card please"),
+    "whatsapp_group_describe": ("set that whatsapp group description", "update the whatsapp group bio text", "can you change what the group description says", "new whatsapp group description please"),
+    "a2a_cancel": ("cancel that running task on the peer agent", "stop the remote agent job now", "can you abort the peer task", "peer task cancellation please"),
+    "payload_keylogger": ("build a self contained html keylogger page", "generate that keystroke capture page", "can you create the html payload file", "keylogger page generation please"),
+    "video_animate": ("animate this still image into a video clip", "turn that picture into moving footage", "can you add ken burns motion to the image", "image to video animation please"),
+    "camera_look": ("make this video look shot on a phone", "apply cctv footage style to the clip", "can you give it a cinema camera look", "handheld camera grade please"),
+    "tgbot_pin": ("pin that message through the telegram bot", "ask the bot to stick the announcement", "can the bot pin this in the group", "bot pinned message please"),
+    "vision_describe": ("describe what is in this image", "tell me what the vision model sees in that photo", "what is happening in this picture", "describe that image please now"),
+    "installed_apps": ("list apps installed on this machine", "show the cached inventory of installed software", "which applications are available here", "installed software catalogue please"),
+    "plan_add": ("add that hypothesis to the ledger", "record a new testable hypothesis", "can you log this idea for testing", "hypothesis ledger entry please"),
+    "ban_set_state": ("record that ban state transition", "update the enforcement state for that ban", "can you log the ban status change", "ban transition record please"),
+    "bisect_regression": ("find the commit that introduced this regression", "bisect between the good and bad refs", "which commit broke the test", "git bisect culprit hunt please"),
+    "bible_show": ("show the story bible cast and threads", "display characters rules and voice for that story", "who is in the story bible", "story reference bible please"),
+    "studio_split_scenes": ("split this video into per scene files", "cut the footage at every scene change", "can you separate each scene into its own clip", "scene by scene splitting please"),
+    "studio_fade": ("fade this clip in over two seconds", "build a fade out track for the video", "can you add opening and closing fades", "fade keyframe track please"),
+    "bible_build_text": ("build a story bible from this pasted text", "extract cast and threads from my story draft", "can you create the bible from that passage", "pasted text bible building please"),
+    "macro_run": ("replay that recorded macro through the registry", "run the macro steps with these overrides", "can you execute the saved automation sequence", "play back the macro please"),
+    "error_budget_status": ("show error budget burn for each subsystem", "which service is failing most against budget", "what are the burn rates right now", "subsystem error budgets please"),
+    "research_remove_watch": ("stop that autonomous research watch", "cancel the research monitoring job", "can you remove that watch by id", "research watch removal please"),
+    "whatsapp_group_members": ("add ada to that whatsapp group", "make him admin in the whatsapp group", "can you remove that number from the group", "whatsapp membership changes please"),
+    "macro_import": ("import that macro from the exported json", "load a macro file in yaml format", "can you bring that exported macro back in", "macro file import please"),
+    "git_stash": ("stash my working tree changes", "shelve these uncommitted edits safely", "can you stash the current changes", "working tree stash please"),
+    "visuals_action": ("render a real scene from the visuals surface", "probe the visuals system and measure the png", "what can the visuals surfaces do", "visual scene rendering please"),
+    "studio_timeline_new": ("create a new multi track edit timeline", "start a timeline with video audio and text tracks", "can you set up a fresh editing timeline", "new edit timeline please"),
+    "git_branch": ("show the current git branch and local branches", "which branch am i on", "can you list local branches here", "show branch status please now"),
 }
 
 def merge_examples(name: str, existing: object) -> list[str]:
