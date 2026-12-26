@@ -559,6 +559,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/vtuber", "devon_vtuber"),
     ("GET", "/v1/devon/camwall", "devon_camwall"),
     ("POST", "/v1/devon/camwall", "devon_camwall"),
+    ("GET", "/v1/devon/mocap", "devon_mocap"),
+    ("POST", "/v1/devon/mocap", "devon_mocap"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -790,6 +792,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/vtuber": "VTuber load_character/load_act/perform/cue/live/live_detach/tick/stop/drop/drop_character/drop_act + reads (JSON {action, query, name, path, act, character, kind, value, duration_s, receiver, detach, limit, offset}; loads/perform/cue/live/tick/stop/drop POST-only so a character/act path and a cue line never ride a query string, perform validates act+character before creating a show, duration_s 0 refused and detach must be a real boolean, no file/act/character/show/receiver 404, damaged character/act or state conflict 403, no rig 503, organ failure 502)",
     "GET /v1/devon/camwall": "Camwall status/home/actions/walls/cameras/served reads paged (?action=walls&limit=2&offset=2 | ?action=cameras&name=<wall> | ?action=status&name=<wall>; registry reads create no wall and fetch no frame, camera URLs shown with credentials stripped, no wall 404, provenance the owner's own cameras config and the shared process registries)",
     "POST /v1/devon/camwall": "Camwall load/start/stop/drop/tick/pause/resume/focus/wall/server/rows/add/snapshot/export/serve/unserve + reads (JSON {action, query, name, camera, path, output, config, camera_entry, rows, server, host, port, title, overwrite, wait, limit, offset}; writes POST-only so a cameras config with camera passwords, a config/output path and a camera entry never ride a query string, rows 0 refused and port 0 picks a free port, wait/overwrite must be real booleans, a damaged config leaves the old wall running, no config/wall/camera/frame/export 404, damaged config/symlinked output or non-empty export 403, unwritable snapshot 503, camera fetch failure 502)",
+    "GET /v1/devon/mocap": "Mocap status/home/actions/channels/engines/categories/subscribers/route/read/snapshot/rig_list/rig_status/ingest_status/mvn_status/mvn_names/kinect_status reads paged (?action=channels&limit=2&offset=2 | ?action=read&name=<channel> | ?action=route&value=<category>; registry reads create no channel, engine or session and materialise no rig default, no channel/engine/category/session 404, provenance the owner's own takes, recordings and captures and the shared process store/registries)",
+    "POST /v1/devon/mocap": "Mocap register/publish/claim/release/subscribe/poll/unsubscribe/bvh_write/bvh_read/kinect_fixture/kinect_record/kinect_playback/save/load/rig_load/rig_pose/rig_render/rig_drive/rig_export/ingest_start/ingest_stop/ingest_tick/ingest_publish/mvn_listen/mvn_send/mvn_replay/mvn_stop/mvn_decode + reads (JSON {action, query, name, value, path, output, params, limit, offset}; writes POST-only so a publish/subscriber payload, a rig frame/face/text, a path/output and recording tags never ride a query string, falsy payloads 0/false/empty are real and fps/width/port 0 refused while count/pace/avatar 0 honoured, booleans must be real booleans, a damaged store load leaves the live store running and load restores into the same shared store, duplicate ingest/MVN starts open no device and bind no socket, no channel/engine/session/file/take/device 404, ownership/duplicate/damaged-store/symlinked-output 403, missing Pillow/pyzmq/SDK or unwritable output 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -9057,6 +9061,102 @@ class DevonEndpoints:
                                 or "camwall failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
+
+    def h_devon_mocap(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 211: composed mocap query; GET reads only
+        # (status/home/actions/channels/engines/categories/
+        # subscribers/route/read/snapshot/rig_list/rig_status/
+        # ingest_status/mvn_status/mvn_names/kinect_status),
+        # every write POST-only so a publish/subscriber payload,
+        # a rig frame/face/text, a path/output and recording
+        # tags never ride a query string. Home = NM_HOME or
+        # ~/.nomorals; the store, router and rig/ingest/MVN
+        # registries are the shared process ones. Validation
+        # runs before any channel, session, file, device or
+        # socket is touched.
+        from types import SimpleNamespace
+        from nomorals.tools.mocap import (
+            mocap_is_write, mocap_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "name", "value", "path",
+                   "output", "params", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and mocap_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"mocap {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "name", "value",
+                                         "limit", "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("query", "name", "value"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        params = src.get("params")
+        if params is not None and not isinstance(params, dict):
+            raise HttpError(400, "bad_input",
+                            "params must be an object")
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = mocap_query(
+            action=action, path=src.get("path"),
+            output=src.get("output"), params=params,
+            context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "mocap_failed"),
+                            str(out.get("error")
+                                or "mocap failed")[:400])
+        return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 193: composed hashcrack query; GET reads only

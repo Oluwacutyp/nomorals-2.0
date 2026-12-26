@@ -23,8 +23,10 @@ from .driver import FaceInput, PosedFrame, RigDriver
 from .errors import RigError
 from .registry import (
     get_session,
+    has_session,
     list_sessions,
     load_session,
+    peek_session,
     reset_sessions,
 )
 from .remap import BoneRemap, RemapResult, default_remap
@@ -56,10 +58,12 @@ __all__ = [
     "default_remap",
     "default_rig",
     "get_session",
+    "has_session",
     "list_sessions",
     "load_session",
     "load_take_bvh",
     "load_take_json",
+    "peek_session",
     "render_pose",
     "reset_sessions",
     "take_from_store",

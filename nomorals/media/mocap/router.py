@@ -37,21 +37,44 @@ class MocapRouter:
                  handler: Any = None) -> dict[str, Any]:
         """Register an engine. A duplicate name is refused; a
         category list that is empty is refused — an engine that
-        serves nothing cannot be routed to."""
-        if not name:
-            raise MocapError("engine name must not be empty",
+        serves nothing cannot be routed to. A bare-string category
+        list is refused, never char-split; ``"false"`` never
+        counts as configured."""
+        if not isinstance(name, str) or not name.strip():
+            raise MocapError("engine name must be a non-empty string",
+                             kind="bad_engine")
+        name = name.strip()
+        if isinstance(categories, (str, bytes)) or not isinstance(
+                categories, (list, tuple)):
+            raise MocapError(
+                "categories must be a list of category names",
+                kind="bad_engine")
+        cats: list[str] = []
+        for item in categories:
+            if not isinstance(item, str) or not item.strip():
+                raise MocapError(
+                    "categories must be non-empty strings",
+                    kind="bad_engine")
+            if item.strip() not in cats:
+                cats.append(item.strip())
+        if not isinstance(configured, bool):
+            raise MocapError(
+                "configured must be true or false",
+                kind="bad_engine")
+        if not isinstance(note, str):
+            raise MocapError("note must be a string",
                              kind="bad_engine")
         if name in self._engines:
             raise MocapError(f"engine {name!r} is already registered",
                              kind="duplicate_engine")
-        if not categories:
+        if not cats:
             raise MocapError(
                 f"engine {name!r} serves no categories",
                 kind="bad_engine")
         record = {
             "name": name,
-            "categories": list(categories),
-            "configured": bool(configured),
+            "categories": cats,
+            "configured": configured,
             "note": note,
             "handler": handler,
         }
@@ -60,6 +83,10 @@ class MocapRouter:
 
     def unregister(self, name: str) -> dict[str, Any]:
         """Remove an engine. Unknown engines are refused by name."""
+        if not isinstance(name, str) or not name.strip():
+            raise MocapError("engine name must be a non-empty string",
+                             kind="bad_engine")
+        name = name.strip()
         try:
             return self._public(self._engines.pop(name))
         except KeyError as exc:
@@ -69,6 +96,10 @@ class MocapRouter:
     def route(self, category: str) -> dict[str, Any]:
         """Pick the engine for a category: the first configured
         engine that serves it, in registration order."""
+        if not isinstance(category, str) or not category.strip():
+            raise MocapError("category must be a non-empty string",
+                             kind="bad_engine")
+        category = category.strip()
         serving = [record for record in self._engines.values()
                    if category in record["categories"]]
         if not serving:
@@ -99,6 +130,7 @@ class MocapRouter:
     @staticmethod
     def _public(record: dict[str, Any]) -> dict[str, Any]:
         out = dict(record)
+        out["categories"] = list(record["categories"])
         out["handler"] = record["handler"] is not None
         return out
 

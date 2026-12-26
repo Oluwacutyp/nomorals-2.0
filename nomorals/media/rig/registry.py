@@ -21,8 +21,10 @@ from .session import RigSession
 
 __all__ = [
     "get_session",
+    "has_session",
     "list_sessions",
     "load_session",
+    "peek_session",
     "reset_sessions",
 ]
 
@@ -38,9 +40,21 @@ def load_session(name: str, *, rig_path: str | Path | None = None,
     """Load (or replace) a named session. ``rig_path=None`` loads
     the bundled default rig; ``remap_path=None`` uses the bundled
     table for the dialect."""
-    name = (name or "").strip()
-    if not name:
-        raise RigError("session name must not be empty",
+    if not isinstance(name, str) or not name.strip():
+        raise RigError(
+            "session name must be a non-empty string",
+            kind="bad_session")
+    name = name.strip()
+    for label, path in (("rig_path", rig_path),
+                        ("remap_path", remap_path)):
+        if path is not None and (
+                not isinstance(path, (str, Path))
+                or not str(path).strip()):
+            raise RigError(f"{label} must be a path string",
+                           kind="bad_session")
+    if not isinstance(remap_dialect, str) \
+            or not remap_dialect.strip():
+        raise RigError("remap_dialect must be a non-empty string",
                        kind="bad_session")
     rig = (RigDefinition.from_json(rig_path) if rig_path is not None
            else default_rig())
@@ -55,9 +69,24 @@ def load_session(name: str, *, rig_path: str | Path | None = None,
     return session
 
 
+def has_session(name: object) -> bool:
+    return isinstance(name, str) and name.strip() in _SESSIONS
+
+
+def peek_session(name: str = "default") -> RigSession | None:
+    """The named session without creating anything — the read
+    path. ``get_session`` keeps the legacy lazy default."""
+    if not isinstance(name, str):
+        return None
+    return _SESSIONS.get(name.strip() or "default")
+
+
 def get_session(name: str = "default") -> RigSession:
     """The named session — the default is created on first use.
     An unknown name is refused by name."""
+    if name is not None and not isinstance(name, str):
+        raise RigError("session name must be a string",
+                       kind="bad_session")
     name = (name or "").strip() or "default"
     session = _SESSIONS.get(name)
     if session is None:
@@ -71,9 +100,12 @@ def get_session(name: str = "default") -> RigSession:
     return session
 
 
-def list_sessions() -> list[dict[str, Any]]:
-    """Every loaded session, in load order."""
-    if "default" not in _SESSIONS:
+def list_sessions(*, create_default: bool = True
+                  ) -> list[dict[str, Any]]:
+    """Every loaded session, in load order. The legacy shape
+    materialises the default rig; ``create_default=False`` is
+    the pure read — it creates nothing."""
+    if create_default and "default" not in _SESSIONS:
         get_session("default")
     return [dict({"name": name}, **session.to_dict())
             for name, session in _SESSIONS.items()]

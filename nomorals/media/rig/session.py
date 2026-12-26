@@ -12,6 +12,9 @@ game engines can read the driven rig back.
 from __future__ import annotations
 
 import json
+import math
+import os
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -53,11 +56,8 @@ def take_from_store(store: MocapStateStore, *,
             f"channel {channel!r} holds no skeleton take",
             kind="no_take")
     skeleton = skeleton_from_dict(payload["skeleton"])
-    frames = [
-        SkeletonFrame(values={
-            name: tuple(float(v) for v in values)
-            for name, values in raw.items()})
-        for raw in payload.get("frames", [])]
+    from ..mocap.kinect_bridge import _frames_from_raw
+    frames = _frames_from_raw(payload.get("frames", []))
     return {"skeleton": skeleton, "frames": frames,
             "stale": bool(view.get("stale", False)),
             "seq": view.get("seq", 0)}
@@ -89,13 +89,29 @@ class RigSession:
     def __init__(self, rig: RigDefinition, remap: BoneRemap, *,
                  width: int = 640, height: int = 360,
                  fps: float = 15.0, smooth: float = 0.35) -> None:
+        for label, value in (("width", width), ("height", height)):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise RigError(
+                    f"rig {label} must be an integer (0 is "
+                    "refused, never silently the default)",
+                    kind="bad_size")
         if width < 64 or height < 64:
             raise RigError(
                 f"rig frame size must be at least 64x64, got "
                 f"{width}x{height}", kind="bad_size")
-        if fps <= 0:
-            raise RigError(f"fps must be positive, got {fps}",
-                           kind="bad_size")
+        if isinstance(fps, bool) or not isinstance(
+                fps, (int, float)) or not math.isfinite(fps) \
+                or fps <= 0:
+            raise RigError(
+                "fps must be a positive finite number (0 is "
+                "refused, never silently the default)",
+                kind="bad_size")
+        if isinstance(smooth, bool) or not isinstance(
+                smooth, (int, float)) or not math.isfinite(smooth) \
+                or not 0.0 <= smooth <= 1.0:
+            raise RigError(
+                "smooth must be a number 0..1 (0 is a real "
+                "freeze, 1 is a real snap)", kind="bad_size")
         self.rig = rig
         self.remap = remap
         self.width = int(width)
@@ -120,6 +136,18 @@ class RigSession:
         rule); with ``face``, every frame takes that face input.
         Text and a face input together are refused — one face
         driver per take."""
+        if not isinstance(skeleton, Skeleton):
+            raise RigError("drive_take needs a skeleton",
+                           kind="bad_take")
+        if isinstance(frames, (str, bytes)) or not isinstance(
+                frames, (list, tuple)) or any(
+                not isinstance(f, SkeletonFrame) for f in frames):
+            raise RigError(
+                "drive_take frames must be a list of frames",
+                kind="bad_take")
+        if text is not None and not isinstance(text, str):
+            raise RigError("drive_take text must be a string",
+                           kind="bad_face")
         if text and face is not None:
             raise RigError(
                 "drive_take takes text or face, not both",
@@ -154,21 +182,23 @@ class RigSession:
         """Drive the latest frame off a store channel. A stale
         channel is flagged on the pose; with ``require_fresh`` it
         is refused by name instead."""
+        if not isinstance(require_fresh, bool):
+            raise RigError(
+                "require_fresh must be true or false",
+                kind="bad_face")
         view = store.read(channel, require_fresh=require_fresh)
         payload = view["payload"]
         if not isinstance(payload, dict) or "skeleton" not in payload:
             raise MocapError(
                 f"channel {channel!r} holds no skeleton take",
                 kind="no_take")
-        raw_frames = payload.get("frames", [])
-        if not raw_frames:
+        from ..mocap.kinect_bridge import _frames_from_raw
+        frames = _frames_from_raw(payload.get("frames", []))
+        if not frames:
             raise MocapError(
                 f"channel {channel!r} holds no frames",
                 kind="no_take")
-        last = raw_frames[-1]
-        frame = SkeletonFrame(values={
-            name: tuple(float(v) for v in values)
-            for name, values in last.items()})
+        frame = frames[-1]
         return self.driver.drive(frame, face,
                                  stale=bool(view.get("stale", False)))
 
@@ -184,14 +214,23 @@ class RigSession:
         """Render a posed take. Without ``out_dir`` the RGB frames
         come back in memory; with one, PNG files land there (one
         per frame, ``frame-0000.png`` …) and the paths come back."""
-        if not posed:
+        if isinstance(posed, (str, bytes)) or not isinstance(
+                posed, (list, tuple)) or not posed:
             raise RigError("render_take needs at least one pose",
                            kind="bad_take")
         frames = [self.render_frame(pose) for pose in posed]
         if out_dir is None:
             return frames
+        if not isinstance(out_dir, (str, os.PathLike)) \
+                or not str(out_dir).strip():
+            raise RigError("out_dir must be a path string",
+                           kind="bad_output_path")
         target = Path(out_dir).expanduser()
-        target.mkdir(parents=True, exist_ok=True)
+        if target.is_symlink() or (target.exists()
+                                   and not target.is_dir()):
+            raise RigError(
+                "refusing to render through a symlink or onto "
+                "a file", kind="bad_output_path")
         try:
             from PIL import Image
         except ImportError as exc:
@@ -199,12 +238,42 @@ class RigSession:
                 "rig rendering needs Pillow — it is not installed "
                 "on this machine (pip install Pillow)",
                 kind="missing_pil") from exc
-        paths: list[str] = []
-        for index, rgb in enumerate(frames):
-            path = target / f"frame-{index:04d}.png"
+        # Encode every PNG in memory first: a failure leaves no
+        # directory and no partial frame set behind.
+        import io
+        encoded: list[bytes] = []
+        for rgb in frames:
+            buffer = io.BytesIO()
             Image.frombytes("RGB", (self.width, self.height),
-                            rgb).save(path)
-            paths.append(str(path))
+                            rgb).save(buffer, format="PNG")
+            encoded.append(buffer.getvalue())
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            paths: list[str] = []
+            for index, data in enumerate(encoded):
+                path = target / f"frame-{index:04d}.png"
+                if path.is_symlink() or path.is_dir():
+                    raise RigError(
+                        "refusing to write a frame through a "
+                        "symlink or onto a directory",
+                        kind="bad_output_path")
+                fd, tmp_name = tempfile.mkstemp(
+                    dir=str(target), prefix=".frame-",
+                    suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(data)
+                    os.replace(tmp_name, path)
+                except BaseException:
+                    Path(tmp_name).unlink(missing_ok=True)
+                    raise
+                paths.append(str(path))
+        except RigError:
+            raise
+        except OSError as exc:
+            raise RigError(
+                f"cannot write rendered frames: {exc}",
+                kind="write_failed") from exc
         return paths
 
     def frame_source(self, skeleton: Skeleton,
@@ -240,9 +309,25 @@ class RigSession:
         driven rotations) — the format game engines read. The
         absolute path and frame count come back, and the export is
         recorded on the store's ``bvh`` channel when one is given."""
-        if not posed:
+        if isinstance(posed, (str, bytes)) or not isinstance(
+                posed, (list, tuple)) or not posed:
             raise RigError("export_bvh needs at least one pose",
                            kind="bad_take")
+        if not isinstance(path, (str, os.PathLike)) \
+                or not str(path).strip() or "\x00" in str(path):
+            raise RigError("output must be a path string",
+                           kind="bad_output_path")
+        if Path(path).expanduser().is_symlink() or Path(
+                path).expanduser().is_dir():
+            raise RigError(
+                "refusing to export BVH through a symlink or "
+                "onto a directory", kind="bad_output_path")
+        if store is not None:
+            owner = store.peek_owner("bvh")
+            if owner is not None and owner != "bvh":
+                raise MocapError(
+                    f"cannot write channel 'bvh': owned by "
+                    f"engine {owner!r}", kind="channel_ownership")
         skeleton = _rig_skeleton(self.rig)
         frames: list[SkeletonFrame] = []
         for pose in posed:
@@ -255,9 +340,11 @@ class RigSession:
                     values[joint.name] = tuple(rot)
             frames.append(SkeletonFrame(values=values))
         target = Path(path).expanduser().resolve()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(write_bvh(skeleton, frames),
-                          encoding="utf-8")
+        from ..mocap.kinect_bridge import _atomic_write_text
+        try:
+            _atomic_write_text(target, write_bvh(skeleton, frames))
+        except MocapError as exc:
+            raise RigError(str(exc), kind=exc.kind) from exc
         result: dict[str, Any] = {
             "path": str(target),
             "frames": len(frames),
@@ -298,20 +385,26 @@ class RigSession:
 def load_take_bvh(path: str | Path) -> dict[str, Any]:
     """Parse a BVH file into a skeleton + frames for driving. A
     missing or malformed file is refused by name."""
+    if not isinstance(path, (str, os.PathLike)) \
+            or not str(path).strip():
+        raise RigError("BVH path must be a path string",
+                       kind="missing_bvh")
     target = Path(path).expanduser()
-    if not target.exists():
+    if target.is_dir():
+        raise RigError("that BVH path is a directory",
+                       kind="bad_bvh")
+    if not target.is_file():
         raise RigError(f"no BVH file at {target}",
                        kind="missing_bvh")
     try:
         text = target.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise RigError(
-            f"BVH file at {target} is unreadable: {exc}",
-            kind="bad_bvh") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RigError("BVH file is unreadable",
+                       kind="bad_bvh") from exc
     try:
         skeleton, frames = parse_bvh(text)
     except MocapError as exc:
-        raise RigError(f"BVH file at {target} is malformed: {exc}",
+        raise RigError(f"BVH file is malformed: {exc}",
                        kind="bad_bvh") from exc
     return {"skeleton": skeleton, "frames": frames}
 
@@ -319,24 +412,27 @@ def load_take_bvh(path: str | Path) -> dict[str, Any]:
 def load_take_json(path: str | Path) -> dict[str, Any]:
     """Load a take from a JSON file shaped like the ``skeleton``
     channel payload."""
+    if not isinstance(path, (str, os.PathLike)) \
+            or not str(path).strip():
+        raise RigError("take path must be a path string",
+                       kind="missing_take")
     target = Path(path).expanduser()
-    if not target.exists():
+    if target.is_dir():
+        raise RigError("that take path is a directory",
+                       kind="bad_take")
+    if not target.is_file():
         raise RigError(f"no JSON take at {target}",
                        kind="missing_take")
     try:
         blob = json.loads(target.read_text(encoding="utf-8"))
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
         raise RigError(
-            f"JSON take at {target} is unreadable: {exc}",
+            "JSON take is unreadable (damaged JSON)",
             kind="bad_take") from exc
     if not isinstance(blob, dict) or "skeleton" not in blob:
         raise RigError(
-            f"JSON take at {target} has no 'skeleton' key",
-            kind="bad_take")
+            "JSON take has no 'skeleton' key", kind="bad_take")
     skeleton = skeleton_from_dict(blob["skeleton"])
-    frames = [
-        SkeletonFrame(values={
-            name: tuple(float(v) for v in values)
-            for name, values in raw.items()})
-        for raw in blob.get("frames", [])]
+    from ..mocap.kinect_bridge import _frames_from_raw
+    frames = _frames_from_raw(blob.get("frames", []))
     return {"skeleton": skeleton, "frames": frames}

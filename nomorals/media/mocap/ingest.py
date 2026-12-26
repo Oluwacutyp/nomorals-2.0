@@ -65,6 +65,8 @@ from __future__ import annotations
 
 import contextlib
 import io
+import math
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -103,6 +105,7 @@ __all__ = [
     "capture_to_points",
     "drop_session",
     "get_session",
+    "has_session",
     "list_sessions",
     "publish_one_frame",
 ]
@@ -163,40 +166,62 @@ class IngestOptions:
     timeout_ms: int = 1000
 
     def validate(self) -> None:
-        """Refuse bad options by name before anything starts."""
-        if self.fps <= 0:
-            raise MocapError(
-                f"ingest fps must be positive, got {self.fps}",
-                kind="bad_option")
-        if self.stride < 1:
-            raise MocapError(
-                f"ingest stride must be >= 1, got {self.stride}",
-                kind="bad_option")
-        if self.max_frames < 0:
-            raise MocapError(
-                f"ingest max_frames must be >= 0, got "
-                f"{self.max_frames}",
-                kind="bad_option")
+        """Refuse bad options by name before anything starts.
+        Garbage types are refused, never coerced — ``"false"``
+        never counts as true and fps=0 is refused, never
+        silently the default."""
+        def bad(message: str) -> MocapError:
+            return MocapError(message, kind="bad_option")
+
+        if isinstance(self.fps, bool) or not isinstance(
+                self.fps, (int, float)) \
+                or not math.isfinite(self.fps) or self.fps <= 0:
+            raise bad(
+                f"ingest fps must be a positive number, got "
+                f"{self.fps!r}")
+        for label in ("wide", "publish_store", "publish_zmq"):
+            if not isinstance(getattr(self, label), bool):
+                raise bad(f"ingest {label} must be true or false")
+        for label in ("depth_cull_mm", "left_cull_mm",
+                      "right_cull_mm", "xoff_mm", "yoff_mm",
+                      "zoff_mm"):
+            value = getattr(self, label)
+            if isinstance(value, bool) or not isinstance(
+                    value, int):
+                raise bad(f"ingest {label} must be an integer")
+        if isinstance(self.stride, bool) or not isinstance(
+                self.stride, int) or self.stride < 1:
+            raise bad(
+                f"ingest stride must be an integer >= 1, got "
+                f"{self.stride!r}")
+        if isinstance(self.max_frames, bool) or not isinstance(
+                self.max_frames, int) or self.max_frames < 0:
+            raise bad(
+                "ingest max_frames must be an integer >= 0 "
+                "(0 runs until stopped)")
+        if not isinstance(self.zmq_endpoint, str) \
+                or not self.zmq_endpoint.strip() \
+                or "\x00" in self.zmq_endpoint:
+            raise bad("ingest zmq_endpoint must be a string")
         if self.zmq_mode not in ("bind", "connect"):
-            raise MocapError(
+            raise bad(
                 f"ingest zmq_mode must be 'bind' or 'connect', got "
-                f"{self.zmq_mode!r}",
-                kind="bad_option")
-        if self.zmq_send_timeout_ms < 0:
-            raise MocapError(
-                f"ingest zmq_send_timeout_ms must be >= 0, got "
-                f"{self.zmq_send_timeout_ms}",
-                kind="bad_option")
-        if self.timeout_ms <= 0:
-            raise MocapError(
-                f"ingest timeout_ms must be positive, got "
-                f"{self.timeout_ms}",
-                kind="bad_option")
-        if self.device_index < 0:
-            raise MocapError(
-                f"ingest device_index must be >= 0, got "
-                f"{self.device_index}",
-                kind="bad_option")
+                f"{self.zmq_mode!r}")
+        if isinstance(self.zmq_send_timeout_ms, bool) \
+                or not isinstance(self.zmq_send_timeout_ms, int) \
+                or self.zmq_send_timeout_ms < 0:
+            raise bad(
+                "ingest zmq_send_timeout_ms must be an integer "
+                ">= 0 (0 is a real no-wait)")
+        if isinstance(self.timeout_ms, bool) or not isinstance(
+                self.timeout_ms, int) or self.timeout_ms <= 0:
+            raise bad(
+                "ingest timeout_ms must be a positive integer")
+        if isinstance(self.device_index, bool) or not isinstance(
+                self.device_index, int) or self.device_index < 0:
+            raise bad(
+                "ingest device_index must be an integer >= 0 "
+                "(0 is the first device)")
 
 
 @dataclass
@@ -448,25 +473,35 @@ class FileKinectSource(CaptureSource):
     name = "file"
 
     def __init__(self, directory: str | Path) -> None:
-        root = Path(directory).expanduser()
-        calib_path = root / "calibration.json"
-        if not calib_path.exists():
+        if not isinstance(directory, (str, os.PathLike)) \
+                or not str(directory).strip():
             raise MocapError(
-                f"no Kinect calibration fixture at {calib_path}",
+                "recorded-frames directory must be a path string",
+                kind="missing_fixture")
+        root = Path(directory).expanduser()
+        if root.exists() and not root.is_dir():
+            raise MocapError(
+                "recorded-frames path is not a directory",
+                kind="missing_fixture")
+        calib_path = root / "calibration.json"
+        if not calib_path.is_file():
+            raise MocapError(
+                "no Kinect calibration fixture in that directory",
                 kind="missing_fixture")
         try:
             self._calibration = parse_raw_calibration(
                 calib_path.read_text(encoding="utf-8"))
-        except (ValueError, KinectError) as exc:
+        except (ValueError, KinectError, OSError,
+                UnicodeDecodeError) as exc:
             raise MocapError(
-                f"fixture calibration is unreadable: {exc}",
+                "fixture calibration is unreadable",
                 kind="bad_fixture") from exc
         frames = sorted(root.glob("depth_frame_*.raw"))
         if not frames:
             single = root / "depth_nfov_640x576.raw"
-            if not single.exists():
+            if not single.is_file():
                 raise MocapError(
-                    f"no Kinect depth fixture at {single}",
+                    "no Kinect depth fixture in that directory",
                     kind="missing_fixture")
             frames = [single]
         self._directory = root
@@ -573,13 +608,20 @@ def open_source(name: str, options: IngestOptions, *,
     vendored recorded frame), ``file`` (a directory of recorded
     frames — ``source_dir`` required). Anything else is refused
     by name."""
-    key = (name or "").strip().lower()
+    if not isinstance(options, IngestOptions):
+        raise MocapError("ingest options are required",
+                         kind="bad_option")
+    options.validate()
+    if source_dir and not isinstance(source_dir, (str, os.PathLike)):
+        raise MocapError("source_dir must be a path string",
+                         kind="missing_source_dir")
+    key = name.strip().lower() if isinstance(name, str) else ""
     if key == "live":
         return LiveKinectSource(options)
     if key == "fixture":
         return FileKinectSource(source_dir or str(_FIXTURES))
     if key == "file":
-        if not (source_dir or "").strip():
+        if not str(source_dir or "").strip():
             raise MocapError(
                 "the file source needs a directory of recorded "
                 "frames (sources=[dir])",
@@ -702,7 +744,15 @@ class IngestSession:
                  options: IngestOptions, *,
                  store: MocapStateStore | None = None,
                  name: str = "default") -> None:
+        if not isinstance(options, IngestOptions):
+            raise MocapError("ingest options are required",
+                             kind="bad_option")
         options.validate()
+        if not isinstance(name, str) or not name.strip():
+            raise MocapError(
+                "ingest session name must be a non-empty string",
+                kind="bad_session")
+        name = name.strip()
         if options.publish_store and store is None:
             raise MocapError(
                 "ingest with publish_store needs a mocap store",
@@ -881,9 +931,11 @@ class IngestSession:
         """``frames`` synchronous ticks — the testable path and
         the CLI's one-shot shape. Refused while the session is
         running."""
-        if frames < 1:
+        if isinstance(frames, bool) or not isinstance(frames, int) \
+                or frames < 1:
             raise MocapError(
-                f"ingest run needs at least 1 frame, got {frames}",
+                "ingest run needs an integer frame count >= 1 "
+                "(0 is refused, never silently 1)",
                 kind="bad_option")
         return [self.tick() for _ in range(frames)]
 
@@ -935,6 +987,11 @@ def open_session(name: str, source: CaptureSource,
                  store: MocapStateStore | None = None) -> IngestSession:
     """Create a session under ``name``. A live session with the
     same name is refused — stop and drop it first."""
+    if not isinstance(name, str) or not name.strip():
+        raise MocapError(
+            "ingest session name must be a non-empty string",
+            kind="bad_session")
+    name = name.strip()
     with _SESSIONS_LOCK:
         if name in _SESSIONS:
             raise MocapError(
@@ -946,8 +1003,20 @@ def open_session(name: str, source: CaptureSource,
         return session
 
 
+def has_session(name: Any) -> bool:
+    """Whether a session exists — checked before a source is
+    opened, so a duplicate start never opens a device."""
+    with _SESSIONS_LOCK:
+        return isinstance(name, str) and name.strip() in _SESSIONS
+
+
 def get_session(name: str) -> IngestSession:
     """A live session by name, or a refusal naming it."""
+    if not isinstance(name, str) or not name.strip():
+        raise MocapError(
+            "ingest session name must be a non-empty string",
+            kind="bad_session")
+    name = name.strip()
     with _SESSIONS_LOCK:
         try:
             return _SESSIONS[name]
@@ -968,8 +1037,8 @@ def drop_session(name: str) -> dict[str, Any]:
     session = get_session(name)
     status = session.stop()
     with _SESSIONS_LOCK:
-        _SESSIONS.pop(name, None)
-    return {"ok": True, "name": name, "status": status}
+        _SESSIONS.pop(name.strip(), None)
+    return {"ok": True, "name": name.strip(), "status": status}
 
 
 def publish_one_frame(store: MocapStateStore | None,
@@ -978,6 +1047,14 @@ def publish_one_frame(store: MocapStateStore | None,
     """One frame from a source, no session: open the source,
     convert, publish to the store and/or ZeroMQ, close. The
     one-shot path the tool and the CLI share."""
+    if not isinstance(options, IngestOptions):
+        raise MocapError("ingest options are required",
+                         kind="bad_option")
+    options.validate()
+    if options.publish_store and store is None:
+        raise MocapError(
+            "ingest with publish_store needs a mocap store",
+            kind="no_store")
     source = open_source(source_name, options, source_dir=source_dir)
     try:
         session = IngestSession(source, options, store=store)

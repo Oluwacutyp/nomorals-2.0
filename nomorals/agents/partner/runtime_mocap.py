@@ -21,6 +21,11 @@ class RuntimeMocapMixin:
         """Motion capture and the VTuber rig, live from any chat.
 
         /mocap status                             store channels + engines
+        /mocap channels                           channels, paged plain words
+        /mocap engines                            router engines
+        /mocap subscribers                        who is watching
+        /mocap home                               where Devon's files live
+        /mocap actions                            every mocap action
         /mocap rig list                           loaded rig sessions
         /mocap rig load [name]                    load a rig (default rig)
         /mocap rig status [name]                  a session's rig + remap
@@ -61,11 +66,16 @@ class RuntimeMocapMixin:
         parts = (tail or "").split()
         if not parts:
             return self._control_mocap_help()
-        if parts[0] == "status":
-            return ("mocap channels: "
-                    + ", ".join(_STORE.channels())
-                    + " | engines: "
-                    + ", ".join(e["name"] for e in _STORE.engines()))
+        verb0 = parts[0].lower()
+        if verb0 in ("channels", "engines", "subscribers",
+                     "home", "actions"):
+            from ...tools.mocap import mocap_query
+            result = mocap_query(verb0, limit=100)
+            return result.get("reply") or "mocap: done"
+        if verb0 == "status":
+            from ...tools.mocap import mocap_query
+            result = mocap_query("status")
+            return result.get("reply") or "mocap: done"
         if parts[0] == "ingest":
             return self._control_mocap_ingest(parts[1:])
         if parts[0] == "mvn":
@@ -116,16 +126,34 @@ class RuntimeMocapMixin:
                                 "blendshapes" in raw
                                 or "viseme" in raw
                                 or "text" in raw):
+                            laughter = raw.get("laughter") or 0.0
+                            if isinstance(laughter, bool) or not \
+                                    isinstance(laughter,
+                                               (int, float)):
+                                return ("pose face laughter must "
+                                        "be a number")
                             face = FaceInput(
                                 blendshapes=raw.get("blendshapes"),
                                 viseme=raw.get("viseme"),
                                 text=raw.get("text"),
-                                laughter=float(
-                                    raw.get("laughter") or 0.0))
+                                laughter=float(laughter))
                         elif isinstance(raw, dict):
-                            frame = SkeletonFrame(values={
-                                str(k): tuple(float(v) for v in vals)
-                                for k, vals in raw.items()})
+                            values = {}
+                            for k, vals in raw.items():
+                                if isinstance(vals, (str, bytes)) \
+                                        or not isinstance(
+                                            vals, (list, tuple)) \
+                                        or any(
+                                            isinstance(v, bool)
+                                            or not isinstance(
+                                                v, (int, float))
+                                            for v in vals):
+                                    return ("pose frame values "
+                                            "must be numbers per "
+                                            "joint")
+                                values[str(k)] = tuple(
+                                    float(v) for v in vals)
+                            frame = SkeletonFrame(values=values)
                 pose = session.drive_frame(frame, face)
                 return (f"pose f:{pose.seq} viseme {pose.viseme} "
                         f"mouth={tuple(round(v, 2) for v in pose.mouth)}"
@@ -277,7 +305,8 @@ class RuntimeMocapMixin:
 
     def _control_mocap_help(self) -> str:
         return (
-            "/mocap status | rig list | rig load [name] | "
+            "/mocap status | channels | engines | subscribers | "
+            "home | actions | rig list | rig load [name] | "
             "rig status [name] | rig pose [name] [frame JSON] | "
             "rig render [name] | rig drive <bvh> [text] | "
             "rig export <bvh> [text] | ingest start [live|fixture] "
@@ -409,6 +438,9 @@ class RuntimeMocapMixin:
                 tags: dict[str, str] = {}
                 for token in rest[1:]:
                     if token.startswith("tag="):
+                        if "=" not in token[4:]:
+                            return ("kinect record tag needs "
+                                    "tag=KEY=VALUE")
                         key, value = token[4:].split("=", 1)
                         tags[key.strip()] = value
                 params = {"frames": int(kv.get("frames") or 30),

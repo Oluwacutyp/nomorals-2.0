@@ -1205,17 +1205,22 @@ def read_pcap(path: str | Path, *,
                                                  dict[str, int]]:
     """Read a legacy pcap file from disk. A missing file is
     refused by name."""
+    if not isinstance(path, (str, Path)) or not str(path).strip():
+        raise _mvn_error("pcap path must be a path string",
+                         kind="missing_pcap")
     target = Path(path).expanduser()
-    if not target.exists():
-        raise _mvn_error(f"no pcap file at {target}",
+    if target.is_dir():
+        raise _mvn_error("that pcap path is a directory",
+                         kind="bad_pcap")
+    if not target.is_file():
+        raise _mvn_error("no pcap file at that path",
                          kind="missing_pcap")
     try:
         data = target.read_bytes()
     except OSError as exc:
         raise _mvn_error(
-            f"pcap file at {target} is unreadable: {exc}",
-            kind="bad_pcap") from exc
-    return iter_pcap(data, where=where or str(target))
+            "pcap file is unreadable", kind="bad_pcap") from exc
+    return iter_pcap(data, where=where or "pcap")
 
 
 # -- datagram assembly --------------------------------------------
@@ -1327,8 +1332,17 @@ def list_sessions() -> list[dict[str, Any]]:
     return [session.to_dict() for session in _SESSIONS.values()]
 
 
+def has_session(name: Any) -> bool:
+    return isinstance(name, str) and name.strip() in _SESSIONS
+
+
 def get_session(name: str) -> MvnSession:
     """One session by name — refused by name when unknown."""
+    if not isinstance(name, str) or not name.strip():
+        raise _mvn_error(
+            "MVN session name must be a non-empty string",
+            kind="bad_session")
+    name = name.strip()
     try:
         return _SESSIONS[name]
     except KeyError as exc:
@@ -1344,14 +1358,40 @@ def stop_session(name: str) -> dict[str, Any]:
     stop = getattr(session, "_stop", None)
     if callable(stop):
         stop()
-    return _SESSIONS.pop(name).to_dict()
+    return _SESSIONS.pop(name.strip()).to_dict()
+
+
+def _check_new_session(name: Any) -> str:
+    """Validate a session name and its absence BEFORE any socket
+    is bound or file read — a duplicate start leaks nothing."""
+    if not isinstance(name, str) or not name.strip():
+        raise _mvn_error(
+            "MVN session name must be a non-empty string",
+            kind="bad_session")
+    name = name.strip()
+    if name in _SESSIONS:
+        raise _mvn_error(
+            f"MVN session {name!r} already exists",
+            kind="duplicate_session")
+    return name
+
+
+def _host_port(host: Any, port: Any) -> tuple[str, int]:
+    if not isinstance(host, str) or not host.strip() \
+            or any(c.isspace() for c in host.strip()):
+        raise _mvn_error("host must be a host name or address",
+                         kind="bad_option")
+    if isinstance(port, bool) or not isinstance(port, int) \
+            or port < 1 or port > 65535:
+        raise _mvn_error(
+            "port must be an integer 1..65535 (0 is refused — "
+            "an MVN target needs a real port)", kind="bad_option")
+    return host.strip(), port
 
 
 def _new_session(name: str, kind: str, target: str) -> MvnSession:
-    if not name:
-        raise _mvn_error("MVN session name must not be empty",
-                         kind="bad_session")
-    if name in _SESSIONS:
+    name = _check_new_session(name)
+    if False:
         raise _mvn_error(
             f"MVN session {name!r} already exists",
             kind="duplicate_session")
@@ -1558,6 +1598,11 @@ def start_receiver(name: str, store: MocapStateStore, *,
     that cannot bind refuses by name and no session is kept.
     ``legacy`` names segments by the spec's 23-segment table
     for old captures instead of the 2022 wire order."""
+    name = _check_new_session(name)
+    host, port = _host_port(host, port)
+    if not isinstance(legacy, bool):
+        raise _mvn_error("legacy must be true or false",
+                         kind="bad_option")
     factory = socket_factory or _make_udp_socket
     try:
         sock = factory(host, port)
@@ -1567,8 +1612,15 @@ def start_receiver(name: str, store: MocapStateStore, *,
         raise _mvn_error(
             f"cannot bind UDP {host}:{port} for MVN: {exc}",
             kind="udp_unavailable") from exc
-    session = _new_session(name, "receiver", f"udp://{host}:{port}")
-    receiver = MvnReceiver(store, engine=engine, legacy=legacy)
+    try:
+        session = _new_session(name, "receiver",
+                               f"udp://{host}:{port}")
+        receiver = MvnReceiver(store, engine=engine, legacy=legacy)
+    except BaseException:
+        with suppress(OSError):
+            sock.close()
+        _SESSIONS.pop(name, None)
+        raise
     session.counts = receiver.counts
     stop_event = threading.Event()
 
@@ -1618,8 +1670,21 @@ class MvnSender:
                  avatar_id: int = 0,
                  name_map: dict[str, str] | None = None,
                  table: MvnNameTable | None = None) -> None:
+        if isinstance(avatar_id, bool) or not isinstance(
+                avatar_id, int) or avatar_id < 0 or avatar_id > 255:
+            raise _mvn_error(
+                "avatar_id must be an integer 0..255",
+                kind="bad_option")
+        if name_map is not None and (
+                not isinstance(name_map, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str)
+                    for k, v in name_map.items())):
+            raise _mvn_error(
+                "name_map must map joint names to MVN names",
+                kind="bad_option")
         self.store = store
         self._send = send
+        self.target: tuple[str, int] | None = None
         self.engine = engine
         self.channel = channel
         self.avatar_id = avatar_id
@@ -1638,7 +1703,17 @@ class MvnSender:
 
     def send_frame(self, host: str,
                    port: int = MVN_DEFAULT_PORT) -> dict[str, Any]:
-        """Send the latest store frame as one ``02`` datagram."""
+        """Send the latest store frame as one ``02`` datagram.
+        The socket is connected to the session target — asking
+        for a different host/port is refused by name instead of
+        silently sending to the old target."""
+        host, port = _host_port(host, port)
+        if self.target is not None and (host, port) != self.target:
+            raise _mvn_error(
+                f"MVN sender is connected to "
+                f"{self.target[0]}:{self.target[1]} — stop it "
+                f"and start a new sender for {host}:{port}",
+                kind="target_mismatch")
         try:
             view = self.store.read(self.channel)
         except MocapError as exc:
@@ -1702,6 +1777,14 @@ def start_sender(name: str, store: MocapStateStore, *,
     ``host:port``. Sending itself happens through
     :meth:`MvnSender.send_frame` (tool/CLI/chat call it per
     frame). A socket that cannot be made refuses by name."""
+    name = _check_new_session(name)
+    host, port = _host_port(host, port)
+    avatar = kwargs.get("avatar_id", 0)
+    if isinstance(avatar, bool) or not isinstance(avatar, int) \
+            or avatar < 0 or avatar > 255:
+        raise _mvn_error(
+            "avatar_id must be an integer 0..255",
+            kind="bad_option")
     if socket_factory is None:
         def _default() -> socket.socket:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1726,9 +1809,17 @@ def start_sender(name: str, store: MocapStateStore, *,
     def _send(data: bytes, _addr: tuple[str, int]) -> None:
         sock.send(data)
 
-    session = _new_session(name, "sender", f"udp://{host}:{port}")
-    sender = MvnSender(store, send=_send, **kwargs)
+    try:
+        session = _new_session(name, "sender",
+                               f"udp://{host}:{port}")
+        sender = MvnSender(store, send=_send, **kwargs)
+    except BaseException:
+        with suppress(OSError):
+            sock.close()
+        _SESSIONS.pop(name, None)
+        raise
     session.counts = sender.counts
+    sender.target = (host, port)
 
     def _stop() -> None:
         with suppress(OSError):
@@ -1754,6 +1845,15 @@ class MvnReplayer:
                  port: int = MVN_DEFAULT_PORT,
                  pace_ms: float = 5.0,
                  loop_gap_ms: float = 500.0) -> None:
+        host, port = _host_port(host, port)
+        for label, value in (("pace_ms", pace_ms),
+                             ("loop_gap_ms", loop_gap_ms)):
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float)) \
+                    or not math.isfinite(value) or value < 0:
+                raise _mvn_error(
+                    f"{label} must be a number >= 0 (0 is a "
+                    "real no-wait)", kind="bad_option")
         self.pcap_path = str(pcap_path)
         self._send = send
         self.host = host
@@ -1769,8 +1869,7 @@ class MvnReplayer:
                           for packet in self._packets]
         if not self._payloads:
             raise _mvn_error(
-                f"pcap {pcap_path} holds no UDP payloads",
-                kind="empty_pcap")
+                "pcap holds no UDP payloads", kind="empty_pcap")
 
     @property
     def pcap_counts(self) -> dict[str, int]:
@@ -1821,6 +1920,16 @@ def start_replayer(name: str, pcap_path: str | Path, *,
     packets to ``host:port``, looping. Returns the session. A
     socket that cannot be made, or an empty pcap, refuses by
     name and no session is kept."""
+    name = _check_new_session(name)
+    host, port = _host_port(host, port)
+    for label, value in (("pace_ms", pace_ms),
+                         ("loop_gap_ms", loop_gap_ms)):
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            raise _mvn_error(
+                f"{label} must be a number >= 0 (0 is a real "
+                "no-wait)", kind="bad_option")
     if socket_factory is None:
         def _default() -> socket.socket:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1845,11 +1954,17 @@ def start_replayer(name: str, pcap_path: str | Path, *,
     def _send(data: bytes, _addr: tuple[str, int]) -> None:
         sock.send(data)
 
-    replayer = MvnReplayer(
-        pcap_path, send=_send, host=host, port=port,
-        pace_ms=pace_ms, loop_gap_ms=loop_gap_ms)
-    session = _new_session(
-        name, "replayer", f"udp://{host}:{port} <- {pcap_path}")
+    try:
+        replayer = MvnReplayer(
+            pcap_path, send=_send, host=host, port=port,
+            pace_ms=pace_ms, loop_gap_ms=loop_gap_ms)
+        session = _new_session(
+            name, "replayer", f"udp://{host}:{port} <- {pcap_path}")
+    except BaseException:
+        with suppress(OSError):
+            sock.close()
+        _SESSIONS.pop(name, None)
+        raise
     session.counts = replayer.counts
 
     thread = threading.Thread(target=replayer.run_loop,

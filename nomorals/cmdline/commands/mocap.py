@@ -47,11 +47,20 @@ def _cmd_mocap(args: argparse.Namespace, context: Any) -> int:
     if action == "kinect":
         return _cmd_mocap_kinect(args, context)
     if action == "status":
-        from ...tools.mocap import _STORE
-        return _out(args, {
-            "channels": _STORE.channels(),
-            "engines": [e["name"] for e in _STORE.engines()],
-        })
+        from ...tools.mocap import mocap_query
+        result = mocap_query("status", context=context)
+        if not result.get("ok"):
+            print(f"status failed: {result.get('error')}",
+                  file=sys.stderr)
+            return 1
+        if getattr(args, "json", False):
+            return _out(args, {
+                "channels": result["channels"],
+                "engines": [e["name"]
+                            for e in result["engines"]],
+            })
+        print(result["reply"])
+        return 0
     print(f"unknown mocap action: {action}", file=sys.stderr)
     return 2
 
@@ -82,6 +91,7 @@ def _cmd_mocap_ingest(args: argparse.Namespace, context: Any) -> int:
     from ...media.mocap.ingest import (
         drop_session,
         get_session,
+        has_session,
         list_sessions,
         open_session,
         open_source,
@@ -109,6 +119,10 @@ def _cmd_mocap_ingest(args: argparse.Namespace, context: Any) -> int:
             return _out(args, {"session": name,
                                "receipts": session.run(args.frames)})
         if verb == "start":
+            if has_session(name):
+                print(f"ingest session {name!r} already exists "
+                      "— stop and drop it first", file=sys.stderr)
+                return 1
             options = _ingest_options(args)
             src = open_source(args.source, options,
                               source_dir=(args.dir or ""))
@@ -118,11 +132,19 @@ def _cmd_mocap_ingest(args: argparse.Namespace, context: Any) -> int:
             except Exception:
                 src.close()
                 raise
+            try:
+                started = session.start()
+            except Exception:
+                drop_session(name)
+                raise
             return _out(args, dict({"name": name, "ok": True},
-                                   **session.start()))
+                                   **started))
     except MocapError as exc:
         print(f"ingest: {exc}", file=sys.stderr)
         return 1
+    except (ValueError, TypeError) as exc:
+        print(f"ingest: {exc}", file=sys.stderr)
+        return 2
     except Exception as exc:  # noqa: BLE001 - CLI reports, never dies
         print(f"ingest failed: {exc}", file=sys.stderr)
         return 1
@@ -180,9 +202,21 @@ def _cmd_mocap_rig(args: argparse.Namespace, context: Any) -> int:
                         print("--frame must be {joint: [values]}",
                               file=sys.stderr)
                         return 2
-                    frame = SkeletonFrame(values={
-                        str(k): tuple(float(v) for v in vals)
-                        for k, vals in raw.items()})
+                    values = {}
+                    for k, vals in raw.items():
+                        if isinstance(vals, (str, bytes)) or not \
+                                isinstance(vals, (list, tuple)) \
+                                or any(isinstance(v, bool)
+                                       or not isinstance(
+                                           v, (int, float))
+                                       for v in vals):
+                            print("--frame values must be "
+                                  "numbers per joint",
+                                  file=sys.stderr)
+                            return 2
+                        values[str(k)] = tuple(
+                            float(v) for v in vals)
+                    frame = SkeletonFrame(values=values)
                 pose = session.drive_frame(frame, face)
             return _out(args, dict({"session": name},
                                    **pose.to_dict()))
@@ -191,16 +225,21 @@ def _cmd_mocap_rig(args: argparse.Namespace, context: Any) -> int:
                 print("rig render needs --out <path.png>",
                       file=sys.stderr)
                 return 2
-            pose = session.drive_frame(None)
-            rgb = session.render_frame(pose)
-            target = Path(args.out).expanduser().resolve()
-            target.parent.mkdir(parents=True, exist_ok=True)
+            target = Path(args.out).expanduser()
+            if target.is_symlink() or target.is_dir():
+                print("refusing to render through a symlink or "
+                      "onto a directory", file=sys.stderr)
+                return 2
             try:
                 from PIL import Image
             except ImportError as exc:
                 print(f"rig rendering needs Pillow: {exc}",
                       file=sys.stderr)
                 return 1
+            pose = session.drive_frame(None)
+            rgb = session.render_frame(pose)
+            target = target.resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
             Image.frombytes("RGB", (session.width, session.height),
                             rgb).save(target)
             return _out(args, {"path": str(target),
@@ -237,6 +276,9 @@ def _cmd_mocap_rig(args: argparse.Namespace, context: Any) -> int:
     except RigError as exc:
         print(f"rig: {exc}", file=sys.stderr)
         return 1
+    except (ValueError, TypeError) as exc:
+        print(f"rig: {exc}", file=sys.stderr)
+        return 2
     print(f"unknown mocap rig verb: {verb}", file=sys.stderr)
     return 2
 
@@ -249,7 +291,9 @@ def _cmd_mocap_mvn(args: argparse.Namespace, context: Any) -> int:
     verb = args.mocap_mvn_verb
     name = (getattr(args, "session", "") or "").strip() or "default"
     host = (getattr(args, "host", "") or "").strip()
-    port = getattr(args, "port", 0) or MVN_DEFAULT_PORT
+    port = getattr(args, "port", None)
+    if port is None:
+        port = MVN_DEFAULT_PORT
     try:
         from ...tools.mocap import _mvn_action
         params: dict[str, Any] = {}
@@ -260,7 +304,8 @@ def _cmd_mocap_mvn(args: argparse.Namespace, context: Any) -> int:
                 "mvn_listen", name, params, []))
         if verb == "send":
             params = {"host": host or "127.0.0.1", "port": port,
-                      "avatar_id": int(args.avatar or 0)}
+                      "avatar_id": int(args.avatar)
+                      if args.avatar is not None else 0}
             return _out(args, _mvn_action(
                 "mvn_send", name, params, []))
         if verb == "replay":
@@ -269,8 +314,10 @@ def _cmd_mocap_mvn(args: argparse.Namespace, context: Any) -> int:
                       file=sys.stderr)
                 return 2
             params = {"host": host or "127.0.0.1", "port": port,
-                      "pace_ms": float(args.pace or 5.0),
-                      "loop_gap_ms": float(args.loop_gap or 500.0)}
+                      "pace_ms": float(args.pace)
+                      if args.pace is not None else 5.0,
+                      "loop_gap_ms": float(args.loop_gap)
+                      if args.loop_gap is not None else 500.0}
             return _out(args, _mvn_action(
                 "mvn_replay", name, params, [args.pcap]))
         if verb == "stop":
@@ -290,6 +337,9 @@ def _cmd_mocap_mvn(args: argparse.Namespace, context: Any) -> int:
     except MocapError as exc:
         print(f"mvn: {exc}", file=sys.stderr)
         return 1
+    except (ValueError, TypeError) as exc:
+        print(f"mvn: {exc}", file=sys.stderr)
+        return 2
     except OSError as exc:
         print(f"mvn: {exc}", file=sys.stderr)
         return 1
@@ -314,9 +364,12 @@ def _cmd_mocap_kinect(args: argparse.Namespace, context: Any) -> int:
                     return 2
                 key, value = raw.split("=", 1)
                 tags[key.strip()] = value
-            params = {"frames": int(args.frames or 0),
-                      "device_index": int(args.device or 0),
-                      "timeout_ms": int(args.timeout_ms or 1000),
+            params = {"frames": int(args.frames)
+                      if args.frames is not None else 30,
+                      "device_index": int(args.device)
+                      if args.device is not None else 0,
+                      "timeout_ms": int(args.timeout_ms)
+                      if args.timeout_ms is not None else 1000,
                       "imu": not args.no_imu, "tags": tags,
                       "color_format": args.color_format,
                       "color_resolution": args.color_resolution,
@@ -326,7 +379,8 @@ def _cmd_mocap_kinect(args: argparse.Namespace, context: Any) -> int:
                 "kinect_record", "", params, [], args.out))
         if verb == "playback":
             params = {"op": args.op,
-                      "count": int(args.count or 0),
+                      "count": int(args.count)
+                      if args.count is not None else 5,
                       "direction": args.direction,
                       "origin": args.origin,
                       "name": args.name, "track": args.track}
@@ -375,8 +429,25 @@ def _face_arg(args: argparse.Namespace) -> FaceInput | None:
         print(f"--face has unknown keys: {', '.join(unknown)}",
               file=sys.stderr)
         raise SystemExit(2)
+    for key in ("openness", "centroid", "laughter"):
+        value = raw.get(key)
+        if value is not None and (isinstance(value, bool)
+                                  or not isinstance(
+                                      value, (int, float))):
+            print(f"--face {key} must be a number",
+                  file=sys.stderr)
+            raise SystemExit(2)
+    blend = raw.get("blendshapes")
+    if blend is not None and (not isinstance(blend, dict)
+                              or not all(
+            isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            for v in blend.values())):
+        print("--face blendshapes must map names to numbers",
+              file=sys.stderr)
+        raise SystemExit(2)
     return FaceInput(
-        blendshapes=raw.get("blendshapes"),
+        blendshapes=blend,
         viseme=raw.get("viseme"),
         text=raw.get("text"),
         openness=raw.get("openness"),

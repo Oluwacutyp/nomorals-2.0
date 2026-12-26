@@ -16,7 +16,9 @@ they are the tips of the hierarchy.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from typing import Any
 
 from .errors import MocapError
 
@@ -49,12 +51,39 @@ class Joint:
     is_end_site: bool = False
 
     def __post_init__(self) -> None:
-        if not self.name:
-            raise MocapError("joint name must not be empty",
-                             kind="bad_skeleton")
-        if len(self.offset) != 3:
+        if not isinstance(self.name, str) or not self.name.strip() \
+                or any(c.isspace() or c in "{}" for c in self.name) \
+                and self.name != "End Site":
             raise MocapError(
-                f"joint {self.name!r} offset must have 3 values",
+                "joint name must be one non-empty word",
+                kind="bad_skeleton")
+        if isinstance(self.offset, (str, bytes)) or not isinstance(
+                self.offset, (list, tuple)) \
+                or len(self.offset) != 3 or any(
+                    isinstance(v, bool)
+                    or not isinstance(v, (int, float))
+                    or not math.isfinite(v) for v in self.offset):
+            raise MocapError(
+                f"joint {self.name!r} offset must have 3 finite "
+                "numbers", kind="bad_skeleton")
+        self.offset = tuple(float(v) for v in self.offset)
+        if isinstance(self.channels, (str, bytes)) or not isinstance(
+                self.channels, (list, tuple)) or any(
+                    not isinstance(c, str) or not c.strip()
+                    for c in self.channels):
+            raise MocapError(
+                f"joint {self.name!r} channels must be a list of "
+                "names — a bare string is never char-split",
+                kind="bad_skeleton")
+        self.channels = tuple(c.strip() for c in self.channels)
+        if not isinstance(self.children, list) or any(
+                not isinstance(c, Joint) for c in self.children):
+            raise MocapError(
+                f"joint {self.name!r} children must be joints",
+                kind="bad_skeleton")
+        if not isinstance(self.is_end_site, bool):
+            raise MocapError(
+                "is_end_site must be true or false",
                 kind="bad_skeleton")
         if self.is_end_site and self.channels:
             raise MocapError(
@@ -70,9 +99,23 @@ class Skeleton:
     frame_time: float = 1.0 / 30.0
 
     def __post_init__(self) -> None:
-        if self.frame_time <= 0:
-            raise MocapError("frame_time must be positive",
+        if not isinstance(self.root, Joint):
+            raise MocapError("skeleton root must be a joint",
                              kind="bad_skeleton")
+        if isinstance(self.frame_time, bool) or not isinstance(
+                self.frame_time, (int, float)) \
+                or not math.isfinite(self.frame_time) \
+                or self.frame_time <= 0:
+            raise MocapError(
+                "frame_time must be a positive finite number",
+                kind="bad_skeleton")
+        self.frame_time = float(self.frame_time)
+        names = [j.name for j in hierarchy_joints(self)
+                 if not j.is_end_site]
+        if len(names) != len(set(names)):
+            raise MocapError(
+                "skeleton joint names must be unique — a duplicate "
+                "collapses frames", kind="bad_skeleton")
 
 
 @dataclass
@@ -115,27 +158,36 @@ def skeleton_to_dict(skeleton: Skeleton) -> dict:
 def skeleton_from_dict(data: dict) -> Skeleton:
     """Rebuild a skeleton from :func:`skeleton_to_dict` output."""
 
-    def joint_from(node: dict) -> Joint:
+    def joint_from(node: Any) -> Joint:
+        if not isinstance(node, dict):
+            raise MocapError("skeleton joint must be an object",
+                             kind="bad_skeleton")
+        children = node.get("children", [])
+        if not isinstance(children, list):
+            raise MocapError(
+                "skeleton children must be a list",
+                kind="bad_skeleton")
         return Joint(
-            name=node["name"],
-            offset=tuple(float(v) for v in node["offset"]),
-            channels=tuple(node["channels"]),
-            children=[joint_from(child)
-                      for child in node.get("children", [])],
-            is_end_site=bool(node.get("is_end_site", False)),
+            name=node.get("name"),
+            offset=node.get("offset"),
+            channels=node.get("channels", ()),
+            children=[joint_from(child) for child in children],
+            is_end_site=node.get("is_end_site", False),
         )
 
-    try:
-        return Skeleton(root=joint_from(data["root"]),
-                        frame_time=float(data["frame_time"]))
-    except (KeyError, TypeError, ValueError) as exc:
-        raise MocapError(
-            f"skeleton data is malformed: {exc}",
-            kind="bad_skeleton") from exc
+    if not isinstance(data, dict) or "root" not in data:
+        raise MocapError("skeleton data is malformed",
+                         kind="bad_skeleton")
+    return Skeleton(root=joint_from(data["root"]),
+                    frame_time=data.get("frame_time", 1.0 / 30.0))
 
 
 def _check_frame(skeleton: Skeleton, frame: SkeletonFrame,
                  index: int) -> None:
+    if not isinstance(frame, SkeletonFrame) or not isinstance(
+            frame.values, dict):
+        raise MocapError(f"frame {index} is malformed",
+                         kind="bad_frame")
     for joint in hierarchy_joints(skeleton):
         if not joint.channels:
             continue
@@ -144,16 +196,28 @@ def _check_frame(skeleton: Skeleton, frame: SkeletonFrame,
             raise MocapError(
                 f"frame {index} has no values for joint "
                 f"{joint.name!r}", kind="bad_frame")
-        if len(values) != len(joint.channels):
+        if isinstance(values, (str, bytes)) or not isinstance(
+                values, (list, tuple)) \
+                or len(values) != len(joint.channels) or any(
+                    isinstance(v, bool)
+                    or not isinstance(v, (int, float))
+                    or not math.isfinite(v) for v in values):
             raise MocapError(
                 f"frame {index} joint {joint.name!r} needs "
-                f"{len(joint.channels)} values, got {len(values)}",
+                f"{len(joint.channels)} finite numbers",
                 kind="bad_frame")
 
 
 def write_bvh(skeleton: Skeleton,
               frames: list[SkeletonFrame]) -> str:
     """Serialise a skeleton and its frames as BVH text."""
+    if not isinstance(skeleton, Skeleton):
+        raise MocapError("write_bvh needs a skeleton",
+                         kind="bad_skeleton")
+    if isinstance(frames, (str, bytes)) or not isinstance(
+            frames, (list, tuple)):
+        raise MocapError("write_bvh frames must be a list",
+                         kind="bad_frame")
     for index, frame in enumerate(frames):
         _check_frame(skeleton, frame, index)
     lines: list[str] = ["HIERARCHY"]
@@ -239,11 +303,24 @@ class _Parser:
     def number(self) -> float:
         token = self.take()
         try:
-            return float(token)
+            value = float(token)
         except ValueError as exc:
             raise MocapError(
                 f"expected a number in BVH text, got {token!r}",
                 kind="bad_bvh") from exc
+        if not math.isfinite(value):
+            raise MocapError(
+                f"BVH number must be finite, got {token!r}",
+                kind="bad_bvh")
+        return value
+
+    def count(self, what: str) -> int:
+        value = self.number()
+        if value != int(value) or value < 0:
+            raise MocapError(
+                f"BVH {what} must be an integer >= 0",
+                kind="bad_bvh")
+        return int(value)
 
     def joint(self, kind: str) -> Joint:
         # An End Site carries no name in BVH text — "End Site {"
@@ -256,7 +333,7 @@ class _Parser:
         children: list[Joint] = []
         if kind != "End Site" and self.peek() == "CHANNELS":
             self.take()
-            count = int(self.number())
+            count = self.count("channel count")
             channels = tuple(self.take() for _ in range(count))
         while self.peek() != "}":
             token = self.peek()
@@ -289,10 +366,13 @@ class _Parser:
     def motion(self, skeleton: Skeleton) -> list[SkeletonFrame]:
         self.take("MOTION")
         self.take("Frames:")
-        count = int(self.number())
+        count = self.count("frame count")
         self.take("Frame")
         self.take("Time:")
         frame_time = self.number()
+        if frame_time <= 0:
+            raise MocapError(
+                "BVH frame time must be positive", kind="bad_bvh")
         skeleton.frame_time = frame_time
         ordered = [joint for joint in hierarchy_joints(skeleton)
                    if joint.channels]
@@ -313,7 +393,7 @@ class _Parser:
 def parse_bvh(text: str) -> tuple[Skeleton, list[SkeletonFrame]]:
     """Parse BVH text into a skeleton and its frames. Malformed
     input is refused with the position named, never half-parsed."""
-    if not text or not text.strip():
+    if not isinstance(text, str) or not text.strip():
         raise MocapError("BVH text is empty", kind="bad_bvh")
     parser = _Parser(_tokenise(text))
     skeleton = parser.skeleton()
