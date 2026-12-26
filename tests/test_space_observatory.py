@@ -1189,7 +1189,56 @@ STELLAR_HOSTS = [
     "malformed",
 ]
 
+XRAY_FLUX_1DAY = [
+    {"time_tag": "2026-12-25T05:00:00Z", "satellite": 18,
+     "flux": 2.0e-6, "observed_flux": 2.1e-6,
+     "electron_correction": 1.0e-7,
+     "energy": "0.1-0.8nm"},
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 18,
+     "flux": 3.2e-6, "observed_flux": 3.3e-6,
+     "electron_correction": None,
+     "energy": "0.1-0.8nm"},
+    {"time_tag": "2026-12-26T05:00:00Z", "satellite": 18,
+     "flux": 1.5e-5, "observed_flux": None,
+     "electron_correction": 2.0e-7,
+     "energy": "0.1-0.8nm"},
+    {"time_tag": "2026-12-26T05:30:00Z", "satellite": 18,
+     "flux": 8.0e-8, "observed_flux": 8.0e-8,
+     "electron_correction": 1.0e-8,
+     "energy": "0.05-0.4nm"},
+    {"time_tag": "bad", "satellite": 18, "flux": None,
+     "energy": "0.1-0.8nm"},
+    "malformed",
+]
+NEAREST_PLANETS = [
+    {"pl_name": "Barnard c", "hostname": "Barnard's star",
+     "pl_orbper": 6.739, "pl_rade": None,
+     "pl_bmasse": 0.37, "sy_dist": 1.82655,
+     "disc_year": 2024},
+    {"pl_name": "Proxima Cen b", "hostname": "Proxima Cen",
+     "pl_orbper": 11.186, "pl_rade": None,
+     "pl_bmasse": 1.07, "sy_dist": 1.30119,
+     "disc_year": 2016},
+    "malformed",
+]
+SMALL_BODY_CLASS = {
+    "signature": {"source": "NASA/JPL SBDB Query API",
+                  "version": "1.0"},
+    "fields": ["full_name", "pdes", "class", "diameter"],
+    "data": [["  1566 Icarus (1949 MA)", "1566", "APO",
+              "1.0"],
+             ["  1620 Geographos (1951 RA)", "1620",
+              "APO", ""],
+             ["bad"]],
+    "count": 24811}
+
 def fetch(url):
+    if "primary/xrays-1-day" in url:
+        return XRAY_FLUX_1DAY
+    if "sy_dist" in url and "%3C" in url:
+        return NEAREST_PLANETS
+    if "sbdb_query.api" in url and "sb-class" in url:
+        return SMALL_BODY_CLASS
     if "/positions?" in url:
         return SATELLITE_POSITIONS
     if "satcat/records.php" in url and "GROUP=" in url:
@@ -5718,6 +5767,184 @@ class SpaceObservatorySuccessor28Tests(unittest.TestCase):
         for action in ("satellite_positions",
                        "satellite_catalog_group",
                        "stellar_hosts"):
+            self.assertIn("space." + action,
+                          graph["outputs"])
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+            self.assertIn(action,
+                          captured["parameters"]["action"])
+
+
+class SpaceObservatorySuccessor29Tests(unittest.TestCase):
+    """X-ray 1-day + nearest planets + SBDB class.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from SWPC GOES primary xrays-1-day,
+    exoplanetarchive pscomppars sy_dist<10 and
+    ssd-api sbdb_query sb-class=APO; injected
+    evidence must read injected_fixture, never live.
+    Same tool, same hosts, no keys, census delta
+    zero. GOES xray 3-day exceeds the sealed 1MB
+    rung cap live and is not claimed; cap not
+    raised. LL2 event upcoming returned HTTP 429
+    on probe; intermittent debt named, no UUID
+    guessed. TAP top-N ordering is not trusted:
+    nearest planets are sorted by distance here.
+    """
+
+    def test_xray_flux_1day(self):
+        out = call("xray_flux_1day", limit=3)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 5)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["max_flux_derived"], 1.5e-5)
+        self.assertEqual(out["energies_derived"],
+                         ["0.05-0.4nm", "0.1-0.8nm"])
+        self.assertIsNone(out["rows"][0]["observed_flux"])
+        self.assertIn("not declared here", out["note"])
+        self.assertIn("1MB rung", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_nearest_planets(self):
+        out = call("nearest_planets", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 2)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["nearest_derived"],
+                         "Proxima Cen b")
+        self.assertEqual(out["rows"][0]["planet_name"],
+                         "Proxima Cen b")
+        self.assertIsNone(out["rows"][0]["radius_earth"])
+        self.assertEqual(
+            out["rows"][0]["distance_ly_derived"], 4.24)
+        self.assertIn("not a planet census", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_small_body_class(self):
+        out = call("small_body_class", query="apo", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["orbit_class"], "APO")
+        self.assertEqual(out["matched_rows"], 24811)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["class_counts_derived"],
+                         {"APO": 2})
+        self.assertEqual(out["rows"][0]["diameter_km"], 1.0)
+        self.assertIsNone(out["rows"][1]["diameter_km"])
+        self.assertIn("not a close-approach", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_successor29_caps_guard(self):
+        self.assertFalse(call(
+            "xray_flux_1day", limit=26)["ok"])
+        self.assertFalse(call(
+            "nearest_planets", limit=True)["ok"])
+        self.assertFalse(call(
+            "small_body_class", query="bogus")["ok"])
+        self.assertFalse(call(
+            "small_body_class", query="APO",
+            limit=26)["ok"])
+
+    def test_ask_parity_successor29(self):
+        self.assertEqual(
+            parse_ask("xray flux 1 day 5 rows"),
+            {"action": "xray_flux_1day", "limit": 5})
+        self.assertEqual(
+            parse_ask("nearest planets 5 rows"),
+            {"action": "nearest_planets", "limit": 5})
+        self.assertEqual(
+            parse_ask("small body class apo"),
+            {"action": "small_body_class",
+             "query": "APO", "limit": 10})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("stellar hosts")["action"],
+            "stellar_hosts")
+        self.assertEqual(
+            parse_ask("small body query")["action"],
+            "small_body_query")
+        self.assertEqual(
+            parse_ask("satellite positions 25544")
+            ["action"], "satellite_positions")
+        out = call("ask", text="nearest planets")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor29_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("xray_flux_1day",
+                     "nearest_planets",
+                     "small_body_class",
+                     "stellar_hosts",
+                     "satellite_positions"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("xray_flux_1day",
+                       "nearest_planets",
+                       "small_body_class"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+            self.assertIn(action + "_page_cap",
+                          status["caps"])
+        sources = call("sources")
+        for action in ("xray_flux_1day",
+                       "nearest_planets",
+                       "small_body_class"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn(action, sources["rungs"])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        for action in ("xray_flux_1day",
+                       "nearest_planets",
+                       "small_body_class"):
             self.assertIn("space." + action,
                           graph["outputs"])
             self.assertEqual(
