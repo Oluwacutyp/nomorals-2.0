@@ -1441,7 +1441,7 @@ class TestTransitRerouteWatch(unittest.TestCase):
         status = call(action="status")
         self.assertIn("transit_reroute_watch",
                       status["actions"])
-        self.assertEqual(len(status["actions"]), 28)
+        self.assertEqual(len(status["actions"]), 29)
         self.assertIn("watched_cancelled",
                       status["watch_events"])
         self.assertEqual(
@@ -1835,7 +1835,7 @@ class TestTransitWatchDelivery(unittest.TestCase):
         status = call(action="status")
         self.assertIn("transit_reroute_watch_delivery",
                       status["actions"])
-        self.assertEqual(len(status["actions"]), 28)
+        self.assertEqual(len(status["actions"]), 29)
         self.assertEqual(status["delivery_channels"],
                          ["telegram", "whatsapp", "http",
                           "file"])
@@ -2244,7 +2244,7 @@ class TestTransitWatchDeliveryAudit(unittest.TestCase):
         self.assertIn(
             "transit_reroute_watch_delivery_audit",
             status["actions"])
-        self.assertEqual(len(status["actions"]), 28)
+        self.assertEqual(len(status["actions"]), 29)
         self.assertIn("fixture_sender_claimed_live",
                       status["delivery_audit_findings"])
         self.assertIn(
@@ -2280,6 +2280,379 @@ class TestTransitWatchDeliveryAudit(unittest.TestCase):
         self.assertIn(
             '"transit_reroute_watch_delivery_audit":\n'
             '                Capability.MEM_READ', organ)
+
+
+class TestTransitWatchDeliveryAuditWatch(unittest.TestCase):
+    """Audit watch: one audit poll vs caller-owned previous
+    audit state. Fabricated audit receipts are hash-bound
+    exactly as the audit issues them; no test claims
+    external delivery and no sender is ever called."""
+
+    def audit_receipt(self, codes=(), acked=4, received=0,
+                      handed_off=0, encoded=0, dead=0,
+                      nack=0, digest="d" * 64):
+        import hashlib
+        import json as _json
+        critical = {"fixture_sender_claimed_live",
+                    "external_claim_flag_true",
+                    "delivery_receipt_hash_mismatch"}
+        info = {"chain_head_unanchored",
+                "channel_rows_absent_named"}
+        severity = {
+            "critical": sum(c in critical for c in codes),
+            "info": sum(c in info for c in codes)}
+        severity["major"] = len(codes) - \
+            severity["critical"] - severity["info"]
+        verdict = ("invalid" if severity["critical"]
+                   else "attention" if severity["major"]
+                   else "clean")
+        rows = acked + received + handed_off + encoded
+        receipt = {
+            "receipt_version": 1,
+            "kind":
+                "transit_reroute_watch_delivery_audit_receipt",
+            "audited_receipt_hashes": ["a" * 64],
+            "prior_delivery_hash": None,
+            "watch_receipt_hash": "b" * 64,
+            "audit_digest": digest,
+            "valid": verdict == "clean",
+            "verdict": verdict,
+            "severity_counts": severity,
+            "finding_codes": sorted(codes),
+            "counts": {
+                "receipts": 1, "bare_receipts": 0,
+                "channel_rows": rows, "acked": acked,
+                "received": received,
+                "handed_off": handed_off,
+                "encoded": encoded, "nack": nack,
+                "duplicate_suppressed": 0,
+                "quiet_suppressed": 0,
+                "partial_receipts": 0,
+                "dead_letters": dead,
+                "retry_pending": 0, "retry_overdue": 0},
+            "cooldown_s": 0,
+            "as_of_epoch": 1_800_000_100.0,
+            "delivery": "receipt_only_no_external_send",
+            "external_send_claimed": False,
+            "live_delivery_claimed": False,
+            "scheduler_claimed": False,
+            "persistence_claimed": False}
+        bound = {k: receipt[k] for k in (
+            "audited_receipt_hashes", "prior_delivery_hash",
+            "watch_receipt_hash", "audit_digest", "valid",
+            "verdict")}
+        receipt["receipt_hash"] = hashlib.sha256(
+            _json.dumps(bound, sort_keys=True,
+                        separators=(",", ":")).encode()
+        ).hexdigest()
+        return receipt
+
+    def watch(self, current=None, **kw):
+        kw.setdefault(
+            "action",
+            "transit_reroute_watch_delivery_audit_watch")
+        if current is not None:
+            kw.setdefault("audit_result", current)
+        return call(**kw)
+
+    def test_baseline_no_change_and_bare_previous(self):
+        clean = self.audit_receipt()
+        out = self.watch(clean)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["event_names"], ["baseline"])
+        self.assertFalse(out["change_detected"])
+        self.assertEqual(out["delivery"],
+                         "receipt_only_no_external_send")
+        self.assertFalse(out["external_send_claimed"])
+        self.assertEqual(out["watch_state"]["owner"],
+                         "caller")
+        self.assertEqual(
+            out["current_snapshot"]["ack_rate"], 1.0)
+        # next poll against the stored receipt: no_change
+        again = self.watch(
+            clean, previous_audit_watch=out["receipt"])
+        self.assertEqual(again["event_names"], ["no_change"])
+        self.assertEqual(again["previous_kind_named"],
+                         "audit_watch_receipt")
+        # a bare prior audit receipt is a baseline snapshot
+        bare = self.watch(clean, previous_audit_watch=clean)
+        self.assertEqual(bare["event_names"], ["no_change"])
+        self.assertEqual(bare["previous_kind_named"],
+                         "audit_receipt_baseline")
+        # spec change is named, thresholds are hashed
+        changed = self.watch(
+            clean, previous_audit_watch=out["receipt"],
+            audit_watch_ack_rate_drop=0.5)
+        self.assertTrue(changed["spec_changed_named"])
+        self.assertIn("thresholds",
+                      changed["spec_changed_keys"])
+
+    def test_new_resolved_dead_and_ack_events(self):
+        base = self.watch(self.audit_receipt())
+        worse = self.audit_receipt(
+            codes=("retry_overdue_unattempted",
+                   "chain_head_unanchored"),
+            acked=1, received=1, handed_off=2, dead=2,
+            digest="e" * 64)
+        out = self.watch(
+            worse, previous_audit_watch=base["receipt"])
+        self.assertEqual(
+            out["event_names"],
+            ["new_finding", "dead_letter_growth",
+             "ack_rate_drop"], out["events"])
+        new = out["events"][0]
+        self.assertEqual(new["finding_codes"],
+                         ["retry_overdue_unattempted"])
+        # info finding is below default severities, named
+        self.assertEqual(
+            out["below_threshold_named"]
+            ["new_findings_below_severity_named"],
+            ["chain_head_unanchored"])
+        ack = out["events"][2]
+        self.assertEqual(ack["previous_ack_rate"], 1.0)
+        self.assertEqual(ack["current_ack_rate"], 0.25)
+        # thresholds gate: growth 3 and drop 0.9 suppress
+        gated = self.watch(
+            worse, previous_audit_watch=base["receipt"],
+            audit_watch_dead_letter_growth=3,
+            audit_watch_ack_rate_drop=0.9)
+        self.assertEqual(gated["event_names"],
+                         ["new_finding"])
+        # recovery poll: findings resolved, verdict clean
+        back = self.watch(
+            self.audit_receipt(digest="f" * 64),
+            previous_audit_watch=out["receipt"])
+        self.assertIn("recovered", back["event_names"])
+        self.assertIn("finding_resolved",
+                      back["event_names"])
+        resolved = [e for e in back["events"]
+                    if e["event"] == "finding_resolved"][0]
+        self.assertIn("retry_overdue_unattempted",
+                      resolved["finding_codes"])
+        # ack floor fires even on baseline, 0 disables named
+        floored = self.watch(
+            self.audit_receipt(acked=1, handed_off=3),
+            audit_watch_ack_rate_floor=0.5)
+        self.assertEqual(floored["event_names"],
+                         ["baseline", "ack_rate_drop"])
+        self.assertTrue(
+            self.watch(self.audit_receipt())
+            ["spec"]["thresholds"]
+            ["ack_rate_floor_disabled_named"])
+        # no handed rows: ack rate unknown named, no event
+        quiet = self.watch(
+            self.audit_receipt(acked=0, encoded=2))
+        self.assertIsNone(
+            quiet["current_snapshot"]["ack_rate"])
+        self.assertTrue(quiet["current_snapshot"]
+                        ["ack_rate_unknown_named"])
+
+    def test_fixture_as_live_alarms_every_poll(self):
+        fixture = self.audit_receipt(
+            codes=("fixture_sender_claimed_live",))
+        out = self.watch(fixture)
+        self.assertEqual(out["event_names"],
+                         ["baseline", "fixture_as_live"])
+        again = self.watch(
+            fixture, previous_audit_watch=out["receipt"])
+        self.assertEqual(again["event_names"],
+                         ["fixture_as_live"])
+        self.assertTrue(again["events"][0]
+                        ["previously_present_named"])
+        cleared = self.watch(
+            self.audit_receipt(),
+            previous_audit_watch=again["receipt"])
+        self.assertIn("recovered", cleared["event_names"])
+        self.assertNotIn("fixture_as_live",
+                         cleared["event_names"])
+
+    def test_rung_down_carries_and_recovers(self):
+        base = self.watch(self.audit_receipt())
+        forged = self.audit_receipt()
+        forged["valid"] = False  # hash no longer binds
+        down = self.watch(
+            forged, previous_audit_watch=base["receipt"])
+        self.assertTrue(down["ok"], down)
+        self.assertEqual(down["event_names"], ["rung_down"])
+        self.assertEqual(down["rung_error_named"],
+                         "audit_receipt_hash_mismatch")
+        self.assertTrue(down["rung_down_named"])
+        self.assertIsNone(down["current_snapshot"])
+        # carried snapshot survives the rung-down receipt
+        worse = self.audit_receipt(
+            codes=("retry_overdue_unattempted",),
+            digest="e" * 64)
+        back = self.watch(
+            worse, previous_audit_watch=down["receipt"])
+        self.assertIn("recovered", back["event_names"])
+        self.assertIn("new_finding", back["event_names"])
+        # derivation failure is rung_down, not a refusal
+        derived = self.watch(
+            None, delivery_receipts=[{"api_key": "x"}],
+            previous_audit_watch=base["receipt"])
+        # secret-shaped receipts refuse before derivation
+        self.assertFalse(derived["ok"])
+        derived = self.watch(
+            None, delivery_receipts="not json",
+            previous_audit_watch=base["receipt"])
+        self.assertEqual(derived["event_names"],
+                         ["rung_down"])
+
+    def test_previous_tamper_and_caps_refuse_named(self):
+        import copy
+        base = self.watch(self.audit_receipt())
+        tampered = copy.deepcopy(base["receipt"])
+        tampered["event_names"] = ["no_change"]
+        out = self.watch(
+            self.audit_receipt(),
+            previous_audit_watch=tampered)
+        self.assertFalse(out["ok"])
+        self.assertIn("hash mismatch", out["error"])
+        bare_bad = self.audit_receipt()
+        bare_bad["verdict"] = "invalid"
+        out = self.watch(
+            self.audit_receipt(),
+            previous_audit_watch=bare_bad)
+        self.assertFalse(out["ok"])
+        self.assertIn("hash-verified strictly",
+                      out["error"])
+        for kw in ({"audit_watch_ack_rate_floor": 1.5},
+                   {"audit_watch_ack_rate_drop": True},
+                   {"audit_watch_dead_letter_growth": 0},
+                   {"audit_watch_dead_letter_growth": 1001},
+                   {"audit_watch_finding_severities":
+                    "critical,bogus"},
+                   {"audit_watch_finding_severities": ""},
+                   {"audit_watch_label": "x" * 81}):
+            out = self.watch(self.audit_receipt(), **kw)
+            self.assertFalse(out["ok"], kw)
+        out = self.watch(None)
+        self.assertFalse(out["ok"])
+        self.assertIn("audit_result or delivery_receipts",
+                      out["error"])
+        # secret-shaped current refuses by path, never echo
+        poisoned = self.audit_receipt()
+        poisoned["api_key"] = "sk-live-1234567890abcdef"
+        out = self.watch(poisoned)
+        self.assertFalse(out["ok"])
+        self.assertIn("secret-shaped", out["error"])
+        self.assertNotIn("sk-live", out["error"])
+
+    def test_verify_rederives(self):
+        clean = self.audit_receipt()
+        out = self.watch(clean)
+        verified = self.watch(
+            clean, audit_watch_receipt=out["receipt"])
+        self.assertTrue(verified["verification"]
+                        ["audit_watch_receipt_hash_verified"])
+        self.assertTrue(
+            verified["verification"]
+            ["audit_watch_receipt_rederived_verified"])
+        # same receipt, different current: re-derive fails
+        other = self.watch(
+            self.audit_receipt(
+                codes=("retry_overdue_unattempted",),
+                digest="e" * 64),
+            audit_watch_receipt=out["receipt"])
+        self.assertTrue(other["verification"]
+                        ["audit_watch_receipt_hash_verified"])
+        self.assertFalse(
+            other["verification"]
+            ["audit_watch_receipt_rederived_verified"])
+        # verify-only: hash reported, re-derive not claimed
+        only = self.watch(
+            None, audit_watch_receipt=out["receipt"])
+        self.assertTrue(only["ok"], only)
+        self.assertEqual(only["event_names"], [])
+        self.assertIsNone(
+            only["verification"]
+            ["audit_watch_receipt_rederived_verified"])
+        self.assertTrue(only["verification"]
+                        ["rederive_requires_current_poll_"
+                         "named"])
+
+    def test_derived_from_delivery_receipts(self):
+        audit = TestTransitWatchDeliveryAudit(
+            "test_clean_chain_valid_and_receipt_verify")
+        _changed, first = audit.acked()
+        out = self.watch(
+            None, delivery_receipts=[first],
+            audit_as_of_epoch=1_800_000_100.0)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["current_source_named"],
+                         "derived_from_delivery_receipts")
+        self.assertEqual(out["event_names"], ["baseline"])
+        self.assertEqual(
+            out["current_snapshot"]["verdict"], "clean")
+        self.assertIsNotNone(out["derived_audit"])
+        # whole audit result supplied cross-checks receipt
+        whole = self.watch(out["derived_audit"])
+        self.assertEqual(whole["event_names"],
+                         ["baseline"])
+        forged = dict(out["derived_audit"])
+        forged["finding_codes"] = [
+            "fixture_sender_claimed_live"]
+        down = self.watch(forged)
+        self.assertEqual(down["event_names"], ["rung_down"])
+        self.assertEqual(down["rung_error_named"],
+                         "audit_result_receipt_mismatch")
+
+    def test_plain_words_status_and_docs(self):
+        for text in ("watch delivery audit",
+                     "monitor transit watch delivery audit",
+                     "watch delivery audit findings"):
+            parsed = parse_ask(text)
+            self.assertEqual(
+                parsed["action"],
+                "transit_reroute_watch_delivery_audit_"
+                "watch", text)
+        status = call(action="status")
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit_watch",
+            status["actions"])
+        self.assertEqual(len(status["actions"]), 29)
+        self.assertEqual(
+            status["delivery_audit_watch_events"],
+            ["baseline", "no_change", "new_finding",
+             "finding_resolved", "dead_letter_growth",
+             "ack_rate_drop", "fixture_as_live",
+             "recovered", "rung_down"])
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit_watch",
+            call(action="sources")["sources"])
+        out = call(
+            action="ask", text="watch delivery audit",
+            audit_result=self.audit_receipt())
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["event_names"], ["baseline"])
+        import pathlib
+        docs = pathlib.Path(
+            "docs/TRANSIT_DELIVERY_AUDIT_WATCH.md"
+        ).read_bytes()
+        self.assertGreater(len(docs), 10_000)
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit_watch",
+            endpoint)
+        for param in ("audit_result",
+                      "previous_audit_watch",
+                      "audit_watch_receipt",
+                      "audit_watch_label",
+                      "audit_watch_ack_rate_floor",
+                      "audit_watch_ack_rate_drop",
+                      "audit_watch_dead_letter_growth",
+                      "audit_watch_finding_severities"):
+            self.assertIn(param, endpoint)
+        organ = pathlib.Path(
+            "nomorals/tools/route_place_chem.py").read_text()
+        self.assertIn(
+            "geo.transit_reroute_watch_delivery_"
+            "audit_watch", organ)
+        self.assertIn(
+            '"transit_reroute_watch_delivery_audit_watch":\n'
+            '                Capability.MEM_READ', organ)
+
 
 
 if __name__ == "__main__":

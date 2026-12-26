@@ -82,6 +82,14 @@ invented:
   secret-echo refusal, closed finding vocabulary, hash
   receipt + verify, escaped digest; no sender called, no
   socket, delivery receipt-only.
+- ``transit_reroute_watch_delivery_audit_watch`` — one audit
+  poll vs caller-owned previous audit-watch/audit receipt
+  (hash-verified strict) under hashed spec thresholds:
+  baseline/no_change/new_finding/finding_resolved/
+  dead_letter_growth/ack_rate_drop/fixture_as_live/
+  recovered/rung_down named, current audit supplied or
+  derived by re-running the audit, verify re-derives,
+  receipt-only, no external send.
 - ``isochrone`` — reachability contours by deterministic local
   computation over one OSRM table request: sampled grid durations,
   per-contour reachable cells, cell-count area estimate, compass
@@ -142,6 +150,7 @@ ACTIONS = ("status", "sources", "geocode", "reverse", "places",
            "transit_reroute", "transit_reroute_watch",
            "transit_reroute_watch_delivery",
            "transit_reroute_watch_delivery_audit",
+           "transit_reroute_watch_delivery_audit_watch",
            "isochrone",
            "reachable", "element", "compound",
            "formula", "molar_mass", "constants", "convert",
@@ -188,6 +197,12 @@ _SOURCES = {
                        "(no sender called, no socket, "
                        "receipt-only, no external send "
                        "claimed)",
+    "transit_reroute_watch_delivery_audit_watch":
+                       "local audit-poll comparison over "
+                       "caller-owned previous audit state "
+                       "under hashed thresholds (no "
+                       "sender, no socket, receipt-only, "
+                       "no external send claimed)",
     "transit_reroute_watch": "local change comparison over "
                        "transit_reroute polls vs caller-owned "
                        "previous receipt/snapshot (Transitous "
@@ -4543,6 +4558,760 @@ def _transit_watch_delivery_audit(
             "send")}
 
 
+# --- Transit delivery audit watch ------------------------------
+# One poll of the delivery-audit surface compared against a
+# caller-owned previous audit-watch receipt (or a bare prior
+# audit receipt as the baseline snapshot). The organ stores
+# nothing, calls no sender, opens no socket: state is the
+# hash receipt the caller persists and passes back, delivery
+# is receipt-only, and no external send is claimed. The
+# previous receipt is hash-verified strictly (tampered state
+# is refused named, never compared against); a current audit
+# that cannot be derived or does not hash-verify is the
+# named rung_down event, never a silent no_change.
+AUDIT_WATCH_EVENTS = (
+    "baseline", "no_change", "new_finding",
+    "finding_resolved", "dead_letter_growth",
+    "ack_rate_drop", "fixture_as_live", "recovered",
+    "rung_down",
+)
+_AUDIT_WATCH_SEVERITIES = ("critical", "major", "info")
+_AUDIT_WATCH_COUNT_FIELDS = (
+    "receipts", "bare_receipts", "channel_rows", "acked",
+    "received", "handed_off", "encoded", "nack",
+    "duplicate_suppressed", "quiet_suppressed",
+    "partial_receipts", "dead_letters", "retry_pending",
+    "retry_overdue",
+)
+MAX_AUDIT_WATCH_FINDINGS = 200
+MAX_AUDIT_WATCH_COUNT = 100_000
+MAX_AUDIT_WATCH_DEAD_GROWTH = 1_000
+MAX_AUDIT_WATCH_LABEL = 80
+_AUDIT_FIXTURE_CODES = frozenset({
+    "fixture_sender_claimed_live",
+    "external_claim_flag_true",
+})
+
+
+def _audit_watch_prov(note: str) -> dict[str, Any]:
+    return {"organ": "route_place_chem",
+            "action":
+                "transit_reroute_watch_delivery_audit_watch",
+            "source": _SOURCES[
+                "transit_reroute_watch_delivery_audit_watch"],
+            "note": note}
+
+
+def _audit_finding_severity(code: str) -> str:
+    if code in _AUDIT_CRITICAL:
+        return "critical"
+    if code in _AUDIT_INFO:
+        return "info"
+    return "major"
+
+
+def _audit_receipt_expected(receipt: dict) -> str:
+    return _canonical_hash({
+        "audited_receipt_hashes":
+            receipt.get("audited_receipt_hashes"),
+        "prior_delivery_hash":
+            receipt.get("prior_delivery_hash"),
+        "watch_receipt_hash":
+            receipt.get("watch_receipt_hash"),
+        "audit_digest": receipt.get("audit_digest"),
+        "valid": receipt.get("valid"),
+        "verdict": receipt.get("verdict")})
+
+
+def _audit_snapshot(receipt: Any) -> tuple:
+    """(snapshot_or_None, error_name_or_None). Normalise a
+    hash-verified audit receipt into the comparable snapshot:
+    finding codes with severities, severity/count totals,
+    ack rate over handed-off rows, dead letters, fixture
+    flag, chain head. Anything structurally unusable or
+    inconsistent with the closed finding vocabulary is a
+    named error, never repaired or defaulted upward."""
+    if not isinstance(receipt, dict):
+        return None, "audit_receipt_not_object"
+    if receipt.get("kind") not in (
+            None,
+            "transit_reroute_watch_delivery_audit_receipt"):
+        return None, "audit_receipt_kind_mismatch"
+    if receipt.get("receipt_version") not in (None, 1):
+        return None, "audit_receipt_version_unsupported"
+    if not receipt.get("receipt_hash"):
+        return None, "audit_receipt_hash_missing"
+    if _audit_receipt_expected(receipt) != \
+            receipt["receipt_hash"]:
+        return None, "audit_receipt_hash_mismatch"
+    codes = receipt.get("finding_codes")
+    if not isinstance(codes, list) or \
+            len(codes) > MAX_AUDIT_WATCH_FINDINGS or \
+            any(not isinstance(c, str) for c in codes):
+        return None, "audit_finding_codes_unusable"
+    if len(set(codes)) != len(codes):
+        return None, "audit_finding_codes_duplicated"
+    unknown = [c for c in codes
+               if c not in DELIVERY_AUDIT_FINDINGS]
+    if unknown:
+        return None, "audit_finding_code_outside_vocabulary"
+    codes = sorted(codes)
+    severities = {c: _audit_finding_severity(c)
+                  for c in codes}
+    severity_counts = receipt.get("severity_counts")
+    if not isinstance(severity_counts, dict):
+        return None, "audit_severity_counts_unusable"
+    normalised_severity = {}
+    for severity in _AUDIT_WATCH_SEVERITIES:
+        value = severity_counts.get(severity)
+        if isinstance(value, bool) or \
+                not isinstance(value, int) or \
+                not 0 <= value <= MAX_AUDIT_WATCH_COUNT:
+            return None, "audit_severity_counts_unusable"
+        # Occurrence counts must at least cover the unique
+        # codes of that severity; fewer is inconsistent.
+        derived = sum(1 for s in severities.values()
+                      if s == severity)
+        if value < derived:
+            return None, \
+                "audit_severity_counts_inconsistent"
+        normalised_severity[severity] = value
+    verdict = receipt.get("verdict")
+    valid = receipt.get("valid")
+    expected_verdict = (
+        "invalid" if normalised_severity["critical"]
+        else "attention" if normalised_severity["major"]
+        else "clean")
+    if verdict != expected_verdict or valid is not (
+            expected_verdict == "clean"):
+        return None, "audit_verdict_inconsistent"
+    counts_raw = receipt.get("counts")
+    if not isinstance(counts_raw, dict):
+        return None, "audit_counts_unusable"
+    counts = {}
+    for field in _AUDIT_WATCH_COUNT_FIELDS:
+        value = counts_raw.get(field, 0)
+        if isinstance(value, bool) or \
+                not isinstance(value, int) or \
+                not 0 <= value <= MAX_AUDIT_WATCH_COUNT:
+            return None, "audit_counts_unusable"
+        counts[field] = value
+    if counts["acked"] + counts["received"] + \
+            counts["handed_off"] + counts["encoded"] > \
+            counts["channel_rows"]:
+        return None, "audit_counts_inconsistent"
+    audited = receipt.get("audited_receipt_hashes")
+    if not isinstance(audited, list) or \
+            len(audited) > MAX_AUDIT_RECEIPTS or \
+            any(h is not None and not isinstance(h, str)
+                for h in audited):
+        return None, "audit_audited_hashes_unusable"
+    denominator = counts["acked"] + counts["received"] + \
+        counts["handed_off"]
+    ack_rate = (round(counts["acked"] / denominator, 6)
+                if denominator else None)
+    ack_rate_rows = (
+        round(counts["acked"] / counts["channel_rows"], 6)
+        if counts["channel_rows"] else None)
+    return {
+        "audit_receipt_hash": receipt["receipt_hash"],
+        "audit_digest": receipt.get("audit_digest"),
+        "audited_receipt_hashes": audited,
+        "chain_head_hash": audited[-1] if audited else None,
+        "prior_delivery_hash":
+            receipt.get("prior_delivery_hash"),
+        "watch_receipt_hash":
+            receipt.get("watch_receipt_hash"),
+        "valid": valid, "verdict": verdict,
+        "severity_counts": normalised_severity,
+        "finding_codes": codes,
+        "finding_severities": severities,
+        "counts": counts,
+        "dead_letters": counts["dead_letters"],
+        "ack_rate": ack_rate,
+        "ack_rate_denominator_named": denominator,
+        "ack_rate_of_channel_rows": ack_rate_rows,
+        "ack_rate_unknown_named": ack_rate is None,
+        "fixture_as_live_named": bool(
+            _AUDIT_FIXTURE_CODES & set(codes)),
+        "cooldown_s": receipt.get("cooldown_s"),
+        "as_of_epoch": receipt.get("as_of_epoch"),
+    }, None
+
+
+def _parse_previous_audit_watch(previous: Any) -> tuple:
+    """(snapshot, previous_hash, previous_spec, present,
+    previous_rung_down, previous_kind, error). Accepts a
+    whole audit-watch result, an audit-watch receipt, a
+    whole audit result, or a bare audit receipt (baseline
+    snapshot), dict or JSON string. Hash verification is
+    strict: tampered caller state is refused named."""
+    absent = (None, None, None, False, False, None, None)
+    if previous is None or (isinstance(previous, str)
+                            and not previous.strip()):
+        return absent
+    obj, error = _parse_audit_input(
+        "previous_audit_watch", previous)
+    if error:
+        return (None, None, None, True, False, None, error)
+    if not isinstance(obj, dict):
+        return (None, None, None, True, False, None, _bad(
+            "previous_audit_watch must be an object or JSON "
+            "string carrying an audit-watch receipt/result "
+            "or an audit receipt/result"))
+    previous_hash = _canonical_hash(obj)
+    receipt = obj.get("receipt") if obj.get("action") in (
+        "transit_reroute_watch_delivery_audit_watch",
+        "transit_reroute_watch_delivery_audit") else obj
+    if not isinstance(receipt, dict) or \
+            not receipt.get("receipt_hash"):
+        return (None, None, None, True, False, None, _bad(
+            "previous_audit_watch carries no receipt_hash: "
+            "pass the prior audit-watch receipt/result or a "
+            "prior audit receipt/result"))
+    kind = receipt.get("kind")
+    if kind == \
+            "transit_reroute_watch_delivery_audit_watch_" \
+            "receipt" or "snapshot" in receipt:
+        expected = _canonical_hash({
+            "spec": receipt.get("spec"),
+            "previous_hash": receipt.get("previous_hash"),
+            "snapshot": receipt.get("snapshot"),
+            "event_names": receipt.get("event_names")})
+        if expected != receipt["receipt_hash"]:
+            return (None, None, None, True, False, None,
+                    _bad(
+                        "previous audit-watch receipt hash "
+                        "mismatch: the receipt does not "
+                        "bind its spec/previous/snapshot/"
+                        "events (tampered or mismatched "
+                        "state refused named)"))
+        snapshot = receipt.get("snapshot")
+        rung_down = bool(receipt.get("rung_down_named"))
+        if isinstance(snapshot, dict) and snapshot.get(
+                "rung_down_named"):
+            # Rung-down receipts carry the last comparable
+            # snapshot forward so recovery still compares.
+            snapshot = snapshot.get("carried_snapshot")
+            rung_down = True
+        if snapshot is not None:
+            snap_error = _validate_audit_snapshot(snapshot)
+            if snap_error:
+                return (None, None, None, True, False, None,
+                        snap_error)
+        return (snapshot, previous_hash,
+                receipt.get("spec"), True, rung_down,
+                "audit_watch_receipt", None)
+    snapshot, snap_name = _audit_snapshot(receipt)
+    if snapshot is None:
+        return (None, None, None, True, False, None, _bad(
+            "previous audit receipt refused named: "
+            f"{snap_name} (previous state is hash-verified "
+            "strictly, never compared unverified)"))
+    return (snapshot, previous_hash, None, True, False,
+            "audit_receipt_baseline", None)
+
+
+def _validate_audit_snapshot(snapshot: Any) -> dict | None:
+    """None when a carried snapshot is structurally usable,
+    else the bad_input refusal. Snapshots ride inside a
+    hash-verified receipt, but shape is still checked named
+    before any comparison trusts a field."""
+    if not isinstance(snapshot, dict):
+        return _bad("previous audit-watch snapshot must be "
+                    "an object or null")
+    codes = snapshot.get("finding_codes")
+    if not isinstance(codes, list) or \
+            len(codes) > MAX_AUDIT_WATCH_FINDINGS or \
+            any(c not in DELIVERY_AUDIT_FINDINGS
+                for c in codes):
+        return _bad("previous audit-watch snapshot "
+                    "finding_codes outside the closed "
+                    "vocabulary (refused named)")
+    counts = snapshot.get("counts")
+    if not isinstance(counts, dict) or any(
+            isinstance(counts.get(f, 0), bool) or
+            not isinstance(counts.get(f, 0), int) or
+            not 0 <= counts.get(f, 0) <= MAX_AUDIT_WATCH_COUNT
+            for f in _AUDIT_WATCH_COUNT_FIELDS):
+        return _bad("previous audit-watch snapshot counts "
+                    "unusable (refused named)")
+    rate = snapshot.get("ack_rate")
+    if rate is not None and (
+            isinstance(rate, bool) or
+            not isinstance(rate, (int, float)) or
+            not 0 <= rate <= 1):
+        return _bad("previous audit-watch snapshot ack_rate "
+                    "must be 0..1 or null (refused named)")
+    if snapshot.get("verdict") not in (
+            "clean", "attention", "invalid"):
+        return _bad("previous audit-watch snapshot verdict "
+                    "outside clean|attention|invalid "
+                    "(refused named)")
+    return None
+
+
+def _audit_watch_spec(label: Any, ack_floor: Any,
+                      ack_drop: Any, dead_growth: Any,
+                      severities: Any) -> tuple:
+    """(spec_or_None, error). Thresholds are part of the
+    hashed spec: changing a threshold is a named spec
+    change on the next poll, never a silent re-baseline."""
+    if label is None:
+        label = ""
+    if not isinstance(label, str) or \
+            len(label.strip()) > MAX_AUDIT_WATCH_LABEL:
+        return None, _bad(
+            "audit_watch_label must be a string of "
+            f"<= {MAX_AUDIT_WATCH_LABEL} chars")
+    floor = _num("audit_watch_ack_rate_floor", ack_floor,
+                 0, 1)
+    if isinstance(floor, dict):
+        return None, floor
+    drop = _num("audit_watch_ack_rate_drop", ack_drop, 0, 1)
+    if isinstance(drop, dict):
+        return None, drop
+    growth = _int("audit_watch_dead_letter_growth",
+                  dead_growth, 1,
+                  MAX_AUDIT_WATCH_DEAD_GROWTH)
+    if isinstance(growth, dict):
+        return None, growth
+    if isinstance(severities, (list, tuple)):
+        parts = [str(s).strip().lower()
+                 for s in severities]
+    elif isinstance(severities, str):
+        parts = [p.strip().lower()
+                 for p in severities.split(",") if p.strip()]
+    else:
+        parts = []
+    if not parts or any(p not in _AUDIT_WATCH_SEVERITIES
+                        for p in parts):
+        return None, _bad(
+            "audit_watch_finding_severities must be a "
+            "non-empty csv subset of critical,major,info, "
+            f"got {severities!r}")
+    ordered = [s for s in _AUDIT_WATCH_SEVERITIES
+               if s in parts]
+    return {
+        "label": label.strip(),
+        "thresholds": {
+            "ack_rate_floor": floor,
+            "ack_rate_floor_disabled_named": floor == 0,
+            "ack_rate_drop": drop,
+            "dead_letter_growth": growth,
+            "new_finding_severities": ordered,
+        },
+    }, None
+
+
+def _transit_watch_delivery_audit_watch(
+        audit_result: Any, previous_audit_watch: Any,
+        audit_watch_receipt: Any, delivery_receipts: Any,
+        prior_delivery: Any, watch_result: Any,
+        audit_cooldown_s: Any, audit_as_of_epoch: Any,
+        label: Any, ack_floor: Any, ack_drop: Any,
+        dead_growth: Any, severities: Any,
+        now: float) -> dict[str, Any]:
+    spec, error = _audit_watch_spec(
+        label, ack_floor, ack_drop, dead_growth, severities)
+    if error:
+        return error
+    thresholds = spec["thresholds"]
+    # Parse every caller input first; secret-shaped input is
+    # refused by path before any comparison, event, digest,
+    # or receipt can carry a credential.
+    parsed = {}
+    for name, value in (
+            ("audit_result", audit_result),
+            ("previous_audit_watch", previous_audit_watch),
+            ("audit_watch_receipt", audit_watch_receipt)):
+        obj, parse_error = _parse_audit_input(name, value)
+        if parse_error:
+            return parse_error
+        parsed[name] = obj
+    for name, obj in list(parsed.items()) + [
+            ("delivery_receipts", delivery_receipts),
+            ("prior_delivery", prior_delivery),
+            ("watch_result", watch_result)]:
+        if obj in (None, ""):
+            continue
+        probe = obj
+        if isinstance(obj, str):
+            try:
+                probe = json.loads(obj)
+            except ValueError:
+                probe = obj
+        secret = _secret_shaped(probe, name)
+        if secret:
+            return _bad(
+                f"secret-shaped input at {secret}: audit "
+                "watch refuses to compare, echo, or receipt "
+                "a credential (nothing compared)")
+    (prev_snapshot, previous_hash, prev_spec, present,
+     prev_rung_down, previous_kind, error) = \
+        _parse_previous_audit_watch(previous_audit_watch)
+    if error:
+        return error
+    # Current snapshot: supplied audit result/receipt
+    # (hash-verified) or derived by re-running the audit
+    # over delivery_receipts. Failure to derive is the
+    # named rung_down event, not a refusal and never
+    # no_change; no current input at all is bad_input
+    # unless this is a verify-only call.
+    current = None
+    rung_error = None
+    current_source = None
+    derived_audit = None
+    if parsed["audit_result"] is not None:
+        current_source = "audit_result_supplied"
+        receipt = _audit_receipt_of(parsed["audit_result"])
+        current, rung_error = _audit_snapshot(receipt)
+        if current is not None and isinstance(
+                parsed["audit_result"], dict) and \
+                parsed["audit_result"].get("action") == \
+                "transit_reroute_watch_delivery_audit" and (
+                sorted(parsed["audit_result"].get(
+                    "finding_codes") or [])
+                != current["finding_codes"]
+                or parsed["audit_result"].get("verdict")
+                != current["verdict"]
+                or parsed["audit_result"].get("valid")
+                != current["valid"]):
+            current, rung_error = None, \
+                "audit_result_receipt_mismatch"
+    elif delivery_receipts not in (None, ""):
+        current_source = "derived_from_delivery_receipts"
+        derived_audit = _transit_watch_delivery_audit(
+            delivery_receipts, prior_delivery, watch_result,
+            "", audit_cooldown_s, audit_as_of_epoch, now)
+        if not derived_audit.get("ok"):
+            rung_error = (
+                "audit_derivation_failed_named: "
+                + str(derived_audit.get("error_kind")
+                      or "rung_failed"))
+        else:
+            current, rung_error = _audit_snapshot(
+                derived_audit["receipt"])
+    elif parsed["audit_watch_receipt"] is None:
+        return _bad(
+            "audit_result or delivery_receipts is required: "
+            "the current audit to watch (or an "
+            "audit_watch_receipt to verify)")
+    else:
+        current_source = "verify_only_named"
+    events: list[dict[str, Any]] = []
+
+    def emit(name: str, **detail: Any) -> None:
+        assert name in AUDIT_WATCH_EVENTS, name
+        events.append({
+            "event": name, **detail,
+            "provenance": _audit_watch_prov(
+                "change comparison over caller-owned "
+                "previous audit state vs this poll")})
+
+    below = {"new_findings_below_severity_named": [],
+             "dead_letter_delta_named": None,
+             "ack_rate_delta_named": None}
+    if rung_error is not None:
+        emit("rung_down", error=rung_error,
+             current_source=current_source,
+             comparison_claimed_named=False,
+             previous_snapshot_carried_named=(
+                 prev_snapshot is not None),
+             previous_verdict_named=(
+                 (prev_snapshot or {}).get("verdict")))
+        snapshot = {
+            "rung_down_named": True,
+            "rung_error_named": rung_error,
+            "carried_snapshot": prev_snapshot}
+    elif current is None:
+        # Verify-only: no poll comparison is claimed; the
+        # receipt below re-binds the supplied receipt's own
+        # snapshot/spec so verification can re-derive.
+        snapshot = None
+    else:
+        snapshot = current
+        fixture_now = current["fixture_as_live_named"]
+        ack_rate = current["ack_rate"]
+        floor_breach = bool(
+            thresholds["ack_rate_floor"] > 0
+            and ack_rate is not None
+            and ack_rate < thresholds["ack_rate_floor"])
+        if not present or prev_snapshot is None:
+            if prev_rung_down:
+                emit("recovered",
+                     detail="previous poll was rung_down; "
+                            "this poll derived a "
+                            "hash-verified audit snapshot",
+                     current_verdict=current["verdict"])
+            else:
+                emit("baseline",
+                     detail="no comparable previous audit "
+                            "snapshot; this receipt is the "
+                            "baseline the caller stores",
+                     previous_present_named=present,
+                     current_verdict=current["verdict"],
+                     current_finding_codes=
+                     current["finding_codes"])
+            if fixture_now:
+                emit("fixture_as_live",
+                     finding_codes=sorted(
+                         _AUDIT_FIXTURE_CODES
+                         & set(current["finding_codes"])),
+                     previously_present_named=False,
+                     detail="fixture/external claim flags "
+                            "present in the current audit; "
+                            "never treated as live delivery")
+            if floor_breach:
+                emit("ack_rate_drop",
+                     triggers_named=["ack_rate_floor"],
+                     previous_ack_rate=None,
+                     current_ack_rate=ack_rate,
+                     ack_rate_floor=
+                     thresholds["ack_rate_floor"],
+                     ack_rate_denominator_named=
+                     current["ack_rate_denominator_named"])
+        else:
+            prev_codes = set(prev_snapshot["finding_codes"])
+            curr_codes = set(current["finding_codes"])
+            new_codes = sorted(curr_codes - prev_codes)
+            resolved_codes = sorted(prev_codes - curr_codes)
+            firing_new = [
+                c for c in new_codes
+                if current["finding_severities"][c]
+                in thresholds["new_finding_severities"]]
+            below["new_findings_below_severity_named"] = [
+                c for c in new_codes
+                if c not in firing_new]
+            dead_delta = current["dead_letters"] - int(
+                (prev_snapshot.get("counts") or {}).get(
+                    "dead_letters", 0))
+            below["dead_letter_delta_named"] = dead_delta
+            prev_rate = prev_snapshot.get("ack_rate")
+            ack_delta = (
+                round(prev_rate - ack_rate, 6)
+                if prev_rate is not None
+                and ack_rate is not None else None)
+            below["ack_rate_delta_named"] = ack_delta
+            prev_fixture = bool(
+                _AUDIT_FIXTURE_CODES & prev_codes)
+            recovered_reasons = []
+            if prev_rung_down:
+                recovered_reasons.append(
+                    "previous_rung_down")
+            if prev_snapshot.get("verdict") != "clean" \
+                    and current["verdict"] == "clean":
+                recovered_reasons.append(
+                    "verdict_clean_after_"
+                    + str(prev_snapshot.get("verdict")))
+            if prev_fixture and not fixture_now:
+                recovered_reasons.append(
+                    "fixture_as_live_cleared")
+            if recovered_reasons:
+                emit("recovered",
+                     reasons_named=recovered_reasons,
+                     previous_verdict=
+                     prev_snapshot.get("verdict"),
+                     current_verdict=current["verdict"])
+            if fixture_now:
+                emit("fixture_as_live",
+                     finding_codes=sorted(
+                         _AUDIT_FIXTURE_CODES & curr_codes),
+                     previously_present_named=prev_fixture,
+                     detail="fixture/external claim flags "
+                            "present in the current audit; "
+                            "alarmed every poll while "
+                            "present, never live delivery")
+            if firing_new:
+                emit("new_finding",
+                     finding_codes=firing_new,
+                     finding_severities={
+                         c: current["finding_severities"][c]
+                         for c in firing_new},
+                     new_finding_severities=
+                     thresholds["new_finding_severities"])
+            if resolved_codes:
+                emit("finding_resolved",
+                     finding_codes=resolved_codes)
+            if dead_delta >= \
+                    thresholds["dead_letter_growth"]:
+                emit("dead_letter_growth",
+                     previous_dead_letters=int(
+                         (prev_snapshot.get("counts")
+                          or {}).get("dead_letters", 0)),
+                     current_dead_letters=
+                     current["dead_letters"],
+                     dead_letter_delta=dead_delta,
+                     dead_letter_growth_threshold=
+                     thresholds["dead_letter_growth"])
+            drop_fires = bool(
+                ack_delta is not None and ack_delta > 0
+                and ack_delta >= thresholds["ack_rate_drop"])
+            if drop_fires or floor_breach:
+                emit("ack_rate_drop",
+                     triggers_named=[
+                         name for name, fired in (
+                             ("ack_rate_drop", drop_fires),
+                             ("ack_rate_floor", floor_breach))
+                         if fired],
+                     previous_ack_rate=prev_rate,
+                     current_ack_rate=ack_rate,
+                     ack_rate_delta=ack_delta,
+                     ack_rate_drop_threshold=
+                     thresholds["ack_rate_drop"],
+                     ack_rate_floor=
+                     thresholds["ack_rate_floor"],
+                     ack_rate_denominator_named=
+                     current["ack_rate_denominator_named"],
+                     ack_rate_unknown_named=
+                     current["ack_rate_unknown_named"])
+            if not events:
+                emit("no_change",
+                     current_verdict=current["verdict"],
+                     finding_codes_unchanged_named=(
+                         prev_codes == curr_codes),
+                     audit_receipt_hash=
+                     current["audit_receipt_hash"],
+                     below_threshold_named=dict(below),
+                     ack_rate_unknown_named=
+                     current["ack_rate_unknown_named"])
+    event_names = [e["event"] for e in events]
+    receipt = {
+        "receipt_version": 1,
+        "kind": "transit_reroute_watch_delivery_audit_"
+                "watch_receipt",
+        "spec": spec,
+        "previous_hash": previous_hash,
+        "previous_kind_named": previous_kind,
+        "snapshot": snapshot,
+        "event_names": event_names,
+        "rung_down_named": rung_error is not None,
+        "current_source_named": current_source,
+        "issued_at_epoch": now,
+        "delivery": _WATCH_DELIVERY,
+        "watch_state_owner": "caller",
+        "external_send_claimed": False,
+        "live_delivery_claimed": False,
+        "scheduler_claimed": False,
+        "persistence_claimed": False}
+    receipt["receipt_hash"] = _canonical_hash({
+        "spec": spec, "previous_hash": previous_hash,
+        "snapshot": snapshot, "event_names": event_names})
+    # Verify a supplied audit-watch receipt by re-deriving:
+    # its hash must recompute AND, when this call carries a
+    # current poll, the re-derived spec/previous/snapshot/
+    # events must match it exactly. Hash-only verification
+    # is reported separately and never upgraded.
+    verification = None
+    if parsed["audit_watch_receipt"] is not None:
+        supplied = _audit_receipt_of(
+            parsed["audit_watch_receipt"])
+        supplied = supplied if isinstance(
+            supplied, dict) else {}
+        expected = _canonical_hash({
+            "spec": supplied.get("spec"),
+            "previous_hash": supplied.get("previous_hash"),
+            "snapshot": supplied.get("snapshot"),
+            "event_names": supplied.get("event_names")})
+        hash_verified = bool(
+            supplied.get("receipt_hash")
+            and expected == supplied["receipt_hash"])
+        rederived = None
+        if current is not None or rung_error is not None:
+            rederived = bool(
+                hash_verified
+                and supplied.get("spec") == spec
+                and supplied.get("previous_hash")
+                == previous_hash
+                and supplied.get("snapshot") == snapshot
+                and supplied.get("event_names")
+                == event_names
+                and supplied["receipt_hash"]
+                == receipt["receipt_hash"])
+        verification = {
+            "audit_watch_receipt_hash_verified":
+                hash_verified,
+            "audit_watch_receipt_rederived_verified":
+                rederived,
+            "rederive_requires_current_poll_named":
+                rederived is None,
+            "supplied_receipt_hash":
+                supplied.get("receipt_hash"),
+            "rederived_receipt_hash":
+                receipt["receipt_hash"]}
+    spec_changed_keys = []
+    if isinstance(prev_spec, dict):
+        spec_changed_keys = sorted(
+            k for k in set(prev_spec) | set(spec)
+            if prev_spec.get(k) != spec.get(k))
+    digest = _audit_escape(
+        "Delivery audit watch: "
+        + (",".join(event_names) or "verify_only")
+        + f"; verdict "
+          f"{(current or {}).get('verdict', 'unknown')}"
+        + f"; findings "
+          f"{len((current or {}).get('finding_codes') or [])}"
+        + f"; dead_letters "
+          f"{(current or {}).get('dead_letters', 'unknown')}"
+        + f"; ack_rate "
+          f"{(current or {}).get('ack_rate', 'unknown')}"
+        + "; receipt-only, no external send claimed.")
+    return {
+        "ok": True,
+        "action":
+            "transit_reroute_watch_delivery_audit_watch",
+        "events": events,
+        "event_names": event_names,
+        "event_vocabulary": list(AUDIT_WATCH_EVENTS),
+        "change_detected": event_names not in (
+            ["baseline"], ["no_change"], []),
+        "spec": spec,
+        "spec_changed_named": bool(spec_changed_keys),
+        "spec_changed_keys": spec_changed_keys,
+        "previous_present_named": present,
+        "previous_kind_named": previous_kind,
+        "previous_hash": previous_hash,
+        "previous_snapshot": prev_snapshot,
+        "current_snapshot": current,
+        "current_source_named": current_source,
+        "derived_audit": derived_audit,
+        "below_threshold_named": below,
+        "rung_down_named": rung_error is not None,
+        "rung_error_named": rung_error,
+        "verification": verification,
+        "digest": digest,
+        "delivery": _WATCH_DELIVERY,
+        "watch_state": {
+            "owner": "caller",
+            "persistence_claimed": False,
+            "note": "the organ stores no audit-watch "
+                    "state; the caller persists receipt "
+                    "and passes it as previous_audit_watch "
+                    "on the next poll. No external send "
+                    "was made or is claimed"},
+        "external_send_claimed": False,
+        "live_delivery_claimed": False,
+        "scheduler_claimed": False,
+        "persistence_claimed": False,
+        "receipt": receipt,
+        "coverage_note": (
+            "one audit poll compared against caller-owned "
+            "previous audit state under hashed thresholds: "
+            "new/resolved findings, dead-letter growth, "
+            "ack-rate drop/floor, fixture-as-live, "
+            "recovery, and rung-down are named from a "
+            "closed vocabulary; a clean/no_change poll "
+            "proves only that the supplied audit receipts "
+            "are internally consistent and unchanged at "
+            "threshold — never that any far side received "
+            "anything, and no sender, socket, scheduler, "
+            "or persistence is claimed"),
+        "provenance": _audit_watch_prov(
+            "hash-verified audit snapshot comparison over "
+            "caller-owned state; receipt-only, no "
+            "external send")}
+
+
 def _parse_contours(contours: str) -> list[int] | dict:
     text = (contours or "15,30").strip()
     parts = [p.strip() for p in text.split(",") if p.strip()]
@@ -4913,6 +5682,14 @@ def parse_ask(text: str) -> dict[str, Any]:
         if word in low:
             profile = prof
     m = re.search(
+        r"(?:watch|monitor)\s+(?:transit\s+)?"
+        r"(?:watch\s+)?delivery\s+audit"
+        r"(?:\s+(?:receipts?|findings?|watch))?$", t, re.I)
+    if m:
+        return {"action":
+                "transit_reroute_watch_delivery_audit_"
+                "watch"}
+    m = re.search(
         r"(?:audit|verify)\s+(?:transit\s+)?(?:watch\s+)?"
         r"delivery\s+(?:receipts?|chain|audit)$", t, re.I)
     if m:
@@ -5163,6 +5940,15 @@ def route_place_chem(action: str = "status", query: str = "",
                      delivery_audit_receipt: Any = "",
                      audit_cooldown_s: Any = 0,
                      audit_as_of_epoch: Any = None,
+                     audit_result: Any = "",
+                     previous_audit_watch: Any = "",
+                     audit_watch_receipt: Any = "",
+                     audit_watch_label: Any = "",
+                     audit_watch_ack_rate_floor: Any = 0,
+                     audit_watch_ack_rate_drop: Any = 0.2,
+                     audit_watch_dead_letter_growth: Any = 1,
+                     audit_watch_finding_severities: Any =
+                     "critical,major",
                      sender: Callable | None = None,
                      clock: Callable | None = None,
                      fetch: Callable | None = None,
@@ -5201,7 +5987,15 @@ def route_place_chem(action: str = "status", query: str = "",
                 ("prior_delivery", prior_delivery),
                 ("delivery_receipts", delivery_receipts),
                 ("delivery_audit_receipt",
-                 delivery_audit_receipt)):
+                 delivery_audit_receipt),
+                ("audit_result", audit_result),
+                ("previous_audit_watch",
+                 previous_audit_watch),
+                ("audit_watch_receipt",
+                 audit_watch_receipt),
+                ("audit_watch_label", audit_watch_label),
+                ("audit_watch_finding_severities",
+                 audit_watch_finding_severities)):
             if value and key not in merged:
                 merged[key] = value
         if isinstance(authorize, bool) and authorize:
@@ -5219,6 +6013,13 @@ def route_place_chem(action: str = "status", query: str = "",
         if audit_as_of_epoch is not None:
             merged.setdefault("audit_as_of_epoch",
                               audit_as_of_epoch)
+        merged.setdefault("audit_watch_ack_rate_floor",
+                          audit_watch_ack_rate_floor)
+        merged.setdefault("audit_watch_ack_rate_drop",
+                          audit_watch_ack_rate_drop)
+        merged.setdefault(
+            "audit_watch_dead_letter_growth",
+            audit_watch_dead_letter_growth)
         if sender is not None:
             merged.setdefault("sender", sender)
         if clock is not None:
@@ -5278,7 +6079,13 @@ def route_place_chem(action: str = "status", query: str = "",
                              MAX_AUDIT_RECEIPTS,
                          "audit_chars": MAX_AUDIT_CHARS,
                          "audit_cooldown_s":
-                             MAX_AUDIT_COOLDOWN_S},
+                             MAX_AUDIT_COOLDOWN_S,
+                         "audit_watch_findings":
+                             MAX_AUDIT_WATCH_FINDINGS,
+                         "audit_watch_dead_letter_growth":
+                             MAX_AUDIT_WATCH_DEAD_GROWTH,
+                         "audit_watch_label_chars":
+                             MAX_AUDIT_WATCH_LABEL},
                 "watch_events": list(WATCH_EVENTS),
                 "watch_delivery": _WATCH_DELIVERY,
                 "delivery_channels": list(DELIVERY_CHANNELS),
@@ -5292,6 +6099,12 @@ def route_place_chem(action: str = "status", query: str = "",
                 "delivery_audit":
                     "read_only_hash_chain_audit_"
                     "receipt_only_no_external_send",
+                "delivery_audit_watch_events":
+                    list(AUDIT_WATCH_EVENTS),
+                "delivery_audit_watch":
+                    "caller_owned_previous_audit_state_"
+                    "threshold_watch_receipt_only_"
+                    "no_external_send",
                 "provenance": {"organ": "route_place_chem",
                                "action": "status",
                                "retrieved_at": now}}
@@ -5313,6 +6126,18 @@ def route_place_chem(action: str = "status", query: str = "",
             delivery_receipts, prior_delivery, watch_result,
             delivery_audit_receipt, audit_cooldown_s,
             audit_as_of_epoch, now)
+    if action == \
+            "transit_reroute_watch_delivery_audit_watch":
+        return _transit_watch_delivery_audit_watch(
+            audit_result, previous_audit_watch,
+            audit_watch_receipt, delivery_receipts,
+            prior_delivery, watch_result,
+            audit_cooldown_s, audit_as_of_epoch,
+            audit_watch_label,
+            audit_watch_ack_rate_floor,
+            audit_watch_ack_rate_drop,
+            audit_watch_dead_letter_growth,
+            audit_watch_finding_severities, now)
     lim = _int("limit", limit, 1, MAX_LIMIT)
     if isinstance(lim, dict):
         return lim
@@ -5850,7 +6675,15 @@ def register(registry: Any) -> None:
             "partial/retry/dead-letter completeness, "
             "dedupe/cooldown violations, fixture-as-live "
             "critical, closed finding vocabulary, hash "
-            "receipt + verify, receipt-only) "
+            "receipt + verify, receipt-only) + delivery "
+            "audit watch (one audit poll vs caller-owned "
+            "previous audit-watch/audit receipt hash-"
+            "verified strict, hashed spec thresholds, "
+            "baseline/no_change/new_finding/"
+            "finding_resolved/dead_letter_growth/"
+            "ack_rate_drop/fixture_as_live/recovered/"
+            "rung_down, verify re-derives, receipt-only, "
+            "no external send) "
             "(Transitous MOTIS "
             "GTFS+GTFS-RT, keyless; alerts composed from v6 "
             "stoptimes attachments, empty never proof none "
@@ -5873,6 +6706,7 @@ def register(registry: Any) -> None:
             "to Alexanderplatz avoiding route S5', "
             "'deliver watch alerts to telegram', "
             "'audit watch delivery receipts', "
+            "'watch delivery audit', "
             "'vehicles near 52.52, "
             "13.405', 'isochrone "
             "15,30 minutes walk from 52.52, 13.405'. Actions: "
@@ -5883,6 +6717,7 @@ def register(registry: Any) -> None:
             "transit_reroute|transit_reroute_watch|"
             "transit_reroute_watch_delivery|"
             "transit_reroute_watch_delivery_audit|"
+            "transit_reroute_watch_delivery_audit_watch|"
             "isochrone|"
             "reachable|element|"
             "compound|formula|molar_mass|constants|convert|"
@@ -5909,6 +6744,8 @@ def register(registry: Any) -> None:
                 Capability.NET_OUT,
             "transit_reroute_watch_delivery_audit":
                 Capability.MEM_READ,
+            "transit_reroute_watch_delivery_audit_watch":
+                Capability.MEM_READ,
             "isochrone": Capability.NET_OUT,
             "reachable": Capability.NET_OUT,
             "element": Capability.MEM_READ,
@@ -5934,6 +6771,7 @@ def register(registry: Any) -> None:
                         "geo.transit_reroute_watch",
                         "geo.transit_reroute_watch_delivery",
                         "geo.transit_reroute_watch_delivery_audit",
+                        "geo.transit_reroute_watch_delivery_audit_watch",
                         "geo.isochrone", "geo.reachability",
                         "chem.element", "chem.compound",
                         "science.constant", "science.conversion"],
@@ -5951,7 +6789,8 @@ def register(registry: Any) -> None:
                       "transit_reroute_watch|"
                       "transit_reroute_watch_delivery|"
                       "transit_reroute_watch_delivery_"
-                      "audit|"
+                      "audit|transit_reroute_watch_"
+                      "delivery_audit_watch|"
                       "isochrone|reachable|"
                       "element|compound|"
                       "formula|molar_mass|constants|convert|"
@@ -6050,6 +6889,31 @@ def register(registry: Any) -> None:
             "audit_as_of_epoch": "float — audit as-of "
                       "epoch for retry-overdue/future "
                       "checks (default now), audit",
+            "audit_result": "str — JSON current delivery "
+                      "audit result/receipt, hash-verified, "
+                      "audit watch",
+            "previous_audit_watch": "str — JSON caller-"
+                      "owned previous audit-watch receipt/"
+                      "result or audit receipt/result, "
+                      "hash-verified strict, audit watch",
+            "audit_watch_receipt": "str — JSON audit-"
+                      "watch receipt to verify by "
+                      "re-deriving, audit watch",
+            "audit_watch_label": "str — spec label "
+                      "(<=80 chars), audit watch",
+            "audit_watch_ack_rate_floor": "float — ack "
+                      "rate floor 0..1 (0 = disabled "
+                      "named, default 0), audit watch",
+            "audit_watch_ack_rate_drop": "float — ack "
+                      "rate drop threshold 0..1 "
+                      "(default 0.2), audit watch",
+            "audit_watch_dead_letter_growth": "int — "
+                      "dead-letter growth threshold "
+                      "1..1000 (default 1), audit watch",
+            "audit_watch_finding_severities": "str — csv "
+                      "subset critical,major,info firing "
+                      "new_finding (default "
+                      "critical,major), audit watch",
         },
         examples=["route from Lagos to Ibadan",
                   "pharmacies near 6.52, 3.38",
@@ -6068,6 +6932,7 @@ def register(registry: Any) -> None:
                   "to Alexanderplatz avoiding route S5",
                   "deliver watch alerts to telegram",
                   "audit watch delivery receipts",
+                  "watch delivery audit",
                   "vehicles near 52.52, 13.405",
                   "isochrone 15,30 minutes walk from "
                   "52.52, 13.405",
@@ -6115,7 +6980,16 @@ def register(registry: Any) -> None:
             delivery_receipts: Any = "",
             delivery_audit_receipt: Any = "",
             audit_cooldown_s: Any = 0,
-            audit_as_of_epoch: Any = None) -> dict[str, Any]:
+            audit_as_of_epoch: Any = None,
+            audit_result: Any = "",
+            previous_audit_watch: Any = "",
+            audit_watch_receipt: Any = "",
+            audit_watch_label: Any = "",
+            audit_watch_ack_rate_floor: Any = 0,
+            audit_watch_ack_rate_drop: Any = 0.2,
+            audit_watch_dead_letter_growth: Any = 1,
+            audit_watch_finding_severities: Any =
+            "critical,major") -> dict[str, Any]:
         return route_place_chem(
             action=action, query=query, text=text,
             latitude=latitude, longitude=longitude,
@@ -6156,4 +7030,16 @@ def register(registry: Any) -> None:
             delivery_receipts=delivery_receipts,
             delivery_audit_receipt=delivery_audit_receipt,
             audit_cooldown_s=audit_cooldown_s,
-            audit_as_of_epoch=audit_as_of_epoch)
+            audit_as_of_epoch=audit_as_of_epoch,
+            audit_result=audit_result,
+            previous_audit_watch=previous_audit_watch,
+            audit_watch_receipt=audit_watch_receipt,
+            audit_watch_label=audit_watch_label,
+            audit_watch_ack_rate_floor=
+            audit_watch_ack_rate_floor,
+            audit_watch_ack_rate_drop=
+            audit_watch_ack_rate_drop,
+            audit_watch_dead_letter_growth=
+            audit_watch_dead_letter_growth,
+            audit_watch_finding_severities=
+            audit_watch_finding_severities)
