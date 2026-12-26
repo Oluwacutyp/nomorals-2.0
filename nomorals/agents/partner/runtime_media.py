@@ -10883,7 +10883,7 @@ class RuntimeMediaMixin:
             parse_soundscape_query,
         )
         from ...audio.soundscapes.render import render_soundscape
-        from ...audio.soundscapes.store import open_store
+        from ...audio.soundscapes.store import default_home, open_store
 
         tail = (tail or "").strip()
         usage = ("usage: /soundscape <rain|forest|cafe|brown noise|sleep|…> "
@@ -10898,13 +10898,14 @@ class RuntimeMediaMixin:
                 home = str(self.settings.home_path)
             except Exception:  # noqa: BLE001 — default home then
                 home = None
-            home = home or "~/.nomorals"
-            store = open_store(home)
+            # NM_HOME honoured, ~ expanded; help touches no store.
+            home = home or default_home()
             parts = tail.split(None, 1)
             verb = parts[0].lower()
             rest = parts[1].strip() if len(parts) > 1 else ""
             if verb in {"help", "--help"}:
                 return usage
+            store = open_store(home)
             if verb == "list":
                 lines = ["soundscapes — generators:"]
                 for spec in GENERATORS.values():
@@ -10941,7 +10942,7 @@ class RuntimeMediaMixin:
                 store.save_mix(rest, spec.id, tuple(values),
                                animate=bool(last.get("animate", False)),
                                duration_s=float(
-                                   last.get("duration_s") or 60.0))
+                                   last.get("duration_s", 60.0)))
                 return f"saved mix “{rest}” — {spec.name}."
             if verb == "tone":
                 try:
@@ -10998,7 +10999,7 @@ class RuntimeMediaMixin:
                             + ", ".join(spec.sliders))
                 ans = render_soundscape(
                     home, str(last["generator"]),
-                    duration_s=float(last.get("duration_s") or 60.0),
+                    duration_s=float(last.get("duration_s", 60.0)),
                     animate=bool(last.get("animate", False)),
                     sliders=dict(last.get("sliders") or {}),
                     adjust={label: delta})
@@ -11009,6 +11010,10 @@ class RuntimeMediaMixin:
                 # inside it ("deep focus" is his mix, not the "focus"
                 # preset) — render_soundscape loads the mix itself.
                 ans = render_soundscape(home, tail)
+            elif tail.lower() in PRESETS:
+                # An exact preset renders the preset (sliders/
+                # duration/animate), not the bare generator.
+                ans = render_soundscape(home, tail.lower())
             else:
                 target = parsed.get("generator") or tail
                 ans = render_soundscape(

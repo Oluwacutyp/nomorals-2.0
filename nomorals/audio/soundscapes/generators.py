@@ -184,7 +184,9 @@ def resolve_generator(name: str) -> GeneratorSpec:
     Presets resolve to their generator. Raises ValueError naming the
     real generators when nothing matches — never a guess.
     """
-    key = (name or "").strip().lower()
+    if not isinstance(name, str):
+        raise ValueError("soundscape name must be a string")
+    key = name.strip().lower()
     if key in PRESETS:
         return GENERATORS[PRESETS[key]["generator"]]
     key = _ALIASES.get(key, key)
@@ -218,7 +220,9 @@ def parse_soundscape_query(text: str) -> dict[str, Any]:
     the preset. Unknown words are ignored; an unknown generator is
     refused by resolve_generator, never guessed.
     """
-    raw = (text or "").strip()
+    if not isinstance(text, str):
+        raise ValueError("soundscape words must be a string")
+    raw = text.strip()
     lowered = raw.lower()
     result: dict[str, Any] = {"generator": None, "preset": None,
                               "adjust": {}, "timer_min": None,

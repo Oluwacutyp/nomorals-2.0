@@ -547,6 +547,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/shorts", "devon_shorts"),
     ("GET", "/v1/devon/scriptgen", "devon_scriptgen"),
     ("POST", "/v1/devon/scriptgen", "devon_scriptgen"),
+    ("GET", "/v1/devon/soundscape", "devon_soundscape"),
+    ("POST", "/v1/devon/soundscape", "devon_soundscape"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -766,6 +768,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/shorts": "Shorts plan/make/publish + reads (JSON {action, query, topic, niche, style, footage, voice, platform, job_id, job_status, path, limit, offset}; plan/make/publish POST-only so a topic or video path never rides a query string, make renders a narrated vertical short through the factory, publish posts through official APIs OAuth-configured only, no job/video 404, non-file path/job with no run 403, unwritable store/no publisher 503, render/publish failure 502)",
     "GET /v1/devon/scriptgen": "Scriptgen status/home/actions/kinds/fields/services/generated/latest/show/lines reads paged (?action=kinds&limit=2&offset=2 | ?action=fields&kind=backup | ?action=lines&name=nightly.sh&limit=5; generated scripts only, reads create nothing and render nothing, previews/lines scrubbed so webhook tokens are never echoed, unknown script 404, symlink/directory/non-text script 403, provenance named)",
     "POST /v1/devon/scriptgen": "Scriptgen validate/generate + reads (JSON {action, query, kind, name, config, ext, limit, offset}; validate/generate POST-only so a config that may carry a webhook token never rides a query string, every render validated with bash -n or compile before it lands in workspace/generated, unknown kind/config field 400, no script 404, symlink/directory script 403, unwritable folder/no bash validator 503, organ failure 502)",
+    "GET /v1/devon/soundscape": "Soundscape status/home/actions/generators/presets/sliders/bands/mixes/mix/hearing/latest reads paged (?action=generators&limit=2&offset=2 | ?action=sliders&generator=rain | ?action=mix&name=<mix>; catalogue reads touch nothing, store reads create nothing and render nothing, damaged saved mix 403, no mix/latest 404, corrupt store 503, provenance synthesised named)",
+    "POST /v1/devon/soundscape": "Soundscape parse/render/save/tune/calibrate/tone/delete + reads (JSON {action, query, name, generator, band, sliders, duration_s, timer_min, animate, db, freq, limit, offset}; parse/render/save/tune/calibrate/tone/delete POST-only so natural words and slider maps never ride a query string, render synthesises a stereo WAV and stores the receipt, unknown name/mix 404, damaged mix/symlinked store or output/duration cap 403, corrupt/unwritable store 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -8443,6 +8447,92 @@ class DevonEndpoints:
                                 or "scriptgen_failed"),
                             str(out.get("error")
                                 or "scriptgen failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_soundscape(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 205: composed soundscape query; GET reads only
+        # (status/home/actions/generators/presets/sliders/bands/
+        # mixes/mix/hearing/latest), parse/render/save/tune/
+        # calibrate/tone/delete POST-only so natural words and
+        # slider maps never ride a query string. Home = NM_HOME
+        # or ~/.nomorals, the same store chat /soundscape and
+        # the brain tool drive. Validation runs before the store
+        # or any file is touched.
+        from types import SimpleNamespace
+        from nomorals.tools.soundscape import (
+            soundscape_is_write, soundscape_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "name", "generator", "band",
+                   "sliders", "duration_s", "timer_min", "animate",
+                   "db", "freq", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and soundscape_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"soundscape {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query", "name",
+                                         "generator", "limit",
+                                         "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+        for name_ in ("query", "name", "generator"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        home = os.path.expanduser(
+            os.environ.get("NM_HOME") or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = soundscape_query(
+            action=action, band=src.get("band"),
+            sliders=src.get("sliders"),
+            duration_s=src.get("duration_s"),
+            timer_min=src.get("timer_min"),
+            animate=src.get("animate"), db=src.get("db"),
+            freq=src.get("freq"), context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "soundscape_failed"),
+                            str(out.get("error")
+                                or "soundscape failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

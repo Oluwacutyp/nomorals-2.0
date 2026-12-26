@@ -27,7 +27,7 @@ from .engine import (
 from .generators import GENERATORS, PRESETS, GeneratorSpec, resolve_generator
 from .render import render_soundscape
 from .stems import STEMS, stem_names
-from .store import SoundscapeStore
+from .store import SoundscapeStore, SoundscapeStoreError, default_home
 
 __all__ = [
     "BAND_FREQS",
@@ -39,6 +39,8 @@ __all__ = [
     "STEMS",
     "GeneratorSpec",
     "SoundscapeStore",
+    "SoundscapeStoreError",
+    "default_home",
     "animate_sliders",
     "apply_eq",
     "apply_hearing",

@@ -53,13 +53,56 @@ from .engine import (
 from ..caps import cap
 from .generators import PRESETS, resolve_generator
 from .stems import STEMS
-from .store import SoundscapeStore
+from .store import SoundscapeStore, SoundscapeStoreError
 
 __all__ = ["MAX_DURATION_S", "render_soundscape"]
 
 _DEFAULT_DURATION_S = 60.0
 _WINDOW_S = 1.0
 
+
+
+def _finite_number(value: Any, field: str) -> float:
+    """A real finite number or a named refusal — bools, NaN, inf
+    and numeric strings never coerce silently at the organ."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(float(value)):
+        raise ValueError(f"{field} must be a finite number")
+    return float(value)
+
+
+def _bool_or_none(value: Any, field: str) -> bool | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ValueError(f"{field} must be true or false")
+    return value
+
+
+def _slider_map(value: Any, field: str) -> dict[str, float]:
+    """Slider overrides keyed by label (or band centre). A bare
+    string/list refuses instead of char-splitting or pairing up."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{field} must be an object of label: dB")
+    out: dict[str, float] = {}
+    for key, raw in value.items():
+        if isinstance(key, bool) or not isinstance(
+                key, (str, int, float)):
+            raise ValueError(f"{field} labels must be strings")
+        label = str(key).strip()
+        try:
+            as_float = float(label)
+        except ValueError:
+            as_float = None
+        if as_float is not None and math.isfinite(as_float):
+            for freq in BAND_FREQS:
+                if as_float == freq:
+                    label = f"{freq:g} Hz"
+                    break
+        out[label] = _finite_number(raw, f"{field} value")
+    return out
 
 def _db_to_gain(db: float) -> float:
     return 10.0 ** (float(db) / 20.0)
@@ -202,9 +245,34 @@ def render_soundscape(home: str | os.PathLike[str], name: str, *,
     the name and the real generators. The hearing profile is read
     from the store at ``home`` and applied automatically.
     """
-    home_path = Path(home)
+    if isinstance(home, (str, os.PathLike)):
+        home = os.fspath(home)
+    if not isinstance(home, str) or not home.strip():
+        raise ValueError("soundscape home must be a path string")
+    if not isinstance(name, str):
+        raise ValueError("soundscape name must be a string")
+    # Validate every typed input before the store/file is touched.
+    if duration_s is not None:
+        duration_s = _finite_number(duration_s, "duration_s")
+    if timer_min is not None:
+        timer_min = _finite_number(timer_min, "timer_min")
+        if timer_min <= 0:
+            raise ValueError("timer_min must be positive")
+    if fade_s is not None:
+        fade_s = _finite_number(fade_s, "fade_s")
+        if fade_s < 0:
+            raise ValueError("fade_s must not be negative")
+    animate = _bool_or_none(animate, "animate")
+    if not isinstance(loop, bool):
+        raise ValueError("loop must be true or false")
+    if seed is not None and (isinstance(seed, bool)
+                             or not isinstance(seed, int)):
+        raise ValueError("seed must be an integer")
+    slider_overrides = _slider_map(sliders, "sliders")
+    adjust_map = _slider_map(adjust, "adjust")
+    home_path = Path(home).expanduser()
     store = SoundscapeStore(home_path)
-    name = str(name or "").strip()
+    name = name.strip()
     if not name:
         return {"ok": False,
                 "error": "no soundscape named — try 'rain', 'forest', "
@@ -219,11 +287,43 @@ def render_soundscape(home: str | os.PathLike[str], name: str, *,
             gen = resolve_generator(gen_id)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
-        base_sliders = dict(zip(gen.sliders, mix.get("sliders") or (), strict=True))
+        saved = mix.get("sliders")
+        if isinstance(saved, (str, bytes)) or not isinstance(
+                saved, (list, tuple)) \
+                or len(saved) != len(gen.sliders):
+            return {"ok": False,
+                    "error": "that saved mix is damaged — its "
+                             "sliders do not match its generator; "
+                             "save it again to repair it"}
+        try:
+            saved_values = [_finite_number(v, "saved slider")
+                            for v in saved]
+        except ValueError:
+            return {"ok": False,
+                    "error": "that saved mix is damaged — a slider "
+                             "is not a finite number; save it again "
+                             "to repair it"}
+        base_sliders = dict(zip(gen.sliders, saved_values,
+                                strict=True))
         if animate is None:
-            animate = bool(mix.get("animate", False))
+            animate = mix.get("animate", False)
+            if not isinstance(animate, bool):
+                return {"ok": False,
+                        "error": "that saved mix is damaged — "
+                                 "animate is not true/false; save "
+                                 "it again to repair it"}
         if duration_s is None:
-            duration_s = float(mix.get("duration_s") or _DEFAULT_DURATION_S)
+            # A stored 0 used to falsy-default to 60s silently.
+            stored = mix.get("duration_s", _DEFAULT_DURATION_S)
+            if isinstance(stored, bool) or not isinstance(
+                    stored, (int, float)) \
+                    or not math.isfinite(float(stored)) \
+                    or float(stored) <= 0:
+                return {"ok": False,
+                        "error": "that saved mix is damaged — its "
+                                 "duration is not positive; save "
+                                 "it again to repair it"}
+            duration_s = float(stored)
     elif preset is not None:
         gen_id = str(preset["generator"])
         gen = resolve_generator(gen_id)
@@ -231,7 +331,8 @@ def render_soundscape(home: str | os.PathLike[str], name: str, *,
         if animate is None:
             animate = bool(preset.get("animate", False))
         if duration_s is None:
-            duration_s = float(preset.get("duration_s") or _DEFAULT_DURATION_S)
+            duration_s = float(preset.get("duration_s",
+                                          _DEFAULT_DURATION_S))
     else:
         try:
             gen = resolve_generator(name)
@@ -259,28 +360,26 @@ def render_soundscape(home: str | os.PathLike[str], name: str, *,
             f"NM_AUDIO_SOUNDSCAPE_MAX_DURATION_S — asked for "
             f"{duration:.0f}s; loop the file, use a shorter timer, "
             f"or set the cap to 0 for unlimited")
-    for key, value in (sliders or {}).items():
-        key = str(key).strip()
-        try:
-            as_float = float(key)
-            for freq in BAND_FREQS:
-                if as_float == freq:
-                    key = f"{freq:g} Hz"
-                    break
-        except (TypeError, ValueError):
-            pass
+    # An unknown slider/adjust label used to be silently added
+    # (then ignored by the stems/EQ) — a tune that did nothing
+    # while reporting success. Refuse it, naming the real labels
+    # and never echoing the caller's label back.
+    for key in list(slider_overrides) + list(adjust_map):
+        if key not in base_sliders:
+            return {"ok": False,
+                    "error": f"that is not a slider of {gen.name} "
+                             f"— try: {', '.join(gen.sliders)}"}
+    for key, value in slider_overrides.items():
         base_sliders[key] = max(cap("soundscape_slider_min_db"),
                                 min(cap("soundscape_slider_max_db"),
-                                    float(value)))
+                                    value))
     applied_adjust: dict[str, float] = {}
-    for key, value in (adjust or {}).items():
-        key = str(key)
-        if key in base_sliders:
-            base_sliders[key] = max(
-                cap("soundscape_slider_min_db"),
-                min(cap("soundscape_slider_max_db"),
-                    base_sliders[key] + float(value)))
-            applied_adjust[key] = float(value)
+    for key, value in adjust_map.items():
+        base_sliders[key] = max(
+            cap("soundscape_slider_min_db"),
+            min(cap("soundscape_slider_max_db"),
+                base_sliders[key] + value))
+        applied_adjust[key] = value
     params = dict(gen.params)
     if gen.kind == "noise":
         params["color"] = gen.id
@@ -310,11 +409,21 @@ def render_soundscape(home: str | os.PathLike[str], name: str, *,
         right = [s * scale for s in right]
         peak, rms = 0.9, rms * scale
     out_dir = home_path / "data" / "soundscapes"
+    if out_dir.is_symlink():
+        raise ValueError(
+            "soundscape output folder is a symlink — refusing to "
+            "write through it")
     out_dir.mkdir(parents=True, exist_ok=True)
     slug = "".join(c if c.isalnum() or c in "-_" else "-"
                    for c in gen_id.lower())
     path = out_dir / f"{slug}-{int(duration)}s.wav"
-    write_stereo_wav(path, left, right, SR)
+    if path.is_symlink():
+        raise ValueError(
+            "soundscape output file is a symlink — refusing to "
+            "write through it")
+    if not write_stereo_wav(path, left, right, SR) \
+            or not path.is_file():
+        raise OSError("soundscape WAV could not be written")
     reply = (f"{gen.name} — {duration:.0f}s stereo WAV, "
              f"peak {peak:.2f}, rms {rms:.2f}.")
     if applied_adjust:
@@ -343,5 +452,11 @@ def render_soundscape(home: str | os.PathLike[str], name: str, *,
         "reply": reply,
         "sliders": {k: float(v) for k, v in base_sliders.items()},
     }
-    store.set_last(receipt)
+    try:
+        store.set_last(receipt)
+        receipt["last_render_saved"] = True
+    except SoundscapeStoreError:
+        # The WAV is real and on disk; only the last-render
+        # receipt could not be stored. Say so, never fake it.
+        receipt["last_render_saved"] = False
     return receipt

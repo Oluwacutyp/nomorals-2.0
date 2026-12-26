@@ -51,10 +51,11 @@ def _cmd_soundscape(args: argparse.Namespace, context: Any) -> int:
         resolve_generator,
     )
     from ...audio.soundscapes.render import render_soundscape
-    from ...audio.soundscapes.store import open_store
+    from ...audio.soundscapes.store import default_home, open_store
 
-    home = _home(context) or "~/.nomorals"
-    store = open_store(home)
+    # NM_HOME honoured, ~ expanded (a literal "~/.nomorals" used
+    # to become a directory named ~ under the cwd).
+    home = _home(context) or default_home()
     words = list(getattr(args, "soundtrack_query", None)
                  or getattr(args, "soundscape_query", None) or [])
     as_json = bool(getattr(args, "json", False))
@@ -67,6 +68,7 @@ def _cmd_soundscape(args: argparse.Namespace, context: Any) -> int:
                   "tune <mix> <stem|band> <dB> | tone <freq> | "
                   "calibrate <band Hz> <gain dB>", file=sys.stderr)
             return 2
+        store = open_store(home)
         if verb == "list":
             lines = ["soundscapes — generators:"]
             for spec in GENERATORS.values():
@@ -97,7 +99,9 @@ def _cmd_soundscape(args: argparse.Namespace, context: Any) -> int:
             store.save_mix(words[1], spec.id, tuple(spec.defaults),
                            animate=bool(getattr(args, "animate", False)),
                            duration_s=float(
-                               getattr(args, "duration", None) or 60.0))
+                               getattr(args, "duration", None)
+                               if getattr(args, "duration", None)
+                               is not None else 60.0))
             print(f"saved mix “{words[1]}” — {spec.name}")
             return 0
         if verb == "tune":
@@ -133,7 +137,8 @@ def _cmd_soundscape(args: argparse.Namespace, context: Any) -> int:
                 values[idx] = max(-30.0, min(12.0, values[idx] + delta))
                 store.save_mix(mix["name"], spec.id, tuple(values),
                                animate=bool(mix.get("animate", False)),
-                               duration_s=float(mix.get("duration_s") or 60.0))
+                               duration_s=float(
+                                   mix.get("duration_s", 60.0)))
                 print(f"“{mix['name']}”: {label} {values[idx]:+.1f} dB")
                 return 0
             spec = resolve_generator(target)
@@ -143,7 +148,10 @@ def _cmd_soundscape(args: argparse.Namespace, context: Any) -> int:
                 return 1
             ans = render_soundscape(
                 home, spec.id,
-                duration_s=float(getattr(args, "duration", None) or 60.0),
+                duration_s=float(
+                    getattr(args, "duration", None)
+                    if getattr(args, "duration", None) is not None
+                    else 60.0),
                 adjust={label: delta})
             _print(ans, as_json)
             return 0 if ans.get("ok") else 1
@@ -189,11 +197,27 @@ def _cmd_soundscape(args: argparse.Namespace, context: Any) -> int:
             # The owner's own mix name wins over any preset word
             # inside it ("deep focus" is his mix, not the "focus"
             # preset) — render_soundscape loads the mix itself.
-            ans = render_soundscape(home, text)
+            # Explicit flags apply too; they used to be ignored.
+            ans = render_soundscape(
+                home, text,
+                duration_s=float(getattr(args, "duration", None))
+                if getattr(args, "duration", None) is not None
+                else None,
+                timer_min=float(getattr(args, "timer", None))
+                if getattr(args, "timer", None) is not None
+                else None,
+                animate=True if getattr(args, "animate", False)
+                else None,
+                fade_s=float(getattr(args, "fade", None))
+                if getattr(args, "fade", None) is not None
+                else None)
             _print(ans, as_json)
             return 0 if ans.get("ok") else 1
         parsed = parse_soundscape_query(text)
-        target = parsed.get("generator") or text
+        # An exact preset renders the preset (sliders/duration/
+        # animate), not the bare generator it resolves to.
+        target = text.lower() if text.lower() in PRESETS else (
+            parsed.get("generator") or text)
         duration = getattr(args, "duration", None)
         timer = getattr(args, "timer", None)
         if timer is None and parsed.get("timer_min") is not None:
@@ -201,7 +225,7 @@ def _cmd_soundscape(args: argparse.Namespace, context: Any) -> int:
         animate = getattr(args, "animate", False)
         if getattr(args, "no_animate", False):
             animate = False
-        elif parsed.get("animate") is not None:
+        elif not animate and parsed.get("animate") is not None:
             animate = parsed["animate"]
         ans = render_soundscape(
             home, target,

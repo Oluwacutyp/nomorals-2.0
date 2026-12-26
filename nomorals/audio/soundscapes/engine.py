@@ -390,9 +390,21 @@ def render_tone(freq: float, duration_s: float = 2.0,
     time — the owner says what he hears, and the band gain follows.
     Returns the WAV path. Raises ValueError for a bad frequency.
     """
+    # Garbage types refuse by name: a bool/NaN/inf frequency used
+    # to slip past the range check (NaN comparisons are False) and
+    # crash in int(), and "false"-style strings coerced silently.
+    if isinstance(freq, bool) or not isinstance(freq, (int, float)) \
+            or not math.isfinite(float(freq)):
+        raise ValueError("tone frequency must be a finite number")
+    if isinstance(duration_s, bool) or not isinstance(
+            duration_s, (int, float)) \
+            or not math.isfinite(float(duration_s)) \
+            or float(duration_s) <= 0:
+        raise ValueError("tone duration must be a positive number")
+    freq = float(freq)
     if freq <= 0 or freq > SR / 2:
         raise ValueError(f"tone frequency out of range: {freq}")
-    n = max(1, int(duration_s * SR))
+    n = max(1, int(float(duration_s) * SR))
     samples = [0.8 * math.sin(2.0 * math.pi * freq * i / SR)
                for i in range(n)]
     # Short raised-cosine edges so the tone never clicks on or off.
@@ -405,7 +417,13 @@ def render_tone(freq: float, duration_s: float = 2.0,
         fd, out_path = tempfile.mkstemp(suffix=".wav",
                                         prefix=f"tone-{int(freq)}-")
         os.close(fd)
-    write_mono_wav(out_path, samples, SR)
+    if Path(out_path).is_symlink():
+        raise ValueError(
+            "tone output is a symlink — refusing to write through it")
+    if not write_mono_wav(out_path, samples, SR):
+        # A failed write used to return the path anyway — a faked
+        # calibration tone that was never on disk.
+        raise OSError("calibration tone could not be written")
     return str(out_path)
 
 
