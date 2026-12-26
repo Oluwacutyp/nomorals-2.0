@@ -41,6 +41,7 @@ never lists them for non-owners, but hiding is not the enforcement.
 from __future__ import annotations
 
 from typing import Any, Callable
+
 from .failures import record_failure
 
 __all__ = [

@@ -21,15 +21,20 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
-from ..core.tasks import Task, TaskGraph, TaskKind
 from ..core.errors import NotFound, ValidationError
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
+from ..core.tasks import TaskGraph, TaskKind
 from ..storage.repository import Repository
 from .base import (
-    Account, PlatformAdapter, PostResult, PostStatus, SocialError,
-    classify_http_error, RETRYABLE_ERRORS,
+    RETRYABLE_ERRORS,
+    Account,
+    PlatformAdapter,
+    PostResult,
+    PostStatus,
+    SocialError,
+    classify_http_error,
 )
 from .learning import record_outcome as _record_outcome
 

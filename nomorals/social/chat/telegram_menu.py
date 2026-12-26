@@ -28,8 +28,6 @@ tests pin.
 
 from __future__ import annotations
 
-from typing import Any
-
 __all__ = [
     "build_telegram_menu",
     "menu_covers",

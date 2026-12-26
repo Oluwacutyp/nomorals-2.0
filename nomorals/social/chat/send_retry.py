@@ -42,9 +42,12 @@ from ...core.errors import (
     ValidationError,
     classify,
 )
-from ...core.retry import (BackoffPolicy, RetryBudget,
-                           reset_shared_retry_budgets,
-                           shared_retry_budget)
+from ...core.retry import (
+    BackoffPolicy,
+    RetryBudget,
+    reset_shared_retry_budgets,
+    shared_retry_budget,
+)
 from .base import SendResult
 from .failures import record_failure
 

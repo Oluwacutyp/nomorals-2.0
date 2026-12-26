@@ -13,6 +13,12 @@ wired as ``federated_search(fusion="rrf")``).
 
 from __future__ import annotations
 
+from .adaptive import (
+    adaptive_result_limit,
+    detect_intent,
+    freshness_intent,
+    normalize_query,
+)
 from .base import SourceAdapter
 from .errors import (
     InvalidDateError,
@@ -20,14 +26,7 @@ from .errors import (
     UnknownSourceError,
     UnknownTypeError,
 )
-from .adaptive import (
-    adaptive_result_limit,
-    detect_intent,
-    freshness_intent,
-    normalize_query,
-)
 from .federated import federated_search, list_sources, parse_date
-from .status import render_search_status, search_status
 from .model import (
     SearchResponse,
     SearchResult,
@@ -71,14 +70,15 @@ from .sources import (
     valid_source_names,
     valid_types,
 )
+from .status import render_search_status, search_status
 from .web import (
     WEB_BACKEND_DOMAINS,
     WEB_SPECS,
     BraveWebSource,
     DdgsWebSource,
     ExaWebSource,
-    SerperWebSource,
     SearXNGWebSource,
+    SerperWebSource,
     TavilyWebSource,
     WebBackendError,
     WebSearchSource,

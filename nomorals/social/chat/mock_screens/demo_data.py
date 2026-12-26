@@ -78,13 +78,13 @@ import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from typing import Any
 
-from ....core.limits import register_cap
 from ....accounts.identity_bank import (
     DISPOSABLE_SURNAMES,
     INTERNATIONAL_FIRST_NAMES,
     LOCALE_FIRST_NAMES,
     NIGERIAN_FIRST_NAMES,
 )
+from ....core.limits import register_cap
 from .schema import (
     HISTORY_TYPES,
     LIST_PREVIEW_KINDS,

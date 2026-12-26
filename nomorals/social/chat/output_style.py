@@ -45,7 +45,7 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
 from . import design
 
@@ -376,8 +376,7 @@ def _provision_words() -> frozenset[str]:
     global _PROVISION_WORDS_CACHE
     if _PROVISION_WORDS_CACHE is None:
         try:
-            from ...accounts.provisioning import (
-                PROVISION_BUNDLES, PROVISION_REGISTRY)
+            from ...accounts.provisioning import PROVISION_BUNDLES, PROVISION_REGISTRY
             words: set[str] = set()
             for svc in PROVISION_REGISTRY.values():
                 words.add(str(svc.id).lower())

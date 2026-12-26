@@ -37,8 +37,8 @@ import re
 from typing import Any
 
 from ...core.branding import BRAND_TEXT
-from .platform_limits import for_platform as _for_platform
 from .failures import record_failure
+from .platform_limits import for_platform as _for_platform
 
 __all__ = [
     "TELEGRAM", "WHATSAPP", "SMS", "WEB", "DISCORD", "LOCAL",

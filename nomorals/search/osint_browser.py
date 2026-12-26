@@ -16,10 +16,10 @@ import threading
 import urllib.parse
 from typing import Any
 
+from ..core.logging_setup import get_logger
 from .base import SourceAdapter
 from .model import SearchResult
 from .osint import build_osint_hit
-from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 

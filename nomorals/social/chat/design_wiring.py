@@ -36,9 +36,7 @@ import time
 from datetime import date, datetime, timezone
 from typing import Any
 
-from ...designux import (
-    DECLARED_ACTIONS, DesignUXDepartment, RichCard, card_kinds,
-    parse_command)
+from ...designux import DECLARED_ACTIONS, DesignUXDepartment, RichCard, card_kinds, parse_command
 from ...designux.identity import SEASONS
 
 __all__ = [

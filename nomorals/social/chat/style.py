@@ -25,6 +25,7 @@ import contextvars
 import html
 from contextlib import contextmanager
 from typing import Iterator
+
 from .failures import record_failure
 from .text_styles import small_caps_glyph
 

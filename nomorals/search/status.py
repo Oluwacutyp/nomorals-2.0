@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from .sources import SOURCE_SPECS, build_adapters, list_sources
+from .sources import build_adapters, list_sources
 from .web import WEB_SPECS
 
 __all__ = ["search_status", "render_search_status"]

@@ -296,8 +296,7 @@ def directory_entries(surface: Any, *,
     its admins chose to. Blurb/tags/join link come from the same
     growth settings; member count from the surface roster when it
     offers one. Entries are the growth organ's directory shape."""
-    from ..community.group_growth import (
-        directory_entry, merge_growth_settings, search_directory)
+    from ..community.group_growth import directory_entry, merge_growth_settings, search_directory
 
     titles = titles or {}
     entries = []

@@ -102,8 +102,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
-from .platforms import to_markdown, to_plain, to_telegram, to_whatsapp
 from .failures import record_failure
+from .platforms import to_markdown, to_plain, to_telegram, to_whatsapp
 
 _log = logging.getLogger(__name__)
 

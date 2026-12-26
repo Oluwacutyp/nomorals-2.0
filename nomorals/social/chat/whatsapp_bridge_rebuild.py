@@ -718,9 +718,7 @@ def _fetch_release_artifact(root: Path, *, fetcher: Any = None,
     the present binary already matches the pin (fetching the same
     bytes cannot fix staleness) or provisioning is owner-stopped."""
     try:
-        from ...bridge_artifacts import (fetch_artifact,
-                                         load_manifest,
-                                         owner_stopped)
+        from ...bridge_artifacts import fetch_artifact, load_manifest, owner_stopped
         if owner_stopped():
             return False, ("owner stop (NM_BRIDGE_PROVISION_STOP) "
                            "— fetch halted")

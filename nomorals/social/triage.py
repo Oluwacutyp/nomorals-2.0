@@ -236,7 +236,7 @@ class TriageLog:
 def render_digest(digest: dict[str, Any], *, platform: str = "telegram") -> str:
     """Render a triage digest as a styled morning message. Never raises."""
     try:
-        from .chat.style import section, stat_line, quote
+        from .chat.style import section, stat_line
 
         by_tier = digest.get("by_tier", {})
         lines = [

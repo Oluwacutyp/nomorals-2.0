@@ -53,14 +53,15 @@ import re
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass, field, replace as _dc_replace
+from dataclasses import dataclass, field
+from dataclasses import replace as _dc_replace
 from enum import Enum
 from typing import Any, Callable, Iterable, Mapping
 
 from . import control as _control
 from .platform_limits import for_platform
-from .sms import SMS_BLOCKED_REPLY, SMS_COMMANDS
 from .route_router import InMemoryDedupeLedger, RouteResult
+from .sms import SMS_BLOCKED_REPLY, SMS_COMMANDS
 
 __all__ = [
     "Verdict",

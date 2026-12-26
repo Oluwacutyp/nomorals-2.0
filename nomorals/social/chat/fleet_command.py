@@ -46,7 +46,6 @@ import json
 import os
 import re
 import threading
-import time
 from concurrent.futures import wait as _futures_wait
 from dataclasses import dataclass, field
 from pathlib import Path

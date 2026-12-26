@@ -52,8 +52,8 @@ database exists (CLI contexts still dedupe within the process).
 from __future__ import annotations
 
 import hashlib
-import json
 import html
+import json
 import os
 import re
 import sqlite3
@@ -2247,8 +2247,9 @@ def deliver_pending_sparks(
         return out
     rows = ledger.pending_for(dm_id=dm_id, token=token, now=now)
     out["pending"] = len(rows)
-    from .base import ChatRef
     import json as _json
+
+    from .base import ChatRef
 
     for row in rows:
         try:

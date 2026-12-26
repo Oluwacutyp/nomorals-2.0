@@ -53,12 +53,12 @@ from typing import Any, Callable
 from ...core.ids import new_id
 from ...core.logging_setup import get_logger
 from ...storage.queue import WorkQueue
+from .failures import record_failure
 from .send_retry import (
     DELIVERY_UNKNOWN_ESCALATE_AFTER_SECONDS,
     classify_send_error,
     classify_send_outcome,
 )
-from .failures import record_failure
 
 __all__ = ["Outbox", "parse_since", "OUTBOX_TOPIC_PREFIX",
            "STUCK_STATES"]
