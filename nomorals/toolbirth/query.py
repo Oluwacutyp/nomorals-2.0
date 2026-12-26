@@ -1,0 +1,409 @@
+"""Tool-birth parity query: one validated composition for every surface.
+
+Slice 1 of the tool-birth runtime: need ledger with dedupe/ranking,
+the spec gate (manifest + six graph dimensions, zero unknowns,
+tap-walk required) and the provenance receipt chain. Generation,
+sandbox proof, held-out eval and deploy ride existing organs in
+later slices; nothing here claims a tool was born, only that its
+need, spec and receipts are recorded honestly.
+
+Catalog reads (status/home/actions/help) create nothing and carry
+counts only. Scoped reads and every write are POST-only at the
+endpoint and fail closed without tenant_id + owner_id; records are
+tenant-stamped and cross-tenant lookups answer not-found. A corrupt
+ledger is named unavailable, never emptied; a symlinked store is
+refused; blank NM_HOME never means the working directory. No path,
+supplied id or secret is echoed. Controls are owner sovereignty,
+anti-hijack and reliability only -- no moral filtering, no category
+whitelist, no artificial limits; owner-direct needs are always
+allowed and rank on the owner lane, which background births never
+queue ahead of. Capability is identical across profiles; only
+sizing adapts.
+"""
+from __future__ import annotations
+
+import math
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from .need import (LANES, NEED_STATUSES, LedgerError, find_need,
+                   load_ledger, ranked, record_need, save_ledger,
+                   scrub_details)
+from .receipt import STAGES, append_receipt, verify_chain
+from .spec import GRAPH_DIMENSIONS, spec_hash, validate_spec
+
+READS = ("status", "home", "actions", "help", "needs", "need",
+         "specs", "receipts", "verify")
+WRITES = ("record_need", "submit_spec", "record_receipt",
+          "resolve_need", "command")
+TOOLBIRTH_QUERY_ACTIONS = READS + WRITES
+GET_READS = ("status", "home", "actions", "help")
+_ALIASES = {"list": "needs", "ls": "needs", "show": "need",
+            "learn": "record_need", "need_add": "record_need",
+            "spec": "submit_spec", "receipt": "record_receipt",
+            "resolve": "resolve_need", "chain": "verify"}
+_FIELDS = {"text", "args", "capability", "evidence", "source", "lane",
+           "priority", "tenant_id", "owner_id", "actor_id", "need_id",
+           "spec", "stage", "subject", "details", "resolution",
+           "status_filter", "limit", "offset", "root"}
+_STR = {"text", "args", "capability", "source", "lane", "tenant_id",
+        "owner_id", "actor_id", "need_id", "stage", "subject",
+        "resolution", "status_filter", "root"}
+_SCOPED = {"needs", "need", "specs", "receipts", "verify"} | set(WRITES)
+_HELP = ("Tool-birth: Devon births the tool she does not have. "
+         "Say 'learn to <capability>' to record a need, 'toolbirth "
+         "needs' to see ranked needs, 'toolbirth status' for counts. "
+         "A spec must declare inputs, outputs, cost, latency, "
+         "idempotency and surfaces with zero unknowns, plus its "
+         "tap-walk, before any code. Every stage leaves a receipt.")
+
+
+def _canon(action: Any) -> str:
+    if not isinstance(action, str):
+        return ""
+    act = action.strip().lower().replace("-", "_")
+    return _ALIASES.get(act, act)
+
+
+def toolbirth_is_write(action: Any) -> bool:
+    return _canon(action) in WRITES
+
+
+def _err(kind: str, message: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": False, "department": "toolbirth", "error_kind": kind,
+            "error": message, "provenance": "toolbirth organ", **extra}
+
+
+def _page(items: list, limit: int, offset: int) -> dict[str, Any]:
+    return {"items": items[offset:offset + limit], "total": len(items),
+            "limit": limit, "offset": offset,
+            "has_more": offset + limit < len(items)}
+
+
+def _home(context: Any, root: Any) -> Path | dict[str, Any]:
+    if root is not None:
+        if not isinstance(root, (str, os.PathLike)):
+            return _err("bad_input", "root must be a path string")
+        if not str(root).strip():
+            return _err("bad_input", "root must not be blank")
+        return Path(str(root).strip()).expanduser()
+    settings = getattr(context, "settings", None) if context else None
+    hp = getattr(settings, "home_path", None) if settings else None
+    if hp is not None and not isinstance(hp, (str, os.PathLike)):
+        return _err("bad_input", "home_path must be a path string")
+    raw = str(hp).strip() if hp and str(hp).strip() else (
+        (os.environ.get("NM_HOME") or "").strip()
+        or (os.environ.get("NOMORALS_HOME") or "").strip()
+        or "~/.nomorals")
+    return Path(raw).expanduser()
+
+
+def _public_need(need: dict[str, Any]) -> dict[str, Any]:
+    return {k: need.get(k) for k in
+            ("need_id", "capability", "source", "lane", "priority",
+             "evidence", "status", "seen_count", "rank", "score",
+             "created_at", "updated_at") if k in need}
+
+
+def _public_receipt(receipt: dict[str, Any]) -> dict[str, Any]:
+    return {k: receipt.get(k) for k in
+            ("seq", "stage", "subject", "details", "prev_hash", "hash",
+             "created_at")}
+
+
+def toolbirth_query(action: Any = "status", *, context: Any = None,
+                    **kw: Any) -> dict[str, Any]:
+    if not isinstance(action, str) or not action.strip():
+        return _err("bad_input", "action must be a non-empty string")
+    act = _canon(action)
+    if act not in TOOLBIRTH_QUERY_ACTIONS:
+        return _err("bad_input", "unknown toolbirth action")
+    unknown = sorted(set(kw) - _FIELDS)
+    if unknown:
+        return _err("bad_input", f"unknown field(s): {', '.join(unknown)}")
+    for key in _STR & set(kw):
+        if kw[key] is not None and not isinstance(kw[key], str):
+            return _err("bad_input", f"{key} must be a string")
+    for key in ("limit", "offset"):
+        if kw.get(key) is not None and (isinstance(kw[key], bool)
+                                        or not isinstance(kw[key], int)):
+            return _err("bad_input", f"{key} must be an integer")
+    priority = kw.get("priority")
+    if priority is not None and (isinstance(priority, bool)
+                                 or not isinstance(priority, (int, float))
+                                 or not math.isfinite(priority)
+                                 or priority < 0):
+        return _err("bad_input", "priority must be a finite number >= 0")
+    evidence = kw.get("evidence")
+    if evidence is not None and (isinstance(evidence, str)
+                                 or not isinstance(evidence, (list, tuple))
+                                 or any(not isinstance(e, str) or not e.strip()
+                                        for e in evidence)):
+        return _err("bad_input",
+                    "evidence must be a list of non-empty strings")
+    if kw.get("spec") is not None and not isinstance(kw["spec"], dict):
+        return _err("bad_input", "spec must be an object")
+    if kw.get("details") is not None and not isinstance(kw["details"], dict):
+        return _err("bad_input", "details must be an object")
+    limit = kw.pop("limit", 20)
+    offset = kw.pop("offset", 0)
+    limit = 20 if limit is None else limit
+    offset = 0 if offset is None else offset
+    if limit < 1:
+        return _err("bad_input", "limit must be at least 1")
+    if offset < 0:
+        return _err("bad_input", "offset must be at least 0")
+
+    def s(key: str) -> str:
+        return (kw.pop(key, None) or "").strip()
+
+    text = s("text") or s("args")
+    capability = s("capability")
+    source = s("source") or "owner_ask"
+    lane = s("lane").lower() or "background"
+    tenant_id = s("tenant_id")
+    owner_id = s("owner_id") or s("actor_id")
+    need_id = s("need_id")
+    stage = s("stage").lower()
+    subject = s("subject")
+    resolution = s("resolution")
+    status_filter = s("status_filter").lower()
+    spec = kw.pop("spec", None)
+    details = kw.pop("details", None) or {}
+    priority = kw.pop("priority", None)
+    priority = 0.0 if priority is None else float(priority)
+    evidence = [e.strip() for e in (kw.pop("evidence", None) or [])]
+
+    # Plain-words command resolves before any store is touched.
+    if act == "command":
+        if not text:
+            return _err("bad_input", "command needs text")
+        lowered = text.lower()
+        learn = re.match(r"^(?:devon[, ]+)?(?:learn to|learn|need|"
+                         r"birth a tool to|make a tool to)\s+(.+)$",
+                         lowered)
+        if learn:
+            act = "record_need"
+            capability = capability or text[learn.start(1):].strip()
+            source = "owner_ask"
+            lane = "owner"
+        elif lowered in ("needs", "toolbirth needs", "list needs"):
+            act = "needs"
+        elif lowered in ("status", "toolbirth status"):
+            act = "status"
+        elif lowered in ("help", "toolbirth help"):
+            act = "help"
+        else:
+            return _err("bad_input",
+                        "not a toolbirth command; try 'learn to ...'")
+
+    # Validate everything before touching the ledger.
+    if act in _SCOPED and not (tenant_id and owner_id):
+        return _err("bad_input",
+                    f"{act} needs tenant_id and owner_id")
+    for label, value in (("tenant_id", tenant_id), ("owner_id", owner_id)):
+        if value and (len(value) > 256
+                      or any(c in value for c in "\x00/\\ \t\r\n")):
+            return _err("bad_input", f"{label} is not valid")
+    if lane not in LANES:
+        return _err("bad_input", "lane must be owner, interactive or background")
+    if len(source) > 64 or any(ord(c) < 32 for c in source):
+        return _err("bad_input", "source is not valid")
+    if status_filter and status_filter not in NEED_STATUSES:
+        return _err("bad_input", "status_filter is not a need status")
+    if act == "record_need":
+        capability = capability or text
+        if not capability:
+            return _err("bad_input", "record_need needs capability")
+        if len(capability) > 512 or any(ord(c) < 32 for c in capability):
+            return _err("bad_input", "capability is not valid")
+    if act == "submit_spec":
+        if spec is None:
+            return _err("bad_input", "submit_spec needs spec")
+        errors = validate_spec(spec)
+        if errors:
+            return _err("bad_input",
+                        "spec gate refused: " + "; ".join(errors))
+    if act == "record_receipt":
+        if stage not in STAGES:
+            return _err("bad_input", "stage is not a toolbirth stage")
+        if not subject or len(subject) > 256:
+            return _err("bad_input", "record_receipt needs subject")
+        problem = scrub_details(details)
+        if problem:
+            return _err("bad_input", problem)
+    if act in ("need", "resolve_need") and not need_id:
+        return _err("bad_input", f"{act} needs need_id")
+    if act == "resolve_need" and not resolution:
+        return _err("bad_input", "resolve_need needs resolution")
+
+    home = _home(context, kw.pop("root", None))
+    if isinstance(home, dict):
+        return home
+    base = {"ok": True, "department": "toolbirth", "action": act,
+            "provenance": "toolbirth organ"}
+    if act == "actions":
+        items = [{"action": a, "write": a in WRITES}
+                 for a in TOOLBIRTH_QUERY_ACTIONS]
+        return {**base, **_page(items, limit, offset),
+                "commands": ["toolbirth status", "toolbirth needs",
+                             "learn to <capability>",
+                             "python -m nomorals.toolbirth status"]}
+    if act == "help":
+        return {**base, "reply": _HELP}
+    try:
+        data = load_ledger(home)
+        if act in ("status", "home"):
+            needs = data["needs"]
+            ok_chain, chain_note = verify_chain(data["receipts"])
+            return {**base, "stats": {
+                "needs": len(needs),
+                "open_needs": sum(1 for n in needs
+                                  if n.get("status") == "open"),
+                "specs": len(data["specs"]),
+                "receipts": len(data["receipts"]),
+                "chain_ok": ok_chain,
+                "graph_dimensions": list(GRAPH_DIMENSIONS),
+                "owner_lane": "owner needs rank first; background "
+                              "births never queue ahead of the owner",
+                "profile": "capability identical across profiles; "
+                           "only sizing adapts",
+                "verification": "slice 1 records needs, specs and "
+                                "receipts; no tool is claimed born "
+                                "or live-proven here"}}
+        if act == "needs":
+            mine = [n for n in data["needs"]
+                    if n.get("tenant_id") == tenant_id
+                    and (not status_filter
+                         or n.get("status") == status_filter)]
+            items = [_public_need(n) for n in ranked(mine)]
+            return {**base, **_page(items, limit, offset)}
+        if act == "need":
+            need = find_need(data, tenant_id=tenant_id, need_id=need_id)
+            if need is None:
+                return _err("not_found", "no such need in this tenant")
+            return {**base, "need": _public_need(need)}
+        if act == "specs":
+            mine = [{k: sp.get(k) for k in
+                     ("name", "version", "description", "spec_hash",
+                      "need_id", "created_at")}
+                    for sp in data["specs"]
+                    if sp.get("tenant_id") == tenant_id]
+            return {**base, **_page(mine, limit, offset)}
+        if act == "receipts":
+            mine = [_public_receipt(r) for r in data["receipts"]
+                    if r.get("tenant_id") == tenant_id]
+            return {**base, **_page(mine, limit, offset)}
+        if act == "verify":
+            ok_chain, note = verify_chain(data["receipts"])
+            if not ok_chain:
+                return _err("unavailable", note)
+            return {**base, "chain_ok": True,
+                    "receipts": len(data["receipts"]), "reply": note}
+        if act == "record_need":
+            need, created = record_need(
+                data, tenant_id=tenant_id, owner_id=owner_id,
+                capability=capability, source=source, lane=lane,
+                priority=priority, evidence=evidence)
+            append_receipt(
+                data["receipts"],
+                stage="need_recorded" if created else "need_deduped",
+                subject=need["need_id"], tenant_id=tenant_id,
+                details={"source": source, "lane": need["lane"],
+                         "seen_count": need["seen_count"]})
+            save_ledger(home, data)
+            return {**base, "created": created,
+                    "need": _public_need(need),
+                    "reply": ("Need recorded and ranked; Devon will "
+                              "birth this tool." if created else
+                              "Same need already open; evidence "
+                              "merged, never birthed twice.")}
+        if act == "submit_spec":
+            digest = spec_hash(spec)
+            for existing in data["specs"]:
+                if (existing.get("tenant_id") == tenant_id
+                        and existing.get("name") == spec["name"]
+                        and existing.get("version") == spec["version"]):
+                    if existing.get("spec_hash") == digest:
+                        return {**base, "created": False,
+                                "spec_hash": digest,
+                                "reply": "Identical spec already "
+                                         "accepted; deduped."}
+                    return _err("refused",
+                                "spec name+version already accepted "
+                                "with different bytes; bump the "
+                                "version (rug-pull defense)")
+            import time as _time
+            record = {**spec, "tenant_id": tenant_id,
+                      "owner_id": owner_id, "spec_hash": digest,
+                      "created_at": _time.time()}
+            data["specs"].append(record)
+            append_receipt(data["receipts"], stage="spec_accepted",
+                           subject=f"{spec['name']}@{spec['version']}",
+                           tenant_id=tenant_id,
+                           details={"spec_hash": digest,
+                                    "unknowns": 0})
+            save_ledger(home, data)
+            return {**base, "created": True, "spec_hash": digest,
+                    "unknowns": 0,
+                    "reply": "Spec gate passed: six graph dimensions "
+                             "declared, zero unknowns, tap-walk set."}
+        if act == "record_receipt":
+            receipt = append_receipt(data["receipts"], stage=stage,
+                                     subject=subject,
+                                     tenant_id=tenant_id,
+                                     details=details)
+            save_ledger(home, data)
+            return {**base, "receipt": _public_receipt(receipt)}
+        if act == "resolve_need":
+            need = find_need(data, tenant_id=tenant_id, need_id=need_id)
+            if need is None:
+                return _err("not_found", "no such need in this tenant")
+            import time as _time
+            need["status"] = "resolved"
+            need["resolution"] = resolution
+            need["updated_at"] = _time.time()
+            append_receipt(data["receipts"], stage="need_resolved",
+                           subject=need["need_id"], tenant_id=tenant_id,
+                           details={"resolution": resolution[:256]})
+            save_ledger(home, data)
+            return {**base, "need": _public_need(need)}
+    except LedgerError as exc:
+        return _err(exc.kind, str(exc))
+    except OSError:
+        return _err("unavailable", "toolbirth ledger is unwritable")
+    return _err("bad_input", "unknown toolbirth action")
+
+
+def format_toolbirth_query(out: dict[str, Any]) -> str:
+    if not out.get("ok"):
+        return f"Toolbirth: {out.get('error', 'failed')}"
+    if out.get("reply"):
+        return str(out["reply"])
+    act = out.get("action", "status")
+    if "items" in out:
+        lines = [f"Toolbirth {act}: {out['total']} item(s)"]
+        for item in out["items"]:
+            if isinstance(item, dict):
+                label = (item.get("capability") or item.get("name")
+                         or item.get("stage") or item.get("action")
+                         or item)
+                lines.append(f"- {label}")
+            else:
+                lines.append(f"- {item}")
+        if out.get("has_more"):
+            lines.append("More available — page with limit/offset.")
+        return "\n".join(lines)
+    if "stats" in out:
+        stats = out["stats"]
+        return (f"Toolbirth: {stats['open_needs']} open need(s), "
+                f"{stats['specs']} spec(s), {stats['receipts']} "
+                f"receipt(s), chain ok={stats['chain_ok']}")
+    return f"Toolbirth {act}: ok"
+
+
+__all__ = ["GET_READS", "READS", "TOOLBIRTH_QUERY_ACTIONS", "WRITES",
+           "format_toolbirth_query", "toolbirth_is_write",
+           "toolbirth_query"]
