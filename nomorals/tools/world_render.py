@@ -37,7 +37,9 @@ color, depth-sorts by z, and projects through the camera.
 Actions: describe | validate | simulate | render | replay | ask |
 bridge | frames | animate | gallery |
 gallery_verify | gallery_audit | gallery_audit_verify |
-gallery_audit_watch | gallery_audit_watch_verify.
+gallery_audit_watch | gallery_audit_watch_verify |
+gallery_audit_watch_delivery |
+gallery_audit_watch_delivery_verify.
 Bridge converts a living_world
 snapshot/status payload (or a world id when that organ is in tree)
 into a kernel scene; frames renders successive snapshots as
@@ -91,9 +93,21 @@ one audit poll against caller-owned previous receipt
 hash-verified strict under sealed/hashed thresholds
 (baseline/no_change/new_finding/finding_resolved/
 provision_regression/forged_claim/recovered/rung_down),
-receipt-only, verify re-derives. Plain words: "audit publish
-packet" / "audit bouncing balls gallery" / "watch gallery
-audit" with the packet (POST-only).
+receipt-only, verify re-derives. gallery_audit_watch_delivery
+encodes hash-verified watch events for allowlisted channels
+(webhook/email/chat/log/pager plain-word renderers, validated
+masked targets) and attempts only through an injected sender
+seam -- no built-in sender, tool/endpoint encode-only named,
+strict authorize exactly True, dedupe/cooldown over caller-owned
+prior delivery, hash-chained planned/attempted/handed_off/
+received/acked/nacked/failed/dead_letter/suppressed receipts,
+bounded retry plan via injected clock, partial named, proof
+encoded!=handed_off!=received!=acked, fixture never live,
+ack never fixed, deployed/published always False;
+gallery_audit_watch_delivery_verify re-derives. Plain words:
+"audit publish packet" / "audit bouncing balls gallery" /
+"watch gallery audit" / "deliver gallery audit watch"
+(encode-only) with the packet/receipt (POST-only).
 Plain words build procedural scenes from a seed: "render a bouncing
 ball scene", "make a solar system seed 7", "render a city skyline
 at night", "simulate rain over a skyline for 120 steps as ascii",
@@ -128,6 +142,7 @@ import tempfile
 import time
 import wave
 import zlib
+from datetime import datetime, timezone
 from typing import Any
 
 __all__ = ["world_render", "register", "ACTIONS", "ENGINE_VERSION",
@@ -139,7 +154,9 @@ ACTIONS = ("describe", "validate", "simulate", "render",
            "replay", "ask", "bridge", "frames", "animate",
            "gallery", "gallery_verify", "gallery_audit",
            "gallery_audit_verify", "gallery_audit_watch",
-           "gallery_audit_watch_verify")
+           "gallery_audit_watch_verify",
+           "gallery_audit_watch_delivery",
+           "gallery_audit_watch_delivery_verify")
 ANIMATION_FORMATS = ("animated_svg", "ascii_filmstrip",
                      "json_manifest", "gif", "png_sequence",
                      "avi", "wav", "webm", "mp4")
@@ -5246,6 +5263,943 @@ def _gallery_audit_watch_verify(watch_receipt: Any
                      "requires a host receipt this organ "
                      "cannot issue"}
 
+# ------------------------------------------------------------------
+# Gallery audit watch delivery: hash-verified watch events encoded
+# for allowlisted channels and attempted only through an injected
+# sender seam.  The tool/endpoint surface injects no sender, so it
+# is encode-only by name; strict authorize is exactly True (bool);
+# targets are validated and masked everywhere except the envelope
+# handed to the sender; dedupe/cooldown ride caller-owned prior
+# delivery receipts; every step is a hash-chained receipt
+# (planned/attempted/handed_off/received/acked/nacked/failed/
+# dead_letter/suppressed) with proof levels kept distinct --
+# encoded is not handed_off is not received is not acked, ack is
+# not fixed, fixture is never live, deployed/published always
+# False, and no external/scheduler/persistence claim is made.
+# ------------------------------------------------------------------
+
+GALLERY_WATCH_DELIVERY_FORMAT = (
+    "world-gallery-audit-watch-delivery/1")
+GALLERY_WATCH_DELIVERY_RECEIPT_FORMAT = (
+    "world-gallery-audit-watch-delivery-receipt/1")
+GALLERY_WATCH_DELIVERY_CHANNELS = {
+    "webhook": "json", "email": "plain_text",
+    "chat": "plain_text", "log": "plain_line",
+    "pager": "plain_short"}
+GALLERY_WATCH_DELIVERY_STATUSES = (
+    "planned", "attempted", "handed_off", "received", "acked",
+    "nacked", "failed", "dead_letter", "suppressed")
+_GALLERY_WATCH_EVENT_SEVERITY = {
+    "baseline": "low", "finding_resolved": "low",
+    "recovered": "low", "provision_regression": "high",
+    "rung_down": "high", "forged_claim": "critical"}
+MAX_GALLERY_DELIVERY_CHANNELS = 8
+MAX_GALLERY_DELIVERY_ENVELOPES = 64
+MAX_GALLERY_DELIVERY_RECEIPTS = 512
+MAX_GALLERY_DELIVERY_ATTEMPTS = 5
+
+
+def _delivery_epoch(value: Any, label: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be epoch seconds or "
+                         "an ISO timestamp, not a bool")
+    if isinstance(value, (int, float)):
+        epoch = float(value)
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        if re.fullmatch(r"-?\d+(?:\.\d+)?", text):
+            epoch = float(text)
+        else:
+            try:
+                moment = datetime.fromisoformat(
+                    text.replace("Z", "+00:00"))
+            except ValueError:
+                raise ValueError(
+                    f"{label} must be epoch seconds or an "
+                    "ISO timestamp") from None
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            epoch = moment.timestamp()
+    else:
+        raise ValueError(f"{label} must be epoch seconds or "
+                         "an ISO timestamp")
+    if not math.isfinite(epoch) or epoch < 0:
+        raise ValueError(f"{label} must be finite and >= 0")
+    return epoch
+
+
+def _delivery_now(clock: Any, now: Any) -> float:
+    if clock is not None:
+        if not callable(clock):
+            raise ValueError("delivery clock must be callable "
+                             "or None (injected seam only)")
+        return _delivery_epoch(clock(), "delivery clock")
+    if now not in (None, ""):
+        return _delivery_epoch(now, "gallery_watch_delivery_now")
+    return time.time()
+
+
+def _mask_delivery_target(channel: str, target: str) -> str:
+    if channel == "email":
+        local, _, domain = target.partition("@")
+        return f"{local[:2]}***@{domain}"
+    if channel == "webhook":
+        host = target.split("://", 1)[-1].split("/", 1)[0]
+        return f"https://{host}/***"
+    if channel == "chat":
+        return f"{target[:3]}***"
+    if target.startswith("+"):
+        return f"+***{target[-2:]}"
+    return f"{target[:2]}***"
+
+
+def _validate_delivery_target(channel: str,
+                              target: Any) -> str:
+    if not isinstance(target, str) or not target.strip() \
+            or len(target.strip()) > 256:
+        raise ValueError(
+            f"delivery target for channel {channel} must be "
+            "a non-empty string <= 256 chars; refused, "
+            "never echoed")
+    target = target.strip()
+    if _audit_secret_field(target, "target") or \
+            re.search(r"(?i)\b(?:token|password|passwd|secret|"
+                      r"api[_-]?key)\s*[:=]", target):
+        raise ValueError(
+            "delivery target carries a secret or filesystem "
+            "path; refused, never echoed")
+    ok = False
+    if channel == "email":
+        ok = bool(re.fullmatch(
+            r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}",
+            target))
+    elif channel == "webhook":
+        ok = bool(re.fullmatch(
+            r"https://[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"
+            r"(?::\d{1,5})?(?:/[A-Za-z0-9._\-/]*)?", target))
+    elif channel == "chat":
+        ok = bool(re.fullmatch(r"[#@][a-z0-9_.\-]{2,64}",
+                               target))
+    elif channel == "pager":
+        ok = bool(re.fullmatch(
+            r"(?:\+[0-9]{7,15}|[a-z0-9][a-z0-9_.\-]{1,63})",
+            target))
+    elif channel == "log":
+        ok = bool(re.fullmatch(r"[a-z0-9][a-z0-9_.\-]{1,63}",
+                               target))
+    if not ok:
+        raise ValueError(
+            f"delivery target for channel {channel} is not "
+            "a valid target for that channel; refused, "
+            "never echoed")
+    return target
+
+
+def _parse_delivery_policy(policy: Any) -> dict[str, Any]:
+    policy, problem = _audit_unwrap(
+        policy, "gallery_watch_delivery_policy")
+    if problem:
+        raise ValueError(problem)
+    if not isinstance(policy, dict):
+        raise ValueError(
+            "gallery_watch_delivery_policy must be an object "
+            "with channels (POST-only); encode-only surface "
+            "still needs an allowlisted channel policy")
+    field = _audit_secret_field(
+        policy, "gallery_watch_delivery_policy")
+    if field:
+        raise ValueError(
+            f"{field} carries a secret or filesystem path; "
+            "refused, never echoed")
+    allowed = {"channels", "min_severity", "cooldown_s",
+               "max_attempts", "retry_backoff_s", "fixture"}
+    extra = sorted(set(policy) - allowed)
+    if extra:
+        raise ValueError(
+            "gallery_watch_delivery_policy has unknown "
+            f"field(s): {', '.join(extra)}")
+    channels = policy.get("channels")
+    if not isinstance(channels, list) or not channels \
+            or len(channels) > MAX_GALLERY_DELIVERY_CHANNELS:
+        raise ValueError(
+            "gallery_watch_delivery_policy.channels must be "
+            f"a list of 1..{MAX_GALLERY_DELIVERY_CHANNELS} "
+            "allowlisted channels")
+    parsed_channels = []
+    seen = set()
+    for index, row in enumerate(channels):
+        if not isinstance(row, dict):
+            raise ValueError(
+                f"delivery channel {index} must be an object")
+        extra = sorted(set(row) - {"channel", "target",
+                                   "min_severity", "enabled"})
+        if extra:
+            raise ValueError(
+                f"delivery channel {index} has unknown "
+                f"field(s): {', '.join(extra)}")
+        channel = row.get("channel")
+        if channel not in GALLERY_WATCH_DELIVERY_CHANNELS:
+            raise ValueError(
+                "delivery channel must be allowlisted: "
+                f"{sorted(GALLERY_WATCH_DELIVERY_CHANNELS)}; "
+                "refused, never echoed")
+        target = _validate_delivery_target(
+            channel, row.get("target"))
+        enabled = row.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError(
+                "delivery channel enabled must be a bool")
+        min_sev = row.get("min_severity", "info")
+        if min_sev not in AUDIT_SEVERITIES:
+            raise ValueError(
+                "delivery channel min_severity must be one "
+                f"of {list(AUDIT_SEVERITIES)}")
+        key = (channel, _hash(target))
+        if key in seen:
+            raise ValueError(
+                "duplicate delivery channel+target refused")
+        seen.add(key)
+        parsed_channels.append({
+            "channel": channel,
+            "renderer": GALLERY_WATCH_DELIVERY_CHANNELS[channel],
+            "target": target,
+            "target_masked": _mask_delivery_target(
+                channel, target),
+            "target_hash": _hash(target),
+            "min_severity": min_sev, "enabled": enabled})
+    min_severity = policy.get("min_severity", "low")
+    if min_severity not in AUDIT_SEVERITIES:
+        raise ValueError(
+            "gallery_watch_delivery_policy.min_severity must "
+            f"be one of {list(AUDIT_SEVERITIES)}")
+    numbers = {}
+    for name, default, lo, hi in (
+            ("cooldown_s", 0, 0, 86_400),
+            ("max_attempts", 3, 1,
+             MAX_GALLERY_DELIVERY_ATTEMPTS),
+            ("retry_backoff_s", 60, 0, 3_600)):
+        value = policy.get(name, default)
+        if isinstance(value, bool) \
+                or not isinstance(value, int) \
+                or not lo <= value <= hi:
+            raise ValueError(
+                f"gallery_watch_delivery_policy.{name} must "
+                f"be an integer {lo}..{hi}; refused, "
+                "never clamped")
+        numbers[name] = value
+    fixture = policy.get("fixture", False)
+    if not isinstance(fixture, bool):
+        raise ValueError(
+            "gallery_watch_delivery_policy.fixture must be "
+            "a bool; fixture is never live")
+    return {"channels": parsed_channels,
+            "min_severity": min_severity,
+            "fixture": fixture, **numbers}
+
+
+def _watch_receipt_for_delivery(value: Any) -> dict[str, Any]:
+    value, problem = _audit_unwrap(
+        value, "gallery_watch_receipt")
+    if problem:
+        raise ValueError(problem)
+    if isinstance(value, dict) and isinstance(
+            value.get("watch_receipt"), dict):
+        value = value["watch_receipt"]
+    if not isinstance(value, dict):
+        raise ValueError(
+            "gallery_watch_receipt must be a "
+            f"{GALLERY_AUDIT_WATCH_FORMAT} object or its "
+            "JSON (POST-only)")
+    verified = _gallery_audit_watch_verify(value)
+    if not verified.get("ok") or not verified.get("valid"):
+        findings = verified.get("findings") or [
+            verified.get("error", "invalid")]
+        raise ValueError(
+            "gallery_watch_receipt does not re-derive "
+            f"({', '.join(str(f) for f in findings)}); "
+            "delivery refused, never encoded from "
+            "unverified watch state")
+    return value
+
+
+def _gallery_watch_event_severity(event: dict) -> str:
+    name = event.get("event")
+    if name == "new_finding":
+        severities = [row.get("severity") for row in
+                      event.get("findings") or []
+                      if isinstance(row, dict)]
+        for severity in AUDIT_SEVERITIES:
+            if severity in severities:
+                return severity
+        return "high"
+    return _GALLERY_WATCH_EVENT_SEVERITY[name]
+
+
+def _render_gallery_delivery(channel: str, event: dict,
+                             severity: str,
+                             watch: dict) -> Any:
+    snap = watch.get("snapshot") or {}
+    exported = ",".join(snap.get("exported_formats") or []) \
+        or "none"
+    unavailable = ",".join(
+        snap.get("unavailable_formats") or []) or "none"
+    text = (f"Gallery audit watch {event['event']} "
+            f"({severity}): exported={exported} "
+            f"unavailable={unavailable}; deployed=false "
+            "published=false; ack is not a fix; watch "
+            f"{str(watch.get('watch_hash'))[:12]}")
+    if channel == "webhook":
+        return {"event": event["event"],
+                "severity": severity, "text": text,
+                "watch_hash": watch.get("watch_hash"),
+                "deployed": False, "published": False,
+                "ack_is_not_fixed": True}
+    if channel == "email":
+        return {"subject": f"[gallery audit watch] "
+                           f"{event['event']} ({severity})",
+                "body": text}
+    if channel == "log":
+        return (f"gallery_audit_watch event={event['event']} "
+                f"severity={severity} exported={exported} "
+                f"unavailable={unavailable} deployed=false "
+                "published=false ack_is_not_fixed=true")
+    if channel == "pager":
+        return text[:160]
+    return text
+
+
+def _gallery_delivery_envelopes(watch: dict, policy: dict
+                                ) -> tuple[list, list]:
+    envelopes: list[dict[str, Any]] = []
+    decisions: list[dict[str, Any]] = []
+    min_index = AUDIT_SEVERITIES.index(policy["min_severity"])
+    for index, event in enumerate(watch.get("events") or []):
+        name = event.get("event")
+        if name == "no_change":
+            decisions.append({
+                "event_index": index, "event": name,
+                "severity": "low",
+                "decision": "quiet_no_change_no_delivery"})
+            continue
+        severity = _gallery_watch_event_severity(event)
+        if AUDIT_SEVERITIES.index(severity) > min_index:
+            decisions.append({
+                "event_index": index, "event": name,
+                "severity": severity,
+                "decision": "below_min_severity"})
+            continue
+        routed = []
+        for channel in policy["channels"]:
+            if not channel["enabled"]:
+                decisions.append({
+                    "event_index": index, "event": name,
+                    "severity": severity,
+                    "channel": channel["channel"],
+                    "decision": "channel_disabled"})
+                continue
+            if AUDIT_SEVERITIES.index(severity) > \
+                    AUDIT_SEVERITIES.index(
+                        channel["min_severity"]):
+                decisions.append({
+                    "event_index": index, "event": name,
+                    "severity": severity,
+                    "channel": channel["channel"],
+                    "decision": "below_channel_min_severity"})
+                continue
+            rendered = _render_gallery_delivery(
+                channel["channel"], event, severity, watch)
+            core = {
+                "format": GALLERY_WATCH_DELIVERY_FORMAT,
+                "watch_hash": watch["watch_hash"],
+                "event_index": index, "event": name,
+                "event_hash": _hash(event),
+                "severity": severity,
+                "channel": channel["channel"],
+                "renderer": channel["renderer"],
+                "target_masked": channel["target_masked"],
+                "target_hash": channel["target_hash"],
+                "rendered_hash": _hash(rendered),
+                "dedupe_key": _hash({
+                    "watch": watch["watch_hash"],
+                    "event": name,
+                    "channel": channel["channel"],
+                    "target": channel["target_hash"]}),
+                "cooldown_key": _hash({
+                    "event": name,
+                    "channel": channel["channel"],
+                    "target": channel["target_hash"]}),
+                "fixture": policy["fixture"],
+                "ack_is_not_fixed": True,
+                "deployed": False, "published": False}
+            envelopes.append({
+                **core, "envelope_hash": _hash(core),
+                "rendered": rendered,
+                "_target": channel["target"]})
+            routed.append(channel["channel"])
+        decisions.append({
+            "event_index": index, "event": name,
+            "severity": severity, "decision": "deliver",
+            "channels": routed})
+    if len(envelopes) > MAX_GALLERY_DELIVERY_ENVELOPES:
+        raise ValueError(
+            f"{len(envelopes)} delivery envelopes exceeds "
+            f"cap {MAX_GALLERY_DELIVERY_ENVELOPES}; refused, "
+            "never truncated into a quieter delivery")
+    return envelopes, decisions
+
+
+def _verify_gallery_delivery_chain(receipts: Any) -> list:
+    if receipts is None:
+        return []
+    if not isinstance(receipts, list) or len(receipts) > \
+            MAX_GALLERY_DELIVERY_RECEIPTS:
+        raise ValueError(
+            "gallery watch delivery receipts must be a list "
+            f"of at most {MAX_GALLERY_DELIVERY_RECEIPTS}; "
+            "refused, never truncated")
+    field = _audit_secret_field(
+        receipts, "gallery_watch_delivery_receipts")
+    if field:
+        raise ValueError(
+            f"{field} carries a secret or filesystem path; "
+            "refused, never echoed")
+    prev = "genesis"
+    for index, receipt in enumerate(receipts):
+        if not isinstance(receipt, dict) or receipt.get(
+                "kind") != \
+                GALLERY_WATCH_DELIVERY_RECEIPT_FORMAT \
+                or receipt.get("seq") != index + 1 \
+                or receipt.get("prev_receipt_hash") != prev \
+                or receipt.get("status") not in \
+                GALLERY_WATCH_DELIVERY_STATUSES \
+                or not re.fullmatch(
+                    r"[0-9a-f]{64}",
+                    str(receipt.get("envelope_hash") or "")):
+            raise ValueError(
+                "gallery watch delivery chain broken at "
+                f"receipt {index}")
+        core = {k: v for k, v in receipt.items()
+                if k != "receipt_hash"}
+        if receipt.get("receipt_hash") != _hash(core):
+            raise ValueError(
+                f"gallery watch delivery receipt {index} "
+                "hash mismatch; tampered delivery history "
+                "refused")
+        proof = receipt.get("proof") or {}
+        status = receipt["status"]
+        if proof.get("encoded") is not True \
+                or receipt.get("deployed") is not False \
+                or receipt.get("published") is not False \
+                or receipt.get("ack_is_not_fixed") is not True:
+            raise ValueError(
+                "gallery watch delivery receipt proof/claim "
+                f"inconsistent at receipt {index}")
+        if status == "acked" and not (
+                proof.get("handed_off") is True
+                and proof.get("received") is True
+                and proof.get("acked") is True):
+            raise ValueError(
+                "acked receipt without handed_off+received "
+                f"proof at receipt {index}")
+        if status in ("planned", "attempted", "failed",
+                      "dead_letter", "suppressed") \
+                and proof.get("acked") is not False:
+            raise ValueError(
+                "non-acked receipt claiming ack proof at "
+                f"receipt {index}")
+        live = status == "acked" and \
+            receipt.get("evidence_label") == "live" and \
+            receipt.get("fixture") is False
+        if receipt.get("live") is not live:
+            raise ValueError(
+                "gallery watch delivery live flag "
+                "inconsistent; fixture is never live at "
+                f"receipt {index}")
+        prev = receipt["receipt_hash"]
+    return list(receipts)
+
+
+def _parse_prior_gallery_delivery(prior: Any) -> list:
+    if prior in (None, ""):
+        return []
+    prior, problem = _audit_unwrap(
+        prior, "gallery_watch_delivery_prior")
+    if problem:
+        raise ValueError(problem)
+    if isinstance(prior, dict):
+        receipts = prior.get("receipts")
+        if receipts is None and isinstance(
+                prior.get("delivery_report"), dict):
+            receipts = prior["delivery_report"].get("receipts")
+    else:
+        receipts = prior
+    return _verify_gallery_delivery_chain(receipts)
+
+
+def _gallery_audit_watch_delivery(
+        watch_receipt: Any, policy: Any, authorize: Any = None,
+        prior_delivery: Any = None, now: Any = None,
+        sender: Any = None, clock: Any = None
+        ) -> dict[str, Any]:
+    try:
+        if authorize is not None \
+                and not isinstance(authorize, bool):
+            raise ValueError(
+                "gallery_watch_delivery_authorize must be "
+                "exactly True (bool) to attempt delivery; "
+                "truthy values refused, sender not called")
+        if sender is not None and not callable(sender):
+            raise ValueError(
+                "delivery sender must be a callable or None "
+                "(injected seam only; no built-in sender)")
+        watch = _watch_receipt_for_delivery(watch_receipt)
+        parsed = _parse_delivery_policy(policy)
+        prior = _parse_prior_gallery_delivery(prior_delivery)
+        started = _delivery_now(clock, now)
+        envelopes, decisions = _gallery_delivery_envelopes(
+            watch, parsed)
+    except ValueError as exc:
+        return _bad(str(exc))
+    receipts = list(prior)
+    outcomes: list[dict[str, Any]] = []
+    retry_plan: list[dict[str, Any]] = []
+
+    def record(envelope: dict, status: str, detail: str,
+               attempt: int, *, handed_off: bool = False,
+               received: bool = False, acked: bool = False,
+               evidence_label: Any = None,
+               provider_ref: Any = None,
+               retry_at: float | None = None) -> dict:
+        if len(receipts) >= MAX_GALLERY_DELIVERY_RECEIPTS:
+            raise ValueError(
+                "gallery watch delivery chain would exceed "
+                f"cap {MAX_GALLERY_DELIVERY_RECEIPTS}; "
+                "refused")
+        proof_level = ("acked" if acked else
+                       "received" if received else
+                       "handed_off" if handed_off else
+                       "encoded")
+        core = {
+            "kind": GALLERY_WATCH_DELIVERY_RECEIPT_FORMAT,
+            "seq": len(receipts) + 1,
+            "envelope_hash": envelope["envelope_hash"],
+            "dedupe_key": envelope["dedupe_key"],
+            "cooldown_key": envelope["cooldown_key"],
+            "watch_hash": envelope["watch_hash"],
+            "event_index": envelope["event_index"],
+            "event": envelope["event"],
+            "severity": envelope["severity"],
+            "channel": envelope["channel"],
+            "renderer": envelope["renderer"],
+            "target_masked": envelope["target_masked"],
+            "target_hash": envelope["target_hash"],
+            "status": status, "detail": detail[:300],
+            "attempt": attempt,
+            "at_epoch": _delivery_now(clock, now)
+            if clock is not None else started,
+            "retry_at_epoch": retry_at,
+            "evidence_label": evidence_label,
+            "provider_ref": provider_ref,
+            "fixture": envelope["fixture"] or
+            evidence_label == "fixture",
+            "live": status == "acked"
+            and evidence_label == "live"
+            and not envelope["fixture"],
+            "proof": {"encoded": True,
+                      "handed_off": handed_off,
+                      "received": received, "acked": acked,
+                      "level": proof_level},
+            "ack_is_not_fixed": True,
+            "deployed": False, "published": False,
+            "prev_receipt_hash": (
+                receipts[-1]["receipt_hash"] if receipts
+                else "genesis")}
+        receipt = {**core, "receipt_hash": _hash(core)}
+        receipts.append(receipt)
+        return receipt
+
+    try:
+        for envelope in envelopes:
+            record(envelope, "planned",
+                   "envelope encoded for allowlisted "
+                   "channel; encoded is not handed_off, "
+                   "received or acked", 0)
+            final = None
+            duplicate = any(
+                r["envelope_hash"] ==
+                envelope["envelope_hash"]
+                and r["status"] == "acked" for r in prior)
+            cooled = parsed["cooldown_s"] > 0 and any(
+                r.get("cooldown_key") ==
+                envelope["cooldown_key"]
+                and r["status"] in (
+                    "attempted", "handed_off", "received",
+                    "acked", "nacked", "failed",
+                    "dead_letter")
+                and isinstance(r.get("at_epoch"),
+                               (int, float))
+                and started - float(r["at_epoch"])
+                < parsed["cooldown_s"] for r in prior)
+            if duplicate:
+                final = record(
+                    envelope, "suppressed",
+                    "duplicate_already_acked: envelope "
+                    "already acked in caller-owned prior "
+                    "delivery; sender not called", 0)
+            elif cooled:
+                final = record(
+                    envelope, "suppressed",
+                    "cooldown: prior delivery inside "
+                    f"{parsed['cooldown_s']}s cooldown; "
+                    "sender not called", 0)
+            elif authorize is not True:
+                final = record(
+                    envelope, "suppressed",
+                    "unauthorized_encode_only: authorize "
+                    "is not exactly True; sender not "
+                    "called, envelope only encoded", 0)
+            elif sender is None:
+                final = record(
+                    envelope, "suppressed",
+                    "rung_down_no_sender_encode_only: no "
+                    "sender injected on this surface; "
+                    "nothing sent, nothing claimed sent", 0)
+            else:
+                for attempt in range(
+                        1, parsed["max_attempts"] + 1):
+                    record(envelope, "attempted",
+                           "handing envelope to injected "
+                           "sender; attempted is not "
+                           "received or acked", attempt)
+                    sender_envelope = {
+                        k: v for k, v in envelope.items()
+                        if k != "_target"}
+                    sender_envelope["target"] = \
+                        envelope["_target"]
+                    sender_envelope["attempt"] = attempt
+                    try:
+                        result = sender(sender_envelope)
+                    except Exception as exc:
+                        result = {
+                            "status": "failed",
+                            "evidence_label": "fixture"
+                            if parsed["fixture"] else "live",
+                            "detail": "sender_exception:"
+                                      f"{type(exc).__name__}"}
+                    valid_result = isinstance(result, dict) \
+                        and result.get("status") in (
+                            "acked", "nacked", "failed",
+                            "received", "handed_off") \
+                        and result.get("evidence_label") in (
+                            "live", "fixture")
+                    provider_ref = None
+                    if valid_result and result.get(
+                            "provider_ref") is not None:
+                        provider_ref = result["provider_ref"]
+                        if not isinstance(provider_ref, str) \
+                                or len(provider_ref) > 128 \
+                                or _audit_secret_field(
+                                    provider_ref,
+                                    "provider_ref"):
+                            valid_result = False
+                            provider_ref = None
+                    if not valid_result:
+                        status, detail = (
+                            "failed",
+                            "sender_result_invalid: status/"
+                            "evidence_label/provider_ref "
+                            "outside contract; nothing "
+                            "claimed sent")
+                        evidence = "fixture" if \
+                            parsed["fixture"] else "live"
+                    elif parsed["fixture"] and result[
+                            "evidence_label"] == "live":
+                        status, detail = (
+                            "failed",
+                            "fixture_as_live_refused: "
+                            "fixture delivery is never live")
+                        evidence = "fixture"
+                    else:
+                        status = result["status"]
+                        detail = str(result.get("detail")
+                                     or f"sender reported "
+                                        f"{status}")[:300]
+                        if _audit_secret_field(detail,
+                                               "detail"):
+                            detail = (f"sender reported "
+                                      f"{status} (detail "
+                                      "withheld: secret/path "
+                                      "shaped)")
+                        evidence = result["evidence_label"]
+                    handed = status in (
+                        "handed_off", "received", "acked",
+                        "nacked")
+                    received = status in (
+                        "received", "acked", "nacked")
+                    acked = status == "acked"
+                    retry_at = None
+                    if status in ("nacked", "failed") and \
+                            attempt < parsed["max_attempts"]:
+                        backoff = parsed["retry_backoff_s"] \
+                            * (2 ** (attempt - 1))
+                        retry_at = _delivery_now(
+                            clock, now) + backoff \
+                            if clock is not None \
+                            else started + backoff
+                        retry_plan.append({
+                            "envelope_hash":
+                                envelope["envelope_hash"],
+                            "channel": envelope["channel"],
+                            "attempt": attempt,
+                            "next_attempt": attempt + 1,
+                            "backoff_s": backoff,
+                            "retry_at_epoch": retry_at})
+                    final = record(
+                        envelope, status, detail, attempt,
+                        handed_off=handed, received=received,
+                        acked=acked, evidence_label=evidence,
+                        provider_ref=provider_ref,
+                        retry_at=retry_at)
+                    if status in ("acked", "received",
+                                  "handed_off"):
+                        break
+                    if attempt == parsed["max_attempts"]:
+                        final = record(
+                            envelope, "dead_letter",
+                            "bounded attempts exhausted "
+                            f"({parsed['max_attempts']}); "
+                            "dead-lettered, ack is not "
+                            "fixed and nothing is claimed "
+                            "delivered", attempt,
+                            evidence_label=evidence)
+            outcomes.append({
+                "envelope_hash": envelope["envelope_hash"],
+                "event": envelope["event"],
+                "severity": envelope["severity"],
+                "channel": envelope["channel"],
+                "target_masked": envelope["target_masked"],
+                "final_status": final["status"],
+                "proof_level": final["proof"]["level"],
+                "live": final["live"],
+                "fixture": final["fixture"],
+                "receipt_hash": final["receipt_hash"]})
+    except ValueError as exc:
+        return _bad(str(exc))
+    counts: dict[str, int] = {}
+    for outcome in outcomes:
+        counts[outcome["final_status"]] = counts.get(
+            outcome["final_status"], 0) + 1
+    delivered = sum(counts.get(s, 0) for s in
+                    ("acked", "received", "handed_off"))
+    partial = bool(delivered and delivered < len(outcomes))
+    encode_only = sender is None or authorize is not True
+    public_envelopes = [{
+        k: v for k, v in envelope.items() if k != "_target"}
+        for envelope in envelopes]
+    core = {
+        "kind": GALLERY_WATCH_DELIVERY_FORMAT,
+        "action": "gallery_audit_watch_delivery",
+        "watch_hash": watch["watch_hash"],
+        "event_names": list(watch.get("event_names") or []),
+        "decisions": decisions,
+        "envelopes": public_envelopes,
+        "envelopes_total": len(envelopes),
+        "outcomes": outcomes, "outcome_counts": counts,
+        "receipts": receipts,
+        "prior_receipts": len(prior),
+        "new_receipts": len(receipts) - len(prior),
+        "chain_head_hash": (
+            receipts[-1]["receipt_hash"] if receipts
+            else "genesis"),
+        "retry_plan": retry_plan,
+        "policy": {
+            "channels": [{
+                "channel": c["channel"],
+                "renderer": c["renderer"],
+                "target_masked": c["target_masked"],
+                "target_hash": c["target_hash"],
+                "min_severity": c["min_severity"],
+                "enabled": c["enabled"]}
+                for c in parsed["channels"]],
+            "min_severity": parsed["min_severity"],
+            "cooldown_s": parsed["cooldown_s"],
+            "max_attempts": parsed["max_attempts"],
+            "retry_backoff_s": parsed["retry_backoff_s"],
+            "fixture": parsed["fixture"]},
+        "authorize": authorize is True,
+        "sender_injected": sender is not None,
+        "encode_only": encode_only,
+        "delivery": ("encode_only_no_sender"
+                     if sender is None else
+                     "suppressed_unauthorized"
+                     if authorize is not True else
+                     "attempted_via_injected_sender"),
+        "partial_delivery": partial,
+        "live_acks": sum(1 for o in outcomes
+                         if o["final_status"] == "acked"
+                         and o["live"]),
+        "fixture_acks": sum(1 for o in outcomes
+                            if o["final_status"] == "acked"
+                            and o["fixture"]),
+        "fixture": parsed["fixture"],
+        "ack_is_not_fixed": True,
+        "deployed": False, "published": False,
+        "publish_status": "not_published",
+        "external_send_claimed": False,
+        "live_delivery_claimed": False,
+        "scheduler_claimed": False,
+        "persistence_claimed": False,
+        "proof_levels": ["encoded", "handed_off",
+                         "received", "acked"],
+        "proof": "encoded envelopes plus hash-chained "
+                 "receipts over injected-sender-reported "
+                 "outcomes; encoded!=handed_off!=received"
+                 "!=acked, ack!=fixed, fixture!=live, "
+                 "unkeyed hash consistency only"}
+    report = {**core, "report_hash": _hash(core)}
+    return {"ok": True, **report,
+            "delivery_report": report,
+            "digest": ("gallery audit watch delivery: "
+                       f"{counts or 'no envelopes'}"
+                       f"{' partial' if partial else ''}"
+                       f"{' encode-only' if encode_only else ''}"
+                       "; deployed=false published=false, "
+                       "ack is not a fix")}
+
+
+def _gallery_audit_watch_delivery_verify(
+        report: Any, watch_receipt: Any = None,
+        policy: Any = None) -> dict[str, Any]:
+    report, problem = _audit_unwrap(
+        report, "gallery_watch_delivery_report")
+    if problem:
+        return _bad(problem)
+    if isinstance(report, dict) and isinstance(
+            report.get("delivery_report"), dict):
+        report = report["delivery_report"]
+    if not isinstance(report, dict) or report.get("kind") != \
+            GALLERY_WATCH_DELIVERY_FORMAT:
+        return _bad(
+            "gallery_watch_delivery_report must be a "
+            f"{GALLERY_WATCH_DELIVERY_FORMAT} from "
+            "action=gallery_audit_watch_delivery "
+            "(POST-only)")
+    field = _audit_secret_field(
+        report, "gallery_watch_delivery_report")
+    if field:
+        return _bad(
+            f"{field} carries a secret or filesystem path; "
+            "verify refuses and never echoes it")
+    findings: list[str] = []
+    core = {k: v for k, v in report.items()
+            if k not in ("report_hash", "ok", "digest",
+                         "delivery_report")}
+    if _hash(core) != report.get("report_hash"):
+        findings.append("report_hash_mismatch")
+    for claim, finding in (
+            ("deployed", "deployed_claim_forged"),
+            ("published", "published_claim_forged"),
+            ("external_send_claimed",
+             "external_send_claim_forged"),
+            ("live_delivery_claimed",
+             "live_delivery_claim_forged"),
+            ("scheduler_claimed", "scheduler_claim_forged"),
+            ("persistence_claimed",
+             "persistence_claim_forged")):
+        if report.get(claim) is not False:
+            findings.append(finding)
+    if report.get("publish_status") != "not_published":
+        findings.append("publish_status_claim_forged")
+    if report.get("ack_is_not_fixed") is not True:
+        findings.append("ack_fixed_claim_forged")
+    try:
+        chain = _verify_gallery_delivery_chain(
+            report.get("receipts"))
+    except ValueError:
+        chain = []
+        findings.append("receipt_chain_broken")
+    if chain and report.get("chain_head_hash") != \
+            chain[-1]["receipt_hash"]:
+        findings.append("chain_head_mismatch")
+    envelopes = report.get("envelopes")
+    if not isinstance(envelopes, list):
+        findings.append("envelopes_not_a_list")
+        envelopes = []
+    for envelope in envelopes:
+        if not isinstance(envelope, dict):
+            findings.append("envelope_not_an_object")
+            continue
+        body = {k: v for k, v in envelope.items()
+                if k not in ("envelope_hash", "rendered")}
+        if envelope.get("envelope_hash") != _hash(body) \
+                or envelope.get("rendered_hash") != _hash(
+                    envelope.get("rendered")):
+            findings.append("envelope_hash_mismatch")
+        if envelope.get("channel") not in \
+                GALLERY_WATCH_DELIVERY_CHANNELS:
+            findings.append("channel_outside_allowlist")
+        if "_target" in envelope or "target" in envelope:
+            findings.append("raw_target_in_report")
+    outcomes = report.get("outcomes")
+    if not isinstance(outcomes, list):
+        findings.append("outcomes_not_a_list")
+        outcomes = []
+    counts: dict[str, int] = {}
+    for outcome in outcomes:
+        if not isinstance(outcome, dict) or outcome.get(
+                "final_status") not in \
+                GALLERY_WATCH_DELIVERY_STATUSES:
+            findings.append("outcome_status_outside_vocabulary")
+            continue
+        counts[outcome["final_status"]] = counts.get(
+            outcome["final_status"], 0) + 1
+        if outcome["final_status"] == "acked" and \
+                outcome.get("fixture") and \
+                outcome.get("live"):
+            findings.append("fixture_as_live")
+    if report.get("outcome_counts") != counts:
+        findings.append("outcome_counts_mismatch")
+    delivered = sum(counts.get(s, 0) for s in
+                    ("acked", "received", "handed_off"))
+    if report.get("partial_delivery") is not bool(
+            delivered and delivered < len(outcomes)):
+        findings.append("partial_delivery_mismatch")
+    if report.get("live_acks") != sum(
+            1 for o in outcomes if isinstance(o, dict)
+            and o.get("final_status") == "acked"
+            and o.get("live")):
+        findings.append("live_acks_mismatch")
+    if watch_receipt not in (None, "") \
+            or policy not in (None, ""):
+        try:
+            watch = _watch_receipt_for_delivery(watch_receipt)
+            parsed = _parse_delivery_policy(policy)
+            derived, _decisions = \
+                _gallery_delivery_envelopes(watch, parsed)
+            if [e["envelope_hash"] for e in derived] != [
+                    e.get("envelope_hash")
+                    for e in envelopes if isinstance(e, dict)]:
+                findings.append("envelopes_do_not_rederive")
+            if report.get("watch_hash") != watch["watch_hash"]:
+                findings.append("watch_hash_mismatch")
+        except ValueError:
+            findings.append("rederive_inputs_refused")
+    valid = not findings
+    return {"ok": True,
+            "action": "gallery_audit_watch_delivery_verify",
+            "valid": valid, "findings": findings,
+            "outcome_counts": counts,
+            "partial_delivery": report.get("partial_delivery"),
+            "chain_head_hash": report.get("chain_head_hash"),
+            "report_hash": report.get("report_hash"),
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "ack_is_not_fixed": True,
+            "proof": "delivery report re-derived; ack is "
+                     "not a fix, fixture is not live, "
+                     "deployment requires a host receipt "
+                     "this organ cannot issue"}
+
 
 def _run_gallery(animate_one, formats, *, poster_index,
                  thumbnail_width, thumbnail_height, title,
@@ -5401,6 +6355,19 @@ def parse_ask(text: str) -> dict[str, Any]:
     if low in ("describe world kernel", "world kernel contracts",
                "what can world render do"):
         return {"action": "describe"}
+    if re.search(r"\b(deliver|delivery|send|notify)\b",
+                 low) and (
+            re.search(r"\bgallery\b", low)
+            or re.search(r"\bwatch\b", low)) and (
+            re.search(r"\baudit\b", low)
+            or re.search(r"\bwatch\b", low)):
+        # Plain words encode only: authorize/sender never
+        # ride plain words, negation included -- delivery
+        # attempts need POST + injected sender.
+        if re.search(r"\b(verify|recompute)\b", low):
+            return {"action":
+                    "gallery_audit_watch_delivery_verify"}
+        return {"action": "gallery_audit_watch_delivery"}
     if re.search(r"\bwatch\b", low) and (
             re.search(r"\bgallery\b", low)
             or re.search(r"\bpublish\b", low)
@@ -5683,7 +6650,14 @@ def world_render(action: str = "describe", scene: Any = None,
                  gallery_watch_receipt: Any = None,
                  gallery_watch_label: Any = None,
                  gallery_watch_finding_severities: Any = None,
-                 gallery_watch_require_formats: Any = None
+                 gallery_watch_require_formats: Any = None,
+                 gallery_watch_delivery_policy: Any = None,
+                 gallery_watch_delivery_authorize: Any = None,
+                 gallery_watch_delivery_prior: Any = None,
+                 gallery_watch_delivery_report: Any = None,
+                 gallery_watch_delivery_now: Any = None,
+                 delivery_sender: Any = None,
+                 delivery_clock: Any = None
                  ) -> dict[str, Any]:
     # steps=None (or -1 from tool/HTTP surfaces) means the action
     # default: 120 for scene actions, 0 for bridge/frames/animate
@@ -5699,7 +6673,9 @@ def world_render(action: str = "describe", scene: Any = None,
             "animate", "gallery", "gallery_verify",
             "gallery_audit",
             "gallery_audit_verify", "gallery_audit_watch",
-            "gallery_audit_watch_verify") else 120
+            "gallery_audit_watch_verify",
+            "gallery_audit_watch_delivery",
+            "gallery_audit_watch_delivery_verify") else 120
     if action == "ask":
         parsed = parse_ask(text)
         if parsed.get("ok") is False:
@@ -5727,7 +6703,15 @@ def world_render(action: str = "describe", scene: Any = None,
             ("gallery_watch_finding_severities",
              gallery_watch_finding_severities),
             ("gallery_watch_require_formats",
-             gallery_watch_require_formats))
+             gallery_watch_require_formats),
+            ("gallery_watch_delivery_policy",
+             gallery_watch_delivery_policy),
+            ("gallery_watch_delivery_prior",
+             gallery_watch_delivery_prior),
+            ("gallery_watch_delivery_report",
+             gallery_watch_delivery_report))
+            # authorize/sender/clock never ride plain words:
+            # ask delivery is encode-only by construction.
             if value is not None and value != ""}
         return world_render(**{**parsed, **extra,
                                "cols": cols, "rows": rows})
@@ -5783,6 +6767,15 @@ def world_render(action: str = "describe", scene: Any = None,
                              list(GALLERY_AUDIT_WATCH_EVENTS),
                          "max_gallery_watch_label":
                              MAX_GALLERY_WATCH_LABEL,
+                         "gallery_watch_delivery_channels":
+                             dict(
+                                 GALLERY_WATCH_DELIVERY_CHANNELS),
+                         "gallery_watch_delivery_statuses":
+                             list(
+                                 GALLERY_WATCH_DELIVERY_STATUSES),
+                         "gallery_watch_delivery_proof_levels":
+                             ["encoded", "handed_off",
+                              "received", "acked"],
                          "verify_timeout_s": VERIFY_TIMEOUT_S},
                 "animation_formats": list(ANIMATION_FORMATS),
                 "mp4": _provision_contract("mp4"),
@@ -5920,6 +6913,27 @@ def world_render(action: str = "describe", scene: Any = None,
                         "re-derives; packet/manifest/"
                         "previous/receipt POST-only, "
                         "deployed/published always False",
+                    "gallery_audit_watch_delivery":
+                        "hash-verified watch events encoded "
+                        "for allowlisted channels (webhook/"
+                        "email/chat/log/pager renderers, "
+                        "validated masked targets), attempted "
+                        "only via injected sender seam -- no "
+                        "built-in sender, tool/endpoint "
+                        "encode-only named, strict authorize "
+                        "exactly True, dedupe/cooldown over "
+                        "caller-owned prior delivery, "
+                        "hash-chained planned/attempted/"
+                        "handed_off/received/acked/nacked/"
+                        "failed/dead_letter/suppressed "
+                        "receipts, bounded retry via injected "
+                        "clock, partial named, proof encoded"
+                        "!=handed_off!=received!=acked, "
+                        "fixture never live, ack never fixed, "
+                        "deployed/published always False; "
+                        "delivery_verify re-derives; "
+                        "receipt/policy/prior/report POST-only, "
+                        "delivery POST-only (GET 405)",
                     "provision": "webm (libvpx-vp9+libopus) "
                                  "and mp4 (libx264+aac) probe "
                                  "ffmpeg/ffprobe version + "
@@ -6006,10 +7020,45 @@ def world_render(action: str = "describe", scene: Any = None,
                     "apply to action=gallery_audit_watch, "
                     f"not action={action!r} (refused, never "
                     "silently ignored)")
-    if action != "gallery_audit_watch_verify" and \
-            gallery_watch_receipt not in (None, ""):
+    if action not in ("gallery_audit_watch_verify",
+                      "gallery_audit_watch_delivery",
+                      "gallery_audit_watch_delivery_verify") \
+            and gallery_watch_receipt not in (None, ""):
         return _bad("gallery_watch_receipt only applies to "
-                    "action=gallery_audit_watch_verify, not "
+                    "action=gallery_audit_watch_verify/"
+                    "gallery_audit_watch_delivery/"
+                    "gallery_audit_watch_delivery_verify, not "
+                    f"action={action!r} (refused, never "
+                    "silently ignored)")
+    if action not in ("gallery_audit_watch_delivery",
+                      "gallery_audit_watch_delivery_verify") \
+            and gallery_watch_delivery_policy \
+            not in (None, ""):
+        return _bad("gallery_watch_delivery_policy only "
+                    "applies to action="
+                    "gallery_audit_watch_delivery/"
+                    "gallery_audit_watch_delivery_verify, not "
+                    f"action={action!r} (refused, never "
+                    "silently ignored)")
+    if action != "gallery_audit_watch_delivery" and (
+            gallery_watch_delivery_authorize is not None
+            or gallery_watch_delivery_prior not in (None, "")
+            or gallery_watch_delivery_now not in (None, "")
+            or delivery_sender is not None
+            or delivery_clock is not None):
+        return _bad("gallery_watch_delivery_authorize/"
+                    "gallery_watch_delivery_prior/"
+                    "gallery_watch_delivery_now/"
+                    "delivery_sender/delivery_clock only "
+                    "apply to action="
+                    "gallery_audit_watch_delivery, not "
+                    f"action={action!r} (refused, never "
+                    "silently ignored)")
+    if action != "gallery_audit_watch_delivery_verify" and \
+            gallery_watch_delivery_report not in (None, ""):
+        return _bad("gallery_watch_delivery_report only "
+                    "applies to action="
+                    "gallery_audit_watch_delivery_verify, not "
                     f"action={action!r} (refused, never "
                     "silently ignored)")
     if action == "gallery_verify":
@@ -6028,6 +7077,19 @@ def world_render(action: str = "describe", scene: Any = None,
     if action == "gallery_audit_watch_verify":
         return _gallery_audit_watch_verify(
             gallery_watch_receipt)
+    if action == "gallery_audit_watch_delivery":
+        return _gallery_audit_watch_delivery(
+            gallery_watch_receipt,
+            gallery_watch_delivery_policy,
+            gallery_watch_delivery_authorize,
+            gallery_watch_delivery_prior,
+            gallery_watch_delivery_now,
+            sender=delivery_sender, clock=delivery_clock)
+    if action == "gallery_audit_watch_delivery_verify":
+        return _gallery_audit_watch_delivery_verify(
+            gallery_watch_delivery_report,
+            gallery_watch_receipt,
+            gallery_watch_delivery_policy)
     if action in ("animate", "gallery"):
         if action == "gallery" and animation_format \
                 != "animated_svg":
@@ -6467,13 +7529,27 @@ def register(registry: Any) -> None:
             "new_finding/finding_resolved/"
             "provision_regression/forged_claim/recovered/"
             "rung_down), receipt-only, verify re-derives. "
+            "gallery_audit_watch_delivery encodes "
+            "hash-verified watch events for allowlisted "
+            "channels (masked targets, plain-word "
+            "renderers), attempted only via injected "
+            "sender -- tool surface encode-only named, "
+            "strict authorize, dedupe/cooldown caller-"
+            "owned, hash-chained receipts, proof encoded"
+            "!=handed_off!=received!=acked, fixture "
+            "never live, ack never fixed, deployed/"
+            "published always False; delivery_verify "
+            "re-derives. "
             "Plain words: 'audit publish packet', 'watch "
-            "gallery audit'. "
+            "gallery audit', 'deliver gallery audit "
+            "watch' (encode-only). "
             "Actions: describe|validate|simulate|"
             "render|replay|ask|bridge|frames|animate|"
             "gallery|gallery_verify|gallery_audit|"
             "gallery_audit_verify|gallery_audit_watch|"
-            "gallery_audit_watch_verify. Local "
+            "gallery_audit_watch_verify|"
+            "gallery_audit_watch_delivery|"
+            "gallery_audit_watch_delivery_verify. Local "
             "deterministic simulation, never observation."),
         capability=Capability.MEDIA,
         action_capabilities={
@@ -6492,6 +7568,10 @@ def register(registry: Any) -> None:
             "gallery_audit_verify": Capability.MEM_READ,
             "gallery_audit_watch": Capability.MEM_READ,
             "gallery_audit_watch_verify":
+                Capability.MEM_READ,
+            "gallery_audit_watch_delivery":
+                Capability.MEDIA,
+            "gallery_audit_watch_delivery_verify":
                 Capability.MEM_READ,
         },
         needs_brain=False,
@@ -6517,7 +7597,9 @@ def register(registry: Any) -> None:
                         "render.thumbnail",
                         "render.publish_packet",
                         "render.gallery_audit_receipt",
-                        "render.gallery_audit_watch_receipt"],
+                        "render.gallery_audit_watch_receipt",
+                        "render.gallery_audit_watch_"
+                        "delivery_receipt"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -6529,7 +7611,9 @@ def register(registry: Any) -> None:
                       "gallery_verify|gallery_audit|"
                       "gallery_audit_verify|"
                       "gallery_audit_watch|"
-                      "gallery_audit_watch_verify",
+                      "gallery_audit_watch_verify|"
+                      "gallery_audit_watch_delivery|"
+                      "gallery_audit_watch_delivery_verify",
             "scene": "str — scene JSON (entities/lights/camera/"
                      "bounds/gravity/time)",
             "preset": "str — bouncing|orbit|skyline|rain|pendulum|"
@@ -6615,6 +7699,28 @@ def register(registry: Any) -> None:
                 "str — csv severities gating new_finding",
             "gallery_watch_require_formats":
                 "str — csv formats that must stay exported",
+            "gallery_watch_delivery_policy":
+                "str — delivery policy JSON {channels:["
+                "{channel webhook|email|chat|log|pager,"
+                "target,min_severity,enabled}],"
+                "min_severity,cooldown_s,max_attempts,"
+                "retry_backoff_s,fixture} "
+                "(gallery_audit_watch_delivery, POST-only; "
+                "no sender on this surface, encode-only)",
+            "gallery_watch_delivery_authorize":
+                "str — 'true' exactly to authorize an "
+                "injected-sender attempt; tool surface has "
+                "no sender so delivery stays encode-only",
+            "gallery_watch_delivery_prior":
+                "str — prior delivery report/receipts JSON "
+                "for dedupe/cooldown (caller-owned)",
+            "gallery_watch_delivery_report":
+                "str — delivery report JSON to re-derive "
+                "(gallery_audit_watch_delivery_verify, "
+                "POST-only)",
+            "gallery_watch_delivery_now":
+                "str — epoch/ISO clock for cooldown/retry "
+                "determinism (delivery)",
         },
         examples=["render a bouncing ball scene",
                   "make a solar system seed 7",
@@ -6631,7 +7737,8 @@ def register(registry: Any) -> None:
                   "export bouncing balls gallery",
                   "publish packet for bouncing balls",
                   "audit publish packet",
-                  "watch gallery audit"],
+                  "watch gallery audit",
+                  "deliver gallery audit watch"],
     )
     def world_render_tool(
             action: str = "describe", scene: str = "",
@@ -6660,7 +7767,12 @@ def register(registry: Any) -> None:
             gallery_watch_receipt: str = "",
             gallery_watch_label: str = "",
             gallery_watch_finding_severities: str = "",
-            gallery_watch_require_formats: str = ""
+            gallery_watch_require_formats: str = "",
+            gallery_watch_delivery_policy: str = "",
+            gallery_watch_delivery_authorize: str = "",
+            gallery_watch_delivery_prior: str = "",
+            gallery_watch_delivery_report: str = "",
+            gallery_watch_delivery_now: str = ""
             ) -> dict[str, Any]:
         return world_render(
             action=action, scene=scene or None, preset=preset,
@@ -6693,4 +7805,18 @@ def register(registry: Any) -> None:
             gallery_watch_finding_severities=
             gallery_watch_finding_severities or None,
             gallery_watch_require_formats=
-            gallery_watch_require_formats or None)
+            gallery_watch_require_formats or None,
+            gallery_watch_delivery_policy=
+            gallery_watch_delivery_policy or None,
+            gallery_watch_delivery_authorize=(
+                True if gallery_watch_delivery_authorize
+                == "true" else
+                False if gallery_watch_delivery_authorize
+                == "false" else
+                gallery_watch_delivery_authorize or None),
+            gallery_watch_delivery_prior=
+            gallery_watch_delivery_prior or None,
+            gallery_watch_delivery_report=
+            gallery_watch_delivery_report or None,
+            gallery_watch_delivery_now=
+            gallery_watch_delivery_now or None)
