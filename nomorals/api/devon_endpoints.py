@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/team-os", "devon_team_os"),
+    ("POST", "/v1/devon/team-os", "devon_team_os"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -585,6 +587,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions (?action=snapshot|train|verify; reads sweep nothing, generate nothing and save nothing — the writing status board is POST-only)",
+    "POST /v1/devon/team-os": "Team OS mutations + writing status board (JSON {action, member, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, query}; member required, lane owner unless override=true recorded, blocked/landed lanes emit successor lanes)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2474,6 +2478,96 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_team_os(self, request: Request) -> tuple[int, str, bytes]:
+        # GET is pure reads only (snapshot/train/verify/members/
+        # lanes/decisions): status/board sweep expiries and generate
+        # lanes, so they are writes and POST-only with every other
+        # mutation — a cross-origin simple GET can never drive a
+        # claim, block, landing or registration. Member identity is
+        # the caller's word behind this service's token/loopback
+        # gate; the organ enforces owner-or-recorded-override and
+        # receipts the true actor.
+        from nomorals.tools import team_os as team_tool
+
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "q", "member", "lane", "title",
+                   "department", "departments", "files",
+                   "blocker_kind", "detail", "evidence", "reason",
+                   "to", "decision", "proposal", "stance", "argument",
+                   "outcome", "ref", "depends_on", "ttl_seconds",
+                   "override"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "snapshot").strip().lower() \
+            .replace("-", "_")
+        if not is_post and team_tool.team_os_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"team-os {action} is POST-only; GET reads are "
+                "snapshot/train/verify/members/lanes/decisions")
+        if not is_post:
+            content = sorted(set(src) - {"action"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name in ("query", "member", "lane", "title",
+                     "department", "blocker_kind", "detail",
+                     "evidence", "reason", "to", "decision",
+                     "proposal", "stance", "argument", "outcome",
+                     "ref"):
+            raw = src.get(name)
+            if name == "query" and raw is None:
+                raw = src.get("q")
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a string")
+            fields[name] = raw or ""
+        for name in ("departments", "files", "depends_on"):
+            raw = src.get(name)
+            if raw is not None and not isinstance(raw, (list, str)):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a list")
+            fields[name] = raw
+        raw_ttl = src.get("ttl_seconds")
+        if isinstance(raw_ttl, bool) or isinstance(raw_ttl, float):
+            raise HttpError(400, "bad_input",
+                            "ttl_seconds must be an integer")
+        try:
+            ttl = int(raw_ttl) if raw_ttl not in (None, "") else 3600
+        except (TypeError, ValueError):
+            raise HttpError(
+                400, "bad_input",
+                "ttl_seconds must be an integer") from None
+        # Strict boolean: "false"/"true" strings are refused by the
+        # organ, never coerced truthy here.
+        out = team_tool.team_os(
+            action=action, ttl_seconds=ttl,
+            override=src.get("override", False), **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "forbidden": 403, "conflict": 409,
+                      "cap": 409, "store_corrupt": 503}.get(
+                          str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "team_os_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "team os failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:
