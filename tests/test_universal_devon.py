@@ -135,6 +135,66 @@ class UniversalDevonTests(unittest.TestCase):
                                           "covered_by": "alpha"}])
         self.assertEqual(out["action"], "coverage")
 
+    def test_corpus_heldout_fixture_never_live(self):
+        out = universal_devon(action="corpus", corpus=[
+            {"id": "h1", "split": "heldout", "fixture": True,
+             "source": "breaker", "provenance": "seeded",
+             "covered_by": "alpha"},
+            {"id": "h2", "split": "heldout", "fixture": False,
+             "source": "live", "provenance": "task-1",
+             "gap": "missing"}])
+        self.assertEqual(out["heldout"], 2)
+        self.assertEqual(out["fixture_entries"], 1)
+        self.assertEqual(out["live_entries"], 0)
+        self.assertFalse(out["fixture_counts_as_live"])
+        self.assertEqual(out["silent_skips"], 0)
+        self.assertTrue(out["all_entries_accounted"])
+
+    def test_corpus_invalid_named_not_dropped(self):
+        out = universal_devon(action="corpus", corpus=[
+            {"id": "a", "split": "heldout", "fixture": "yes"},
+            {"id": "a", "split": "bogus", "fixture": True,
+             "source": "s", "provenance": "p"}])
+        self.assertEqual(out["total"], 2)
+        self.assertEqual(out["invalid_entries"], 2)
+        probs = [p for e in out["entries"] for p in e["problems"]]
+        self.assertIn("duplicate_id", probs)
+        self.assertIn("fixture_strict_bool_required", probs)
+        self.assertEqual(out["silent_skips"], 0)
+
+    def test_audit_recounts_silent_skips(self):
+        cov = universal_devon(action="coverage", scenarios=[
+            {"id": "a", "covered_by": "alpha"}, {"id": "b"}])
+        forged = dict(cov, total=5)
+        out = universal_devon(action="audit", receipts=[cov, forged])
+        self.assertGreaterEqual(out["silent_skips_recounted"], 3)
+        self.assertGreater(out["critical_count"], 0)
+
+    def test_audit_clean_and_watch_no_change(self):
+        cov = universal_devon(action="coverage", scenarios=[
+            {"id": "a", "covered_by": "alpha"}])
+        out = universal_devon(action="watch", receipts=[cov])
+        self.assertEqual(out["events"], ["no_change"])
+        self.assertFalse(out["fixed_claimed"])
+        self.assertFalse(out["thresholds_caller_tunable"])
+
+    def test_watch_dirty_events(self):
+        out = universal_devon(action="watch", receipts=[
+            {"kind": "scenario_coverage", "total": 3, "covered": 1,
+             "gaps_named": 1, "silent_skips": 0,
+             "fixture": True, "live": True}])
+        self.assertIn("silent_skips_recounted_nonzero", out["events"])
+        self.assertIn("critical_receipts_present", out["events"])
+
+    def test_corpus_plain_words_and_cap(self):
+        out = universal_devon(query="held out corpus please", corpus=[
+            {"id": "a", "split": "dev", "fixture": True,
+             "source": "s", "provenance": "p", "covered_by": "x"}])
+        self.assertEqual(out["action"], "corpus")
+        big = universal_devon(action="audit",
+                              receipts=[{}] * 201)
+        self.assertFalse(big["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

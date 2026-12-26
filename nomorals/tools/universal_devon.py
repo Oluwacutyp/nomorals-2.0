@@ -30,13 +30,15 @@ from typing import Any
 
 __all__ = ["register", "universal_devon", "tool_birth",
            "scenario_coverage", "ultralight_measure",
-           "critical_think", "verify_receipt"]
+           "critical_think", "verify_receipt", "heldout_corpus",
+           "audit_receipts", "watch_receipts"]
 
 MAX_SCENARIOS = 500
 MAX_ALTERNATIVES = 50
 MAX_STEPS = 500
 MAX_REGISTRY_NAMES = 10000
 MAX_TEXT = 20000
+MAX_RECEIPTS = 200
 
 _SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
@@ -299,8 +301,166 @@ def verify_receipt(receipt: Any = None) -> dict[str, Any]:
             "critical": critical, "live": False, "fixture": False}
 
 
+def heldout_corpus(corpus: Any = None) -> dict[str, Any]:
+    """Held-out scenario corpus schema; fixture never live."""
+    try:
+        rows = _parse(corpus, [])
+    except (ValueError, TypeError):
+        return _err("bad_input", "corpus must be JSON list")
+    if not isinstance(rows, list):
+        return _err("bad_input", "corpus must be a list")
+    if len(rows) > MAX_SCENARIOS:
+        return _err("refused", f"corpus cap {MAX_SCENARIOS} exceeded")
+    if _secret_scan(rows):
+        return _err("refused", "secret-bearing input refused, not echoed")
+    seen, entries, invalid = set(), [], 0
+    splits = {"heldout": 0, "train": 0, "dev": 0}
+    fixture_n = covered = gaps = 0
+    for i, row in enumerate(rows):
+        problems = []
+        if not isinstance(row, dict):
+            row, problems = {}, ["entry_not_object"]
+        sid = str(row.get("id") or "").strip()
+        if not sid:
+            problems.append("missing_id"); sid = f"entry-{i}"
+        if sid in seen:
+            problems.append("duplicate_id")
+        seen.add(sid)
+        split = str(row.get("split") or "").strip().lower()
+        if split not in splits:
+            problems.append("split_must_be_heldout_train_dev")
+        else:
+            splits[split] += 1
+        fixture = row.get("fixture")
+        if not isinstance(fixture, bool):
+            problems.append("fixture_strict_bool_required")
+            fixture = None
+        elif fixture:
+            fixture_n += 1
+        for key in ("source", "provenance"):
+            if not str(row.get(key) or "").strip():
+                problems.append(f"missing_{key}")
+        covered_by, gap = row.get("covered_by") or row.get("tool"), row.get("gap")
+        if covered_by:
+            status, covered = "covered", covered + 1
+        elif gap:
+            status, gaps = "gap_named", gaps + 1
+        else:
+            status, gaps = "gap_named", gaps + 1
+            gap = "unaccounted: no tool, no gap named -- named here"
+        if problems:
+            invalid += 1
+        entries.append({"id": sid, "split": split or None,
+                        "fixture": fixture, "live": False,
+                        "fixture_counts_as_live": False,
+                        "source": row.get("source"),
+                        "provenance": row.get("provenance"),
+                        "likelihood": row.get("likelihood"),
+                        "status": status, "covered_by": covered_by or None,
+                        "gap": gap or None, "problems": problems})
+    total = len(entries)
+    receipt = {
+        "kind": "heldout_corpus",
+        "schema": "universal-devon-corpus/v1", "total": total,
+        "splits": splits, "heldout": splits["heldout"],
+        "fixture_entries": fixture_n,
+        "live_entries": 0, "fixture_counts_as_live": False,
+        "covered": covered, "gaps_named": gaps,
+        "invalid_entries": invalid,
+        "all_entries_accounted": covered + gaps == total,
+        "silent_skips": 0, "entries": entries,
+        "live": False, "fixture": fixture_n > 0,
+    }
+    receipt["receipt_hash"] = _hash(receipt)
+    return {"ok": True, "action": "corpus", **receipt}
+
+
+def audit_receipts(receipts: Any = None) -> dict[str, Any]:
+    """Recount silent_skips; never trust claimed zeroes."""
+    try:
+        rows = _parse(receipts, [])
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipts must be JSON list")
+    if not isinstance(rows, list):
+        return _err("bad_input", "receipts must be a list")
+    if len(rows) > MAX_RECEIPTS:
+        return _err("refused", f"receipts cap {MAX_RECEIPTS} exceeded")
+    if _secret_scan(rows):
+        return _err("refused", "secret-bearing input refused, not echoed")
+    critical, kinds = [], {}
+    silent_recount = 0
+    silent_unknown = 0
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            critical.append(f"receipt_{i}_not_object"); continue
+        kinds[str(row.get("kind") or "unknown")] = \
+            kinds.get(str(row.get("kind") or "unknown"), 0) + 1
+        total, covered, gaps = (row.get("total"), row.get("covered"),
+                                row.get("gaps_named"))
+        if all(isinstance(v, int) and not isinstance(v, bool)
+               for v in (total, covered, gaps)):
+            recount = total - covered - gaps
+            if recount != 0:
+                critical.append(f"receipt_{i}_silent_skips_recount")
+            silent_recount += max(recount, 0)
+            if row.get("silent_skips") not in (0, None) or \
+                    (row.get("silent_skips") == 0 and recount != 0):
+                critical.append(f"receipt_{i}_silent_skips_claim_mismatch")
+        elif row.get("kind") in ("scenario_coverage", "heldout_corpus"):
+            silent_unknown += 1
+            critical.append(f"receipt_{i}_accounting_fields_missing")
+        if row.get("fixture") and row.get("live"):
+            critical.append(f"receipt_{i}_fixture_claimed_live")
+        if row.get("fixture_counts_as_live"):
+            critical.append(f"receipt_{i}_fixture_counts_as_live")
+        if "receipt_hash" in row:
+            body = {k: v for k, v in row.items()
+                    if k not in ("ok", "action", "receipt_hash")}
+            if _hash(body) != row["receipt_hash"]:
+                critical.append(f"receipt_{i}_hash_mismatch")
+    receipt = {
+        "kind": "universal_devon_audit", "receipts": len(rows),
+        "kinds": kinds, "critical": critical,
+        "critical_count": len(critical),
+        "silent_skips_recounted": silent_recount,
+        "silent_skips_unknown": silent_unknown,
+        "silent_skips": silent_recount,
+        "fixture_counts_as_live": False,
+        "live": False, "fixture": False,
+    }
+    receipt["receipt_hash"] = _hash(receipt)
+    return {"ok": True, "action": "audit", **receipt}
+
+
+def watch_receipts(receipts: Any = None) -> dict[str, Any]:
+    audit = audit_receipts(receipts)
+    if not audit.get("ok"):
+        return audit
+    events = []
+    if audit["critical_count"]:
+        events.append("critical_receipts_present")
+    if audit["silent_skips_recounted"]:
+        events.append("silent_skips_recounted_nonzero")
+    if audit["silent_skips_unknown"]:
+        events.append("silent_skips_unknown")
+    if not events:
+        events.append("no_change")
+    receipt = {
+        "kind": "universal_devon_watch",
+        "thresholds": {"critical": 0, "silent_skips": 0},
+        "thresholds_caller_tunable": False,
+        "events": events, "audit_hash": audit["receipt_hash"],
+        "critical_count": audit["critical_count"],
+        "silent_skips": audit["silent_skips_recounted"],
+        "fixed_claimed": False, "fixture_counts_as_live": False,
+        "live": False, "fixture": False,
+    }
+    receipt["receipt_hash"] = _hash(receipt)
+    return {"ok": True, "action": "watch", **receipt}
+
+
 _ACTIONS = ("status", "birth", "coverage", "ultralight", "think",
-            "plan", "verify")
+            "plan", "verify", "corpus", "audit", "watch")
 
 
 def universal_devon(action: str = "status", query: str = "",
@@ -311,7 +471,8 @@ def universal_devon(action: str = "status", query: str = "",
                     time_budget_ms: Any = None,
                     baseline_tokens: Any = None,
                     question: str = "", alternatives: Any = None,
-                    receipt: Any = None) -> dict[str, Any]:
+                    receipt: Any = None, corpus: Any = None,
+                    receipts: Any = None) -> dict[str, Any]:
     act = (action or "status").strip().lower()
     q = (query or "").strip().lower()
     if act == "status" and q:
@@ -324,6 +485,12 @@ def universal_devon(action: str = "status", query: str = "",
             act = "ultralight"
         elif "think" in q or "alternative" in q or "contrarian" in q:
             act = "think"
+        elif "corpus" in q or "held" in q:
+            act = "corpus"
+        elif "audit" in q:
+            act = "audit"
+        elif "watch" in q:
+            act = "watch"
         elif "plan" in q or "universal" in q or "god" in q:
             act = "plan"
     if act == "status":
@@ -332,7 +499,9 @@ def universal_devon(action: str = "status", query: str = "",
                 "posture": "no limitations; honest proof levels",
                 "actions": list(_ACTIONS),
                 "receipts": ["tool_birth", "scenario_coverage",
-                             "ultralight_measure", "critical_think"],
+                             "ultralight_measure", "critical_think",
+                             "heldout_corpus", "universal_devon_audit",
+                             "universal_devon_watch"],
                 "silent_skips": 0, "live": False, "fixture": False}
     if act == "birth":
         return tool_birth(goal, gap, proposed_tool, proof, registry_names)
@@ -345,6 +514,12 @@ def universal_devon(action: str = "status", query: str = "",
         return critical_think(question or goal, alternatives)
     if act == "verify":
         return verify_receipt(receipt)
+    if act == "corpus":
+        return heldout_corpus(corpus if corpus is not None else scenarios)
+    if act == "audit":
+        return audit_receipts(receipts)
+    if act == "watch":
+        return watch_receipts(receipts)
     if act == "plan":
         cov = scenario_coverage(scenarios)
         if not cov.get("ok"):
@@ -402,7 +577,7 @@ def register(registry: Any) -> None:
             "idempotency": "true", "surfaces": ["brain", "http"]}},
         parameters={
             "action": "str — status|birth|coverage|ultralight|think|"
-                      "plan|verify",
+                      "plan|verify|corpus|audit|watch",
             "query": "str — plain words",
             "goal": "str", "gap": "str — named capability gap",
             "proposed_tool": "JSON {name}",
@@ -412,6 +587,9 @@ def register(registry: Any) -> None:
             "scenarios": "JSON list [{id, covered_by|gap, likelihood}]",
             "steps": "JSON list [{tokens, time_ms}]",
             "alternatives": "JSON list [{id, argument, score, risks}]",
+            "corpus": "JSON list [{id, split, fixture, source, "
+                      "provenance, covered_by|gap}]",
+            "receipts": "JSON list of receipts to audit/watch",
         },
         examples=["birth a new tool for this gap",
                   "scenario coverage for all cases",
@@ -423,9 +601,12 @@ def register(registry: Any) -> None:
                              registry_names: str = "",
                              scenarios: str = "", steps: str = "",
                              question: str = "",
-                             alternatives: str = "") -> dict[str, Any]:
+                             alternatives: str = "",
+                             corpus: str = "",
+                             receipts: str = "") -> dict[str, Any]:
         return universal_devon(
             action=action, query=query, goal=goal, gap=gap,
             proposed_tool=proposed_tool, proof=proof,
             registry_names=registry_names, scenarios=scenarios,
-            steps=steps, question=question, alternatives=alternatives)
+            steps=steps, question=question, alternatives=alternatives,
+            corpus=corpus, receipts=receipts)
