@@ -1263,7 +1263,9 @@ class RuntimeMocapMixin:
     def _control_project(self, tail: str, chat_key: str,
                          message: Any = None) -> str:
         """Scene projects — one directory tying scenes, takes, rigs
-        and assets together.
+        and assets together. Delegates to the scene-project query
+        (wave 219), the same composition the brain tool, CLI and
+        endpoint drive; plain words, same on Telegram/WhatsApp.
 
         /project create <name> [root]        scaffold a project
         /project list                        loaded projects
@@ -1283,15 +1285,7 @@ class RuntimeMocapMixin:
         /project bind-show [name] [show] [take] show over the take
         /project drop [name]                 forget a loaded project
         """
-        from ...media.project import (
-            Project,
-            drop_project,
-            get_project,
-            list_projects,
-            load_project,
-        )
-        from ...media.project.errors import ProjectError
-        from ...tools.mocap import _STORE
+        from ...tools.scene_project import scene_project_query
 
         parts = (tail or "").split()
         if not parts:
@@ -1300,16 +1294,30 @@ class RuntimeMocapMixin:
         rest = parts[1:]
         name = "default"
         if verb in ("status", "validate", "add-scene", "add-take",
-                    "add-rig", "add-asset", "set-default",
-                    "open-scene", "take-path", "export", "bind-show",
+                    "add-rig", "add-asset", "bind-show",
                     "drop") and rest:
             name = rest[0]
             rest = rest[1:]
+
+        def run(action: str, **kwargs: Any) -> dict[str, Any]:
+            return scene_project_query(action, limit=100000,
+                                       **kwargs)
+
+        def failed(out: dict[str, Any]) -> str:
+            record_failure(
+                "runtime_mocap.RuntimeMocapMixin._control_project",
+                ValueError(out.get("error") or "project failed"))
+            return f"project: {out.get('error')}"
+
         try:
             if verb == "list":
-                projects = list_projects()
+                if rest:
+                    return self._control_project_help()
+                out = run("projects")
+                if not out["ok"]:
+                    return failed(out)
                 lines = ["projects:"]
-                for entry in projects:
+                for entry in out["projects"]:
                     lines.append(
                         f"  {entry['name']}: "
                         f"{len(entry['scenes'])} scenes, "
@@ -1318,29 +1326,36 @@ class RuntimeMocapMixin:
                         f"default {entry['default_scene'] or 'none'}")
                 return "\n".join(lines)
             if verb == "create":
-                if not rest:
+                if not rest or len(rest) > 2:
                     return "/project create <name> [root]"
-                project = Project.create(
-                    rest[0], rest[1] if len(rest) > 1 else ".")
-                load_project(project.manifest_path)
+                out = run("create", name=rest[0],
+                          root=rest[1] if len(rest) > 1 else None)
+                if not out["ok"]:
+                    return failed(out)
                 return (f"project {rest[0]} created at "
-                        f"{project.root}")
+                        f"{out['project']['root_name']}")
             if verb == "open":
-                if not rest:
+                if len(rest) != 1:
                     return "/project open <path>"
-                project = load_project(rest[0])
-                return (f"project {project.name} opened "
-                        f"({len(project.entries['scenes'])} scenes, "
-                        f"{len(project.entries['takes'])} takes)")
+                out = run("open", path=rest[0])
+                if not out["ok"]:
+                    return failed(out)
+                proj = out["project"]
+                return (f"project {proj['name']} opened "
+                        f"({len(proj['scenes'])} scenes, "
+                        f"{len(proj['takes'])} takes)")
             if verb == "import-uproject":
-                if not rest:
+                if not rest or len(rest) > 2:
                     return ("/project import-uproject "
                             "<path.uproject> [root]")
-                project, receipt = Project.from_uproject(
-                    rest[0], rest[1] if len(rest) > 1 else ".")
-                load_project(project.manifest_path)
+                out = run("import_uproject", path=rest[0],
+                          root=rest[1] if len(rest) > 1 else None)
+                if not out["ok"]:
+                    return failed(out)
+                receipt = out["import_receipt"]
                 unmapped = receipt["unmapped_plugins"]
-                return (f"project {project.name} imported from UE "
+                return (f"project {out['project']['name']} "
+                        f"imported from UE "
                         f"{receipt['source_engine']} "
                         f"(modules: "
                         f"{', '.join(receipt['modules'])}; "
@@ -1350,99 +1365,122 @@ class RuntimeMocapMixin:
                            f"{', '.join(unmapped)}" if unmapped
                            else "") + ")")
             if verb == "remove":
-                if len(rest) < 2:
+                if len(rest) < 2 or len(rest) > 3:
                     return ("/project remove <kind> <entry> [name]")
-                name = rest[2] if len(rest) > 2 else "default"
-                project = get_project(name)
-                receipt = project.remove(rest[0], rest[1])
-                project.save()
-                return (f"project {name}: removed "
+                proj_name = rest[2] if len(rest) > 2 else "default"
+                out = run("remove", name=proj_name, kind=rest[0],
+                          entry=rest[1])
+                if not out["ok"]:
+                    return failed(out)
+                receipt = out["receipt"]
+                return (f"project {proj_name}: removed "
                         f"{receipt['kind']} {receipt['removed']}")
             if verb not in ("status", "validate", "add-scene",
                             "add-take", "add-rig", "add-asset",
                             "set-default", "open-scene", "take-path",
                             "export", "bind-show", "drop"):
                 return self._control_project_help()
-            project = get_project(name)
             if verb == "status":
-                return json.dumps(project.status(), indent=2)
+                if rest:
+                    return self._control_project_help()
+                out = run("project", name=name)
+                if not out["ok"]:
+                    return failed(out)
+                return json.dumps(out["project"], indent=2)
             if verb == "validate":
-                problems = project.validate()
-                if not problems:
+                if rest:
+                    return self._control_project_help()
+                out = run("validate", name=name)
+                if not out["ok"]:
+                    return failed(out)
+                if out["valid"]:
                     return f"project {name} is whole"
+                problems = [r["problem"] for r in out["problems"]]
                 return (f"project {name} has {len(problems)} "
                         f"problem(s):\n"
                         + "\n".join(f"  - {p}" for p in problems))
             if verb in ("add-scene", "add-take", "add-rig",
                         "add-asset"):
-                if not rest:
+                if len(rest) != 1:
                     return (f"/project {verb} <name> <path>")
-                path = rest[0]
-                entry = None
-                if verb == "add-scene":
-                    receipt = project.add_scene(
-                        Path(path).stem, path)
-                elif verb == "add-take":
-                    receipt = project.add_take(
-                        Path(path).stem, path)
-                elif verb == "add-rig":
-                    receipt = project.add_rig(
-                        Path(path).stem, path)
-                else:
-                    receipt = project.add_asset(
-                        Path(path).stem, path)
-                project.save()
+                out = run(verb.replace("-", "_"), name=name,
+                          path=rest[0])
+                if not out["ok"]:
+                    return failed(out)
+                receipt = out["receipt"]
                 return (f"project {name}: added "
                         f"{receipt['kind']} {receipt['entry']} "
                         f"({receipt['stored']})")
             if verb == "set-default":
-                if not rest:
+                if not rest or len(rest) > 2:
                     return "/project set-default <scene> [name]"
-                project.set_default_scene(rest[0])
-                project.save()
+                name = rest[1] if len(rest) > 1 else "default"
+                out = run("set_default", name=name, scene=rest[0])
+                if not out["ok"]:
+                    return failed(out)
                 return (f"project {name}: default scene "
                         f"{rest[0]}")
             if verb == "open-scene":
-                if not rest:
+                if not rest or len(rest) > 2:
                     return "/project open-scene <scene> [name]"
-                scene = project.open_scene(rest[0])
+                name = rest[1] if len(rest) > 1 else "default"
+                out = run("open_scene", name=name, scene=rest[0])
+                if not out["ok"]:
+                    return failed(out)
                 return (f"project {name} scene {rest[0]}: "
-                        f"{scene.title!r} — {len(scene.nodes)} "
-                        f"nodes, {len(scene.tracks)} tracks")
+                        f"{out['title']!r} — {out['nodes']} "
+                        f"nodes, {out['tracks']} tracks")
             if verb == "take-path":
-                if not rest:
+                if not rest or len(rest) > 2:
                     return "/project take-path <take> [name]"
+                name = rest[1] if len(rest) > 1 else "default"
+                out = run("entry", name=name, kind="takes",
+                          entry=rest[0])
+                if not out["ok"]:
+                    return failed(out)
+                from ...media.project import get_project
+
                 return (f"project {name} take {rest[0]}: "
-                        f"{project.take_path(rest[0])}")
+                        f"{get_project(name).take_path(rest[0])}")
             if verb == "export":
-                if not rest:
+                if not rest or len(rest) > 2:
                     return "/project export <out> [name]"
-                receipt = project.export_bundle(rest[0])
+                name = rest[1] if len(rest) > 1 else "default"
+                out = run("export", name=name, output=rest[0])
+                if not out["ok"]:
+                    return failed(out)
+                receipt = out["receipt"]
                 return (f"project {name} exported to "
-                        f"{receipt['out']} "
+                        f"{receipt['bundle_dir']} "
                         f"({receipt['files']} files)")
             if verb == "bind-show":
+                if len(rest) > 2:
+                    return self._control_project_help()
                 show = rest[0] if rest else name
                 take = rest[1] if len(rest) > 1 else ""
-                status = project.bind_show(show, _STORE, take=take)
+                out = run("bind_show", name=name, show=show,
+                          take=take)
+                if not out["ok"]:
+                    return failed(out)
+                status = out["show"]
                 return (f"project {name}: show {show} bound to "
                         f"take {status['project_take']} — "
                         f"default scene "
                         f"{status['project_default_scene'] or 'none'}")
             if verb == "drop":
-                drop_project(name)
+                if rest:
+                    return self._control_project_help()
+                out = run("drop", name=name)
+                if not out["ok"]:
+                    return failed(out)
                 return f"project {name} dropped"
-        except ProjectError as exc:
-            record_failure(
-                "runtime_mocap.RuntimeMocapMixin._control_project",
-                exc)
-            return f"project: {exc}"
         except Exception as exc:  # noqa: BLE001 - chat never dies
             record_failure(
                 "runtime_mocap.RuntimeMocapMixin._control_project",
                 exc)
             return f"project failed: {exc}"
         return self._control_project_help()
+
 
     def _control_project_help(self) -> str:
         return (

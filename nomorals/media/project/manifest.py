@@ -47,7 +47,7 @@ import hashlib
 import json
 import re
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from .errors import ProjectError
@@ -125,7 +125,10 @@ _ENTRY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 def validate_entry_name(name: str, what: str = "entry") -> str:
     """An entry name: alphanumerics, ``_`` and ``-``, max 64 chars,
     starting alphanumerical. Anything else is refused by name."""
-    name = (name or "").strip()
+    if not isinstance(name, str):
+        raise ProjectError(
+            f"{what} name must be a string", kind="bad_name")
+    name = name.strip()
     if not _ENTRY_NAME_RE.match(name):
         raise ProjectError(
             f"{what} name {name!r} is not a valid entry name "
@@ -276,9 +279,18 @@ def _check_plugins(plugins: Any) -> list[dict[str, Any]]:
             raise ProjectError(
                 f"duplicate plugin {name!r}", kind="bad_manifest")
         seen.add(name)
-        out.append({"name": name,
-                    "enabled": bool(raw.get("enabled", True)),
-                    "source": str(raw.get("source") or "builtin")})
+        enabled = raw.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ProjectError(
+                f"plugin {name!r} enabled must be a boolean",
+                kind="bad_manifest")
+        source = raw.get("source", "builtin")
+        if not isinstance(source, str) or not source.strip():
+            raise ProjectError(
+                f"plugin {name!r} source must be a non-blank "
+                "string", kind="bad_manifest")
+        out.append({"name": name, "enabled": enabled,
+                    "source": source.strip()})
     return out
 
 
@@ -332,6 +344,12 @@ def _check_entries(entries: Any) -> dict[str, dict[str, dict[str, Any]]]:
     if not isinstance(entries, dict):
         raise ProjectError(
             "'entries' must be an object", kind="bad_manifest")
+    unknown = sorted(set(entries) - {
+        "scenes", "takes", "rigs", "assets"})
+    if unknown:
+        raise ProjectError(
+            f"unknown entry kind(s): {', '.join(unknown)}",
+            kind="bad_entry")
     out: dict[str, dict[str, dict[str, Any]]] = {}
     for kind in ("scenes", "takes", "rigs", "assets"):
         raw = entries.get(kind, {})
@@ -357,10 +375,40 @@ def _check_entries(entries: Any) -> dict[str, dict[str, dict[str, Any]]]:
                     f"entry {name!r} in {kind} kind must be "
                     f"'copy' or 'link', got {ekind!r}",
                     kind="bad_entry")
+            # A copied entry lives inside the project: a stored
+            # absolute or parent-escaping path is a corrupt row,
+            # never a route out of the root (remove/delete and
+            # validate both trust this). A link is absolute by
+            # definition.
+            parts = path.replace("\\", "/").split("/")
+            if ekind == "copy" and (
+                    path.startswith(("/", "\\"))
+                    or ".." in parts or ":" in parts[0]):
+                raise ProjectError(
+                    f"entry {name!r} in {kind} copy path must "
+                    "stay inside the project", kind="bad_entry")
+            if ekind == "link" and not (
+                    path.startswith("/") or ":" in parts[0]):
+                raise ProjectError(
+                    f"entry {name!r} in {kind} link path must "
+                    "be absolute", kind="bad_entry")
+            extra = sorted(set(rec) - {"path", "kind",
+                                        "asset_kind"})
+            if extra:
+                raise ProjectError(
+                    f"entry {name!r} in {kind} has unknown "
+                    f"field(s): {', '.join(extra)}",
+                    kind="bad_entry")
             entry: dict[str, Any] = {"path": path, "kind": ekind}
             if kind == "assets":
-                entry["asset_kind"] = str(
-                    rec.get("asset_kind") or "file")
+                asset_kind = rec.get("asset_kind", "file")
+                if not isinstance(asset_kind, str) \
+                        or not asset_kind.strip():
+                    raise ProjectError(
+                        f"entry {name!r} in assets asset_kind "
+                        "must be a non-blank string",
+                        kind="bad_entry")
+                entry["asset_kind"] = asset_kind.strip()
             group[name] = entry
         out[kind] = group
     return out
@@ -376,17 +424,31 @@ class ProjectManifest:
     project_id: str = ""
     devon_version: str = ""
     source_engine: str = ""
-    modules: list[dict[str, Any]] = field(default_factory=list)
-    plugins: list[dict[str, Any]] = field(default_factory=list)
-    unmapped_plugins: list[str] = field(default_factory=list)
-    targets: list[dict[str, Any]] = field(default_factory=list)
+    # None means "not named, use the defaults"; an explicit
+    # empty list/dict is a value and is checked as one — falsy
+    # stored fields never widen to the defaults.
+    modules: list[dict[str, Any]] | None = None
+    plugins: list[dict[str, Any]] | None = None
+    unmapped_plugins: list[str] | None = None
+    targets: list[dict[str, Any]] | None = None
     default_scene: str = ""
-    entries: dict[str, dict[str, dict[str, Any]]] = field(
-        default_factory=dict)
+    entries: dict[str, dict[str, dict[str, Any]]] | None = None
     format_version: int = 1
 
     def __post_init__(self) -> None:
         self.name = validate_entry_name(self.name, "project")
+        for fname in ("description", "category", "project_id",
+                      "devon_version", "source_engine",
+                      "default_scene"):
+            if not isinstance(getattr(self, fname), str):
+                raise ProjectError(
+                    f"manifest {fname} must be a string",
+                    kind="bad_manifest")
+        if isinstance(self.format_version, bool) \
+                or self.format_version != 1:
+            raise ProjectError(
+                "unsupported manifest format_version "
+                f"{self.format_version!r}", kind="bad_manifest")
         if not self.project_id:
             self.project_id = uuid.uuid4().hex
         if not re.fullmatch(r"[0-9a-f]{32}", self.project_id):
@@ -395,10 +457,13 @@ class ProjectManifest:
                 "chars",
                 kind="bad_manifest")
         self.modules = _check_modules(
-            self.modules or default_modules())
+            default_modules() if self.modules is None
+            else self.modules)
         self.plugins = _check_plugins(
-            self.plugins if self.plugins is not None
-            else default_plugins())
+            default_plugins() if self.plugins is None
+            else self.plugins)
+        if self.unmapped_plugins is None:
+            self.unmapped_plugins = []
         if not isinstance(self.unmapped_plugins, list) or any(
                 not isinstance(p, str) for p in self.unmapped_plugins):
             raise ProjectError(
@@ -406,8 +471,10 @@ class ProjectManifest:
                 kind="bad_manifest")
         self.unmapped_plugins = sorted(set(self.unmapped_plugins))
         self.targets = _check_targets(
-            self.targets or default_targets(), self.modules)
-        self.entries = _check_entries(self.entries or {})
+            default_targets() if self.targets is None
+            else self.targets, self.modules)
+        self.entries = _check_entries(
+            {} if self.entries is None else self.entries)
         if self.default_scene:
             validate_entry_name(self.default_scene, "default scene")
             if self.default_scene not in self.entries["scenes"]:
@@ -462,27 +529,54 @@ class ProjectManifest:
                 f"not a devon-project manifest (format="
                 f"{data.get('format')!r})",
                 kind="bad_manifest")
-        if data.get("format_version") != 1:
+        if isinstance(data.get("format_version"), bool) \
+                or data.get("format_version") != 1:
             raise ProjectError(
                 "unsupported manifest format_version "
                 f"{data.get('format_version')!r}",
                 kind="bad_manifest")
+        # A stored manifest is whole or refused: missing keys,
+        # garbage types and a missing seal are corruption, never
+        # silently defaulted (falsy modules/plugins/targets used
+        # to widen to the defaults and an unsealed file opened).
+        required = ("name", "description", "category",
+                    "project_id", "devon_version",
+                    "source_engine", "modules", "plugins",
+                    "unmapped_plugins", "targets",
+                    "default_scene", "entries", "seal")
+        missing = [k for k in required if k not in data]
+        if missing:
+            raise ProjectError(
+                "manifest is missing field(s): "
+                + ", ".join(missing), kind="bad_manifest")
+        for fname in ("name", "description", "category",
+                      "project_id", "devon_version",
+                      "source_engine", "default_scene"):
+            if not isinstance(data[fname], str):
+                raise ProjectError(
+                    f"manifest {fname} must be a string",
+                    kind="bad_manifest")
         seal = data.get("seal")
+        if not isinstance(seal, str) or not seal:
+            raise ProjectError(
+                "manifest seal is missing — the file was edited "
+                "or corrupted after it was written",
+                kind="bad_seal")
         manifest = cls(
-            name=str(data.get("name") or ""),
-            description=str(data.get("description") or ""),
-            category=str(data.get("category") or ""),
-            project_id=str(data.get("project_id") or ""),
-            devon_version=str(data.get("devon_version") or ""),
-            source_engine=str(data.get("source_engine") or ""),
-            modules=data.get("modules") or [],
-            plugins=data.get("plugins") or [],
-            unmapped_plugins=data.get("unmapped_plugins") or [],
-            targets=data.get("targets") or [],
-            default_scene=str(data.get("default_scene") or ""),
-            entries=data.get("entries") or {},
+            name=data["name"],
+            description=data["description"],
+            category=data["category"],
+            project_id=data["project_id"],
+            devon_version=data["devon_version"],
+            source_engine=data["source_engine"],
+            modules=data["modules"],
+            plugins=data["plugins"],
+            unmapped_plugins=data["unmapped_plugins"],
+            targets=data["targets"],
+            default_scene=data["default_scene"],
+            entries=data["entries"],
             format_version=1)
-        if seal is not None and seal != manifest.seal():
+        if seal != manifest.seal():
             raise ProjectError(
                 "manifest seal mismatch — the file was edited or "
                 "corrupted after it was written",
@@ -517,8 +611,10 @@ def import_uproject(data: dict[str, Any]) -> tuple[ProjectManifest,
             kind="bad_manifest")
     project_name = ""
     for raw in raw_modules:
-        if isinstance(raw, dict) and raw.get("Name"):
-            project_name = str(raw["Name"])
+        if isinstance(raw, dict) \
+                and isinstance(raw.get("Name"), str) \
+                and raw["Name"].strip():
+            project_name = raw["Name"].strip()
             break
     if not project_name:
         raise ProjectError(
@@ -531,7 +627,12 @@ def import_uproject(data: dict[str, Any]) -> tuple[ProjectManifest,
             raise ProjectError(
                 f".uproject module {raw!r} is not an object",
                 kind="bad_manifest")
-        raw_name = str(raw.get("Name") or "")
+        if not isinstance(raw.get("Name"), str) \
+                or not raw["Name"].strip():
+            raise ProjectError(
+                "a .uproject module needs a 'Name'",
+                kind="bad_manifest")
+        raw_name = raw["Name"].strip()
         if raw_name == project_name:
             mapped = "scene"
         elif raw_name in KNOWN_MODULES:
@@ -547,13 +648,22 @@ def import_uproject(data: dict[str, Any]) -> tuple[ProjectManifest,
                 f".uproject maps two modules onto {mapped!r}",
                 kind="bad_manifest")
         seen.add(mapped)
-        mtype = str(raw.get("Type") or "Runtime").lower()
+        if not isinstance(raw.get("Type", "Runtime"), str):
+            raise ProjectError(
+                f".uproject module {raw_name!r} type must be a "
+                "string", kind="bad_manifest")
+        mtype = (raw.get("Type") or "Runtime").lower()
         if mtype not in MODULE_TYPES:
             raise ProjectError(
                 f".uproject module {raw_name!r} type {mtype!r} "
                 "is not runtime/editor",
                 kind="bad_manifest")
-        phase = str(raw.get("LoadingPhase") or "Default").lower()
+        if not isinstance(raw.get("LoadingPhase", "Default"),
+                          str):
+            raise ProjectError(
+                f".uproject module {raw_name!r} loading phase "
+                "must be a string", kind="bad_manifest")
+        phase = (raw.get("LoadingPhase") or "Default").lower()
         if phase not in LOADING_PHASES:
             raise ProjectError(
                 f".uproject module {raw_name!r} loading phase "
@@ -566,18 +676,38 @@ def import_uproject(data: dict[str, Any]) -> tuple[ProjectManifest,
     for mod in modules:
         mod["depends_on"] = [d for d in mod["depends_on"]
                              if d in seen]
+    raw_plugins = data.get("Plugins", [])
+    if not isinstance(raw_plugins, list):
+        raise ProjectError(
+            "a .uproject 'Plugins' must be a list",
+            kind="bad_manifest")
     plugins: list[dict[str, Any]] = []
     unmapped: list[str] = []
-    for raw in data.get("Plugins") or []:
+    seen_plugins: set[str] = set()
+    for raw in raw_plugins:
         if not isinstance(raw, dict):
             raise ProjectError(
                 f".uproject plugin {raw!r} is not an object",
                 kind="bad_manifest")
-        raw_name = str(raw.get("Name") or "")
+        if not isinstance(raw.get("Name"), str) \
+                or not raw["Name"].strip():
+            raise ProjectError(
+                "a .uproject plugin needs a 'Name'",
+                kind="bad_manifest")
+        raw_name = raw["Name"].strip()
+        if raw_name in seen_plugins:
+            raise ProjectError(
+                f"duplicate .uproject plugin {raw_name!r}",
+                kind="bad_manifest")
+        seen_plugins.add(raw_name)
+        if not isinstance(raw.get("Enabled", True), bool):
+            raise ProjectError(
+                f".uproject plugin {raw_name!r} Enabled must "
+                "be a boolean", kind="bad_manifest")
         if raw_name in UPROJECT_PLUGIN_MAP:
             plugins.append({
                 "name": UPROJECT_PLUGIN_MAP[raw_name],
-                "enabled": bool(raw.get("Enabled", True)),
+                "enabled": raw.get("Enabled", True),
                 "source": "uproject"})
         elif raw_name in UPROJECT_UNMAPPED_PLUGINS:
             unmapped.append(raw_name)
@@ -589,11 +719,17 @@ def import_uproject(data: dict[str, Any]) -> tuple[ProjectManifest,
                 kind="unknown_plugin")
     # Unmapped plugins stay out of the plugin list — they are
     # recorded on the manifest, disabled, named in the receipt.
+    for fname in ("Description", "Category",
+                  "EngineAssociation"):
+        if not isinstance(data.get(fname, ""), str):
+            raise ProjectError(
+                f".uproject {fname} must be a string",
+                kind="bad_manifest")
     manifest = ProjectManifest(
         name=project_name,
-        description=str(data.get("Description") or ""),
-        category=str(data.get("Category") or ""),
-        source_engine=str(data.get("EngineAssociation") or ""),
+        description=data.get("Description", ""),
+        category=data.get("Category", ""),
+        source_engine=data.get("EngineAssociation", ""),
         modules=modules,
         plugins=plugins,
         unmapped_plugins=sorted(set(unmapped)),

@@ -575,6 +575,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/show", "devon_show"),
     ("GET", "/v1/devon/requirements", "devon_requirements"),
     ("POST", "/v1/devon/requirements", "devon_requirements"),
+    ("GET", "/v1/devon/scene-project", "devon_scene_project"),
+    ("POST", "/v1/devon/scene-project", "devon_scene_project"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -822,6 +824,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/show": "Live show create/start/pause/resume/stop/tick/run/export/web/serve/unserve/attach_rig/attach_cloudcam/load_take/drop + reads (JSON {action, query, name, rig, cloudcam, cloudcam_source, endpoint, path, take, fps, render_dir, export_path, output, title, host, port, ticks, interval_s, max_frames, width, height, overwrite, limit, offset}; writes POST-only so a take path, frames-file path, endpoint and output path never ride a query string, fps/ticks/max_frames/width/height 0 refused and never widened while port/interval_s 0 are real, \"false\" is not a boolean, a bad take or unknown rig/cloudcam never replaces a live show and web export writes atomically, no show/session/take 404, bad transition/no rig/no poses/symlinked take or output 403, missing Pillow or unwritable/bind-failed output 503, organ failure 502)",
     "GET /v1/devon/requirements": "Requirements status/home/actions/kinds/flags/link_kinds/analyses/analysis/requirements/requirement/graph/clusters/orphans/contradictions/flagged reads paged (?action=analyses&limit=2&offset=2 | ?action=requirements&analysis_id=<id>&kind=functional | ?action=graph&analysis_id=<id>; reads create nothing, no analysis/requirement 404, corrupt stored analysis 403, provenance the owner's own specification with verbatim spans, contradictions are labelled brain judgments)",
     "POST /v1/devon/requirements": "Requirements analyze/corpus/report + reads (JSON {action, query, analysis_id, requirement_id, kind, flag, text, path, paths, doc_ref, use_lsa, min_score, limit, offset}; writes POST-only so spec text and file paths never ride a query string, paths is a list and never char-split, \"false\" is not a boolean, min_score 0 is real, a corpus validates every file before parsing any so a partial corpus stores nothing, corrupt store bytes quarantined by name on save, no file/analysis 404, symlinked spec/corpus/report or corrupt row 403, unwritable report 503, organ failure 502)",
+    "GET /v1/devon/scene-project": "Scene project status/home/actions/kinds/asset_kinds/modules/plugins/projects/project/entries/entry/validate/config/open_scene reads paged (?action=projects&limit=2&offset=2 | ?action=entries&name=<project>&kind=scenes | ?action=validate&name=<project>; reads create and load nothing, no project/entry 404, ambiguous entry 400, provenance the owner's own project directory with a sealed manifest, no filesystem path echoed)",
+    "POST /v1/devon/scene-project": "Scene project create/open/import_uproject/add_scene/add_take/add_rig/add_asset/remove/set_default/export/bind_show/drop/save + reads (JSON {action, query, name, kind, entry, scene, take, show, description, category, root, path, output, copy, delete_file, asset_kind, limit, offset}; writes POST-only so file paths never ride a query string, create/import default under NM_HOME/projects never the cwd, \"false\"/0 is not a boolean and copy=false is a real link, corrupt/unsealed manifest or config and symlinked source/project/export 403, no project/entry/file 404, already-exists/duplicate 403, unwritable 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -9940,6 +9944,103 @@ class DevonEndpoints:
                                 or "requirements_failed"),
                             str(out.get("error")
                                 or "requirements failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_scene_project(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 219: composed scene-project query; GET reads only
+        # (status/home/actions/kinds/asset_kinds/modules/plugins/
+        # projects/project/entries/entry/validate/config/
+        # open_scene), create/open/import_uproject/add_*/remove/
+        # set_default/export/bind_show/drop/save POST-only so
+        # file paths never ride a query string. Home = NM_HOME
+        # or ~/.nomorals; create/import default under
+        # <home>/projects. Validation runs before any project,
+        # file or registry entry is touched; reads create and
+        # load nothing.
+        from types import SimpleNamespace
+        from nomorals.tools.scene_project import (
+            scene_project_is_write, scene_project_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "name", "kind", "entry",
+                   "scene", "take", "show", "description",
+                   "category", "root", "path", "output", "copy",
+                   "delete_file", "asset_kind", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and scene_project_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"scene_project {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {
+                "action", "query", "name", "kind", "entry",
+                "scene", "limit", "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("query", "name", "kind", "entry", "scene",
+                      "take", "show", "description", "category",
+                      "asset_kind"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        for name_ in ("root", "path", "output", "copy",
+                      "delete_file"):
+            if name_ in src:
+                fields[name_] = src.get(name_)
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = scene_project_query(action=action, context=context,
+                                  **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "scene_project_failed"),
+                            str(out.get("error")
+                                or "scene_project failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

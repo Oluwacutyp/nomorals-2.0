@@ -37,7 +37,10 @@ def load_project(path: str | Path) -> Project:
 def get_project(name: str = "default") -> Project:
     """The named loaded project. An unknown name is refused by
     name, listing the loaded ones."""
-    name = (name or "").strip() or "default"
+    if not isinstance(name, str):
+        raise ProjectError(
+            "project name must be a string", kind="bad_name")
+    name = name.strip() or "default"
     project = _PROJECTS.get(name)
     if project is None:
         raise ProjectError(
@@ -55,7 +58,10 @@ def list_projects() -> list[dict[str, Any]]:
 def drop_project(name: str) -> dict[str, Any]:
     """Forget a loaded project. The directory on disk is
     untouched. An unknown name is refused by name."""
-    name = (name or "").strip()
+    if not isinstance(name, str):
+        raise ProjectError(
+            "project name must be a string", kind="bad_name")
+    name = name.strip()
     if not name:
         raise ProjectError(
             "drop needs a project name", kind="bad_name")

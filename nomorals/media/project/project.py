@@ -36,7 +36,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -130,23 +132,44 @@ class Project:
         config, the Content tree and the Source skeleton. A root
         that already holds a project of this name is refused."""
         name = validate_entry_name(name, "project")
+        if not isinstance(description, str) \
+                or not isinstance(category, str):
+            raise ProjectError(
+                "description and category must be strings",
+                kind="bad_manifest")
         root = Path(root).expanduser().resolve()
         target = root / name
         manifest_path = target / f"{name}.dvproject"
+        if target.is_symlink():
+            raise ProjectError(
+                "project directory is a symlink; refusing to "
+                "scaffold through it", kind="bad_manifest")
         if manifest_path.exists():
             raise ProjectError(
                 f"a project named {name!r} already exists at "
                 f"{target}",
                 kind="already_exists")
+        if target.exists() and (
+                not target.is_dir() or any(target.iterdir())):
+            raise ProjectError(
+                "project directory already exists and is not "
+                "empty", kind="already_exists")
         manifest = ProjectManifest(
             name=name, description=description, category=category,
             devon_version=_DEVON_VERSION,
             modules=modules, plugins=plugins)
         project = cls(target, manifest)
-        for sub in CONTENT_DIRS.values():
-            (target / sub).mkdir(parents=True, exist_ok=True)
-        (target / "Source").mkdir(parents=True, exist_ok=True)
-        project.save()
+        created = not target.exists()
+        try:
+            for sub in CONTENT_DIRS.values():
+                (target / sub).mkdir(parents=True, exist_ok=True)
+            (target / "Source").mkdir(parents=True, exist_ok=True)
+            project.save()
+        except BaseException:
+            # No half-scaffold left behind to adopt next time.
+            if created:
+                shutil.rmtree(target, ignore_errors=True)
+            raise
         return project
 
     @classmethod
@@ -154,7 +177,12 @@ class Project:
         """Open a project from its ``.dvproject`` file or its
         directory. A bad seal, a missing config or a missing entry
         file is refused by name."""
-        target = Path(path).expanduser().resolve()
+        raw = Path(path).expanduser()
+        if raw.is_symlink():
+            raise ProjectError(
+                "project path is a symlink; pass the real "
+                "project", kind="not_a_project")
+        target = raw.resolve()
         if target.is_dir():
             found = sorted(target.glob("*.dvproject"))
             if not found:
@@ -166,8 +194,12 @@ class Project:
                     f"{target} holds more than one .dvproject "
                     f"file: {', '.join(p.name for p in found)}",
                     kind="not_a_project")
+            if found[0].is_symlink():
+                raise ProjectError(
+                    "project manifest is a symlink; pass the "
+                    "real project", kind="not_a_project")
             target = found[0]
-        if not target.exists():
+        if not target.is_file():
             raise ProjectError(
                 f"no project file at {target}",
                 kind="not_a_project")
@@ -202,8 +234,13 @@ class Project:
         directory is scaffolded, and the receipt names the mapped
         modules and plugins and the unmapped ones. The UE file
         itself is read, never modified."""
-        target = Path(path).expanduser().resolve()
-        if not target.exists():
+        raw = Path(path).expanduser()
+        if raw.is_symlink():
+            raise ProjectError(
+                ".uproject path is a symlink; pass the real "
+                "file", kind="bad_manifest")
+        target = raw.resolve()
+        if not target.is_file():
             raise ProjectError(
                 f"no .uproject file at {target}",
                 kind="missing_file")
@@ -217,17 +254,32 @@ class Project:
         root = Path(root).expanduser().resolve()
         dest = root / manifest.name
         manifest_path = dest / f"{manifest.name}.dvproject"
+        if dest.is_symlink():
+            raise ProjectError(
+                "project directory is a symlink; refusing to "
+                "scaffold through it", kind="bad_manifest")
         if manifest_path.exists():
             raise ProjectError(
                 f"a project named {manifest.name!r} already "
                 f"exists at {dest}",
                 kind="already_exists")
+        if dest.exists() and (
+                not dest.is_dir() or any(dest.iterdir())):
+            raise ProjectError(
+                "project directory already exists and is not "
+                "empty", kind="already_exists")
         manifest.devon_version = _DEVON_VERSION
         project = cls(dest, manifest)
-        for sub in CONTENT_DIRS.values():
-            (dest / sub).mkdir(parents=True, exist_ok=True)
-        (dest / "Source").mkdir(parents=True, exist_ok=True)
-        project.save()
+        created = not dest.exists()
+        try:
+            for sub in CONTENT_DIRS.values():
+                (dest / sub).mkdir(parents=True, exist_ok=True)
+            (dest / "Source").mkdir(parents=True, exist_ok=True)
+            project.save()
+        except BaseException:
+            if created:
+                shutil.rmtree(dest, ignore_errors=True)
+            raise
         return project, receipt
 
     # -- persistence ---------------------------------------------------
@@ -235,14 +287,33 @@ class Project:
     def save(self) -> str:
         """Write the manifest (re-sealed) and the config, atomically.
         Returns the manifest path."""
+        config_path = self.root / "Config" / CONFIG_FILENAME
+        if self._manifest_path.is_symlink() \
+                or config_path.is_symlink() \
+                or config_path.parent.is_symlink():
+            raise ProjectError(
+                "project manifest/config is a symlink; "
+                "refusing to write through it",
+                kind="bad_manifest")
         self.root.mkdir(parents=True, exist_ok=True)
         data = self.manifest.sealed_dict()
-        tmp = self._manifest_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2),
-                       encoding="utf-8")
-        tmp.replace(self._manifest_path)
-        write_config(self.root / "Config" / CONFIG_FILENAME,
-                     self.config)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(self.root),
+            prefix=self._manifest_path.name + ".",
+            suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(data, indent=2))
+                handle.flush()
+                os.fsync(handle.fileno())
+            # Config first: a config failure then leaves the old
+            # sealed manifest untouched, never a new manifest
+            # beside a stale config.
+            write_config(config_path, self.config)
+            os.replace(tmp_name, self._manifest_path)
+        except BaseException:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
         return str(self._manifest_path)
 
     # -- entries ---------------------------------------------------------
@@ -268,16 +339,32 @@ class Project:
                 f"project {self.name!r} already has a "
                 f"{kind[:-1]} entry {name!r}",
                 kind="duplicate_entry")
+        if not isinstance(copy, bool):
+            raise ProjectError(
+                "copy must be a boolean", kind="bad_entry")
         source = Path(path).expanduser()
-        if not source.exists():
+        if source.is_symlink():
+            raise ProjectError(
+                "entry source is a symlink; pass the real file",
+                kind="bad_entry")
+        if not source.is_file():
             raise ProjectError(
                 f"no file at {source} to add as {kind[:-1]} "
                 f"{name!r}",
                 kind="missing_file")
         if copy:
             dest_dir = self.root / CONTENT_DIRS[kind]
+            if dest_dir.is_symlink():
+                raise ProjectError(
+                    "content directory is a symlink; refusing "
+                    "to write through it", kind="bad_entry")
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest = dest_dir / source.name
+            if dest.is_symlink():
+                raise ProjectError(
+                    "content destination is a symlink; "
+                    "refusing to write through it",
+                    kind="bad_entry")
             if dest.exists() and dest.resolve() != source.resolve():
                 raise ProjectError(
                     f"Content/{CONTENT_DIRS[kind].split('/')[-1]}/"
@@ -285,7 +372,16 @@ class Project:
                     f"file — rename the source first",
                     kind="duplicate_entry")
             if dest.resolve() != source.resolve():
-                shutil.copyfile(source, dest)
+                fd, tmp_name = tempfile.mkstemp(
+                    dir=str(dest_dir), prefix=dest.name + ".",
+                    suffix=".tmp")
+                os.close(fd)
+                try:
+                    shutil.copyfile(source, tmp_name)
+                    os.replace(tmp_name, dest)
+                except BaseException:
+                    Path(tmp_name).unlink(missing_ok=True)
+                    raise
             record: dict[str, Any] = {
                 "path": f"{CONTENT_DIRS[kind]}/{source.name}",
                 "kind": "copy",
@@ -299,12 +395,25 @@ class Project:
                 "path": record["path"],
                 "stored": record["kind"]}
 
+    @staticmethod
+    def _check_source(path: str | Path, what: str) -> Path:
+        source = Path(path).expanduser()
+        if source.is_symlink():
+            raise ProjectError(
+                f"{what} source is a symlink; pass the real "
+                "file", kind="bad_entry")
+        if not source.is_file():
+            raise ProjectError(
+                f"no file at {source} to add as {what}",
+                kind="missing_file")
+        return source
+
     def add_scene(self, name: str, path: str | Path, *,
                   copy: bool = True) -> dict[str, Any]:
         """Add a scene entry. The file is actually loaded as a
         Scene3D — a file that does not parse as a scene is refused
         naming the scene error."""
-        source = Path(path).expanduser()
+        source = self._check_source(path, "scene")
         try:
             Scene3D.load(source)
         except Scene3DError as exc:
@@ -319,7 +428,7 @@ class Project:
         BVH take; a ``.json`` is actually parsed as a JSON take.
         Anything else, or a file that does not parse, is refused
         by name."""
-        source = Path(path).expanduser()
+        source = self._check_source(path, "take")
         suffix = source.suffix.lower()
         try:
             if suffix == ".bvh":
@@ -348,7 +457,7 @@ class Project:
         """Add a rig entry. The file is actually parsed as a rig
         definition — a file without a name or bones is refused
         naming the rig error."""
-        source = Path(path).expanduser()
+        source = self._check_source(path, "rig")
         try:
             data = json.loads(source.read_text(encoding="utf-8"))
         except (ValueError, OSError) as exc:
@@ -369,6 +478,10 @@ class Project:
         """Add an asset entry. The file must exist; its kind comes
         from the suffix unless named. An asset is recorded, not
         inspected — and said so."""
+        if not isinstance(kind, str):
+            raise ProjectError(
+                "asset kind must be a string", kind="bad_entry")
+        kind = kind.strip()
         receipt = self._add("assets", name, path, copy=copy)
         if kind:
             self.manifest.entries["assets"][name]["asset_kind"] = kind
@@ -383,26 +496,43 @@ class Project:
         """Remove an entry. The file is left on disk unless
         ``delete_file`` — and only a copied file is ever deleted,
         never a link target."""
-        kind = (kind or "").strip().lower()
+        if not isinstance(kind, str):
+            raise ProjectError(
+                "entry kind must be a string", kind="bad_entry")
+        kind = kind.strip().lower()
         if kind not in CONTENT_DIRS:
             raise ProjectError(
                 f"unknown entry kind {kind!r} — scenes, takes, "
                 "rigs, assets",
                 kind="bad_entry")
         name = validate_entry_name(name, f"{kind[:-1]} entry")
-        try:
-            rec = self.manifest.entries[kind].pop(name)
-        except KeyError:
+        if not isinstance(delete_file, bool):
+            raise ProjectError(
+                "delete_file must be a boolean",
+                kind="bad_entry")
+        rec = self.manifest.entries[kind].get(name)
+        if rec is None:
             raise ProjectError(
                 f"project {self.name!r} has no {kind[:-1]} "
                 f"entry {name!r}",
-                kind="unknown_entry") from None
-        deleted: str | None = None
+                kind="unknown_entry")
+        # Validate the delete target before mutating anything:
+        # a refused remove leaves the entry exactly as it was.
+        target = None
         if delete_file and rec["kind"] == "copy":
-            target = self.root / rec["path"]
-            if target.exists():
-                target.unlink()
-                deleted = str(target)
+            target = (self.root / rec["path"]).resolve()
+            if target != self.root and \
+                    self.root not in target.parents:
+                raise ProjectError(
+                    "copied entry path escapes the project; "
+                    "refusing to delete outside it",
+                    kind="bad_entry")
+        del self.manifest.entries[kind][name]
+        deleted: str | None = None
+        if target is not None and (
+                target.is_file() or target.is_symlink()):
+            target.unlink()
+            deleted = str(target)
         if self.manifest.default_scene == name and kind == "scenes":
             self.manifest.default_scene = ""
         return {"removed": name, "kind": kind[:-1],
@@ -521,7 +651,14 @@ class Project:
         content."""
         from ..show import load_show
 
-        take_name = (take or "").strip()
+        if not isinstance(show_name, str) \
+                or not show_name.strip():
+            raise ProjectError(
+                "bind_show needs a show name", kind="bad_name")
+        if not isinstance(take, str):
+            raise ProjectError(
+                "take must be a string", kind="bad_name")
+        take_name = take.strip()
         if take_name:
             take_path = self.take_path(take_name)
         else:
@@ -557,24 +694,42 @@ class Project:
                 "project " + self.name + " failed validation: "
                 + "; ".join(problems),
                 kind="bad_manifest")
-        out = Path(out_dir).expanduser().resolve()
-        if out.exists():
+        raw_out = Path(out_dir).expanduser()
+        if raw_out.is_symlink() or raw_out.exists():
             raise ProjectError(
-                f"export target {out} already exists",
+                "export target already exists",
                 kind="already_exists")
-        shutil.copytree(self.root, out)
-        files: dict[str, str] = {}
-        for path in sorted(out.rglob("*")):
-            if path.is_file() and path.name != "bundle.json":
-                files[str(path.relative_to(out))] = _sha256(path)
-        bundle = {
-            "format": "devon-project-bundle",
-            "format_version": 1,
-            "project": self.name,
-            "project_id": self.manifest.project_id,
-            "files": files,
-        }
-        (out / "bundle.json").write_text(
-            json.dumps(bundle, indent=2), encoding="utf-8")
+        out = raw_out.resolve()
+        for path in self.root.rglob("*"):
+            if path.is_symlink():
+                raise ProjectError(
+                    "project tree holds a symlink; refusing "
+                    "to export through it", kind="bad_manifest")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(
+            dir=str(out.parent), prefix=out.name + ".",
+            suffix=".tmp"))
+        try:
+            shutil.copytree(self.root, staging,
+                            dirs_exist_ok=True)
+            files: dict[str, str] = {}
+            for path in sorted(staging.rglob("*")):
+                if path.is_file() \
+                        and path.name != "bundle.json":
+                    files[str(path.relative_to(staging))] = \
+                        _sha256(path)
+            bundle = {
+                "format": "devon-project-bundle",
+                "format_version": 1,
+                "project": self.name,
+                "project_id": self.manifest.project_id,
+                "files": files,
+            }
+            (staging / "bundle.json").write_text(
+                json.dumps(bundle, indent=2), encoding="utf-8")
+            os.rename(staging, out)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         return {"project": self.name, "out": str(out),
                 "files": len(files), "bundle": "bundle.json"}

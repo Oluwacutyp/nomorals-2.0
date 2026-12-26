@@ -22,6 +22,8 @@ silent default.
 from __future__ import annotations
 
 import configparser
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -43,11 +45,30 @@ class ProjectConfig:
 
     def __init__(self, render: dict[str, Any] | None = None,
                  inputs: dict[str, str] | None = None):
-        self.render = {
-            "width": int((render or {}).get("width", 1920)),
-            "height": int((render or {}).get("height", 1080)),
-            "fps": int((render or {}).get("fps", 30)),
-        }
+        if render is not None and not isinstance(render, dict):
+            raise ProjectError(
+                "render config must be an object",
+                kind="bad_config")
+        if inputs is not None and (
+                not isinstance(inputs, dict) or any(
+                    not isinstance(k, str)
+                    or not isinstance(v, str)
+                    for k, v in inputs.items())):
+            raise ProjectError(
+                "input mappings must map strings to strings",
+                kind="bad_config")
+        self.render = {}
+        for key, default in (("width", 1920), ("height", 1080),
+                             ("fps", 30)):
+            value = (render or {}).get(key, default)
+            # True/1.5/"1920" are not render sizes: no silent
+            # bool, truncation or string coercion.
+            if isinstance(value, bool) \
+                    or not isinstance(value, int):
+                raise ProjectError(
+                    f"render {key} must be an integer",
+                    kind="bad_config")
+            self.render[key] = value
         if self.render["width"] <= 0 or self.render["height"] <= 0 \
                 or self.render["fps"] <= 0:
             raise ProjectError(
@@ -63,8 +84,13 @@ class ProjectConfig:
     def set_input(self, action: str, key: str) -> None:
         """Bind an action to a key. An empty action or key is
         refused by name."""
-        action = (action or "").strip()
-        key = (key or "").strip()
+        if not isinstance(action, str) \
+                or not isinstance(key, str):
+            raise ProjectError(
+                "an input mapping needs string action and key",
+                kind="bad_config")
+        action = action.strip()
+        key = key.strip()
         if not action:
             raise ProjectError(
                 "an input mapping needs a non-empty action",
@@ -80,7 +106,11 @@ def read_config(path: str | Path) -> ProjectConfig:
     """Read a ``DefaultProject.ini``. A missing file or a
     malformed value is refused by name."""
     target = Path(path)
-    if not target.exists():
+    if target.is_symlink():
+        raise ProjectError(
+            "project config is a symlink; pass the real file",
+            kind="bad_config")
+    if not target.is_file():
         raise ProjectError(
             f"no project config at {target}",
             kind="missing_file")
@@ -121,6 +151,10 @@ def write_config(path: str | Path, config: ProjectConfig) -> str:
     """Write a ``DefaultProject.ini``. The parent directory is
     created; the write is atomic."""
     target = Path(path)
+    if target.is_symlink() or target.parent.is_symlink():
+        raise ProjectError(
+            "project config path is a symlink; refusing to "
+            "write through it", kind="bad_config")
     target.parent.mkdir(parents=True, exist_ok=True)
     parser = configparser.ConfigParser()
     parser.optionxform = str
@@ -131,9 +165,18 @@ def write_config(path: str | Path, config: ProjectConfig) -> str:
             "; Identity (name, modules, plugins, entries, default\n"
             "; scene) lives in the .dvproject manifest.\n"
             + _render_ini(parser))
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(target)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(target.parent), prefix=target.name + ".",
+        suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     return str(target)
 
 
