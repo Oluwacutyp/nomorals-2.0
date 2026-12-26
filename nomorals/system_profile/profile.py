@@ -266,6 +266,23 @@ def detect_system_profile(
     is invariant — all sections always probe; only width adapts.
     Outcome (success/failure) records into department learning.
     """
+    if not isinstance(configured_kind, str):
+        raise TypeError("configured_kind must be a string")
+    for _name, _value in (("include_public_ip", include_public_ip),
+                          ("refresh_gpu", refresh_gpu),
+                          ("refresh_antivirus", refresh_antivirus)):
+        if not isinstance(_value, bool):
+            raise TypeError(f"{_name} must be a boolean")
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer "
+                        "(0 = owner-unlimited)")
+    if probe_timeout_s is not None and (
+            isinstance(probe_timeout_s, bool)
+            or not isinstance(probe_timeout_s, (int, float))
+            or probe_timeout_s < 0):
+        raise TypeError("probe_timeout_s must be a number at "
+                        "least 0 (0 = no budget)")
     from ..core.platform import detect_platform
     from ..core.profile import detect_profile
     from ..core.profile_visible import profile_visible_line
@@ -415,6 +432,12 @@ def cached_system_profile(*, max_age_s: float = 60.0,
     ``max_age_s=0`` always revalidates in background.
     """
     global _cache_done
+    if isinstance(max_age_s, bool) or not isinstance(
+            max_age_s, (int, float)) or max_age_s < 0:
+        raise TypeError("max_age_s must be a number at least 0 "
+                        "(0 = always revalidate)")
+    if not isinstance(include_public_ip, bool):
+        raise TypeError("include_public_ip must be a boolean")
     now = time.time()
     with _cache_lock:
         profile = _cache["profile"]

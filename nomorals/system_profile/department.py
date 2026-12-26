@@ -271,6 +271,10 @@ def learning_stats() -> dict[str, Any]:
 
 def audit_trail(limit: int = 50) -> list[dict[str, Any]]:
     """Durable audit entries (newest last); ``limit=0`` = all."""
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 0:
+        raise TypeError("limit must be an integer at least 0 "
+                        "(0 = all)")
     from .state import audit_trail as _audit
 
     return _audit(limit)
@@ -278,6 +282,10 @@ def audit_trail(limit: int = 50) -> list[dict[str, Any]]:
 
 def snapshot_history(limit: int = 50) -> list[dict[str, Any]]:
     """Durable privacy-minimal profile summaries, newest last."""
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 0:
+        raise TypeError("limit must be an integer at least 0 "
+                        "(0 = all)")
     from .state import snapshot_history as _history
 
     return _history(limit)
@@ -314,6 +322,10 @@ def resolve_workers(workers: int | None = None, *,
                     items: int | None = None) -> int:
     """Lane width: explicit > ``NM_SYSPROFILE_WORKERS`` (owner,
     unlimited; ``0`` = sized to the work) > runtime tune > CPU."""
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer "
+                        "(0 = owner-unlimited)")
     chosen = workers
     if chosen is None:
         raw = (os.environ.get("NM_SYSPROFILE_WORKERS") or "").strip()
@@ -333,6 +345,11 @@ def resolve_workers(workers: int | None = None, *,
 
 def probe_timeout_s(explicit: float | None = None) -> float | None:
     """Per-probe budget: explicit > env > 10 s. ``0`` = unlimited."""
+    if explicit is not None and (isinstance(explicit, bool)
+                                 or not isinstance(
+                                     explicit, (int, float))):
+        raise TypeError("probe timeout must be a number "
+                        "(0 = unlimited)")
     if explicit is not None:
         return explicit if explicit > 0 else None
     raw = (os.environ.get("NM_SYSPROFILE_PROBE_TIMEOUT_S") or "").strip()
@@ -599,6 +616,9 @@ def self_proof() -> dict[str, Any]:
 
 def run_system_profile_department(action: str = "health") -> dict[str, Any]:
     """Tool-surface dispatch: one action vocabulary for the brain."""
+    if action is not None and not isinstance(action, str):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "action must be a string"}
     action = (action or "health").strip().lower().replace("_", "-")
     try:
         if action in ("health", "status"):
@@ -621,9 +641,8 @@ def run_system_profile_department(action: str = "health") -> dict[str, Any]:
             return {"ok": True, "audit": audit_trail()}
         if action in ("history", "snapshots"):
             return {"ok": True, "snapshot_history": snapshot_history()}
-        return {"ok": False,
-                "error": f"unknown system_profile department "
-                         f"action {action!r}"}
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "unknown system_profile department action"}
     except Exception as exc:  # noqa: BLE001 — dict surface, never raise
         record_outcome(f"department_{action}", False,
                        detail=f"errored: {type(exc).__name__}: {exc}")

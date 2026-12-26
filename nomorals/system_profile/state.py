@@ -224,6 +224,10 @@ def ledger_metrics() -> dict[str, Any]:
 
 def audit_trail(limit: int = 50) -> list[dict[str, Any]]:
     """Most recent audit entries (newest last); ``limit=0`` = all."""
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 0:
+        raise TypeError("limit must be an integer at least 0 "
+                        "(0 = all)")
     with _lock:
         audit = list(_load_locked()["audit"])
     return audit[-limit:] if limit and limit > 0 else audit
@@ -231,6 +235,10 @@ def audit_trail(limit: int = 50) -> list[dict[str, Any]]:
 
 def snapshot_history(limit: int = 50) -> list[dict[str, Any]]:
     """Persisted profile summaries, newest last; ``limit=0`` = all."""
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 0:
+        raise TypeError("limit must be an integer at least 0 "
+                        "(0 = all)")
     with _lock:
         snapshots = list(_load_locked()["snapshots"])
     return snapshots[-limit:] if limit and limit > 0 else snapshots

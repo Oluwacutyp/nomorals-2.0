@@ -28,6 +28,8 @@ from .department import (
     snapshot_history,
     system_profile_health,
 )
+from .query import (format_system_profile_query,
+                    system_profile_is_write, system_profile_query)
 from .state import state_info
 from .live import LiveSystemProfile, live_profile
 from .profile import (
@@ -41,7 +43,18 @@ from .profile import (
 )
 
 def apps_inventory(query: str = "", limit: int = 0) -> dict:
-    """Installed-app inventory (stale-while-revalidate), package surface."""
+    """Installed-app inventory (stale-while-revalidate), package surface.
+
+    Strict types (wave 268): a garbage query is never stringified,
+    a bare-string/bool limit is never coerced; ``limit=0`` is
+    unlimited and honoured, never dropped as falsy.
+    """
+    if not isinstance(query, str):
+        raise TypeError("query must be a string")
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 0:
+        raise TypeError("limit must be an integer at least 0 "
+                        "(0 = unlimited)")
     from .apps import default_inventory
     inventory = default_inventory()
     rows, info = inventory.list_apps(query=query, limit=limit, stale_ok=True)
@@ -74,4 +87,7 @@ __all__ = [
     "resolve_workers",
     "self_proof",
     "system_profile_health",
+    "format_system_profile_query",
+    "system_profile_is_write",
+    "system_profile_query",
 ]
