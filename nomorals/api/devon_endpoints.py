@@ -2794,7 +2794,9 @@ class DevonEndpoints:
             entries=entries, audience=audience,
             entry_id=str(params.get("entry_id") or ""),
             limit=limit,
-            include_superseded=inc is True or str(inc).lower() in ("1", "true", "yes"))
+            include_superseded=inc is True or str(inc).lower() in ("1", "true", "yes"),
+            receipt=body.get("receipt", params.get("receipt", "")),
+            watch=body.get("watch", params.get("watch", "")))
         if not out.get("ok"):
             status = {"bad_input": 400, "cap_exceeded": 400,
                       "secret_refused": 400, "not_found": 404}.get(

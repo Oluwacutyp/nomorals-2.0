@@ -34,13 +34,16 @@ import re
 from typing import Any
 
 __all__ = ["register", "memory_recall", "build_graph", "recall_entries",
-           "run_canary", "measure_precision_recall"]
+           "run_canary", "measure_precision_recall", "audit_recall",
+           "watch_recall"]
 
 MAX_ENTRIES = 500
 MAX_ENTRY_CHARS = 20_000
 MAX_TOTAL_CHARS = 500_000
 MAX_QUERY_CHARS = 500
 MAX_LIMIT = 50
+MAX_RECEIPT_CHARS = 50_000
+MAX_WATCH_THRESHOLD = 10
 SCOPES = ("dm", "group", "public")
 _SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
@@ -48,6 +51,13 @@ _SECRET = re.compile(
     r"['\"][^'\"]{8,}['\"]|ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}",
     re.IGNORECASE)
 _WORD = re.compile(r"[a-z0-9]+")
+# Claimed JSON quotes its keys ("api_key": "..."), which the entry
+# pattern does not match; audit/watch input gets the wider scan.
+_SECRET_CLAIMED = re.compile(
+    r"(api[_-]?key|access[_-]?token|password|secret)[\"']?\s*[:=]"
+    r"\s*[\"'][^\"']{8,}[\"']|ghp_[A-Za-z0-9]{20,}|"
+    r"sk-[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    re.IGNORECASE)
 
 
 def _sha(obj: Any) -> str:
@@ -292,14 +302,184 @@ def run_canary() -> dict[str, Any]:
                     "thresholds required before any gating"}
 
 
+_AUDIT_FIELDS = ("total_entries", "visible", "returned",
+                 "filtered_superseded", "filtered_scope", "no_match",
+                 "below_limit", "silent_drops", "accounted",
+                 "audience_kind", "include_superseded")
+FINDINGS = ("receipt_mismatch", "receipt_hash_mismatch",
+            "receipt_hash_missing", "silent_drops_nonzero",
+            "accounted_mismatch", "scope_leak",
+            "stale_ranked_above_current", "hit_mismatch",
+            "gating_claimed", "live_claimed_unproven")
+
+
+def _claimed(value: Any, name: str) -> tuple[dict[str, Any] | None, Any]:
+    """Parse a caller-claimed receipt/watch object, secret-safe."""
+    if value in ("", None):
+        return {}, None
+    if isinstance(value, str):
+        if len(value) > MAX_RECEIPT_CHARS:
+            return None, _err("cap_exceeded",
+                              f"{name} cap {MAX_RECEIPT_CHARS} refused")
+        if _SECRET_CLAIMED.search(value):
+            return None, _err("secret_refused",
+                              f"{name} contains secret-shaped content; "
+                              "refused, not echoed")
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None, _err("bad_input", f"{name} is not valid JSON")
+    if not isinstance(value, dict):
+        return None, _err("bad_input", f"{name} must be a JSON object")
+    if len(json.dumps(value, default=str)) > MAX_RECEIPT_CHARS:
+        return None, _err("cap_exceeded",
+                          f"{name} cap {MAX_RECEIPT_CHARS} refused")
+    if _SECRET_CLAIMED.search(json.dumps(value, default=str)):
+        return None, _err("secret_refused",
+                          f"{name} contains secret-shaped content; "
+                          "refused, not echoed")
+    return value, None
+
+
+def audit_recall(entries: list[dict[str, Any]], query: str,
+                 audience: dict[str, Any], limit: int = 10,
+                 include_superseded: bool = False,
+                 claimed: dict[str, Any] | None = None
+                 ) -> dict[str, Any]:
+    """Re-derive a recall and audit a claimed receipt against it.
+
+    Findings are a closed set and name fields/counts only — a claimed
+    hit id outside the audience is counted as a scope leak, never
+    echoed back. Caller-supplied entries are evidence about the
+    receipt's consistency, not live proof; gating stays False.
+    """
+    fresh = recall_entries(entries, query, audience, limit,
+                           include_superseded)
+    if not fresh.get("ok"):
+        return fresh
+    claimed = claimed or {}
+    # Accept a bare receipt or a full recall output {receipt, hits}.
+    receipt = claimed.get("receipt") if isinstance(
+        claimed.get("receipt"), dict) else claimed
+    self_audit = not receipt
+    if self_audit:
+        receipt = fresh["receipt"]
+    findings: list[dict[str, Any]] = []
+
+    def add(kind: str, **detail: Any) -> None:
+        if kind not in [f["kind"] for f in findings]:
+            findings.append({"kind": kind, **detail})
+
+    mismatched = [f for f in _AUDIT_FIELDS
+                  if receipt.get(f) != fresh["receipt"].get(f)]
+    if mismatched:
+        add("receipt_mismatch", fields=mismatched)
+    if receipt.get("silent_drops") not in (0, None):
+        add("silent_drops_nonzero",
+            silent_drops=receipt.get("silent_drops"))
+    accounted = receipt.get("accounted")
+    if accounted is not None and accounted != receipt.get("total_entries"):
+        add("accounted_mismatch")
+    claimed_hash = receipt.get("receipt_sha256")
+    if not claimed_hash:
+        add("receipt_hash_missing")
+    elif claimed_hash != _sha({k: v for k, v in receipt.items()
+                                if k != "receipt_sha256"}):
+        add("receipt_hash_mismatch")
+    hits = claimed.get("hits")
+    if isinstance(hits, list):
+        visible_ids = {e["id"] for e in entries
+                       if _visible(e, audience)}
+        claimed_ids = [str(h.get("id")) for h in hits
+                       if isinstance(h, dict)]
+        leaks = [i for i in claimed_ids if i not in visible_ids]
+        if leaks:
+            # Count only: echoing the id would confirm hidden content.
+            add("scope_leak", leak_count=len(leaks))
+        statuses = [str(h.get("status")) for h in hits
+                    if isinstance(h, dict)]
+        if "superseded" in statuses and "current" in statuses and \
+                statuses.index("superseded") < len(statuses) - 1 - \
+                statuses[::-1].index("current"):
+            add("stale_ranked_above_current")
+        if claimed_ids != [h["id"] for h in fresh["hits"]]:
+            add("hit_mismatch",
+                claimed_returned=len(claimed_ids),
+                rederived_returned=len(fresh["hits"]))
+    if claimed.get("gating_authorized") is True or \
+            receipt.get("gating_authorized") is True:
+        add("gating_claimed")
+    if claimed.get("live") is True:
+        add("live_claimed_unproven")
+    verdict = "pass" if not findings else "fail"
+    audit = {"verdict": verdict, "findings": findings,
+             "finding_kinds": [f["kind"] for f in findings],
+             "self_audit": self_audit,
+             "rederived_receipt_sha256":
+                 fresh["receipt"]["receipt_sha256"],
+             "evidence": "caller_supplied_entries_rederived",
+             "live_proven": False, "fixture": False,
+             "gating_authorized": False}
+    audit["audit_sha256"] = _sha(audit)
+    return {"ok": True, "audit": audit, "gating_authorized": False}
+
+
+def watch_recall(entries: list[dict[str, Any]], query: str,
+                 audience: dict[str, Any], limit: int = 10,
+                 include_superseded: bool = False,
+                 claimed: dict[str, Any] | None = None,
+                 watch: dict[str, Any] | None = None
+                 ) -> dict[str, Any]:
+    """Audit plus a host-persisted failure streak. No external send:
+    an alert is a returned flag for the host; acknowledging it never
+    resets the streak and is not a fix — only a passing audit does.
+    Repeating the identical failing audit is deduped, not re-alerted.
+    """
+    watch = watch or {}
+    threshold = watch.get("threshold", 3)
+    streak = watch.get("consecutive_failures", 0)
+    if isinstance(threshold, bool) or not isinstance(threshold, int) \
+            or not 1 <= threshold <= MAX_WATCH_THRESHOLD:
+        return _err("cap_exceeded",
+                    f"threshold must be 1..{MAX_WATCH_THRESHOLD}")
+    if isinstance(streak, bool) or not isinstance(streak, int) \
+            or streak < 0:
+        return _err("bad_input", "consecutive_failures must be >= 0")
+    out = audit_recall(entries, query, audience, limit,
+                       include_superseded, claimed)
+    if not out.get("ok"):
+        return out
+    audit = out["audit"]
+    deduped = audit["verdict"] == "fail" and \
+        watch.get("last_audit_sha256") == audit["audit_sha256"]
+    if audit["verdict"] == "pass":
+        streak = 0
+    elif not deduped:
+        streak += 1
+    alert = audit["verdict"] == "fail" and streak >= threshold \
+        and not deduped
+    state = {"consecutive_failures": streak, "threshold": threshold,
+             "last_audit_sha256": audit["audit_sha256"],
+             "acknowledged": bool(watch.get("acknowledged"))}
+    return {"ok": True, "audit": audit, "watch_state": state,
+            "alert": alert, "deduped": deduped,
+            "external_send": False, "ack_is_not_fixed": True,
+            "gating_authorized": False}
+
+
 def memory_recall(action: str = "status", query: str = "",
                   entries: Any = "", audience: Any = "",
                   entry_id: str = "", limit: int = 10,
-                  include_superseded: bool = False) -> dict[str, Any]:
+                  include_superseded: bool = False, receipt: Any = "",
+                  watch: Any = "") -> dict[str, Any]:
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        if "canary" in q:
+        if "audit" in q:
+            action = "audit"
+        elif "watch" in q:
+            action = "watch"
+        elif "canary" in q:
             action = "canary"
         elif "stale" in q or "superseded" in q:
             action = "stale"
@@ -310,12 +490,14 @@ def memory_recall(action: str = "status", query: str = "",
     if action == "status":
         return {"ok": True, "tool": "memory_recall",
                 "actions": ["status", "ingest", "graph", "recall", "get",
-                            "stale", "canary", "measure"],
+                            "stale", "canary", "measure", "audit",
+                            "watch"],
                 "caps": {"entries": MAX_ENTRIES,
                          "entry_chars": MAX_ENTRY_CHARS,
                          "total_chars": MAX_TOTAL_CHARS,
                          "query_chars": MAX_QUERY_CHARS,
-                         "limit": MAX_LIMIT},
+                         "limit": MAX_LIMIT,
+                         "receipt_chars": MAX_RECEIPT_CHARS},
                 "upstream": "huggingface/funes Apache-2.0 clean-room; "
                             "supersession graph + scope are Devon "
                             "deviations past upstream recency",
@@ -380,6 +562,26 @@ def memory_recall(action: str = "status", query: str = "",
         return {"ok": True, "stale": stale, "current": graph["current"],
                 "ranking": "graph order; timestamp never used",
                 "gating_authorized": False}
+    if action in ("audit", "watch"):
+        claimed, err = _claimed(receipt, "receipt")
+        if err:
+            return err
+        # Plain-words routing leaves the verb in the query; the
+        # re-derived recall searches the remaining terms.
+        terms = [t for t in query.split()
+                 if t.lower() not in ("audit", "watch")]
+        audit_query = " ".join(terms) if action in query.lower() \
+            and terms else query
+        if not audit_query.strip():
+            return _err("bad_input", "audit/watch needs a query")
+        if action == "audit":
+            return audit_recall(valid, audit_query, aud, limit,
+                                include_superseded, claimed)
+        state, err = _claimed(watch, "watch")
+        if err:
+            return err
+        return watch_recall(valid, audit_query, aud, limit,
+                            include_superseded, claimed, state)
     if action == "measure":
         canary = run_canary()
         return {"ok": True, "canary": canary,
@@ -403,12 +605,12 @@ def register(registry: Any) -> None:
             "gating_authorized=False. Plain words: 'recall memory', "
             "'what superseded that decision', 'run memory canary'. "
             "Actions: status, ingest, graph, recall, get, stale, "
-            "canary, measure."),
+            "canary, measure, audit, watch."),
         capability=Capability.MEM_READ,
         action_capabilities={
             name: Capability.MEM_READ for name in
             ("status", "ingest", "graph", "recall", "get", "stale",
-             "canary", "measure")},
+             "canary", "measure", "audit", "watch")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -421,7 +623,7 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — status|ingest|graph|recall|get|stale|"
-                      "canary|measure",
+                      "canary|measure|audit|watch",
             "query": "str — plain words / recall query",
             "entries": "JSON list — [{id,text,scope,owner?,group_id?,"
                        "session_id,turn,kind,supersedes[]}]",
@@ -430,6 +632,10 @@ def register(registry: Any) -> None:
             "entry_id": "str — for get",
             "limit": "int 1..50, refused not clamped",
             "include_superseded": "bool — default false",
+            "receipt": "JSON object — claimed receipt or full recall "
+                       "output, for audit/watch",
+            "watch": "JSON object — {consecutive_failures, threshold, "
+                     "last_audit_sha256, acknowledged} host state",
         },
         examples=["recall memory about the store decision",
                   "what superseded that decision",
@@ -443,4 +649,5 @@ def register(registry: Any) -> None:
         return memory_recall(action=action, query=query, entries=entries,
                              audience=audience, entry_id=entry_id,
                              limit=limit,
-                             include_superseded=include_superseded)
+                             include_superseded=include_superseded,
+                             receipt=receipt, watch=watch)

@@ -140,5 +140,106 @@ class MemoryRecallTests(unittest.TestCase):
         self.assertIn("new", [h["id"] for h in out["hits"]])
 
 
+class MemoryRecallAuditWatchTests(unittest.TestCase):
+    def fresh(self):
+        return call(action="recall", query="memory store",
+                    audience='{"kind":"public"}',
+                    include_superseded=True)
+
+    def audit(self, claimed, **kw):
+        kw.setdefault("query", "memory store")
+        kw.setdefault("audience", '{"kind":"public"}')
+        kw.setdefault("include_superseded", True)
+        return call(action="audit", receipt=json.dumps(claimed), **kw)
+
+    def test_audit_pass_on_true_receipt(self):
+        out = self.audit(self.fresh())
+        self.assertEqual(out["audit"]["verdict"], "pass")
+        self.assertEqual(out["audit"]["findings"], [])
+        self.assertFalse(out["audit"]["live_proven"])
+        self.assertFalse(out["gating_authorized"])
+
+    def test_audit_self_when_no_receipt(self):
+        out = call(action="audit", query="memory store",
+                   audience='{"kind":"public"}')
+        self.assertTrue(out["audit"]["self_audit"])
+        self.assertEqual(out["audit"]["verdict"], "pass")
+
+    def test_tampered_receipt_and_hash_named(self):
+        claimed = self.fresh()
+        claimed["receipt"]["returned"] = 99
+        claimed["receipt"]["silent_drops"] = 2
+        out = self.audit(claimed)
+        kinds = out["audit"]["finding_kinds"]
+        self.assertIn("receipt_mismatch", kinds)
+        self.assertIn("receipt_hash_mismatch", kinds)
+        self.assertIn("silent_drops_nonzero", kinds)
+
+    def test_scope_leak_counted_never_echoed(self):
+        claimed = self.fresh()
+        claimed["hits"] = claimed["hits"] + [
+            {"id": "dm1", "status": "current"}]
+        out = self.audit(claimed)
+        self.assertIn("scope_leak", out["audit"]["finding_kinds"])
+        self.assertNotIn("dm1", json.dumps(out["audit"]))
+
+    def test_stale_above_current_and_gating_live_claims(self):
+        claimed = self.fresh()
+        claimed["hits"] = list(reversed(claimed["hits"]))
+        claimed["gating_authorized"] = True
+        claimed["live"] = True
+        kinds = self.audit(claimed)["audit"]["finding_kinds"]
+        self.assertIn("stale_ranked_above_current", kinds)
+        self.assertIn("gating_claimed", kinds)
+        self.assertIn("live_claimed_unproven", kinds)
+
+    def test_watch_streak_alert_dedupe_ack_not_fixed(self):
+        bad = self.fresh()
+        bad["receipt"]["returned"] = 99
+        state = {"consecutive_failures": 2, "threshold": 3,
+                 "acknowledged": True}
+        out = call(action="watch", query="memory store",
+                   audience='{"kind":"public"}',
+                   include_superseded=True,
+                   receipt=json.dumps(bad), watch=json.dumps(state))
+        self.assertTrue(out["alert"])
+        self.assertFalse(out["external_send"])
+        self.assertTrue(out["ack_is_not_fixed"])
+        again = call(action="watch", query="memory store",
+                     audience='{"kind":"public"}',
+                     include_superseded=True,
+                     receipt=json.dumps(bad),
+                     watch=json.dumps(out["watch_state"]))
+        self.assertTrue(again["deduped"])
+        self.assertFalse(again["alert"])
+        self.assertEqual(
+            again["watch_state"]["consecutive_failures"], 3)
+
+    def test_watch_pass_resets_and_threshold_cap(self):
+        state = {"consecutive_failures": 5, "threshold": 3}
+        out = call(action="watch", query="memory store",
+                   audience='{"kind":"public"}',
+                   include_superseded=True,
+                   receipt=json.dumps(self.fresh()),
+                   watch=json.dumps(state))
+        self.assertEqual(out["watch_state"]["consecutive_failures"], 0)
+        bad = call(action="watch", query="memory store",
+                   audience='{"kind":"public"}',
+                   watch='{"threshold": 99}')
+        self.assertFalse(bad["ok"])
+
+    def test_receipt_secret_refused_no_echo_and_plain_words(self):
+        out = call(action="audit", query="memory store",
+                   audience='{"kind":"public"}',
+                   receipt='{"api_key": "supersecretvalue123"}')
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue123", json.dumps(out))
+        plain = call(query="audit memory store",
+                     audience='{"kind":"public"}')
+        self.assertEqual(plain["audit"]["verdict"], "pass")
+        self.assertIn("audit", memory_recall()["actions"])
+        self.assertIn("watch", memory_recall()["actions"])
+
+
 if __name__ == "__main__":
     unittest.main()
