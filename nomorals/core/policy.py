@@ -148,6 +148,10 @@ class Capability:
     # (nomorals/community/policy.py), so it registers with it.
     COMMUNITY_FUN = "community.fun"
     FINANCE = "finance"
+    # Owner health timeline reads (personal_health brain door).
+    # Narrower than db.read/db.write: no non-owner preset holds
+    # it, so health reads never widen past owner/orchestrator.
+    HEALTH_READ = "health.read"
     LOCATION_MANAGE = "location.manage"
     PUBLICFACE_MANAGE = "publicface.manage"
     PULSES_MANAGE = "pulses.manage"
@@ -171,7 +175,8 @@ class Capability:
         SCHED_READ, SCHED_WRITE,
         MEDIA, RESEARCH_ADVANCED,
         ANIME_LOOKUP, BUILDERS_PROXY, CHARACTERS_MANAGE,
-        COMMUNITY_MINIAPP, COMMUNITY_FUN, FINANCE, LOCATION_MANAGE,
+        COMMUNITY_MINIAPP, COMMUNITY_FUN, FINANCE, HEALTH_READ,
+        LOCATION_MANAGE,
         PUBLICFACE_MANAGE, PULSES_MANAGE, SHOPPING_DEALS,
         SHOWS_MANAGE, STREAM_READ, TRAINING_EXPORT, TRAVEL_MANAGE,
         TRAVEL_WHITELABEL, VERIFY_RUN,

@@ -94,6 +94,13 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # from the measured 1186-name list (run 51821261828 on
 # f214d89, artifact 17862791323; base list re-hashes to
 # fa26ce54...) plus that one name, 1187 names.
+# 6b health/finance brain doors add exactly personal_health +
+# personal_finance: hash deliberately NOT moved in that claim —
+# honest recompute needs the measured name-list artifact.
+# Owed at retarget before merge: run measurement, diff (only
+# additions personal_health/personal_finance), update hash
+# from the measured 1189-name list. Needs-brain hash unchanged
+# (both declare needs_brain=False).
 EXPECTED_TOOL_NAMES_SHA256 = (
     "d5a0fe2013d172904d83777d23ad1a78734e4025d7d71c1a055178ab5e412173")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (

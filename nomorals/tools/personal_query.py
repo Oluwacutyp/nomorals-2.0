@@ -1,10 +1,11 @@
-"""Read-only HTTP composition for the health organ + personal finance.
+"""Read-only composition (HTTP + brain doors) for the health organ + personal finance.
 
 6b scout: health and personal finance had brain tools and chat
 doors but no HTTP door (``GET /v1/devon/finance`` is the market
 price chain, ``/health`` is the liveness probe). This module is
-the one composition both new GET doors delegate to, so the HTTP
-answers are the organs' own answers by construction.
+the one composition the GET doors and the read-only brain
+tools delegate to, so every door's answers are the organs'
+own answers by construction.
 
 Read-only by allowlist, not by denylist: a verb that is not a
 named read refuses. Writes (health log/meal/form, finance
@@ -26,7 +27,7 @@ import os
 from types import SimpleNamespace
 from typing import Any
 
-__all__ = ["health_query", "personal_finance_query",
+__all__ = ["health_query", "personal_finance_query", "register",
            "HEALTH_READS", "FINANCE_READS"]
 
 HEALTH_READS = (
@@ -245,3 +246,131 @@ def personal_finance_query(action: str = "status",
                 "error": str(detail)}
     return {"action": verb, "source": "personal finance ledger",
             **out}
+
+
+def register(registry: Any) -> None:
+    """Brain doors: read-only ``personal_health`` +
+    ``personal_finance`` over the same composition the HTTP
+    doors delegate to (identical answers by construction).
+
+    Capabilities are the narrow personal rungs, never a broad
+    read: ``health.read`` (owner/orchestrator enumerated grant
+    only — ``db.read`` would widen the owner's health timeline
+    to readonly/critic/research presets that cannot call the
+    existing ``health`` tool) and ``finance`` (the exact rung
+    every registered finance tool already sits on).  There is
+    no audience field in the registry; visibility rides the
+    capability grant.  Write/spend-shaped actions stay on
+    these rungs so the composition's ``write_gate`` /
+    ``spend_gate`` refusal surfaces identically instead of a
+    capability denial masking it — no write path exists here,
+    and ``path``/``exercise`` are never brain-suppliable on
+    this door (photo/video analysis stays on the existing
+    ``health`` tool / its own owner-gated claim).
+    """
+    from ..core.policy import Capability
+
+    @registry.register(
+        "personal_health",
+        description=(
+            "Owner's health organ, read-only (tracking/coaching "
+            "only, never diagnosis or prescription; distinct "
+            "from the /health liveness probe). Plain words: "
+            "'how is my health this week', 'my readiness', "
+            "'search my health timeline for sleep', 'my "
+            "recovery gate'. Actions: " + "|".join(HEALTH_READS)
+            + " (status default; search/ask need text; days "
+            "window, 0 = all; limit rows, 0 = all). Writes "
+            "(log/meal/form/route/visited/exercise/gait/proof) "
+            "refuse write_gate: logging stays on the health "
+            "tool and chat door. path/exercise are refused "
+            "outright on this door."
+        ),
+        capability=Capability.HEALTH_READ,
+        needs_brain=False,
+        read_only=True,
+        annotations={"idempotent": True, "open_world": False},
+        metadata={"graph": {"outputs": "health.record",
+                            "cost": "local",
+                            "latency": "local"}},
+        parameters={
+            "action": "str — " + "|".join(HEALTH_READS)
+                      + " (default status); log|meal|form|route "
+                      "refuse write_gate",
+            "text": "str — search query or ask question",
+            "days": "int — window days (default 30, 0 = all)",
+            "limit": "int — max rows (default 50, 0 = all)",
+        },
+        examples=["how is my health this week",
+                  "what is my readiness",
+                  "search my health timeline for sleep",
+                  "show my recovery gate"],
+    )
+    def personal_health_tool(
+            action: str = "status", text: Any = None,
+            days: Any = None, limit: Any = None,
+            **unknown: Any) -> dict[str, Any]:
+        if unknown:
+            return _bad("unknown argument(s): "
+                        + ", ".join(sorted(unknown)))
+        kw = {k: v for k, v in (("text", text), ("days", days),
+                                ("limit", limit))
+              if v is not None}
+        return health_query(action, **kw)
+
+    @registry.register(
+        "personal_finance",
+        description=(
+            "Owner's personal finance (ledger/budgets/goals/"
+            "mandates), read-only; distinct from market prices. "
+            "Plain words: 'how much did I spend this month', "
+            "'show my budgets', 'search my spending for fuel', "
+            "'what subscriptions renew soon', 'my savings "
+            "goals'. Actions: " + "|".join(FINANCE_READS)
+            + " (status default; search needs query, mandate "
+            "needs mandate_id; period/category narrow summary; "
+            "days window >= 1; limit rows). Writes (log/set/"
+            "import/cancel/check/digest/balances) refuse "
+            "write_gate and send/trade/unlock/issue refuse "
+            "spend_gate: money movement stays behind the "
+            "finance gate + confirm claim."
+        ),
+        capability=Capability.FINANCE,
+        needs_brain=False,
+        read_only=True,
+        annotations={"idempotent": True, "open_world": False},
+        metadata={"graph": {"outputs": "finance.record",
+                            "cost": "local",
+                            "latency": "local"}},
+        parameters={
+            "action": "str — " + "|".join(FINANCE_READS)
+                      + " (default status); log|set|digest "
+                      "refuse write_gate, send|trade|unlock "
+                      "refuse spend_gate",
+            "period": "str — summary period (default month)",
+            "category": "str — summary category filter",
+            "query": "str — search text (search only)",
+            "days": "int — window days >= 1 (default 30)",
+            "limit": "int — max rows (default 20, 0 = all)",
+            "mandate_id": "str — mandate id (mandate only)",
+        },
+        examples=["how much did I spend this month",
+                  "show my budgets",
+                  "search my spending for fuel",
+                  "what subscriptions renew soon"],
+    )
+    def personal_finance_tool(
+            action: str = "status", period: Any = None,
+            category: Any = None, query: Any = None,
+            days: Any = None, limit: Any = None,
+            mandate_id: Any = None,
+            **unknown: Any) -> dict[str, Any]:
+        if unknown:
+            return _bad("unknown argument(s): "
+                        + ", ".join(sorted(unknown)))
+        kw = {k: v for k, v in (
+            ("period", period), ("category", category),
+            ("query", query), ("days", days),
+            ("limit", limit), ("mandate_id", mandate_id))
+            if v is not None}
+        return personal_finance_query(action, **kw)

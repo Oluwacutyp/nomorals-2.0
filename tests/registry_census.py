@@ -123,7 +123,11 @@ from __future__ import annotations
 #: tempnumber, sports tools, all declared needs_brain=False).
 #: 1187 after Wave-1 shoob parity (+ card_arena tool, declared
 #: needs_brain=False, graph dimensions author-declared).
-TOOL_CENSUS = 1187
+#: 1189 after 6b health/finance brain doors (+ personal_health
+#: and personal_finance read-only tools over personal_query,
+#: both declared needs_brain=False; second-to-land vs places
+#: #476 / calendar #477 brain doors recounts from there).
+TOOL_CENSUS = 1189
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -171,8 +175,10 @@ NEEDS_BRAIN_CENSUS = 83
 #: undeclared ceiling unchanged (1186 - 8 - 11 = 1167).
 #: Card-arena parity: +1 declared-False (11 -> 12), undeclared
 #: ceiling unchanged (1187 - 8 - 12 = 1167).
+#: Health/finance brain doors: +2 declared-False (12 -> 14),
+#: undeclared ceiling unchanged (1189 - 8 - 14 = 1167).
 NEEDS_BRAIN_DECLARED_TRUE = 8
-NEEDS_BRAIN_DECLARED_FALSE = 12
+NEEDS_BRAIN_DECLARED_FALSE = 14
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -229,12 +235,18 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: declared count +1 (idempotency 13 -> 14) and every unknown
 #: ceiling unchanged; surfaces declared 1 + derived 1186
 #: (1105 brain + 81 internal).
+# Health/finance brain doors (1189 tools): personal_health +
+# personal_finance author-declare outputs/cost/latency via
+# metadata["graph"] (health.read/finance derive no latency;
+# declaring keeps every unknown ceiling unchanged) and declare
+# idempotency via annotation, so outputs/cost/latency 1 -> 3
+# and idempotency 14 -> 16; inputs/surfaces derive.
 GRAPH_DECLARED = {
     "inputs": 1,
-    "outputs": 1,
-    "cost": 1,
-    "latency": 1,
-    "idempotency": 14,
+    "outputs": 3,
+    "cost": 3,
+    "latency": 3,
+    "idempotency": 16,
     "surfaces": 1,
 }
 GRAPH_UNKNOWN_CEILING = {
