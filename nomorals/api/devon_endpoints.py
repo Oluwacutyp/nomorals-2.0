@@ -668,7 +668,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/code-review": "Code review status/canary deterministic selection-grouping-rules-anchoring receipts (?action=canary | ?action=status; gating_authorized=false until measured)",
-    "POST /v1/devon/code-review": "Code review select/group/rules/plan/anchor/review/measure (JSON {action, files:[{path,diff}], rules, comments, expected, head_sha, expected_head_sha})",
+    "POST /v1/devon/code-review": "Code review select/group/rules/plan/anchor/review/measure/reflect/corpus (JSON {action, files:[{path,diff}], rules, comments, expected, corpus, min_severity, head_sha, expected_head_sha}; reflection dedupe silent_drops=0, corpus labelled real-vs-fixture, gating_authorized=false)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2659,7 +2659,10 @@ class DevonEndpoints:
             head_sha=(params.get("head_sha") or "").strip(),
             expected_head_sha=(params.get("expected_head_sha")
                                or "").strip(),
-            include=body.get("include"), exclude=body.get("exclude"))
+            include=body.get("include"), exclude=body.get("exclude"),
+            corpus=body.get("corpus") or params.get("corpus") or "",
+            min_severity=(params.get("min_severity") or "low").strip(),
+            categories=body.get("categories"))
         if not out.get("ok"):
             status = {"bad_input": 400, "refused": 403}.get(
                 str(out.get("error_kind")), 502)

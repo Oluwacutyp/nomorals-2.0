@@ -33,6 +33,17 @@ What is deterministic here, exactly as upstream splits it:
   always False in this slice. Commenting is allowed; blocking a
   merge is not, until measured precision/recall on a real corpus
   says otherwise.
+- Reflection is deterministic, upstream's filter module made a pure
+  function: exact and near duplicates merge, empty/secret-bearing/
+  below-threshold/category-filtered comments suppress with a named
+  reason, and the receipt accounts for every input comment —
+  silent_drops is zero by construction, never a quiet filter.
+- The real-corpus schema is labelled before it is measured: every
+  entry carries provenance (who labelled it, when, from where),
+  an exact head, and a real-vs-fixture label. Fixture entries never
+  count toward the real sample, and corpus measurement still
+  returns ``gating_authorized`` False until team-agreed thresholds
+  on a real corpus are met and recorded.
 
 The deterministic checker in this slice (mutable defaults, bare
 excepts, eval/exec, string-formatted SQL, shell=True) is the
@@ -52,7 +63,8 @@ from typing import Any
 
 __all__ = ["register", "code_review", "select_files", "group_files",
            "match_rules", "anchor_comments", "run_canary",
-           "measure_precision_recall", "deterministic_checks"]
+           "measure_precision_recall", "deterministic_checks",
+           "reflect_comments", "validate_corpus", "measure_corpus"]
 
 MAX_FILES = 200
 MAX_DIFF_CHARS = 200_000
@@ -61,6 +73,9 @@ MAX_COMMENTS = 500
 MAX_RULES = 100
 MAX_GROUP_FILES = 10
 BUNDLE_CHURN_LINES = 200
+MAX_CORPUS_ENTRIES = 200
+MAX_CORPUS_EXPECTED = 5000
+SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 
 #: Secret paths are excluded from review and never echoed back with
 #: content — the receipt names the path and the reason only.
@@ -433,6 +448,324 @@ def measure_precision_recall(expected: list[dict[str, Any]],
                              "thresholds"}
 
 
+def reflect_comments(comments: list[dict[str, Any]],
+                     min_severity: str = "low",
+                     categories: list[str] | None = None
+                     ) -> dict[str, Any]:
+    """Deterministic reflection/filter + dedupe, receipt-accounted.
+
+    Every input comment is kept or suppressed with a named reason;
+    nothing is silently dropped. Exact duplicates merge into the
+    first occurrence; near duplicates (same path/line/check, other
+    wording) keep the highest severity. Secret-bearing bodies are
+    suppressed without echo.
+    """
+    if len(comments) > MAX_COMMENTS:
+        return _err("bad_input",
+                    f"too many comments: {len(comments)} > cap "
+                    f"{MAX_COMMENTS}")
+    floor = SEVERITY_RANK.get(str(min_severity or "low").lower())
+    if floor is None:
+        return _err("bad_input",
+                    f"unknown min_severity {min_severity!r}; "
+                    f"expected one of {sorted(SEVERITY_RANK)}")
+    allowed = ({str(c) for c in categories}
+               if categories else None)
+    filter_spec = {"min_severity": str(min_severity or "low").lower(),
+                   "categories": sorted(allowed) if allowed else None}
+    suppressed: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
+    for raw in comments:
+        path = str(raw.get("path") or "")
+        line = raw.get("line")
+        check = str(raw.get("check") or "")
+        category = str(raw.get("category") or "other")
+        severity = str(raw.get("severity") or "medium").lower()
+        body = str(raw.get("body") or "")
+        ident = {"path": path, "line": line,
+                 "check": check or category}
+        reason = ""
+        if not path:
+            reason = "missing_path"
+        elif not isinstance(line, int) or isinstance(line, bool):
+            reason = "missing_line"
+        elif not body.strip():
+            reason = "empty_body"
+        elif _SECRET_CONTENT.search(body):
+            reason = "secret_content_in_body"
+        elif severity not in SEVERITY_RANK:
+            reason = "unknown_severity"
+        elif SEVERITY_RANK[severity] < floor:
+            reason = "below_min_severity"
+        elif allowed is not None and category not in allowed:
+            reason = "category_filtered"
+        if reason:
+            suppressed.append({**ident, "reason": reason})
+            continue
+        candidates.append({
+            "path": path, "line": line,
+            "end_line": raw.get("end_line") or line,
+            "category": category, "severity": severity,
+            "body": body, "check": check,
+            "duplicates_merged": 0})
+    kept_by_exact: dict[tuple, dict[str, Any]] = {}
+    deduped: list[dict[str, Any]] = []
+    for cand in candidates:
+        exact = (cand["path"], cand["line"],
+                 cand["check"] or cand["category"],
+                 " ".join(cand["body"].lower().split()))
+        first = kept_by_exact.get(exact)
+        if first is not None:
+            first["duplicates_merged"] += 1
+            suppressed.append({
+                "path": cand["path"], "line": cand["line"],
+                "check": cand["check"] or cand["category"],
+                "reason": "duplicate_exact"})
+        else:
+            kept_by_exact[exact] = cand
+            deduped.append(cand)
+    best_by_finding: dict[tuple, dict[str, Any]] = {}
+    for cand in deduped:
+        finding = (cand["path"], cand["line"],
+                   cand["check"] or cand["category"])
+        best = best_by_finding.get(finding)
+        if best is None:
+            best_by_finding[finding] = cand
+        elif SEVERITY_RANK[cand["severity"]] > \
+                SEVERITY_RANK[best["severity"]]:
+            suppressed.append({
+                "path": best["path"], "line": best["line"],
+                "check": best["check"] or best["category"],
+                "reason": "duplicate_finding_lower_severity"})
+            cand["duplicates_merged"] += \
+                1 + best["duplicates_merged"]
+            best_by_finding[finding] = cand
+        else:
+            best["duplicates_merged"] += \
+                1 + cand["duplicates_merged"]
+            suppressed.append({
+                "path": cand["path"], "line": cand["line"],
+                "check": cand["check"] or cand["category"],
+                "reason": "duplicate_finding_lower_or_equal_severity"})
+    kept = sorted(best_by_finding.values(),
+                  key=lambda c: (c["path"], c["line"],
+                                 -SEVERITY_RANK[c["severity"]],
+                                 c["check"] or c["category"]))
+    receipt = {"input": len(comments), "kept": len(kept),
+               "suppressed": len(suppressed),
+               "accounted": len(kept) + len(suppressed),
+               "silent_drops": 0,
+               "filter_sha256": _sha(filter_spec)}
+    receipt["reflection_sha256"] = _sha(
+        {"kept": [(c["path"], c["line"],
+                   c["check"] or c["category"]) for c in kept],
+         "suppressed": suppressed, "receipt": receipt})
+    return {"ok": True, "kept": kept, "suppressed": suppressed,
+            "receipt": receipt, "gating_authorized": False}
+
+
+_CORPUS_SPLITS = {"train", "dev", "test", "unspecified"}
+
+
+def validate_corpus(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Real-corpus schema v1: labelled, provenanced, exact-head.
+
+    Fixture entries are labelled fixture and never count toward the
+    real sample. Validation names every defect; nothing is repaired
+    or zero-filled silently.
+    """
+    if len(entries) > MAX_CORPUS_ENTRIES:
+        return _err("bad_input",
+                    f"too many corpus entries: {len(entries)} > cap "
+                    f"{MAX_CORPUS_ENTRIES}")
+    errors: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    by_split: dict[str, int] = {}
+    by_source: dict[str, int] = {}
+    check_hist: dict[str, int] = {}
+    real = fixture = expected_total = 0
+    canonical = []
+    for index, entry in enumerate(entries):
+        entry_id = str(entry.get("id") or "")
+        label = entry_id or f"entry[{index}]"
+
+        def bad(field: str, reason: str) -> None:
+            errors.append({"entry": label, "field": field,
+                           "reason": reason})
+
+        if not entry_id:
+            bad("id", "missing_id")
+        elif entry_id in seen_ids:
+            bad("id", "duplicate_id")
+        seen_ids.add(entry_id)
+        source = str(entry.get("source") or "")
+        if not source:
+            bad("source", "missing_source")
+        provenance = entry.get("provenance")
+        if not isinstance(provenance, dict):
+            bad("provenance", "missing_provenance")
+            provenance = {}
+        for field in ("labelled_by", "labelled_at"):
+            if not str(provenance.get(field) or ""):
+                bad(f"provenance.{field}", "missing_provenance_field")
+        if not str(entry.get("head_sha") or ""):
+            bad("head_sha", "missing_exact_head")
+        split = str(entry.get("split") or "unspecified")
+        if split not in _CORPUS_SPLITS:
+            bad("split", "unknown_split")
+            split = "unspecified"
+        is_fixture = entry.get("fixture")
+        if not isinstance(is_fixture, bool):
+            bad("fixture", "fixture_label_must_be_bool")
+            is_fixture = True
+        files = entry.get("files")
+        if not isinstance(files, list) or not files:
+            bad("files", "missing_files")
+            files = []
+        for f in files:
+            if not isinstance(f, dict) or not str(f.get("path") or ""):
+                bad("files", "file_missing_path")
+            elif not isinstance(f.get("diff"), str):
+                bad("files", "file_missing_diff")
+        expected = entry.get("expected")
+        if not isinstance(expected, list):
+            bad("expected", "missing_expected_list")
+            expected = []
+        expected_total += len(expected)
+        for item in expected:
+            if not isinstance(item, dict) or \
+                    not str(item.get("path") or ""):
+                bad("expected", "expected_missing_path")
+                continue
+            line = item.get("line")
+            if not isinstance(line, int) or isinstance(line, bool):
+                bad("expected", "expected_missing_line")
+            check = str(item.get("check") or
+                        item.get("category") or "")
+            if not check:
+                bad("expected", "expected_missing_check")
+            else:
+                check_hist[check] = check_hist.get(check, 0) + 1
+        if is_fixture:
+            fixture += 1
+        else:
+            real += 1
+        by_split[split] = by_split.get(split, 0) + 1
+        if source:
+            by_source[source] = by_source.get(source, 0) + 1
+        canonical.append({
+            "id": entry_id, "source": source, "split": split,
+            "fixture": is_fixture,
+            "head_sha": str(entry.get("head_sha") or ""),
+            "provenance": {k: str(provenance.get(k) or "")
+                           for k in ("labelled_by", "labelled_at")},
+            "files": [{"path": str(f.get("path") or ""),
+                       "diff_sha256": hashlib.sha256(
+                           str(f.get("diff") or "")
+                           .encode("utf-8")).hexdigest()}
+                      for f in files if isinstance(f, dict)],
+            "expected": sorted(
+                [str(i.get("path") or ""), i.get("line"),
+                 str(i.get("check") or i.get("category") or "")]
+                for i in expected if isinstance(i, dict))})
+    if expected_total > MAX_CORPUS_EXPECTED:
+        errors.append({"entry": "corpus", "field": "expected",
+                       "reason": "expected_over_cap"})
+    return {"ok": True, "schema": "code-review-corpus/v1",
+            "valid": not errors, "errors": errors,
+            "entries": len(entries), "real_entries": real,
+            "fixture_entries": fixture,
+            "expected_total": expected_total,
+            "by_split": by_split, "by_source": by_source,
+            "expected_by_check": check_hist,
+            "corpus_sha256": _sha(canonical),
+            "gating_authorized": False,
+            "gating_reason": "corpus validation is not measurement; "
+                             "gating requires measured precision/"
+                             "recall on real entries at team-agreed "
+                             "thresholds"}
+
+
+def measure_corpus(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Measure over a labelled corpus; fixture never inflates real.
+
+    Each entry runs selection + deterministic checks (or its own
+    labelled ``actual`` comments when present) through reflection,
+    then precision/recall overall, per check, and per label kind.
+    ``gating_authorized`` stays False: thresholds are team-agreed
+    and recorded elsewhere, never self-granted here.
+    """
+    validation = validate_corpus(entries)
+    if not validation.get("ok"):
+        return validation
+    if not validation["valid"]:
+        return {**validation, "measured": False,
+                "reason": "corpus_invalid_fix_labels_first"}
+
+    def tally(pairs: list[tuple[set, set]]) -> dict[str, Any]:
+        tp = sum(len(e & a) for e, a in pairs)
+        fp = sum(len(a - e) for e, a in pairs)
+        fn = sum(len(e - a) for e, a in pairs)
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        recall = tp / (tp + fn) if tp + fn else 0.0
+        f1 = (2 * precision * recall / (precision + recall)
+              if precision + recall else 0.0)
+        return {"true_positives": tp, "false_positives": fp,
+                "false_negatives": fn,
+                "precision": round(precision, 4),
+                "recall": round(recall, 4), "f1": round(f1, 4),
+                "sample_size": tp + fn}
+
+    def key(item: dict[str, Any]) -> tuple:
+        return (str(item.get("path") or ""), item.get("line"),
+                str(item.get("check") or item.get("category") or ""))
+
+    overall: list[tuple[set, set]] = []
+    by_kind: dict[str, list[tuple[set, set]]] = {
+        "real": [], "fixture": []}
+    per_check: dict[str, list[tuple[set, set]]] = {}
+    for entry in entries:
+        files = entry["files"]
+        actual_raw = entry.get("actual")
+        if isinstance(actual_raw, list):
+            found = actual_raw
+        else:
+            selection = select_files(files)
+            if not selection.get("ok"):
+                return {**validation, "measured": False,
+                        "reason": "entry_selection_refused",
+                        "entry": str(entry.get("id") or "")}
+            found = deterministic_checks(
+                files, selection["receipt"]["included"])
+        reflected = reflect_comments(found)
+        if not reflected.get("ok"):
+            return {**validation, "measured": False,
+                    "reason": "entry_reflection_refused",
+                    "entry": str(entry.get("id") or "")}
+        exp = {key(i) for i in entry["expected"]}
+        act = {key(c) for c in reflected["kept"]}
+        overall.append((exp, act))
+        by_kind["fixture" if entry["fixture"] else "real"].append(
+            (exp, act))
+        for check in {k[2] for k in exp | act}:
+            per_check.setdefault(check, []).append(
+                ({k for k in exp if k[2] == check},
+                 {k for k in act if k[2] == check}))
+    return {"ok": True, "measured": True, "validation": validation,
+            "overall": tally(overall),
+            "real": tally(by_kind["real"]),
+            "fixture": tally(by_kind["fixture"]),
+            "per_check": {c: tally(pairs)
+                          for c, pairs in sorted(per_check.items())},
+            "thresholds": {"precision_min": None,
+                           "recall_min": None,
+                           "team_agreed": False},
+            "gating_authorized": False,
+            "gating_reason": "thresholds not team-agreed/recorded; "
+                             "measurement alone never grants gating"}
+
+
+
 def run_canary() -> dict[str, Any]:
     selection = select_files(_CANARY_FILES)
     comments = deterministic_checks(
@@ -464,13 +797,19 @@ def code_review(action: str = "status", query: str = "",
                 files: Any = None, rules: Any = None,
                 comments: Any = None, expected: Any = None,
                 head_sha: str = "", expected_head_sha: str = "",
-                include: Any = None, exclude: Any = None
+                include: Any = None, exclude: Any = None,
+                corpus: Any = None, min_severity: str = "low",
+                categories: Any = None
                 ) -> dict[str, Any]:
     """Devon-native reviewer: deterministic scope, measured comments."""
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        for word, mapped in (("canary", "canary"), ("measure", "measure"),
+        for word, mapped in (("canary", "canary"),
+                             ("corpus", "corpus"),
+                             ("reflect", "reflect"),
+                             ("dedupe", "reflect"),
+                             ("measure", "measure"),
                              ("group", "group"), ("rule", "rules"),
                              ("anchor", "anchor"), ("select", "select"),
                              ("review", "review")):
@@ -483,13 +822,15 @@ def code_review(action: str = "status", query: str = "",
                             "clean-room concepts, no code copied",
                 "actions": ["status", "select", "group", "rules",
                             "plan", "anchor", "review", "canary",
-                            "measure"],
+                            "measure", "reflect", "corpus"],
                 "llm_picks_files": False, "llm_grouping": False,
                 "gating_authorized": False, "live": False,
                 "caps": {"files": MAX_FILES,
                          "diff_chars_per_file": MAX_DIFF_CHARS,
                          "comments": MAX_COMMENTS, "rules": MAX_RULES,
-                         "group_files": MAX_GROUP_FILES}}
+                         "group_files": MAX_GROUP_FILES,
+                         "corpus_entries": MAX_CORPUS_ENTRIES,
+                         "corpus_expected": MAX_CORPUS_EXPECTED}}
     if action == "canary":
         return run_canary()
     file_list = _parse_json_list(files, "files")
@@ -503,6 +844,28 @@ def code_review(action: str = "status", query: str = "",
         if isinstance(act, dict):
             return act
         return measure_precision_recall(exp, act)
+    if action == "reflect":
+        comment_list = _parse_json_list(comments, "comments")
+        if isinstance(comment_list, dict):
+            return comment_list
+        category_list = _parse_json_list(categories, "categories")
+        if isinstance(category_list, dict):
+            return category_list
+        return {**reflect_comments(
+                    comment_list, min_severity,
+                    [str(c) for c in category_list] or None),
+                "fixture": True, "live": False}
+    if action == "corpus":
+        entries = _parse_json_list(corpus, "corpus")
+        if isinstance(entries, dict):
+            return entries
+        if not entries:
+            return _err("bad_input",
+                        "action 'corpus' needs corpus: JSON list of "
+                        "labelled entries (schema code-review-"
+                        "corpus/v1)")
+        return {**measure_corpus(entries),
+                "fixture": True, "live": False}
     if not file_list:
         return _err("bad_input",
                     f"action {action!r} needs files: JSON list of "
@@ -548,8 +911,11 @@ def code_review(action: str = "status", query: str = "",
     if action == "review":
         found = deterministic_checks(
             file_list, selection["receipt"]["included"])
-        anchored = anchor_comments(found, file_list, head_sha,
-                                   expected_head_sha)
+        reflected = reflect_comments(found, min_severity)
+        if not reflected.get("ok"):
+            return reflected
+        anchored = anchor_comments(reflected["kept"], file_list,
+                                   head_sha, expected_head_sha)
         if not anchored.get("ok"):
             return anchored
         receipt = {"selection": selection["receipt"],
@@ -558,10 +924,13 @@ def code_review(action: str = "status", query: str = "",
                    "rules_sha256": matched["rules_sha256"],
                    "head_sha": head_sha,
                    "comments": len(anchored["anchored"]),
-                   "refused": len(anchored["refused"])}
+                   "refused": len(anchored["refused"]),
+                   "reflection": reflected["receipt"]}
         receipt["receipt_sha256"] = _sha(receipt)
         return {"ok": True, "comments": anchored["anchored"],
-                "refused": anchored["refused"], "receipt": receipt,
+                "refused": anchored["refused"],
+                "suppressed": reflected["suppressed"],
+                "receipt": receipt,
                 "checker": "deterministic floor; LLM reviewer plugs "
                            "into the same receipts",
                 "fixture": True, "live": False,
@@ -581,17 +950,23 @@ def register(registry: Any) -> None:
             "into isolated reviewer contexts, per-file glob rules "
             "hash-pinned, exact-head line-anchored comments with "
             "drift refused, seeded-defect canary, precision/recall "
-            "harness. The LLM never picks files; gating_authorized "
-            "is False until measured on a real corpus. Plain words: "
-            "'review this diff', 'run the review canary', 'measure "
-            "review precision'. Actions: status, select, group, "
-            "rules, plan, anchor, review, canary, measure."
+            "harness, deterministic reflection/filter with comment "
+            "dedupe (silent_drops=0 receipt), and a labelled "
+            "real-corpus schema + measurement (fixture never counts "
+            "as real). The LLM never picks files; gating_authorized "
+            "is False until measured on a real corpus at team-agreed "
+            "thresholds. Plain words: 'review this diff', 'run the "
+            "review canary', 'measure review precision', 'reflect "
+            "these comments', 'measure the corpus'. Actions: status, "
+            "select, group, rules, plan, anchor, review, canary, "
+            "measure, reflect, corpus."
         ),
         capability=Capability.VERIFY_RUN,
         action_capabilities={
             name: Capability.VERIFY_RUN
             for name in ("status", "select", "group", "rules", "plan",
-                         "anchor", "review", "canary", "measure")},
+                         "anchor", "review", "canary", "measure",
+                         "reflect", "corpus")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -606,7 +981,7 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — status|select|group|rules|plan|anchor|"
-                      "review|canary|measure",
+                      "review|canary|measure|reflect|corpus",
             "query": "str — plain words, e.g. 'run the review canary'",
             "files": "JSON list — [{path, diff, status?, binary?}]",
             "rules": "JSON list — caller [{id, glob, rule}], first "
@@ -616,16 +991,25 @@ def register(registry: Any) -> None:
             "expected": "JSON list — expected findings for measure",
             "head_sha": "str — exact head the comments anchor to",
             "expected_head_sha": "str — refuse on mismatch (drift)",
+            "corpus": "JSON list — labelled corpus entries "
+                      "(code-review-corpus/v1) for corpus",
+            "min_severity": "str — reflection floor "
+                            "low|medium|high|critical",
         },
         examples=["review this diff", "run the review canary",
-                  "measure review precision and recall"],
+                  "measure review precision and recall",
+                  "reflect and dedupe these review comments",
+                  "measure the labelled review corpus"],
     )
     def code_review_tool(action: str = "status", query: str = "",
                          files: str = "", rules: str = "",
                          comments: str = "", expected: str = "",
                          head_sha: str = "",
-                         expected_head_sha: str = "") -> dict[str, Any]:
+                         expected_head_sha: str = "",
+                         corpus: str = "",
+                         min_severity: str = "low") -> dict[str, Any]:
         return code_review(action=action, query=query, files=files,
                            rules=rules, comments=comments,
                            expected=expected, head_sha=head_sha,
-                           expected_head_sha=expected_head_sha)
+                           expected_head_sha=expected_head_sha,
+                           corpus=corpus, min_severity=min_severity)
