@@ -67,11 +67,23 @@ SEASON_EPOCH = 1767225600  # 2026-01-01T00:00:00Z
 MAX_BULK_QUOTES = 50
 CLAN_MAX_MEMBERS = 50
 CLAN_CREATE_NGN = 100_000
+WAR_MIN_STAKE_NGN = 50_000
+WAR_MAX_STAKE_NGN = 5_000_000
+WAR_ACCEPT_WINDOW_S = 24 * 3600
+WAR_BURN_PCT = 5            # pot sink: wash-farming costs
+WAR_STRIKE_COOLDOWN_S = 3600
+WAR_TARGET_IMMUNITY_S = 3600
+WAR_MAX_STRIKES_PER_PLAYER = 10
+WAR_BASIC_STRIKE_NGN = 10_000
+_WAR_ITEM_POWER = {"missile": 25, "emp": 20, "jammer": 15,
+    "spy-satellite": 15, "mercenary": 30, "tank": 35,
+    "fighter-jet": 45, "warship": 50, "drone-strike": 20,
+    "nuke": 60}
 _SEASON_POINTS = {"buy": 10, "sell": 10, "long": 15, "short": 15,
     "close": 15, "quick_buy": 5, "ticket_buy": 5, "land_buy": 25,
     "land_sell": 10, "rent": 5, "nuke": 50, "bunker": 10,
     "insurance": 5, "icu": 5, "transfer": 2,
-    "clan_deposit": 5}
+    "clan_deposit": 5, "war_accept": 10, "war_strike": 10}
 
 #: V4 catalog hundreds: admission is quote-rung truth at trade
 #: time (delisted/down named rung_down, never invented price).
@@ -189,7 +201,9 @@ SEPTORCH_ACTIONS = (
     "season_claim", "clans", "clan", "clan_board", "clan_create",
     "clan_join", "clan_leave", "clan_kick", "clan_promote",
     "clan_transfer", "clan_deposit", "clan_withdraw",
-    "clan_disband",
+    "clan_disband", "wars", "war", "war_board",
+    "war_declare", "war_accept", "war_decline", "war_cancel",
+    "war_strike", "war_surrender", "war_settle",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -198,7 +212,8 @@ _WRITE_ACTIONS = frozenset({
     "insurance", "bunker", "icu", "season_claim", "clan_create",
     "clan_join", "clan_leave", "clan_kick", "clan_promote",
     "clan_transfer", "clan_deposit", "clan_withdraw",
-    "clan_disband",
+    "clan_disband", "war_declare", "war_accept", "war_decline",
+    "war_cancel", "war_strike", "war_surrender", "war_settle",
 })
 
 _SECRET = re.compile(
@@ -278,7 +293,8 @@ def _empty() -> dict[str, Any]:
     return {"players": {}, "ledger": [], "ops": {},
             "inflation_index": 1.0, "shop_sales": 0,
             "land_owners": {}, "land_counter": {},
-            "clans": {}, "season_id": None, "season_archive": [],
+            "clans": {}, "wars": {}, "war_counter": 0,
+            "season_id": None, "season_archive": [],
             "last_hash": "genesis"}
 
 
@@ -400,8 +416,121 @@ def _clan_public(state: dict[str, Any], clan: dict[str, Any],
             "officers": list(clan.get("officers", [])),
             "treasury_ngn": _ngn(clan["treasury_kobo"]),
             "season_points": points,
+            "war_record": {
+                "wins": clan.get("war_wins", 0),
+                "losses": clan.get("war_losses", 0),
+                "draws": clan.get("war_draws", 0)},
             "created_at": clan["created_at"],
             "real_money": False}
+
+
+def _war_public(state: dict[str, Any], war: dict[str, Any],
+                ) -> dict[str, Any]:
+    clans = state.get("clans", {})
+    def cname(k: str) -> str:
+        return clans[k]["name"] if k in clans else k
+    return {"war_id": war["id"], "status": war["status"],
+            "attacker": cname(war["attacker"]),
+            "defender": cname(war["defender"]),
+            "stake_ngn_each": _ngn(war["stake_kobo"]),
+            "pot_ngn": _ngn(war["stake_kobo"] * 2),
+            "burn_pct": WAR_BURN_PCT,
+            "scores": {cname(war["attacker"]):
+                       war["scores"].get(war["attacker"], 0),
+                       cname(war["defender"]):
+                       war["scores"].get(war["defender"], 0)},
+            "strikes": war.get("strike_count", 0),
+            "declared_at": _iso(war["declared_at"]),
+            "accept_deadline": _iso(war["accept_deadline"]),
+            "ends_at": (_iso(war["ends_at"])
+                        if war.get("ends_at") else None),
+            "winner": (cname(war["winner"])
+                       if war.get("winner") else None),
+            "settled_how": war.get("settled_how"),
+            "hash": war.get("hash"), "real_money": False}
+
+
+def _open_war(state: dict[str, Any], clan_key: str):
+    for war in state.get("wars", {}).values():
+        if war["status"] in ("challenged", "active") and \
+                clan_key in (war["attacker"], war["defender"]):
+            return war
+    return None
+
+
+def _settle_war(state: dict[str, Any], war: dict[str, Any],
+                how: str) -> None:
+    """Idempotent settlement: escrow already deducted both sides.
+    Winner takes pot minus burn sink; draw refunds both full.
+    Status guard makes a second settle a no-op — never double-pay."""
+    if war["status"] not in ("active",):
+        return
+    clans = state.get("clans", {})
+    atk, dfn = war["attacker"], war["defender"]
+    sa = war["scores"].get(atk, 0)
+    sd = war["scores"].get(dfn, 0)
+    if how == "surrender":
+        winner = war["surrender_winner"]
+    elif sa == sd:
+        winner = ""
+    else:
+        winner = atk if sa > sd else dfn
+    stake = war["stake_kobo"]
+    if winner:
+        payout = stake * 2 * (100 - WAR_BURN_PCT) // 100
+        if winner in clans:
+            clans[winner]["treasury_kobo"] += payout
+            clans[winner]["war_wins"] = \
+                clans[winner].get("war_wins", 0) + 1
+            for m in clans[winner]["members"]:
+                if m in state["players"]:
+                    state["players"][m]["season_points"] = \
+                        state["players"][m].get(
+                            "season_points", 0) + 25
+        loser = dfn if winner == atk else atk
+        if loser in clans:
+            clans[loser]["war_losses"] = \
+                clans[loser].get("war_losses", 0) + 1
+        war["payout_ngn"] = _ngn(payout)
+        war["burn_ngn"] = _ngn(stake * 2 - payout)
+    else:
+        for k in (atk, dfn):
+            if k in clans:
+                clans[k]["treasury_kobo"] += stake
+                clans[k]["war_draws"] = \
+                    clans[k].get("war_draws", 0) + 1
+        war["payout_ngn"] = _ngn(stake)
+        war["burn_ngn"] = 0.0
+    war["status"] = "settled"
+    war["winner"] = winner
+    war["settled_how"] = how
+    war["settled_at"] = _now()
+    body = {k: war[k] for k in ("id", "attacker", "defender",
+            "stake_kobo", "scores", "winner", "settled_how")}
+    war["hash"] = hashlib.sha256(json.dumps(
+        body, sort_keys=True).encode()).hexdigest()
+
+
+def _lazy_wars(state: dict[str, Any]) -> bool:
+    """Expire stale challenges (refund attacker) and settle
+    finished wars on any touch. Returns True if state changed."""
+    now = _now()
+    changed = False
+    clans = state.get("clans", {})
+    for war in state.get("wars", {}).values():
+        if war["status"] == "challenged" and \
+                now > war["accept_deadline"]:
+            if war["attacker"] in clans:
+                clans[war["attacker"]]["treasury_kobo"] += \
+                    war["stake_kobo"]
+            war["status"] = "expired"
+            war["settled_how"] = "accept_window_expired_refund"
+            changed = True
+        elif war["status"] == "active" and war.get("ends_at") \
+                and now > war["ends_at"]:
+            _settle_war(state, war, "time_score")
+            changed = True
+    return changed
 
 
 # ---------------------------------------------------------------- rungs
@@ -669,6 +798,7 @@ def septorch(action: str = "status", *, player: str = "",
              country: str = "", op_id: str = "", actor: str = "",
              query: str = "", page: Any = 1, limit: Any = 20,
              kind: str = "", symbols: Any = "", clan: str = "",
+             hours: Any = 24,
              store_path: str = "", fetcher: Any = None,
              **_kw: Any) -> dict[str, Any]:
     action = str(action or "status").strip().lower()
@@ -752,13 +882,63 @@ def septorch(action: str = "status", *, player: str = "",
                         "toward 1.0; CPI is annual macro context"}
 
     if action in ("season", "season_board", "clans", "clan",
-                  "clan_board"):
+                  "clan_board", "wars", "war", "war_board"):
         with _LOCK:
             state = _load(_store_path(store_path))
             if state.get("_corrupt"):
                 return _err("store_corrupt",
                             "septorch store corrupt — named")
             _roll_season(state)
+            if _lazy_wars(state):
+                _save(_store_path(store_path), state)
+            if action in ("wars", "war", "war_board"):
+                wars = state.get("wars", {})
+                if action == "war":
+                    wid = str(item or query or "").strip()
+                    war = wars.get(wid)
+                    if war is None and (clan or query):
+                        ckey = _canon(str(clan or query))
+                        war = _open_war(state, ckey) or next(
+                            (w for w in reversed(
+                                list(wars.values()))
+                             if ckey in (w["attacker"],
+                                         w["defender"])), None)
+                    if war is None:
+                        return _err("not_found", "no such war — "
+                                    "action=wars lists them")
+                    return {"ok": True, "action": action,
+                            **_war_public(state, war)}
+                if action == "war_board":
+                    rows = []
+                    for c in state.get("clans", {}).values():
+                        w = c.get("war_wins", 0)
+                        d = c.get("war_draws", 0)
+                        rows.append({
+                            "clan": c["name"], "wins": w,
+                            "losses": c.get("war_losses", 0),
+                            "draws": d,
+                            "war_points": w * 3 + d,
+                            "members": len(c["members"])})
+                    rows.sort(key=lambda r: (-r["war_points"],
+                                             -r["wins"],
+                                             r["clan"]))
+                    rows, meta = _page(rows, query, page, limit)
+                    return {"ok": True, "action": action,
+                            "rows": rows, **meta,
+                            "real_money": False}
+                rows = [_war_public(state, w) for w in
+                        reversed(list(wars.values()))]
+                if kind:
+                    rows = [r for r in rows
+                            if r["status"] == kind.lower()]
+                rows, meta = _page(rows, query, page, limit)
+                return {"ok": True, "action": action,
+                        "rows": rows, **meta,
+                        "rules": "declare escrows stake, accept "
+                        "matches it, strikes score vs shield/"
+                        "bunker, winner pot minus 5% burn, draw "
+                        "refunds both, one open war per clan",
+                        "real_money": False}
             if action == "season":
                 return {"ok": True, "action": action,
                         **_season_window(state["season_id"]),
@@ -839,6 +1019,7 @@ def septorch(action: str = "status", *, player: str = "",
             return _err("store_corrupt",
                         "septorch store corrupt — named, not reset")
         _roll_season(state)
+        _lazy_wars(state)
         scoped = f"{key}|{action}|{op_id}"
         if op_id and scoped in state["ops"]:
             return {"ok": True, "action": action, "deduped": True,
@@ -1254,6 +1435,10 @@ def septorch(action: str = "status", *, player: str = "",
                 p["clan"] = ""
                 return finish({"clan": c["name"]})
             if action == "clan_disband":
+                if _open_war(state, mine):
+                    return _err("refused", "clan has an open "
+                                "war — settle it first, escrow "
+                                "is not disbandable")
                 if not is_leader:
                     return _err("refused", "leader only")
                 share = c["treasury_kobo"] // len(c["members"])
@@ -1277,6 +1462,9 @@ def septorch(action: str = "status", *, player: str = "",
                 if tkey not in c["members"]:
                     return _err("not_found", "target not in clan")
                 if action == "clan_transfer":
+                    if _open_war(state, mine):
+                        return _err("refused", "clan has an "
+                                    "open war — settle first")
                     if not is_leader:
                         return _err("refused", "leader only")
                     if tkey == key:
@@ -1329,6 +1517,239 @@ def septorch(action: str = "status", *, player: str = "",
                                "amount_ngn": _ngn(kobo),
                                "treasury_ngn":
                                _ngn(c["treasury_kobo"])})
+        if action.startswith("war_"):
+            clans = state.setdefault("clans", {})
+            wars = state.setdefault("wars", {})
+            mine = p.get("clan", "")
+            if not mine or mine not in clans:
+                return _err("not_found", "not in a clan — "
+                            "clan wars need a clan first")
+            c = clans[mine]
+            is_leader = c["leader"] == key
+            is_officer = key in c.get("officers", [])
+            if action == "war_declare":
+                if not (is_leader or is_officer):
+                    return _err("refused", "leader/officer only")
+                dname = " ".join(str(clan or item or "").split())
+                dkey = _canon(dname)
+                if dkey == mine:
+                    return _err("bad_input",
+                                "cannot declare war on your clan")
+                if dkey not in clans:
+                    return _err("not_found", "no such clan — "
+                                "action=clans lists them")
+                if _open_war(state, mine):
+                    return _err("refused", "your clan already "
+                                "has an open war — one front")
+                if _open_war(state, dkey):
+                    return _err("refused", "defender already "
+                                "has an open war — one front")
+                try:
+                    hrs = float(hours)
+                except (TypeError, ValueError):
+                    return _err("bad_input",
+                                "hours must be a number")
+                if not math.isfinite(hrs) or not 1 <= hrs <= 72:
+                    return _err("refused", "war duration "
+                                "1-72h — refused, not clamped")
+                if kobo < WAR_MIN_STAKE_NGN * 100 or \
+                        kobo > WAR_MAX_STAKE_NGN * 100:
+                    return _err("refused", f"stake "
+                        f"{WAR_MIN_STAKE_NGN:,}-"
+                        f"{WAR_MAX_STAKE_NGN:,} NGN play — "
+                        "refused, not clamped")
+                if c["treasury_kobo"] < kobo:
+                    return _err("insufficient", "treasury "
+                                "cannot cover stake escrow")
+                c["treasury_kobo"] -= kobo
+                state["war_counter"] = \
+                    state.get("war_counter", 0) + 1
+                wid = f"war-{state['war_counter']}"
+                now = _now()
+                wars[wid] = {
+                    "id": wid, "attacker": mine,
+                    "defender": dkey, "stake_kobo": kobo,
+                    "status": "challenged",
+                    "declared_by": key, "declared_at": now,
+                    "accept_deadline": now + WAR_ACCEPT_WINDOW_S,
+                    "duration_s": hrs * 3600, "ends_at": None,
+                    "scores": {mine: 0, dkey: 0},
+                    "strike_count": 0, "strikes_by": {},
+                    "winner": None, "settled_how": None}
+                return finish(
+                    {"war_id": wid, "defender": dkey,
+                     "stake_ngn": _ngn(kobo), "hours": hrs},
+                    {"war": _war_public(state, wars[wid])})
+            wid = str(item or query or "").strip()
+            war = wars.get(wid) or _open_war(state, mine)
+            if war is None:
+                return _err("not_found", "no open war for "
+                            "your clan — war_declare first")
+            if mine not in (war["attacker"], war["defender"]):
+                return _err("refused", "not your clan's war")
+            enemy = (war["defender"] if mine == war["attacker"]
+                     else war["attacker"])
+            if action in ("war_accept", "war_decline"):
+                if mine != war["defender"]:
+                    return _err("refused", "defender only")
+                if not (is_leader or is_officer):
+                    return _err("refused", "leader/officer only")
+                if war["status"] != "challenged":
+                    return _err("refused", f"war is "
+                                f"{war['status']}, not challenged")
+                if action == "war_decline":
+                    if war["attacker"] in clans:
+                        clans[war["attacker"]][
+                            "treasury_kobo"] += war["stake_kobo"]
+                    war["status"] = "declined"
+                    war["settled_how"] = "declined_refund"
+                    return finish({"war_id": war["id"],
+                                   "declined": True},
+                        {"war": _war_public(state, war)})
+                if c["treasury_kobo"] < war["stake_kobo"]:
+                    return _err("insufficient", "treasury "
+                                "cannot match stake — challenge "
+                                "stays open")
+                c["treasury_kobo"] -= war["stake_kobo"]
+                war["status"] = "active"
+                war["ends_at"] = _now() + war["duration_s"]
+                return finish({"war_id": war["id"],
+                               "matched_ngn":
+                               _ngn(war["stake_kobo"])},
+                    {"war": _war_public(state, war)})
+            if action == "war_cancel":
+                if mine != war["attacker"]:
+                    return _err("refused", "attacker only")
+                if not (is_leader or is_officer):
+                    return _err("refused", "leader/officer only")
+                if war["status"] != "challenged":
+                    return _err("refused", "only a challenged "
+                                "war can cancel — active war "
+                                "surrenders or settles")
+                c["treasury_kobo"] += war["stake_kobo"]
+                war["status"] = "cancelled"
+                war["settled_how"] = "cancelled_refund"
+                return finish({"war_id": war["id"],
+                               "cancelled": True},
+                    {"war": _war_public(state, war)})
+            if action == "war_surrender":
+                if not is_leader:
+                    return _err("refused", "leader only — "
+                                "surrender is not an officer call")
+                if war["status"] != "active":
+                    return _err("refused", f"war is "
+                                f"{war['status']}, not active")
+                war["surrender_winner"] = enemy
+                _settle_war(state, war, "surrender")
+                return finish({"war_id": war["id"],
+                               "surrendered": True,
+                               "winner": enemy},
+                    {"war": _war_public(state, war)})
+            if action == "war_settle":
+                if war["status"] == "settled":
+                    return {"ok": True, "action": action,
+                            "already_settled": True,
+                            "war": _war_public(state, war),
+                            **_public(p)}
+                if war["status"] != "active":
+                    return _err("refused", f"war is "
+                                f"{war['status']}")
+                if _now() <= war["ends_at"]:
+                    return _err("refused", "war still running "
+                                f"until {_iso(war['ends_at'])}")
+                _settle_war(state, war, "time_score")
+                return finish({"war_id": war["id"],
+                               "winner": war["winner"]},
+                    {"war": _war_public(state, war)})
+            if action == "war_strike":
+                if war["status"] != "active":
+                    return _err("refused", f"war is "
+                                f"{war['status']}, not active")
+                tname = _player(target)
+                if isinstance(tname, dict):
+                    return tname
+                tkey = _canon(tname)
+                if tkey == key:
+                    return _err("bad_input",
+                                "cannot strike yourself")
+                if enemy not in clans or tkey not in \
+                        clans[enemy]["members"]:
+                    return _err("refused", "target is not in "
+                                "the enemy clan")
+                t = players.get(tkey)
+                if t is None:
+                    return _err("not_joined",
+                                f"{tname} has not joined")
+                if t["icu"]:
+                    return _err("refused", "target in ICU — "
+                                "no corpse farming")
+                now = _now()
+                if now - p.get("last_war_strike_at", 0) < \
+                        WAR_STRIKE_COOLDOWN_S:
+                    return _err("refused", "strike cooldown "
+                                "1h — refused")
+                if now - t.get("last_struck_at", 0) < \
+                        WAR_TARGET_IMMUNITY_S:
+                    return _err("refused", "target struck "
+                                "within 1h — immunity")
+                used = war["strikes_by"].get(key, 0)
+                if used >= WAR_MAX_STRIKES_PER_PLAYER:
+                    return _err("refused", f"strike cap "
+                                f"{WAR_MAX_STRIKES_PER_PLAYER} "
+                                "per player per war")
+                slug = str(item or "").strip().lower()
+                if slug and slug not in _WAR_ITEM_POWER:
+                    return _err("bad_input", "war item must "
+                                "be one of " + ", ".join(
+                                    sorted(_WAR_ITEM_POWER)))
+                if slug:
+                    if p["inventory"].get(slug, 0) <= 0:
+                        return _err("insufficient",
+                                    f"no {slug} in inventory "
+                                    "— quick_buy it first")
+                    p["inventory"][slug] -= 1
+                    power = _WAR_ITEM_POWER[slug]
+                    cost_ngn = 0
+                else:
+                    bad = spend("wallet_kobo",
+                                WAR_BASIC_STRIKE_NGN * 100)
+                    if bad:
+                        return bad
+                    power = 10
+                    cost_ngn = WAR_BASIC_STRIKE_NGN
+                p["last_war_strike_at"] = now
+                t["last_struck_at"] = now
+                war["strikes_by"][key] = used + 1
+                war["strike_count"] += 1
+                if t["shield_until"] > now or \
+                        t["bunker_level"] >= 2:
+                    outcome = {"blocked": True,
+                        "by": "shield" if
+                        t["shield_until"] > now else "bunker2",
+                        "points": 0, "item": slug or "basic",
+                        "cost_ngn": cost_ngn}
+                    return finish({"war_id": war["id"],
+                                   "target": tkey, **outcome},
+                        {"outcome": outcome,
+                         "war": _war_public(state, war)})
+                points = power // 2 if t["bunker_level"] == 1 \
+                    else power
+                war["scores"][mine] = \
+                    war["scores"].get(mine, 0) + points
+                t["hp"] = max(0, t["hp"] - points)
+                if t["hp"] <= 0:
+                    t["icu"], t["hp"] = True, 10
+                outcome = {"blocked": False, "points": points,
+                    "item": slug or "basic",
+                    "cost_ngn": cost_ngn,
+                    "target_hp": t["hp"],
+                    "target_icu": t["icu"],
+                    "bunker1_halved":
+                        t["bunker_level"] == 1}
+                return finish({"war_id": war["id"],
+                               "target": tkey, **outcome},
+                    {"outcome": outcome,
+                     "war": _war_public(state, war)})
         if action == "nuke":
             tname = _player(target)
             if isinstance(tname, dict):
@@ -1459,6 +1880,26 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"members, treasury ₦{out['treasury_ngn']:,.0f}, "
                 f"{out['season_points']} season pts\n"
                 + ", ".join(out["members"]))
+    if action in ("wars", "war_board"):
+        key = "rows"
+        lines = ["⚔️ Clan wars" if action == "wars"
+                 else "⚔️ War board"]
+        for r in out[key]:
+            lines.append(
+                f"• {r['attacker']} vs {r['defender']}: "
+                f"{r['status']} {r['scores']} stake "
+                f"₦{r['stake_ngn_each']:,.0f} each"
+                if action == "wars" else
+                f"• {r['clan']}: {r['wins']}W/{r['losses']}L/"
+                f"{r['draws']}D = {r['war_points']} pts")
+        return "\n".join(lines)
+    if action == "war" or out.get("war"):
+        w = out.get("war") or out
+        return (f"⚔️ {w['attacker']} vs {w['defender']} — "
+                f"{w['status']}, scores {w['scores']}, pot "
+                f"₦{w['pot_ngn']:,.0f}"
+                + (f", winner {w['winner']}"
+                   if w.get("winner") else ""))
     if action in ("quote", "positions", "history", "portfolio"):
         return f"Septorch {action}: {out}"
     if out.get("receipt_hash"):
@@ -1487,7 +1928,8 @@ def register(registry: Any) -> None:
             "'nuke <player>'. NGX listed names in NGN, bulk "
             "quotes one fetch per provider group, 30-day seasons "
             "with points/archive/claim, clans with treasury and "
-            "roles. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
+            "roles, clan wars escrowed matched-stake strikes vs "
+            "shield/bunker winner pot minus burn. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
         capability=Capability.SOCIAL_PLAY,
         action_capabilities={
             "market": Capability.NET_OUT, "quote": Capability.NET_OUT,
@@ -1497,6 +1939,9 @@ def register(registry: Any) -> None:
             "clans": Capability.DB_READ,
             "clan": Capability.DB_READ,
             "clan_board": Capability.DB_READ,
+            "wars": Capability.DB_READ,
+            "war": Capability.DB_READ,
+            "war_board": Capability.DB_READ,
             "cbn": Capability.NET_OUT, "inflation": Capability.NET_OUT,
             "state": Capability.DB_READ, "balance": Capability.DB_READ,
             "leaderboard": Capability.DB_READ,
@@ -1533,7 +1978,9 @@ def register(registry: Any) -> None:
             "kind": "str — crypto|forex|stock|ngx|shop|land",
             "symbols": "str — bulk quotes BTC,ETH,USDNGN,DANGCEM "
                        "(cap 50, refused not truncated)",
-            "clan": "str — clan name for clan_* actions",
+            "clan": "str — clan name for clan_*/war_declare",
+            "hours": "number — war duration 1..72, refused "
+                     "outside",
         },
         examples=["my septorch balance", "quick buy bunker",
                   "long btc 50000 5x", "buy land in ghana"],
@@ -1546,9 +1993,10 @@ def register(registry: Any) -> None:
                       query: str = "", page: int = 1,
                       limit: int = 20, kind: str = "",
                       symbols: str = "", clan: str = "",
+                      hours: float = 24,
                       ) -> dict[str, Any]:
         return septorch(action=action, player=player, target=target,
                         symbol=symbol, amount=amount, qty=qty,
                         leverage=leverage, item=item, country=country, op_id=op_id, actor=actor,
                         query=query, page=page, limit=limit,
-                        kind=kind, symbols=symbols, clan=clan)
+                        kind=kind, symbols=symbols, clan=clan, hours=hours)

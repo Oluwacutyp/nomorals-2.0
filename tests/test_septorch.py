@@ -393,6 +393,179 @@ class SeptorchTests(unittest.TestCase):
         for a in ("quotes", "season", "clans", "clan_board"):
             self.assertFalse(septorch_is_write(a), a)
 
+    def _two_clans(self, stake_treasury=300_000):
+        for n in ("Anu", "Bee", "Cee", "Dee"):
+            self.join(n)
+        self.run_("clan_create", player="Anu", clan="Owls")
+        self.run_("clan_join", player="Bee", clan="Owls")
+        self.run_("clan_create", player="Cee", clan="Wolves")
+        self.run_("clan_join", player="Dee", clan="Wolves")
+        self.run_("clan_deposit", player="Anu",
+                  amount=stake_treasury)
+        self.run_("clan_deposit", player="Cee",
+                  amount=stake_treasury)
+
+    def _edit_store(self, fn):
+        path = Path(self.store)
+        data = json.loads(path.read_text())
+        fn(data)
+        path.write_text(json.dumps(data))
+
+    def test_war_declare_escrow_accept_strike_surrender(self):
+        self._two_clans()
+        out = self.run_("war_declare", player="Anu",
+                        clan="Wolves", amount=200_000, hours=24)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["war"]["status"], "challenged")
+        self.assertEqual(self.run_("clan", clan="Owls")
+                         ["treasury_ngn"], 100_000)  # escrowed
+        # attacker cannot accept own challenge; member cannot
+        self.assertFalse(self.run_("war_accept",
+                                   player="Anu")["ok"])
+        self.assertFalse(self.run_("war_accept",
+                                   player="Dee")["ok"])
+        acc = self.run_("war_accept", player="Cee")
+        self.assertTrue(acc["ok"], acc)
+        self.assertEqual(acc["war"]["status"], "active")
+        self.assertEqual(self.run_("clan", clan="Wolves")
+                         ["treasury_ngn"], 100_000)
+        hit = self.run_("war_strike", player="Bee", target="Dee")
+        self.assertTrue(hit["ok"], hit)
+        self.assertEqual(hit["outcome"]["points"], 10)
+        self.assertEqual(hit["wallet_ngn"], 990_000)
+        # cooldown + immunity + own-clan target refused
+        self.assertFalse(self.run_("war_strike", player="Bee",
+                                   target="Cee")["ok"])
+        self.assertFalse(self.run_("war_strike", player="Anu",
+                                   target="Dee")["ok"])  # immunity
+        self.assertFalse(self.run_("war_strike", player="Anu",
+                                   target="Bee")["ok"])
+        # disband blocked mid-war
+        self.assertFalse(self.run_("clan_disband",
+                                   player="Anu")["ok"])
+        sur = self.run_("war_surrender", player="Cee")
+        self.assertTrue(sur["ok"], sur)
+        self.assertEqual(sur["war"]["winner"], "Owls")
+        # pot 400k minus 5% burn = 380k to Owls treasury
+        self.assertEqual(self.run_("clan", clan="Owls")
+                         ["treasury_ngn"], 100_000 + 380_000)
+        board = self.run_("war_board")
+        self.assertEqual(board["rows"][0]["clan"], "Owls")
+        self.assertEqual(board["rows"][0]["war_points"], 3)
+        self.assertIn("War board", format_septorch_query(board))
+        # settle again: no double pay
+        again = self.run_("war_settle", player="Anu",
+                          item=sur["war"]["war_id"])
+        self.assertTrue(again["already_settled"])
+        self.assertEqual(self.run_("clan", clan="Owls")
+                         ["treasury_ngn"], 480_000)
+
+    def test_war_decline_and_cancel_refund(self):
+        self._two_clans()
+        self.run_("war_declare", player="Anu", clan="Wolves",
+                  amount=100_000)
+        dec = self.run_("war_decline", player="Cee")
+        self.assertTrue(dec["ok"], dec)
+        self.assertEqual(self.run_("clan", clan="Owls")
+                         ["treasury_ngn"], 300_000)
+        self.run_("war_declare", player="Anu", clan="Wolves",
+                  amount=100_000)
+        can = self.run_("war_cancel", player="Anu")
+        self.assertTrue(can["ok"], can)
+        self.assertEqual(self.run_("clan", clan="Owls")
+                         ["treasury_ngn"], 300_000)
+
+    def test_war_guards(self):
+        self._two_clans()
+        self.assertFalse(self.run_("war_declare", player="Anu",
+                                   clan="Owls",
+                                   amount=100_000)["ok"])  # self
+        self.assertFalse(self.run_("war_declare", player="Bee",
+                                   clan="Wolves",
+                                   amount=100_000)["ok"])  # member
+        self.assertFalse(self.run_("war_declare", player="Anu",
+                                   clan="Wolves",
+                                   amount=10_000)["ok"])  # stake
+        self.assertFalse(self.run_("war_declare", player="Anu",
+                                   clan="Wolves", amount=100_000,
+                                   hours=100)["ok"])  # duration
+        self.assertFalse(self.run_("war_declare", player="Anu",
+                                   clan="Wolves",
+                                   amount=400_000)["ok"])  # treasury
+        self.run_("war_declare", player="Anu", clan="Wolves",
+                  amount=100_000)
+        self.assertFalse(self.run_("war_declare", player="Cee",
+                                   clan="Owls",
+                                   amount=100_000)["ok"])  # one front
+
+    def test_war_expiry_draw_and_score_settle(self):
+        self._two_clans()
+        self.run_("war_declare", player="Anu", clan="Wolves",
+                  amount=100_000, hours=1)
+        self.run_("war_accept", player="Cee")
+        # expire with 0-0: draw refunds both full, no burn
+        self._edit_store(lambda d: [
+            w.update({"ends_at": 1}) for w in d["wars"].values()])
+        wars = self.run_("wars")
+        self.assertEqual(wars["rows"][0]["status"], "settled")
+        self.assertIsNone(wars["rows"][0]["winner"])
+        self.assertEqual(self.run_("clan", clan="Owls")
+                         ["treasury_ngn"], 300_000)
+        self.assertEqual(self.run_("clan", clan="Wolves")
+                         ["treasury_ngn"], 300_000)
+        # score settle: strike then expire, winner paid minus burn
+        self.run_("war_declare", player="Anu", clan="Wolves",
+                  amount=100_000, hours=1)
+        self.run_("war_accept", player="Cee")
+        self.run_("war_strike", player="Anu", target="Dee")
+        self._edit_store(lambda d: [
+            w.update({"ends_at": 1}) for w in d["wars"].values()
+            if w["status"] == "active"])
+        war = self.run_("war", clan="Owls")
+        self.assertEqual(war["winner"], "Owls")
+        self.assertEqual(self.run_("clan", clan="Owls")
+                         ["treasury_ngn"], 200_000 + 190_000)
+
+    def test_war_challenge_expires_refund(self):
+        self._two_clans()
+        self.run_("war_declare", player="Anu", clan="Wolves",
+                  amount=100_000)
+        self._edit_store(lambda d: [
+            w.update({"accept_deadline": 1})
+            for w in d["wars"].values()])
+        wars = self.run_("wars", kind="expired")
+        self.assertEqual(len(wars["rows"]), 1)
+        self.assertEqual(self.run_("clan", clan="Owls")
+                         ["treasury_ngn"], 300_000)
+
+    def test_war_strike_blocked_and_item(self):
+        self._two_clans()
+        self.run_("bunker", player="Dee")
+        self.run_("quick_buy", player="Dee", item="bunker2")
+        self.run_("quick_buy", player="Anu", item="missile")
+        self.run_("war_declare", player="Anu", clan="Wolves",
+                  amount=100_000)
+        self.run_("war_accept", player="Cee")
+        hit = self.run_("war_strike", player="Anu", target="Dee",
+                        item="missile")
+        self.assertTrue(hit["outcome"]["blocked"])
+        self.assertEqual(hit["outcome"]["points"], 0)
+        self.assertEqual(hit["inventory"].get("missile", 0), 0)
+        self.assertFalse(self.run_("war_strike", player="Bee",
+                                   target="Dee",
+                                   item="missile")["ok"])  # none held
+
+    def test_write_classification_v6(self):
+        for a in ("war_declare", "war_accept", "war_strike",
+                  "war_surrender", "war_settle"):
+            self.assertTrue(septorch_is_write(a), a)
+        for a in ("wars", "war", "war_board"):
+            self.assertFalse(septorch_is_write(a), a)
+        help_ = self.run_("help")
+        self.assertIn("war_board", help_["reads"])
+        self.assertIn("war_strike", help_["writes_post_only"])
+
+
 
 if __name__ == "__main__":
     unittest.main()
