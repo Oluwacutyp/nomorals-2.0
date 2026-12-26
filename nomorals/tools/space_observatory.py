@@ -139,6 +139,24 @@ on every row, rung-down named, never invented:
   rocket configuration, mission description, pad coordinates,
   probability/weather/hold fields when the rung publishes them,
   webcast/info URL counts. UUID shape guarded.
+- ``close_approach_detail`` — NASA/JPL SBDB close approaches
+  for one designation in a bounded window (cad.api des=,
+  fullname): dated approaches with distance min/max
+  uncertainty width, relative/infinity velocity, timing
+  sigma, closest + next named; diameter only the labelled
+  H/albedo-bracket estimate, never a measurement.
+- ``flare_activity`` — NOAA SWPC GOES primary X-ray flux
+  (1-day product, keyless): long-channel (0.1-0.8nm) series
+  in a bounded window, latest/peak, flare class derived
+  from published flux thresholds and labelled derived,
+  counts at/above C and M class; measured flux, not a
+  flare-event catalog, malformed rows counted.
+- ``satellite_search`` — CelesTrak GP elements by name
+  search (keyless): matching objects with NORAD id, epoch
+  age, period, inclination, eccentricity, perigee/apogee
+  and orbital regime; invalid element rows counted and
+  skipped named, page cap named, broad searches that
+  exceed the rung size cap fail named at the rung.
 - ``ask`` — plain words: "where is the iss", "iss passes at
   6.45, 3.39 next 24 hours", "where is hubble", "satellite
   20580 passes at 6.45, 3.39", "moon phase", "meteor showers
@@ -159,7 +177,9 @@ on every row, rung-down named, never invented:
   "launch windows", "launch windows for spacex",
   "what can i see tonight at 6.45, 3.39",
   "asteroids near earth next 14 days", "space weather",
-  "exoplanets for TRAPPIST-1", "sky brief at 6.45, 3.39".
+  "exoplanets for TRAPPIST-1", "sky brief at 6.45, 3.39",
+  "close approaches for 99942 next 366 days",
+  "solar flares last 24 hours", "satellite search goes".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -196,13 +216,17 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "conjunctions", "observing_plan", "comets",
            "aurora", "space_weather_alerts",
            "launch_windows", "asteroid_detail",
-           "solar_wind_detail", "station_passes", "ask")
+           "solar_wind_detail", "station_passes",
+           "close_approach_detail", "flare_activity",
+           "satellite_search", "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
 MAX_AURORA_HOURS = 72
 MAX_ALERT_DAYS = 30
 MAX_SOLAR_WIND_HOURS = 1
 MAX_STATION_PASS_HOURS = 72
+MAX_CLOSE_APPROACH_DAYS = 366
+MAX_FLARE_HOURS = 24
 MAX_LIMIT = 25
 MAX_QUERY = 200
 MAX_NEO_DAYS = 60
@@ -320,6 +344,16 @@ _SOURCES = {
     "station_passes": "local composition over ISS/Tiangong/"
                       "Hubble CelesTrak elements + Kepler "
                       "pass prediction (keyless rung)",
+    "close_approach_detail": "NASA/JPL SBDB Close Approach "
+                             "Data API by designation "
+                             "(cad.api des=, keyless)",
+    "flare_activity": "NOAA SWPC GOES primary X-ray flux "
+                      "1-day product (keyless); flare "
+                      "class derived from published flux "
+                      "thresholds, labelled derived",
+    "satellite_search": "CelesTrak GP mean elements by "
+                        "name search (keyless) + local "
+                        "orbital-regime classification",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -364,6 +398,12 @@ _RUNGS = {
                          "geospace/propagated-solar-wind-1-hour.json",
     "station_passes": "celestrak.org/NORAD/elements/gp.php"
                       "?CATNR=<station id>",
+    "close_approach_detail": "ssd-api.jpl.nasa.gov/cad.api"
+                             "?des=<designation>",
+    "flare_activity": "services.swpc.noaa.gov/json/goes/"
+                      "primary/xrays-1-day.json",
+    "satellite_search": "celestrak.org/NORAD/elements/"
+                        "gp.php?NAME=<name>",
 }
 
 
@@ -4608,6 +4648,267 @@ def _station_passes(lat: float, lon: float, hours: int,
         "provenance": _prov("station_passes", now, evidence)}
 
 
+# ------------------------------------------------- successor 8 actions
+
+def _close_approach_detail(query: str, days: int, limit: int,
+                           max_dist_au: float, sort: str,
+                           fetch: Callable, now: float,
+                           evidence: str) -> dict:
+    start = datetime.fromtimestamp(now, timezone.utc).date()
+    end = start + timedelta(days=days)
+    qs = urllib.parse.urlencode({
+        "des": query, "date-min": str(start),
+        "date-max": str(end), "dist-max": max_dist_au,
+        "sort": "date" if sort == "date" else "dist",
+        "limit": limit, "fullname": "true"})
+    data = fetch(f"https://ssd-api.jpl.nasa.gov/cad.api?{qs}")
+    if not isinstance(data, dict):
+        raise ValueError(
+            "close-approach rung returned non-object JSON")
+    fields = data.get("fields") or []
+    rows = []
+    skipped_malformed = 0
+    for raw in data.get("data") or []:
+        if not isinstance(raw, list) \
+                or len(raw) != len(fields):
+            skipped_malformed += 1
+            continue
+        rec = dict(zip(fields, raw))
+        dist_au = _to_float(rec.get("dist"))
+        dist_min = _to_float(rec.get("dist_min"))
+        dist_max = _to_float(rec.get("dist_max"))
+        when = _parse_utc(rec.get("cd"))
+        rows.append({
+            "designation": rec.get("des"),
+            "fullname": (str(rec["fullname"]).strip()
+                         if rec.get("fullname") else None),
+            "orbit_id": rec.get("orbit_id"),
+            "close_approach_utc": (
+                when.strftime("%Y-%m-%dT%H:%M:%SZ")
+                if when is not None else None),
+            "close_approach_raw": rec.get("cd"),
+            "julian_date": _to_float(rec.get("jd")),
+            "distance_au": dist_au,
+            "distance_km": (round(dist_au * AU_KM)
+                            if dist_au is not None else None),
+            "distance_lunar": (
+                round(dist_au * AU_KM / LUNAR_KM, 2)
+                if dist_au is not None else None),
+            "distance_min_au": dist_min,
+            "distance_max_au": dist_max,
+            "distance_uncertainty_width_au": (
+                round(dist_max - dist_min, 10)
+                if dist_min is not None
+                and dist_max is not None else None),
+            "relative_velocity_km_s": _to_float(
+                rec.get("v_rel")),
+            "infinity_velocity_km_s": _to_float(
+                rec.get("v_inf")),
+            "timing_sigma_raw": rec.get("t_sigma_f"),
+            "absolute_magnitude_h": _to_float(rec.get("h")),
+            "diameter_estimate": _diameter_estimate_km(
+                _to_float(rec.get("h"))),
+            "provenance": _prov("close_approach_detail", now,
+                                evidence),
+        })
+    rows = rows[:limit]
+    closest = min(
+        (r for r in rows if r["distance_au"] is not None),
+        key=lambda r: r["distance_au"], default=None)
+    upcoming = [r for r in rows
+                if r["close_approach_utc"] is not None
+                and _parse_utc(r["close_approach_raw"])
+                is not None
+                and _parse_utc(
+                    r["close_approach_raw"]).timestamp() >= now]
+    next_row = min(
+        upcoming, key=lambda r: r["close_approach_utc"],
+        default=None)
+    return {
+        "ok": True, "action": "close_approach_detail",
+        "query": query,
+        "window": {"start": str(start), "end": str(end),
+                   "days": days,
+                   "max_dist_au": max_dist_au},
+        "sort": sort, "count": len(rows),
+        "total_in_window": _to_float(data.get("total")),
+        "zero_results_named": len(rows) == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "closest": closest, "next": next_row,
+        "approaches": rows,
+        "note": "dated close approaches for this "
+                "designation as published by SBDB; "
+                "distance min/max is the published "
+                "uncertainty bracket, timing sigma as "
+                "published; diameter is only the labelled "
+                "H/albedo-bracket estimate, never a "
+                "measurement; a close approach is not an "
+                "impact prediction and PHA status is not "
+                "derived here (use asteroid_detail)",
+        "provenance": _prov("close_approach_detail", now,
+                            evidence)}
+
+
+_FLARE_CLASSES = (("X", 1e-4), ("M", 1e-5), ("C", 1e-6),
+                  ("B", 1e-7), ("A", 1e-8))
+
+
+def _flare_class(flux: float | None) -> str | None:
+    if flux is None or flux <= 0:
+        return None
+    for letter, threshold in _FLARE_CLASSES:
+        if flux >= threshold:
+            return f"{letter}{flux / threshold:.1f}"
+    return f"A{flux / 1e-8:.1f}"
+
+
+def _flare_activity(hours: int, limit: int, fetch: Callable,
+                    now: float, evidence: str) -> dict:
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/primary/"
+        "xrays-1-day.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError("GOES X-ray rung returned no series")
+    cutoff = now - hours * 3600
+    rows = []
+    skipped_malformed = 0
+    other_band = 0
+    for raw in data:
+        if not isinstance(raw, dict):
+            skipped_malformed += 1
+            continue
+        if raw.get("energy") != "0.1-0.8nm":
+            other_band += 1
+            continue
+        when = _parse_utc(raw.get("time_tag"))
+        flux = _to_float(raw.get("flux"))
+        if when is None or flux is None:
+            skipped_malformed += 1
+            continue
+        if when.timestamp() < cutoff:
+            continue
+        rows.append({
+            "time_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "satellite": raw.get("satellite"),
+            "energy_band": raw.get("energy"),
+            "flux_w_m2": flux,
+            "observed_flux_w_m2": _to_float(
+                raw.get("observed_flux")),
+            "flare_class_derived": _flare_class(flux),
+            "provenance": _prov("flare_activity", now,
+                                evidence)})
+    rows.sort(key=lambda r: r["time_utc"])
+    matched = len(rows)
+    latest = rows[-1] if rows else None
+    peak = max(rows, key=lambda r: r["flux_w_m2"],
+               default=None)
+    page = rows
+    if matched > limit:
+        stride = matched / float(limit)
+        page = [rows[int(i * stride)] for i in range(limit)]
+        if page[-1] is not latest:
+            page[-1] = latest
+    return {
+        "ok": True, "action": "flare_activity",
+        "window_hours": hours, "count": len(page),
+        "matched_in_window": matched, "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "other_energy_band_rows": other_band,
+        "latest": latest, "peak": peak,
+        "samples_at_or_above_c_class": sum(
+            1 for r in rows if r["flux_w_m2"] >= 1e-6),
+        "samples_at_or_above_m_class": sum(
+            1 for r in rows if r["flux_w_m2"] >= 1e-5),
+        "samples": page,
+        "note": "GOES long-channel (0.1-0.8nm) X-ray flux "
+                "as published; flare class is derived "
+                "here from the standard flux thresholds "
+                "(A>=1e-8, B>=1e-7, C>=1e-6, M>=1e-5, "
+                "X>=1e-4 W/m2) and labelled derived; "
+                "this is measured flux, not a flare-"
+                "event catalog, and no radio-blackout "
+                "or geomagnetic forecast is derived",
+        "provenance": _prov("flare_activity", now, evidence)}
+
+
+_SAT_SEARCH_RE = re.compile(r"^[A-Za-z0-9 .\-]+$")
+
+
+def _satellite_search(query: str, limit: int,
+                      fetch: Callable, now: float,
+                      evidence: str) -> dict:
+    if not _SAT_SEARCH_RE.match(query):
+        return _bad("satellite_search query may contain "
+                    "only letters, digits, space, '.', '-'")
+    qs = urllib.parse.urlencode(
+        {"NAME": query, "FORMAT": "json"})
+    data = fetch(
+        f"https://celestrak.org/NORAD/elements/gp.php?{qs}")
+    if not isinstance(data, list):
+        raise ValueError(
+            "elements search rung returned non-array JSON")
+    when = datetime.fromtimestamp(now, timezone.utc)
+    rows = []
+    skipped_invalid = 0
+    for raw in data:
+        try:
+            elements = _validate_elements(raw)
+            state = _elements_state(elements, when)
+        except Exception:  # noqa: BLE001 - counted, named
+            skipped_invalid += 1
+            continue
+        ecc = float(elements["ECCENTRICITY"])
+        semi_major = state["semi_major_km"]
+        rows.append({
+            "satellite": elements.get("OBJECT_NAME"),
+            "object_id": elements.get("OBJECT_ID"),
+            "norad_id": elements.get("NORAD_CAT_ID"),
+            "elements_epoch_utc": state["epoch"].strftime(
+                "%Y-%m-%dT%H:%M:%SZ"),
+            "elements_age_hours": round(
+                (when - state["epoch"]).total_seconds()
+                / 3600.0, 2),
+            "period_minutes": round(
+                state["period_minutes"], 2),
+            "inclination_deg": _to_float(
+                elements["INCLINATION"]),
+            "eccentricity": ecc,
+            "perigee_altitude_km": round(
+                semi_major * (1 - ecc) - EARTH_RADIUS_KM, 2),
+            "apogee_altitude_km": round(
+                semi_major * (1 + ecc) - EARTH_RADIUS_KM, 2),
+            "orbital_regime": _orbital_regime(
+                state["period_minutes"], ecc,
+                semi_major - EARTH_RADIUS_KM),
+            "classification_type": elements.get(
+                "CLASSIFICATION_TYPE"),
+            "provenance": _prov("satellite_search", now,
+                                evidence)})
+    matched = len(rows)
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "satellite_search",
+        "query": query, "count": len(page),
+        "matched": matched, "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_invalid_rows": skipped_invalid,
+        "satellites": page,
+        "note": "CelesTrak GP mean elements matching the "
+                "name search as published; period, "
+                "perigee/apogee and regime are derived "
+                "locally from mean motion/eccentricity "
+                "(labelled derivation, not SGP4); use "
+                "satellite with a NORAD id for position "
+                "and passes; a broad search exceeding "
+                "the 1MB rung cap fails named at the rung",
+        "provenance": _prov("satellite_search", now,
+                            evidence)}
+
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -4666,6 +4967,35 @@ def parse_ask(text: str) -> dict[str, Any]:
                     "moon": "moon"}[kind]
                 break
         return out
+    m = re.search(
+        r"\bclose approaches? (?:for|of)\s+(.+?)"
+        r"(?:\s+next\s+(\d+)\s+days?)?$", low)
+    if m:
+        out = {"action": "close_approach_detail",
+               "query": m.group(1).strip(),
+               "days": 366, "max_dist_au": 0.5}
+        if m.group(2):
+            out["days"] = int(m.group(2))
+        return out
+    m = re.search(r"\bclose approach detail\s+(.+)$", low)
+    if m:
+        return {"action": "close_approach_detail",
+                "query": m.group(1).strip(), "days": 366,
+                "max_dist_au": 0.5}
+    if re.search(r"\b(solar flares?|flare activity|"
+                 r"x-ray flux|goes xray)\b", low):
+        out = {"action": "flare_activity", "hours": 24}
+        h = re.search(r"(?:last|past)\s+(\d+)\s+hours?",
+                      low)
+        if h:
+            out["hours"] = int(h.group(1))
+        return out
+    m = re.search(
+        r"\b(?:satellite search|find satellite|"
+        r"search satellites?(?: for)?)\s+(.+)$", low)
+    if m:
+        return {"action": "satellite_search",
+                "query": m.group(1).strip()}
     m = re.search(r"\b(?:asteroid detail|asteroid|"
                   r"small body)\s+(.+)$", low)
     if m and "near earth" not in low \
@@ -4888,7 +5218,10 @@ def parse_ask(text: str) -> dict[str, Any]:
                 "'launch windows', "
                 "'asteroids near earth next 14 "
                 "days', 'space weather', 'exoplanets for "
-                "TRAPPIST-1', 'sky brief at 6.45, 3.39'")
+                "TRAPPIST-1', 'sky brief at 6.45, 3.39', "
+                "'close approaches for 99942 next 366 "
+                "days', 'solar flares last 24 hours', "
+                "'satellite search goes'")
 
 
 # ----------------------------------------------------------------- main
@@ -4957,6 +5290,10 @@ def space_observatory(
                          "station_pass_objects":
                              [n for n, _i in
                               _STATION_PASS_OBJECTS],
+                         "close_approach_days":
+                             f"1..{MAX_CLOSE_APPROACH_DAYS}",
+                         "flare_hours":
+                             f"1..{MAX_FLARE_HOURS}",
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -5265,6 +5602,45 @@ def space_observatory(
             return _station_passes(point[0], point[1],
                                    hours_v, elev_v, fetch,
                                    now, evidence)
+        if action == "close_approach_detail":
+            if not isinstance(query, str) \
+                    or not query.strip() \
+                    or len(query.strip()) > MAX_QUERY:
+                return _bad(
+                    "close_approach_detail query must be "
+                    "a designation string "
+                    f"1..{MAX_QUERY} chars")
+            days_v = _int("days", days, 1,
+                          MAX_CLOSE_APPROACH_DAYS)
+            if isinstance(days_v, dict):
+                return days_v
+            dist_v = _num("max_dist_au", max_dist_au,
+                          0.001, 0.5)
+            if isinstance(dist_v, dict):
+                return dist_v
+            if sort not in ("date", "dist"):
+                return _bad(f"sort must be 'date' or 'dist', "
+                            f"got {sort!r}")
+            return _close_approach_detail(
+                query.strip(), days_v, limit_v, dist_v,
+                sort, fetch, now, evidence)
+        if action == "flare_activity":
+            hours_v = _int("hours", hours, 1,
+                           MAX_FLARE_HOURS)
+            if isinstance(hours_v, dict):
+                return hours_v
+            return _flare_activity(hours_v, limit_v, fetch,
+                                   now, evidence)
+        if action == "satellite_search":
+            if not isinstance(query, str) \
+                    or not query.strip() \
+                    or len(query.strip()) > MAX_QUERY:
+                return _bad(
+                    "satellite_search query must be a "
+                    "name string "
+                    f"1..{MAX_QUERY} chars")
+            return _satellite_search(query.strip(), limit_v,
+                                     fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -5318,6 +5694,9 @@ def space_observatory(
                 ("solar_wind_detail",
                  lambda: _solar_wind_detail(
                      1, 5, fetch, now, evidence)),
+                ("flare_activity",
+                 lambda: _flare_activity(
+                     24, 5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -5413,6 +5792,11 @@ def register(registry: Any) -> None:
             "propagated solar-wind detail series (NOAA "
             "SWPC: speed/density/IMF Bz), ISS+Tiangong+"
             "Hubble station passes for an observer, "
+            "close-approach detail for one designation "
+            "(NASA/JPL SBDB cad.api), GOES X-ray flare "
+            "activity with derived flare class (NOAA "
+            "SWPC), satellite name search over CelesTrak "
+            "GP elements, "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -5433,6 +5817,9 @@ def register(registry: Any) -> None:
             "'space weather alerts', 'launch windows', "
             "'asteroid 99942', 'solar wind last 1 hours', "
             "'station passes at 6.45, 3.39', "
+            "'close approaches for 99942 next 366 days', "
+            "'solar flares last 24 hours', "
+            "'satellite search goes', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -5442,7 +5829,8 @@ def register(registry: Any) -> None:
             "observing_plan|comets|aurora|"
             "space_weather_alerts|launch_windows|"
             "asteroid_detail|solar_wind_detail|"
-            "station_passes|ask."),
+            "station_passes|close_approach_detail|"
+            "flare_activity|satellite_search|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -5475,6 +5863,9 @@ def register(registry: Any) -> None:
             "asteroid_detail": Capability.NET_OUT,
             "solar_wind_detail": Capability.NET_OUT,
             "station_passes": Capability.NET_OUT,
+            "close_approach_detail": Capability.NET_OUT,
+            "flare_activity": Capability.NET_OUT,
+            "satellite_search": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -5499,7 +5890,10 @@ def register(registry: Any) -> None:
                         "space.launch_windows",
                         "space.asteroid_detail",
                         "space.solar_wind_detail",
-                        "space.station_passes"],
+                        "space.station_passes",
+                        "space.close_approach_detail",
+                        "space.flare_activity",
+                        "space.satellite_search"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -5514,7 +5908,9 @@ def register(registry: Any) -> None:
                       "stations|conjunctions|observing_plan|"
                       "comets|aurora|space_weather_alerts|"
                       "launch_windows|asteroid_detail|"
-                      "solar_wind_detail|station_passes|ask",
+                      "solar_wind_detail|station_passes|"
+                      "close_approach_detail|flare_activity|"
+                      "satellite_search|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
@@ -5529,15 +5925,19 @@ def register(registry: Any) -> None:
                      "scale family g|r|s, or launch-window "
                      "page filter, or asteroid "
                      "designation/name for asteroid_detail "
+                     "or close_approach_detail, or name "
+                     "search for satellite_search "
                      "(<=200 chars)",
             "text": "str — plain words for ask",
             "latitude": "float — observer -90..90",
             "longitude": "float — observer -180..180",
             "days": "int — NEO window 1..60, meteors/"
-                    "conjunctions/comets 1..366, alerts "
+                    "conjunctions/comets/"
+                    "close_approach_detail 1..366, alerts "
                     "1..30, eclipses/seasons 1..1095",
             "limit": "int — page size 1..25",
             "hours": "int — pass/aurora horizon 1..72, "
+                     "flare_activity window 1..24, "
                      "solar_wind_detail window 1 (1-hour product; longer series exceeds rung cap, refused named)",
             "min_elevation": "float — pass elevation floor 0..80",
             "max_dist_au": "float — NEO/comet distance cap "
@@ -5575,7 +5975,10 @@ def register(registry: Any) -> None:
                   "asteroids near earth next 14 days",
                   "space weather",
                   "exoplanets for TRAPPIST-1",
-                  "sky brief at 6.45, 3.39"],
+                  "sky brief at 6.45, 3.39",
+                  "close approaches for 99942 next 366 days",
+                  "solar flares last 24 hours",
+                  "satellite search goes"],
     )
     def space_observatory_tool(
             action: str = "status", query: str = "",

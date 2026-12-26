@@ -361,8 +361,63 @@ SOLAR_WIND = [
     ["bad-row"],
 ]
 
+CLOSE_DETAIL = {
+    "signature": {"source": "NASA/JPL SBDB Close Approach "
+                             "Data API", "version": "1.5"},
+    "count": 2, "total": 2,
+    "fields": ["des", "orbit_id", "jd", "cd", "dist",
+               "dist_min", "dist_max", "v_rel", "v_inf",
+               "t_sigma_f", "h", "fullname"],
+    "data": [
+        ["99942", "220", "2462240.4", "2029-Apr-13 21:46",
+         "0.0002541", "0.0002539", "0.0002543", "7.42",
+         "5.87", "00:01", "19.09",
+         "     99942 Apophis (2004 MN4)"],
+        ["99942", "220", "2461405.5", "2026-Dec-31 00:00",
+         "0.1000000", "0.0990000", "0.1010000", "9.5",
+         "9.4", "00:12", "19.09",
+         "     99942 Apophis (2004 MN4)"],
+        ["malformed-row"],
+    ]}
+FLARES = [
+    {"time_tag": "2026-12-25T05:00:00Z", "satellite": 18,
+     "flux": 2.0e-6, "observed_flux": 2.1e-6,
+     "energy": "0.1-0.8nm"},
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 18,
+     "flux": 3.2e-6, "observed_flux": 3.3e-6,
+     "energy": "0.1-0.8nm"},
+    {"time_tag": "2026-12-26T05:00:00Z", "satellite": 18,
+     "flux": 1.5e-5, "observed_flux": None,
+     "energy": "0.1-0.8nm"},
+    {"time_tag": "2026-12-26T05:30:00Z", "satellite": 18,
+     "flux": 8.0e-8, "observed_flux": 8.0e-8,
+     "energy": "0.05-0.4nm"},
+    {"time_tag": "bad", "satellite": 18, "flux": None,
+     "energy": "0.1-0.8nm"},
+    "malformed",
+]
+SAT_SEARCH = [
+    {"OBJECT_NAME": "STARLINK-1007", "OBJECT_ID": "2019-074A",
+     "EPOCH": "2026-12-26T00:00:00", "MEAN_MOTION": 15.06,
+     "ECCENTRICITY": 0.0001, "INCLINATION": 53.05,
+     "RA_OF_ASC_NODE": 10.0, "ARG_OF_PERICENTER": 90.0,
+     "MEAN_ANOMALY": 0.0, "NORAD_CAT_ID": 44713,
+     "CLASSIFICATION_TYPE": "U"},
+    {"OBJECT_NAME": "STARLINK-1008", "OBJECT_ID": "2019-074B",
+     "EPOCH": "2026-12-26T00:00:00", "MEAN_MOTION": 15.06,
+     "ECCENTRICITY": 0.0002, "INCLINATION": 53.05,
+     "RA_OF_ASC_NODE": 20.0, "ARG_OF_PERICENTER": 90.0,
+     "MEAN_ANOMALY": 10.0, "NORAD_CAT_ID": 44714,
+     "CLASSIFICATION_TYPE": "U"},
+    {"OBJECT_NAME": "BROKEN"},
+]
+
 
 def fetch(url):
+    if "celestrak.org" in url and "NAME=" in url:
+        return SAT_SEARCH
+    if "xrays-1-day" in url:
+        return FLARES
     if "celestrak.org" in url:
         if "CATNR=20580" in url:
             return HST_ELEMENTS
@@ -393,6 +448,8 @@ def fetch(url):
         return SBDB_AMBIGUOUS
     if "propagated-solar-wind" in url:
         return SOLAR_WIND
+    if "ssd-api.jpl.nasa.gov" in url and "des=99942" in url:
+        return CLOSE_DETAIL
     if "ssd-api.jpl.nasa.gov" in url and "kind=c" in url:
         return COMETS
     if "ssd-api.jpl.nasa.gov" in url:
@@ -2340,3 +2397,217 @@ class SpaceObservatoryAsteroidWindStationTests(
              "exoplanetarchive.ipac.caltech.edu",
              "ll.thespacedevs.com", "services.swpc.noaa.gov",
              "ssd-api.jpl.nasa.gov"])
+
+
+class SpaceObservatorySuccessor8Tests(unittest.TestCase):
+    """close_approach_detail / flare_activity /
+    satellite_search (successor 8)."""
+
+    def test_close_approach_detail_rows_closest_next(self):
+        out = call("close_approach_detail", query="99942",
+                   days=366, max_dist_au=0.5, limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["count"], 2)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["closest"]["distance_au"],
+                         0.0002541)
+        self.assertEqual(
+            out["closest"]["fullname"],
+            "99942 Apophis (2004 MN4)")
+        self.assertGreater(
+            out["closest"]["distance_uncertainty_width_au"],
+            0)
+        self.assertEqual(out["next"]["close_approach_utc"],
+                         "2026-12-31T00:00:00Z")
+        self.assertIn("estimate, not a measurement",
+                      out["closest"]["diameter_estimate"]
+                      ["basis"])
+        self.assertIn("not an impact prediction",
+                      out["note"])
+        self.assertEqual(
+            out["approaches"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_close_approach_detail_caps(self):
+        self.assertFalse(
+            call("close_approach_detail", days=366,
+                 max_dist_au=0.5)["ok"])
+        self.assertFalse(call(
+            "close_approach_detail", query="99942",
+            days=367, max_dist_au=0.5)["ok"])
+        self.assertFalse(call(
+            "close_approach_detail", query="99942",
+            days=366, max_dist_au=0.6)["ok"])
+        self.assertFalse(call(
+            "close_approach_detail", query="x" * 201,
+            days=366, max_dist_au=0.5)["ok"])
+
+    def test_flare_activity_class_peak_counts(self):
+        out = call("flare_activity", hours=24, limit=10)
+        self.assertTrue(out["ok"], out)
+        # 2026-12-25T05:00 is outside 24h from 12-26T06:00;
+        # short band + malformed rows counted separately.
+        self.assertEqual(out["matched_in_window"], 2)
+        self.assertEqual(out["other_energy_band_rows"], 1)
+        self.assertEqual(out["skipped_malformed_rows"], 2)
+        self.assertEqual(out["latest"]["flare_class_derived"],
+                         "M1.5")
+        self.assertEqual(out["peak"]["flux_w_m2"], 1.5e-5)
+        self.assertEqual(
+            out["samples_at_or_above_c_class"], 2)
+        self.assertEqual(
+            out["samples_at_or_above_m_class"], 1)
+        self.assertIsNone(
+            out["latest"]["observed_flux_w_m2"])
+        self.assertIn("not a flare-event catalog",
+                      out["note"])
+        self.assertEqual(
+            out["samples"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_flare_activity_caps(self):
+        self.assertFalse(call("flare_activity", hours=25)["ok"])
+        self.assertFalse(call("flare_activity", hours=0)["ok"])
+        self.assertFalse(
+            call("flare_activity", hours="24")["ok"])
+
+    def test_satellite_search_rows_regime_invalid(self):
+        out = call("satellite_search", query="starlink",
+                   limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched"], 2)
+        self.assertEqual(out["skipped_invalid_rows"], 1)
+        first = out["satellites"][0]
+        self.assertEqual(first["satellite"],
+                         "STARLINK-1007")
+        self.assertEqual(first["norad_id"], 44713)
+        self.assertEqual(first["orbital_regime"], "LEO")
+        self.assertGreater(first["period_minutes"], 90)
+        self.assertLess(first["perigee_altitude_km"],
+                        first["apogee_altitude_km"] + 50)
+        self.assertEqual(first["provenance"]["evidence"],
+                         "injected_fixture")
+        limited = call("satellite_search", query="starlink",
+                       limit=1)
+        self.assertTrue(limited["more_named"])
+        self.assertEqual(limited["count"], 1)
+
+    def test_satellite_search_caps_and_guard(self):
+        self.assertFalse(call("satellite_search")["ok"])
+        self.assertFalse(call(
+            "satellite_search", query="x" * 201)["ok"])
+        self.assertFalse(call(
+            "satellite_search",
+            query="starlink;DROP")["ok"])
+
+    def test_ask_parity_successor8(self):
+        parsed = parse_ask(
+            "close approaches for 99942 next 366 days")
+        self.assertEqual(parsed["action"],
+                         "close_approach_detail")
+        self.assertEqual(parsed["query"], "99942")
+        self.assertEqual(parsed["days"], 366)
+        self.assertEqual(
+            parse_ask("solar flares last 24 hours"),
+            {"action": "flare_activity", "hours": 24})
+        self.assertEqual(
+            parse_ask("satellite search starlink"),
+            {"action": "satellite_search",
+             "query": "starlink"})
+        # Predecessor routes unshadowed.
+        self.assertEqual(parse_ask("asteroid 99942")["action"],
+                         "asteroid_detail")
+        self.assertEqual(
+            parse_ask("asteroids near earth")["action"],
+            "neo")
+        self.assertEqual(parse_ask("space weather")["action"],
+                         "solar")
+        self.assertEqual(
+            parse_ask("where is hubble")["action"],
+            "satellite")
+        out = call("ask", text="solar flares last 24 hours")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_flare_lane(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["flare_activity"]["ok"])
+        self.assertNotIn("flare_activity",
+                         out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        out = call("status")
+        for action in ("close_approach_detail",
+                       "flare_activity",
+                       "satellite_search"):
+            self.assertIn(action, out["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(out["caps"]["close_approach_days"],
+                         "1..366")
+        self.assertEqual(out["caps"]["flare_hours"], "1..24")
+        out = call("sources")
+        for action in ("close_approach_detail",
+                       "flare_activity",
+                       "satellite_search"):
+            self.assertIn(action, out["sources"])
+            self.assertNotIn(
+                action, out["local_actions_no_network"])
+        # No new hosts/keys: same allowlist as predecessor.
+        self.assertEqual(
+            sorted(out["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com", "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        # Graph declaration: all six dimensions, new outputs.
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        import sys
+        import types
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        self.assertEqual(
+            set(graph),
+            {"inputs", "outputs", "cost", "latency",
+             "idempotency", "surfaces"})
+        for output in ("space.close_approach_detail",
+                       "space.flare_activity",
+                       "space.satellite_search"):
+            self.assertIn(output, graph["outputs"])
+        self.assertFalse(captured["needs_brain"])
+        for action in ("close_approach_detail",
+                       "flare_activity",
+                       "satellite_search"):
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
