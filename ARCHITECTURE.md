@@ -654,6 +654,8 @@ Hardening audit-watch delivery audit-watch delivery audit-watch delivery audit-w
 
 Hardening audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery (stacked on #510): delivery over PR510 audit-watch receipts on verify_fabric, hash-verified watch tamper refused sender not called, sealed spec/policy, masked targets, no_change quiet, injected sender only, strict-bool authorize, dedupe/cooldown, bounded retry/dead-letter, hash-chained ack/nack/partial, fixture!=live ack/watch!=fixed, secret/path no echo, plain-word parity, POST plan/deliver GET verify pure-read, verify re-derives refusing forged authority, unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven. Parallel proof chain untouched.
 
+Hardening delivery-audit (stacked on #537): read-only audit+verify over PR537 delivery receipts on verify_fabric closing audit-watch -> delivery -> delivery-audit -> audit-watch, hash recomputation, completeness, dedupe/cooldown/retry re-derived, expected envelopes re-derived from hash-verified watch + sealed policy, fixture-as-live/ack-as-fixed/no_change-delivered critical even rehashed, secret/path no echo, plain-word + GET pure-read, plan/deliver POST-only, verify re-derives refusing forged authority, no sender called, unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven. Parallel proof chain untouched.
+
 ---
 
 ## 13. Non-goals
