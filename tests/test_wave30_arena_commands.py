@@ -66,11 +66,11 @@ class CatalogPinningTests(unittest.TestCase):
             list(wa_routes.ARENA_WA_DEPARTMENT_COMMANDS), kinds)
         self.assertEqual(set(parity.ARENA_DEPARTMENT_KINDS),
                          set(kinds))
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 243)  # +28 septorch floor  # +5 saga w55, +9 seasonal w56, +7 deep w57  # +19 empire w49, +8 championship +3 card w51, +1 dice
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 243)  # +28 septorch floor  # +5 saga w55, +9 seasonal w56, +7 deep w57
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 289)  # +28 septorch floor  # +5 saga w55, +9 seasonal w56, +7 deep w57  # +19 empire w49, +8 championship +3 card w51, +1 dice
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 289)  # +28 septorch floor  # +5 saga w55, +9 seasonal w56, +7 deep w57
         self.assertEqual(len(wa_routes.ARENA_WA_ALL_COMMANDS),
-                         243)  # +28 septorch floor w55, +9 seasonal w56, +7 deep w57
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 243)  # +28 septorch floor  # +5 saga w55, +9 seasonal w56, +7 deep w57
+                         289)  # +28 septorch floor w55, +9 seasonal w56, +7 deep w57
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 289)  # +28 septorch floor  # +5 saga w55, +9 seasonal w56, +7 deep w57
         # menu kinds agree across binding/control/parity/WA
         menu = set(departments.DEPARTMENT_MENU_KINDS)
         self.assertEqual(set(binding.DEPARTMENT_MENU_KINDS), menu)
@@ -178,7 +178,7 @@ class CatalogPinningTests(unittest.TestCase):
         cells = wa_routes.arena_wa_all_cells()
         self.assertEqual(
             len(cells),
-            243 * len(wa_routes.WA_ROUTES))  # +28 septorch floor  # +19 w49, +11 w51, +1 dice, +5 saga w55, +9 seasonal w56, +7 deep w57
+            289 * len(wa_routes.WA_ROUTES))  # +28 septorch floor  # +19 w49, +11 w51, +1 dice, +5 saga w55, +9 seasonal w56, +7 deep w57
         self.assertEqual(
             len({(c["command"], c["surface"]) for c in cells}),
             len(cells))
