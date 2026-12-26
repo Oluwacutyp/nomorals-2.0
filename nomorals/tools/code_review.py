@@ -38,6 +38,12 @@ What is deterministic here, exactly as upstream splits it:
   below-threshold/category-filtered comments suppress with a named
   reason, and the receipt accounts for every input comment —
   silent_drops is zero by construction, never a quiet filter.
+- LLM delegation is a receipt, not a leap of faith: selection and
+  grouping stay deterministic (the LLM never picks files), each
+  group is an isolated context with its own rules and a token
+  budget under a concurrency cap, the brain route is named or the
+  delegation rungs down named, and every LLM comment must stay
+  inside its group and pass reflection + exact-head anchoring.
 - Posting is a summary-only plan, never a silent side effect:
   reflected comments anchor at the exact head (drift refused),
   group by root cause with every comment accounted, and render one
@@ -71,7 +77,8 @@ __all__ = ["register", "code_review", "select_files", "group_files",
            "match_rules", "anchor_comments", "run_canary",
            "measure_precision_recall", "deterministic_checks",
            "reflect_comments", "validate_corpus", "measure_corpus",
-           "root_cause_groups", "posting_summary_plan"]
+           "root_cause_groups", "posting_summary_plan",
+           "llm_delegation"]
 
 MAX_FILES = 200
 MAX_DIFF_CHARS = 200_000
@@ -82,6 +89,11 @@ MAX_GROUP_FILES = 10
 BUNDLE_CHURN_LINES = 200
 MAX_CORPUS_ENTRIES = 200
 MAX_CORPUS_EXPECTED = 5000
+MAX_CONCURRENCY = 8
+MAX_TOKEN_BUDGET_PER_GROUP = 200_000
+MAX_TOTAL_TOKEN_BUDGET = 2_000_000
+DEFAULT_TOKEN_BUDGET_PER_GROUP = 32_000
+DEFAULT_TOTAL_TOKEN_BUDGET = 256_000
 SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 
 #: Secret paths are excluded from review and never echoed back with
@@ -923,6 +935,167 @@ def posting_summary_plan(comments: list[dict[str, Any]],
             "receipt": receipt, "gating_authorized": False}
 
 
+def llm_delegation(files: list[dict[str, Any]],
+                   head_sha: str,
+                   expected_head_sha: str = "",
+                   caller_rules: list[dict[str, Any]] | None = None,
+                   brain_route: str = "",
+                   reviewer: Any = None,
+                   authorize: Any = False,
+                   concurrency: Any = MAX_CONCURRENCY,
+                   token_budget_per_group: Any = (
+                       DEFAULT_TOKEN_BUDGET_PER_GROUP),
+                   total_token_budget: Any = (
+                       DEFAULT_TOTAL_TOKEN_BUDGET),
+                   min_severity: str = "low") -> dict[str, Any]:
+    """LLM delegation receipt: isolated groups, capped, rung-down.
+
+    Selection and grouping are deterministic — the LLM never picks
+    files and never groups. Each group is an isolated context (only
+    its files, their matched rules, the exact head) with an
+    estimated-token budget; concurrency is capped at upstream's 8.
+    The brain route must be named: with no route and no injected
+    reviewer the delegation rungs down named and calls nothing.
+    An injected reviewer runs only under strict-bool authorize;
+    its comments must stay inside their group (scope expansion is
+    refused named), then pass reflection and exact-head anchoring
+    like every other comment. Execution here is sequential in
+    group order — concurrency is the declared cap a host scheduler
+    may use, never a claim this organ ran groups in parallel.
+    ``gating_authorized`` stays False; a live review is not claimed.
+    """
+    if not str(head_sha or ""):
+        return _err("refused",
+                    "missing_exact_head: delegation needs the exact "
+                    "head_sha contexts anchor to")
+    if expected_head_sha and expected_head_sha != head_sha:
+        return _err("refused",
+                    "anchor_drift: expected_head_sha does not match "
+                    "head_sha; delegation refused, never re-located")
+    for name, value, cap in (
+            ("concurrency", concurrency, MAX_CONCURRENCY),
+            ("token_budget_per_group", token_budget_per_group,
+             MAX_TOKEN_BUDGET_PER_GROUP),
+            ("total_token_budget", total_token_budget,
+             MAX_TOTAL_TOKEN_BUDGET)):
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or value < 1 or value > cap:
+            return _err("bad_input",
+                        f"{name} must be an int in 1..{cap}, "
+                        f"got {value!r}")
+    selection = select_files(files)
+    if not selection.get("ok"):
+        return selection
+    grouping = group_files(selection["decisions"])
+    matched = match_rules(selection["receipt"]["included"],
+                          caller_rules)
+    if not matched.get("ok"):
+        return matched
+    by_path = {str(f.get("path") or ""): f for f in files}
+    route = str(brain_route or "").strip()
+    if reviewer is None and not route:
+        rung = "no_brain_route_named_rung_down"
+    elif reviewer is None:
+        rung = "brain_route_named_no_reviewer_injected_plan_only"
+    elif not callable(reviewer):
+        rung = "reviewer_not_callable_plan_only"
+    elif authorize is not True:
+        rung = "not_authorized_strict_bool_true_required"
+    else:
+        rung = ""
+    groups = []
+    spent = 0
+    raw_comments: list[dict[str, Any]] = []
+    scope_refused = []
+    for context in grouping["contexts"]:
+        paths = context["files"]
+        payload = {
+            "head_sha": head_sha, "group": context["group"],
+            "files": [{"path": path,
+                       "diff": str(by_path[path].get("diff") or ""),
+                       "rule_id": matched["matched"][path]["rule_id"],
+                       "rule": matched["matched"][path]["rule"]}
+                      for path in paths],
+            "llm_picks_files": False,
+            "instruction": "Review only these files. Return a list "
+                           "of {path, line, category, severity, "
+                           "body, check?} anchored to added lines."}
+        estimated = max(1, (len(json.dumps(payload)) + 3) // 4)
+        entry = {"group": context["group"], "files": paths,
+                 "context_id": context["context_id"],
+                 "context_sha256": _sha(payload),
+                 "isolated": True,
+                 "estimated_tokens": estimated,
+                 "token_budget": token_budget_per_group,
+                 "status": "planned", "comments": 0,
+                 "reviewer_receipt_sha256": None}
+        if estimated > token_budget_per_group:
+            entry["status"] = "skipped_per_group_budget_exceeded"
+        elif spent + estimated > total_token_budget:
+            entry["status"] = "skipped_total_budget_exceeded"
+        elif rung:
+            entry["status"] = rung
+        else:
+            spent += estimated
+            result = reviewer(payload)
+            entry["reviewer_receipt_sha256"] = _sha(
+                {"result": repr(result)})
+            if not isinstance(result, list):
+                entry["status"] = "reviewer_output_not_a_list_refused"
+            else:
+                entry["status"] = "reviewed"
+                for comment in result:
+                    if not isinstance(comment, dict) or str(
+                            comment.get("path") or "") not in paths:
+                        scope_refused.append({
+                            "group": context["group"],
+                            "path": str(comment.get("path") or "")
+                            if isinstance(comment, dict) else "",
+                            "reason": "llm_comment_outside_group"})
+                    else:
+                        raw_comments.append(comment)
+                        entry["comments"] += 1
+        groups.append(entry)
+    reflected = reflect_comments(raw_comments, min_severity)
+    if not reflected.get("ok"):
+        return reflected
+    anchored = anchor_comments(reflected["kept"], files, head_sha,
+                               expected_head_sha)
+    if not anchored.get("ok"):
+        return anchored
+    receipt = {
+        "head_sha": head_sha, "brain_route": route or None,
+        "rung_down": rung or None,
+        "llm_picks_files": False, "llm_grouping": False,
+        "concurrency_cap": concurrency,
+        "execution": "sequential_group_order",
+        "token_budget_per_group": token_budget_per_group,
+        "total_token_budget": total_token_budget,
+        "estimated_tokens_spent": spent,
+        "groups": len(groups),
+        "groups_reviewed": sum(1 for g in groups
+                               if g["status"] == "reviewed"),
+        "groups_skipped": sum(1 for g in groups
+                              if g["status"].startswith("skipped")),
+        "selection": selection["receipt"],
+        "isolation": grouping["isolation"],
+        "rules_sha256": matched["rules_sha256"],
+        "scope_refused": len(scope_refused),
+        "comments": len(anchored["anchored"]),
+        "anchor_refused": len(anchored["refused"]),
+        "suppressed": len(reflected["suppressed"]),
+        "reflection": reflected["receipt"],
+        "live": False, "gating_authorized": False}
+    receipt["receipt_sha256"] = _sha(
+        {**receipt, "groups_detail": groups})
+    return {"ok": True, "groups": groups,
+            "comments": anchored["anchored"],
+            "refused": anchored["refused"],
+            "scope_refused": scope_refused,
+            "suppressed": reflected["suppressed"],
+            "receipt": receipt, "gating_authorized": False}
+
+
 def run_canary() -> dict[str, Any]:
     selection = select_files(_CANARY_FILES)
     comments = deterministic_checks(
@@ -957,13 +1130,18 @@ def code_review(action: str = "status", query: str = "",
                 include: Any = None, exclude: Any = None,
                 corpus: Any = None, min_severity: str = "low",
                 categories: Any = None, poster: Any = None,
-                authorize: Any = False
+                authorize: Any = False, brain_route: str = "",
+                reviewer: Any = None, concurrency: Any = 8,
+                token_budget_per_group: Any = 32_000,
+                total_token_budget: Any = 256_000
                 ) -> dict[str, Any]:
     """Devon-native reviewer: deterministic scope, measured comments."""
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        for word, mapped in (("posting summary", "post_plan"),
+        for word, mapped in (("delegate", "delegate"),
+                             ("llm delegation", "delegate"),
+                             ("posting summary", "post_plan"),
                              ("root cause", "root_cause"),
                              ("canary", "canary"),
                              ("corpus", "corpus"),
@@ -983,7 +1161,7 @@ def code_review(action: str = "status", query: str = "",
                 "actions": ["status", "select", "group", "rules",
                             "plan", "anchor", "review", "canary",
                             "measure", "reflect", "corpus", "root_cause",
-                            "post_plan"],
+                            "post_plan", "delegate"],
                 "llm_picks_files": False, "llm_grouping": False,
                 "gating_authorized": False, "live": False,
                 "caps": {"files": MAX_FILES,
@@ -991,7 +1169,12 @@ def code_review(action: str = "status", query: str = "",
                          "comments": MAX_COMMENTS, "rules": MAX_RULES,
                          "group_files": MAX_GROUP_FILES,
                          "corpus_entries": MAX_CORPUS_ENTRIES,
-                         "corpus_expected": MAX_CORPUS_EXPECTED}}
+                         "corpus_expected": MAX_CORPUS_EXPECTED,
+                         "concurrency": MAX_CONCURRENCY,
+                         "token_budget_per_group":
+                             MAX_TOKEN_BUDGET_PER_GROUP,
+                         "total_token_budget":
+                             MAX_TOTAL_TOKEN_BUDGET}}
     if action == "canary":
         return run_canary()
     file_list = _parse_json_list(files, "files")
@@ -1089,6 +1272,16 @@ def code_review(action: str = "status", query: str = "",
                     authorize=authorize,
                     min_severity=min_severity),
                 "fixture": True, "live": False}
+    if action == "delegate":
+        return {**llm_delegation(
+                    file_list, head_sha, expected_head_sha,
+                    caller_rules=rule_list, brain_route=brain_route,
+                    reviewer=reviewer, authorize=authorize,
+                    concurrency=concurrency,
+                    token_budget_per_group=token_budget_per_group,
+                    total_token_budget=total_token_budget,
+                    min_severity=min_severity),
+                "fixture": True, "live": False}
     if action == "review":
         found = deterministic_checks(
             file_list, selection["receipt"]["included"])
@@ -1136,7 +1329,11 @@ def register(registry: Any) -> None:
             "real-corpus schema + measurement (fixture never counts "
             "as real), root-cause grouping receipt, and a "
             "summary-only posting plan (exact-head, drift refused, "
-            "injected poster only, no external post claimed). The LLM never picks files; gating_authorized "
+            "injected poster only, no external post claimed), and "
+            "an LLM delegation receipt (isolated per-group contexts, "
+            "budget/concurrency caps, brain route named or rung "
+            "down, LLM outputs scope-checked, reflected, anchored). "
+            "The LLM never picks files; gating_authorized "
             "is False until measured on a real corpus at team-agreed "
             "thresholds. Plain words: 'review this diff', 'run the "
             "review canary', 'measure review precision', 'reflect "
@@ -1150,7 +1347,7 @@ def register(registry: Any) -> None:
             for name in ("status", "select", "group", "rules", "plan",
                          "anchor", "review", "canary", "measure",
                          "reflect", "corpus", "root_cause",
-                         "post_plan")},
+                         "post_plan", "delegate")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -1166,7 +1363,7 @@ def register(registry: Any) -> None:
         parameters={
             "action": "str — status|select|group|rules|plan|anchor|"
                       "review|canary|measure|reflect|corpus|"
-                      "root_cause|post_plan",
+                      "root_cause|post_plan|delegate",
             "query": "str — plain words, e.g. 'run the review canary'",
             "files": "JSON list — [{path, diff, status?, binary?}]",
             "rules": "JSON list — caller [{id, glob, rule}], first "
@@ -1180,12 +1377,18 @@ def register(registry: Any) -> None:
                       "(code-review-corpus/v1) for corpus",
             "min_severity": "str — reflection floor "
                             "low|medium|high|critical",
+            "brain_route": "str — named brain route for delegate; "
+                           "empty rungs down named",
+            "concurrency": "int — delegation concurrency cap 1..8",
+            "token_budget_per_group": "int — per-group token cap",
+            "total_token_budget": "int — total token cap",
         },
         examples=["review this diff", "run the review canary",
                   "measure review precision and recall",
                   "reflect and dedupe these review comments",
                   "measure the labelled review corpus",
-                  "posting summary for this diff"],
+                  "posting summary for this diff",
+                  "delegate this review to the llm"],
     )
     def code_review_tool(action: str = "status", query: str = "",
                          files: str = "", rules: str = "",
@@ -1193,9 +1396,19 @@ def register(registry: Any) -> None:
                          head_sha: str = "",
                          expected_head_sha: str = "",
                          corpus: str = "",
-                         min_severity: str = "low") -> dict[str, Any]:
+                         min_severity: str = "low",
+                         brain_route: str = "",
+                         concurrency: int = 8,
+                         token_budget_per_group: int = 32_000,
+                         total_token_budget: int = 256_000
+                         ) -> dict[str, Any]:
         return code_review(action=action, query=query, files=files,
                            rules=rules, comments=comments,
                            expected=expected, head_sha=head_sha,
                            expected_head_sha=expected_head_sha,
-                           corpus=corpus, min_severity=min_severity)
+                           corpus=corpus, min_severity=min_severity,
+                           brain_route=brain_route,
+                           concurrency=concurrency,
+                           token_budget_per_group=(
+                               token_budget_per_group),
+                           total_token_budget=total_token_budget)

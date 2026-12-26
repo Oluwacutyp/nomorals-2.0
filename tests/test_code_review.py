@@ -449,3 +449,85 @@ class PostingPlanTests(unittest.TestCase):
         self.assertIn("root_cause", out["actions"])
         self.assertIn("post_plan", out["actions"])
         self.assertFalse(out["gating_authorized"])
+
+
+class DelegationTests(unittest.TestCase):
+    def test_no_brain_route_rungs_down_named_no_calls(self):
+        out = review.llm_delegation(FILES, "head123")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["receipt"]["rung_down"],
+                         "no_brain_route_named_rung_down")
+        self.assertEqual(out["receipt"]["groups_reviewed"], 0)
+        self.assertFalse(out["receipt"]["llm_picks_files"])
+        self.assertFalse(out["gating_authorized"])
+        self.assertTrue(
+            out["receipt"]["isolation"]["union_equals_included"])
+
+    def test_named_route_plan_only_and_caps_refuse(self):
+        out = review.llm_delegation(FILES, "head123",
+                                    brain_route="brain:review")
+        self.assertEqual(
+            out["receipt"]["rung_down"],
+            "brain_route_named_no_reviewer_injected_plan_only")
+        for kwargs in ({"concurrency": 9}, {"concurrency": True},
+                       {"token_budget_per_group": 0},
+                       {"total_token_budget": 10**9}):
+            bad = review.llm_delegation(FILES, "head123", **kwargs)
+            self.assertFalse(bad["ok"], kwargs)
+
+    def test_injected_reviewer_isolated_scope_checked_anchored(self):
+        seen = []
+
+        def fake_reviewer(payload):
+            seen.append(payload)
+            first = payload["files"][0]["path"]
+            return [
+                {"path": first, "line": 2, "category": "bug",
+                 "severity": "high", "check": "llm_eval",
+                 "body": "eval on data"},
+                {"path": "outside.py", "line": 2, "category": "bug",
+                 "severity": "high", "body": "scope escape"},
+            ]
+
+        out = review.llm_delegation(
+            FILES, "head123", brain_route="brain:review",
+            reviewer=fake_reviewer, authorize=True)
+        self.assertTrue(out["ok"])
+        self.assertGreaterEqual(len(seen), 1)
+        for payload in seen:
+            self.assertFalse(payload["llm_picks_files"])
+            paths = [f["path"] for f in payload["files"]]
+            self.assertNotIn(".ssh/id_rsa", paths)
+        self.assertEqual(out["receipt"]["scope_refused"], len(seen))
+        self.assertTrue(all(
+            r["reason"] == "llm_comment_outside_group"
+            for r in out["scope_refused"]))
+        self.assertFalse(out["receipt"]["live"])
+
+    def test_authorize_strict_bool_and_budget_skip_named(self):
+        calls = []
+        out = review.llm_delegation(
+            FILES, "head123", brain_route="brain:review",
+            reviewer=lambda p: calls.append(p) or [],
+            authorize="true")
+        self.assertEqual(calls, [])
+        self.assertEqual(
+            out["receipt"]["rung_down"],
+            "not_authorized_strict_bool_true_required")
+        tiny = review.llm_delegation(
+            FILES, "head123", brain_route="brain:review",
+            token_budget_per_group=1)
+        self.assertTrue(all(
+            g["status"] == "skipped_per_group_budget_exceeded"
+            for g in tiny["groups"]))
+
+    def test_delegate_action_plain_words_status(self):
+        out = review.code_review(
+            query="delegate this review to the llm",
+            files=json.dumps(FILES), head_sha="head123")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["receipt"]["rung_down"],
+                         "no_brain_route_named_rung_down")
+        status = review.code_review(action="status")
+        self.assertIn("delegate", status["actions"])
+        self.assertEqual(status["caps"]["concurrency"], 8)
