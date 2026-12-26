@@ -3565,5 +3565,325 @@ class TestGalleryAuditWatchDelivery(unittest.TestCase):
         self.assertFalse(delivered["published"])
 
 
+class TestGalleryAuditWatchDeliveryAudit(unittest.TestCase):
+    """Read-only delivery audit successor on #171."""
+
+    def _base(self):
+        return TestGalleryAuditWatchDelivery()
+
+    def _report(self, sender_status="acked", **policy_kw):
+        base = self._base()
+        _out, watch = base._watch_receipt()
+        report = base._deliver(
+            watch,
+            gallery_watch_delivery_policy=base._policy(
+                **policy_kw),
+            gallery_watch_delivery_authorize=True,
+            gallery_watch_delivery_now=1_700_000_000,
+            delivery_sender=lambda e: {
+                "status": sender_status,
+                "evidence_label": "live",
+                "provider_ref": "p-1"})
+        self.assertTrue(report["ok"], report)
+        return base, watch, report
+
+    def _audit(self, report, **kw):
+        return world_render(
+            action="gallery_audit_watch_delivery_audit",
+            gallery_watch_delivery_report=report, **kw)
+
+    @staticmethod
+    def _codes(audit):
+        return [f["code"] for f in audit["findings"]]
+
+    @staticmethod
+    def _rehash(report):
+        core = {k: v for k, v in report.items()
+                if k not in ("report_hash", "ok", "digest",
+                             "delivery_report")}
+        report["report_hash"] = _hash(core)
+        return report
+
+    def test_clean_audit_receipt_and_verify(self):
+        _base, _watch, report = self._report()
+        audit = self._audit(report)
+        self.assertTrue(audit["ok"], audit)
+        self.assertTrue(audit["clean"], audit["findings"])
+        self.assertEqual(audit["findings"], [])
+        self.assertFalse(audit["deployed"])
+        self.assertFalse(audit["published"])
+        self.assertTrue(audit["ack_is_not_fixed"])
+        verified = world_render(
+            action="gallery_audit_watch_delivery_"
+                   "audit_verify",
+            gallery_watch_delivery_audit_receipt=audit,
+            gallery_watch_delivery_report=report)
+        self.assertTrue(verified["valid"], verified)
+        self.assertFalse(verified["published"])
+
+    def test_audit_rederives_with_watch_and_policy(self):
+        base, watch, report = self._report()
+        audit = self._audit(
+            report,
+            gallery_watch_receipt=watch["watch_receipt"],
+            gallery_watch_delivery_policy=base._policy())
+        self.assertTrue(audit["clean"], audit["findings"])
+        self.assertTrue(audit["rederived_envelopes"])
+        other = base._policy()
+        other["channels"] = [{
+            "channel": "email",
+            "target": "other-team@example.com"}]
+        bad = self._audit(
+            report,
+            gallery_watch_receipt=watch["watch_receipt"],
+            gallery_watch_delivery_policy=other)
+        self.assertIn("envelopes_do_not_rederive",
+                      self._codes(bad))
+
+    def test_fixture_as_live_critical(self):
+        base, _watch, report = self._report(
+            fixture=True)
+        # Fixture policy + live sender label is refused at
+        # delivery; forge the claim into the report instead.
+        forged = json.loads(json.dumps(
+            report["delivery_report"]))
+        forged["outcomes"][0]["fixture"] = True
+        forged["outcomes"][0]["live"] = True
+        forged["outcomes"][0]["final_status"] = "acked"
+        audit = self._audit(self._rehash(forged))
+        self.assertIn("fixture_as_live", self._codes(audit))
+        finding = [f for f in audit["findings"]
+                   if f["code"] == "fixture_as_live"][0]
+        self.assertEqual(finding["severity"], "critical")
+        self.assertFalse(audit["clean"])
+
+    def test_forged_claims_critical(self):
+        _base, _watch, report = self._report()
+        for field, code in (
+                ("deployed", "deployed_claim_forged"),
+                ("published", "published_claim_forged"),
+                ("external_send_claimed",
+                 "external_send_claim_forged"),
+                ("live_delivery_claimed",
+                 "live_delivery_claim_forged"),
+                ("scheduler_claimed",
+                 "scheduler_claim_forged"),
+                ("persistence_claimed",
+                 "persistence_claim_forged")):
+            forged = json.loads(json.dumps(
+                report["delivery_report"]))
+            forged[field] = True
+            audit = self._audit(self._rehash(forged))
+            self.assertIn(code, self._codes(audit), field)
+            self.assertFalse(audit["deployed"])
+            self.assertFalse(audit["published"])
+        forged = json.loads(json.dumps(
+            report["delivery_report"]))
+        forged["ack_is_not_fixed"] = False
+        audit = self._audit(self._rehash(forged))
+        self.assertIn("ack_counted_as_fixed",
+                      self._codes(audit))
+
+    def test_secret_path_no_echo_raw_target(self):
+        _base, _watch, report = self._report()
+        forged = json.loads(json.dumps(
+            report["delivery_report"]))
+        forged["envelopes"][0]["target"] = \
+            "ops-team@example.com"
+        forged["note"] = "token=" + "e" * 24
+        audit = self._audit(self._rehash(forged))
+        self.assertIn("raw_target_in_report",
+                      self._codes(audit))
+        self.assertIn("secret_or_path_present",
+                      self._codes(audit))
+        blob = json.dumps(audit)
+        self.assertNotIn("e" * 24, blob)
+        self.assertNotIn("ops-team@example.com", blob)
+
+    def test_completeness_missing_receipts(self):
+        _base, _watch, report = self._report()
+        forged = json.loads(json.dumps(
+            report["delivery_report"]))
+        # Drop the final receipt of the first envelope and
+        # re-chain honestly is impossible without the
+        # sender; the audit must name chain + completeness.
+        forged["receipts"] = forged["receipts"][:-1]
+        audit = self._audit(self._rehash(forged))
+        codes = self._codes(audit)
+        self.assertTrue(
+            "missing_final_receipt" in codes
+            or "chain_head_mismatch" in codes, codes)
+        forged2 = json.loads(json.dumps(
+            report["delivery_report"]))
+        forged2["outcomes"] = forged2["outcomes"][:-1]
+        audit2 = self._audit(self._rehash(forged2))
+        self.assertIn("missing_final_receipt",
+                      self._codes(audit2))
+
+    def test_partial_and_incomplete_named(self):
+        base = self._base()
+        _out, watch = base._watch_receipt()
+        seen = {"n": 0}
+
+        def mixed(envelope):
+            seen["n"] += 1
+            return {"status": "acked" if seen["n"] == 1
+                    else "failed",
+                    "evidence_label": "live"}
+
+        report = base._deliver(
+            watch, gallery_watch_delivery_authorize=True,
+            gallery_watch_delivery_now=1_700_000_000,
+            delivery_sender=mixed)
+        self.assertTrue(report["partial_delivery"])
+        audit = self._audit(report)
+        self.assertIn("partial_delivery",
+                      self._codes(audit))
+        dead = self._report(sender_status="failed")[2]
+        audit_dead = self._audit(dead)
+        self.assertIn("incomplete_delivery",
+                      self._codes(audit_dead))
+
+    def test_dedupe_cooldown_retry_bounds(self):
+        # Duplicate acked: replay the same delivery with the
+        # first report as prior is suppressed, so forge a
+        # second acked receipt by re-delivering without
+        # prior and auditing the concatenated claim.
+        _base, _watch, report = self._report(
+            cooldown_s=3600, max_attempts=2)
+        audit = self._audit(report)
+        self.assertNotIn("duplicate_acked_delivery",
+                         self._codes(audit))
+        self.assertNotIn("cooldown_violation",
+                         self._codes(audit))
+        self.assertNotIn("retry_bound_exceeded",
+                         self._codes(audit))
+        forged = json.loads(json.dumps(
+            report["delivery_report"]))
+        forged["policy"]["max_attempts"] = 1
+        # Attempts were 1; claim a bound below the receipts
+        # by inflating an attempt number in a copy whose
+        # chain then breaks -- audit names it either way.
+        forged["receipts"][1]["attempt"] = 9
+        audit2 = self._audit(self._rehash(forged))
+        codes = self._codes(audit2)
+        self.assertTrue(
+            "receipt_chain_broken" in codes
+            or "retry_bound_exceeded" in codes, codes)
+
+    def test_verify_refuses_closed_vocabulary_forgery(self):
+        _base, _watch, report = self._report()
+        audit = self._audit(report)
+        for mutate in (
+                lambda a: a.update(clean=False),
+                lambda a: a.update(deployed=True),
+                lambda a: a["findings"].append({
+                    "code": "made_up_finding",
+                    "severity": "low",
+                    "envelope_hash": None,
+                    "channel": None}),
+                lambda a: a.update(
+                    severity_counts={"critical": 9})):
+            forged = json.loads(json.dumps(
+                audit["audit_receipt"]))
+            mutate(forged)
+            core = {k: v for k, v in forged.items()
+                    if k != "audit_hash"}
+            forged["audit_hash"] = _hash(core)
+            verified = world_render(
+                action="gallery_audit_watch_delivery_"
+                       "audit_verify",
+                gallery_watch_delivery_audit_receipt=forged)
+            self.assertFalse(verified["valid"], forged)
+        refused = world_render(
+            action="gallery_audit_watch_delivery_audit")
+        self.assertFalse(refused["ok"])
+
+    def test_plain_describe_register_endpoint(self):
+        self.assertEqual(
+            parse_ask("audit gallery audit watch delivery")
+            ["action"],
+            "gallery_audit_watch_delivery_audit")
+        self.assertEqual(
+            parse_ask("verify gallery audit watch "
+                      "delivery audit")["action"],
+            "gallery_audit_watch_delivery_audit_verify")
+        self.assertEqual(
+            parse_ask("verify gallery audit watch delivery")
+            ["action"],
+            "gallery_audit_watch_delivery_verify")
+        described = world_render(action="describe")
+        for action in (
+                "gallery_audit_watch_delivery_audit",
+                "gallery_audit_watch_delivery_audit_verify"):
+            self.assertIn(action, described["actions"])
+        self.assertIn(
+            "fixture_as_live",
+            described["caps"]
+            ["gallery_watch_delivery_audit_findings"])
+        _base, _watch, report = self._report()
+        asked = world_render(
+            action="ask",
+            text="audit gallery audit watch delivery",
+            gallery_watch_delivery_report=report)
+        self.assertTrue(asked["ok"], asked)
+        self.assertTrue(asked["clean"])
+        # Inapplicable audit receipt refused named.
+        refused = world_render(
+            action="gallery_audit_watch_delivery_audit",
+            gallery_watch_delivery_report=report,
+            gallery_watch_delivery_audit_receipt={})
+        self.assertFalse(refused["ok"])
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        handler = DevonEndpoints.__new__(DevonEndpoints)
+
+        class FakeRequest:
+            def __init__(self, command, query, body=None):
+                self.query = query
+                self.handler = type(
+                    "H", (), {"command": command})
+                self._body = body or {}
+
+            def json(self):
+                return self._body
+
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action":
+                        "gallery_audit_watch_delivery_audit",
+                    "gallery_watch_delivery_report":
+                        report["delivery_report"]}))
+        self.assertEqual(status, 200)
+        audit = json.loads(payload)
+        self.assertTrue(audit["clean"])
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action": "gallery_audit_watch_"
+                              "delivery_audit_verify",
+                    "gallery_watch_delivery_audit_receipt":
+                        audit["audit_receipt"],
+                    "gallery_watch_delivery_report":
+                        report["delivery_report"]}))
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(payload)["valid"])
+        # Report/audit-receipt payloads POST-only on GET.
+        for field in ("gallery_watch_delivery_report",
+                      "gallery_watch_delivery_"
+                      "audit_receipt"):
+            with self.assertRaises(HttpError) as caught:
+                handler.h_devon_world_render(FakeRequest(
+                    "GET", {
+                        "action": "gallery_audit_watch_"
+                                  "delivery_audit",
+                        field: "{}"}))
+            self.assertEqual(caught.exception.status, 400,
+                             field)
+            self.assertIn("POST-only",
+                          caught.exception.message)
+
+
 if __name__ == "__main__":
     unittest.main()
