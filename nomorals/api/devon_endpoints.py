@@ -529,6 +529,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/scam", "devon_scam"),
     ("GET", "/v1/devon/breach", "devon_breach"),
     ("POST", "/v1/devon/breach", "devon_breach"),
+    ("GET", "/v1/devon/union-catalog", "devon_union_catalog"),
+    ("POST", "/v1/devon/union-catalog", "devon_union_catalog"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -730,6 +732,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/scam": "Scam assess/listing/url/urls + reads (JSON {action, text, url, kind, evidence, threshold_mode, link_mode, query, review_at, suspicious_at, overlap_at, max_text_chars, max_urls, max_reasons, limit, offset}; content-bearing actions POST-only so a message or link never rides a query string, listing delegates to property checks, link_mode=feeds runs the live feed ladder, caps 0 = unlimited, hostless link 404, organ failure 502, assessed text/links never echoed)",
     "GET /v1/devon/breach": "Breach status/home/actions/sources reads paged (?action=sources&query=password&limit=2&offset=2 | ?action=status; catalogue + counts only, never addresses, reads create nothing, password checks are k-anonymity and account checks ride HaveIBeenPwned v3, provenance named)",
     "POST /v1/devon/breach": "Breach watched/seen/password/account/watch_add/watch_remove/check + reads (JSON {action, password, target, address, query, limit, offset}; content-bearing actions POST-only so an address or password never rides a query string, HIBP key is server-side NM_OSINT_HIBP_KEY only never a body field, unwatched 404, already-watched 403, no key/home 503, organ failure 502, password/prefix/key never echoed)",
+    "GET /v1/devon/union-catalog": "Union-catalogue status/home/actions/sources/works/work/holdings/merges reads paged (?action=works&limit=2&offset=2 | ?action=sources&query=open | ?action=work&work_id=work:isbn:9780141439518; one merged record per work over the owner's library then Open Library/Internet Archive/Project Gutenberg, every holding carries source + health and dead holdings stay listed, reads create nothing, unknown work 404, provenance named)",
+    "POST /v1/devon/union-catalog": "Union-catalogue find/refresh/export/unmerge/add_source + reads (JSON {action, query, work_id, merged_id, source_id, label, licence, legal_basis, health_url, path, live, limit, offset}; writes/content POST-only so a title, export path or source row never rides a query string, find ingests live answers and pages with a probe row, export confined to the home, duplicate/no-legal-basis source or home escape 403, unknown work/merge 404, unwritable store 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -7672,6 +7676,105 @@ class DevonEndpoints:
                                 or "breach_failed"),
                             str(out.get("error")
                                 or "breach failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_union_catalog(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 196: composed union-catalogue query; GET reads
+        # only (status/home/actions/sources/works/work/holdings/
+        # merges — the stored merged records and source table),
+        # find/refresh/export/unmerge/add_source POST-only so a
+        # title, export path or source row never rides a query
+        # string. The home is NM_HOME, the same store the brain
+        # union_catalog tool and the plain-words hook drive;
+        # reads create nothing and validation runs before the
+        # store or any live leg is touched.
+        from types import SimpleNamespace
+
+        from nomorals.tools.union_catalog import (
+            union_catalog_is_write, union_catalog_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "work_id", "id", "merged_id",
+                   "source_id", "label", "licence", "legal_basis",
+                   "health_url", "path", "live", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and union_catalog_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"union-catalog {action} is POST-only")
+        if not is_post:
+            for name_ in ("merged_id", "source_id", "label",
+                          "licence", "legal_basis", "health_url",
+                          "path", "live"):
+                if name_ in src:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} is POST-only and never rides "
+                        "a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+        for name_ in ("query", "work_id", "merged_id", "source_id",
+                      "label", "licence", "legal_basis",
+                      "health_url", "path"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        if src.get("id") is not None:
+            if not isinstance(src.get("id"), str):
+                raise HttpError(400, "bad_input",
+                                "id must be a string")
+            if fields["work_id"] or fields["source_id"]:
+                raise HttpError(
+                    400, "bad_input",
+                    "give id or work_id/source_id, not both")
+            if action == "add_source":
+                fields["source_id"] = src["id"]
+            else:
+                fields["work_id"] = src["id"]
+        if "live" in src:
+            fields["live"] = src.get("live")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(
+            settings=SimpleNamespace(home=home))
+        out = union_catalog_query(action=action, home=home,
+                                  context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "union_catalog_failed"),
+                            str(out.get("error")
+                                or "union catalogue failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

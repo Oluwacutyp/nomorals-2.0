@@ -40,6 +40,14 @@ identifiers. Bulk export is the standardised container shape: one
 compression rides along only when the ``zstandard`` module is actually
 importable on the host, and the receipt says so honestly when it is not.
 
+Wave 196 composes this organ into one validated query surface
+(``nomorals.tools.union_catalog.union_catalog_query``) for endpoint /
+brain / plain-words parity, and root-fixes the garbage-type class:
+non-string fields, char-split author lists, corrupt store shapes
+crashing outside the quarantine, ``live="false"`` fanning out to the
+network, a frozen no-home store path ignoring ``$NM_HOME``, and
+re-registering a source silently overwriting its row.
+
 Health vocabulary follows :mod:`nomorals.agency.sourcehealth`:
 ``live`` / ``dead`` / ``bot-blocked`` / ``unverifiable`` / ``unknown``.
 A dead source's holdings degrade in ranking — they sort last and are
@@ -63,6 +71,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_home
 from ..documents.index import DocumentIndex
 from ..documents.model import Document, Section
 
@@ -161,10 +170,56 @@ _ISBN_RE = re.compile(r"[^0-9xX]")
 _DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$", re.IGNORECASE)
 
 
-def default_store_path(home: str | None = None) -> str:
-    """Durable catalogue path for a home (``<home>/data/...``)."""
-    base = Path(home) if home else Path.home() / ".nomorals"
+def default_store_path(home: str | Path | None = None) -> str:
+    """Durable catalogue path for a home (``<home>/data/...``).
+
+    No home resolves through the home seam (``$NM_HOME``), never a
+    frozen ``~/.nomorals`` that ignores the configured home; a
+    garbage-typed home is a named ValueError, not a crash deep in
+    ``Path``.
+    """
+    if home is not None and not isinstance(home, (str, Path)):
+        raise ValueError(
+            f"home must be a string, got {type(home).__name__}")
+    base = Path(home).expanduser() if home else nm_home()
     return str(base / "data" / "union_catalog.json")
+
+
+def _check_limit(limit: Any) -> int:
+    """A limit exactly: a non-negative int. True used to mean 1, a
+    float crashed the slice, and a string crashed ``max`` — all
+    named here instead."""
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError("limit must be an integer")
+    if limit < 0:
+        raise ValueError(f"limit must be >= 0, got {limit}")
+    return limit
+
+
+def _str_list(value: Any) -> list[str]:
+    """A list of strings from organ/upstream data: a bare string is
+    ONE entry (iterating it char-by-char silently corrupted author
+    lists), a list/tuple keeps its string entries, anything else
+    is empty — never a crash, never invented entries."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        return [v for v in value if isinstance(v, str) and v.strip()]
+    return []
+
+
+def _timestamp(value: Any, field: str) -> float:
+    """A stored timestamp exactly: a finite number. A garbage
+    string used to crash ``from_dict`` outside the corrupt-store
+    quarantine; it is a ValueError the quarantine can catch."""
+    if value is None:
+        return 0.0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} must be a number")
+    out = float(value)
+    if out != out or out in (float("inf"), float("-inf")):
+        raise ValueError(f"{field} must be finite")
+    return out
 
 
 def register_source(source_id: str, *, label: str, licence: str,
@@ -175,9 +230,27 @@ def register_source(source_id: str, *, label: str, licence: str,
     ``legal_basis`` must name why this source may be indexed (``owner``,
     ``open collection``, ``publisher OA`` …). Returns the row.
     """
+    for name, value in (("source_id", source_id), ("label", label),
+                        ("licence", licence),
+                        ("legal_basis", legal_basis),
+                        ("health_url", health_url)):
+        if value is not None and not isinstance(value, str):
+            raise ValueError(
+                f"{name} must be a string, "
+                f"got {type(value).__name__}")
     source_id = (source_id or "").strip().lower()
     if not source_id:
         raise ValueError("register_source needs a source id")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", source_id):
+        raise ValueError(
+            f"source id {source_id!r} must be letters, digits, "
+            "'-' or '_'")
+    if source_id in LAWFUL_SOURCES:
+        # Re-registering used to silently overwrite the existing
+        # row — including the owner's own library row.
+        raise ValueError(
+            f"source {source_id!r} is already registered — "
+            "refusing to overwrite its row")
     if not (legal_basis or "").strip():
         raise ValueError(
             f"refusing source {source_id!r}: no legal basis — "
@@ -197,7 +270,7 @@ def register_source(source_id: str, *, label: str, licence: str,
 
 def _norm_title(title: str) -> str:
     """Title merge key: lowercase, no leading article, punctuation out."""
-    text = (title or "").strip().lower()
+    text = title.strip().lower() if isinstance(title, str) else ""
     text = _ARTICLE_RE.sub("", text)
     text = _NON_ALNUM_RE.sub(" ", text)
     return " ".join(text.split())
@@ -205,7 +278,7 @@ def _norm_title(title: str) -> str:
 
 def _norm_author(author: str) -> str:
     """Author surname, lowercase, punctuation out — the fuzzy-match key."""
-    text = (author or "").strip().lower()
+    text = author.strip().lower() if isinstance(author, str) else ""
     if "," in text:  # "Austen, Jane" → surname first
         text = text.split(",", 1)[0]
     else:
@@ -219,7 +292,8 @@ def _isbn13(isbn: str) -> str:
 
     Returns "" when the value is not an ISBN at all.
     """
-    digits = _ISBN_RE.sub("", (isbn or "").upper())
+    digits = _ISBN_RE.sub(
+        "", isbn.upper() if isinstance(isbn, str) else "")
     if len(digits) == 13 and digits.isdigit():
         return digits
     if len(digits) == 10 and digits[:9].isdigit() and (
@@ -233,7 +307,7 @@ def _isbn13(isbn: str) -> str:
 
 
 def _norm_doi(doi: str) -> str:
-    text = (doi or "").strip().lower()
+    text = doi.strip().lower() if isinstance(doi, str) else ""
     for prefix in ("doi:", "https://doi.org/", "http://doi.org/"):
         if text.startswith(prefix):
             text = text[len(prefix):]
@@ -263,7 +337,9 @@ def _norm_identifiers(identifiers: dict[str, str] | None,
     ISBN/DOI/OCLC written two ways still merges. Unrecognised kinds
     pass through stripped; values that normalise to nothing drop."""
     out: dict[str, str] = {}
-    for kind, value in (identifiers or {}).items():
+    if not isinstance(identifiers, dict):
+        return out
+    for kind, value in identifiers.items():
         kind = str(kind).strip().lower()
         raw = str(value or "").strip()
         if not kind or not raw:
@@ -303,15 +379,18 @@ class Holding:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Holding:
+        if not isinstance(data, dict):
+            raise ValueError("holding record is not an object")
+        health = data.get("health", HEALTH_UNKNOWN)
         return cls(
-            source_id=str(data.get("source_id", "")),
-            source_ref=str(data.get("source_ref", "")),
+            source_id=str(data.get("source_id", "") or ""),
+            source_ref=str(data.get("source_ref", "") or ""),
             format=str(data.get("format", "") or ""),
-            health=str(data.get("health", HEALTH_UNKNOWN) or HEALTH_UNKNOWN),
-            fetched_at=float(data.get("fetched_at", 0.0) or 0.0),
+            health=(health if health in _HEALTH_STATES
+                    else HEALTH_UNKNOWN),
+            fetched_at=_timestamp(data.get("fetched_at"), "fetched_at"),
             title_as_listed=str(data.get("title_as_listed", "") or ""),
-            authors_as_listed=[str(a) for a in
-                               (data.get("authors_as_listed") or [])],
+            authors_as_listed=_str_list(data.get("authors_as_listed")),
         )
 
 
@@ -334,17 +413,23 @@ class WorkRecord:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WorkRecord:
+        if not isinstance(data, dict):
+            raise ValueError("work record is not an object")
+        holdings = data.get("holdings") or []
+        if not isinstance(holdings, list):
+            raise ValueError("work holdings is not a list")
+        identifiers = data.get("identifiers") or {}
+        if not isinstance(identifiers, dict):
+            raise ValueError("work identifiers is not an object")
         return cls(
-            canonical_id=str(data.get("canonical_id", "")),
+            canonical_id=str(data.get("canonical_id", "") or ""),
             title=str(data.get("title", "") or ""),
-            authors=[str(a) for a in (data.get("authors") or [])],
+            authors=_str_list(data.get("authors")),
             identifiers=_norm_identifiers(
-                {str(k): str(v) for k, v in
-                 (data.get("identifiers") or {}).items()}),
-            holdings=[Holding.from_dict(h) for h in
-                      (data.get("holdings") or [])],
-            created_at=float(data.get("created_at", 0.0) or 0.0),
-            updated_at=float(data.get("updated_at", 0.0) or 0.0),
+                {str(k): str(v) for k, v in identifiers.items()}),
+            holdings=[Holding.from_dict(h) for h in holdings],
+            created_at=_timestamp(data.get("created_at"), "created_at"),
+            updated_at=_timestamp(data.get("updated_at"), "updated_at"),
         )
 
     def live_holdings(self) -> list[Holding]:
@@ -372,12 +457,17 @@ class MergeRecord:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MergeRecord:
+        if not isinstance(data, dict):
+            raise ValueError("merge record is not an object")
+        snapshot = data.get("snapshot") or {}
+        if not isinstance(snapshot, dict):
+            raise ValueError("merge snapshot is not an object")
         return cls(
-            canonical_id=str(data.get("canonical_id", "")),
-            merged_id=str(data.get("merged_id", "")),
-            reason=str(data.get("reason", "")),
-            at=float(data.get("at", 0.0) or 0.0),
-            snapshot=dict(data.get("snapshot") or {}),
+            canonical_id=str(data.get("canonical_id", "") or ""),
+            merged_id=str(data.get("merged_id", "") or ""),
+            reason=str(data.get("reason", "") or ""),
+            at=_timestamp(data.get("at"), "at"),
+            snapshot=dict(snapshot),
         )
 
 
@@ -405,7 +495,12 @@ class UnionCatalogStore:
     """
 
     def __init__(self, path: str | Path | None = None) -> None:
-        self.path = Path(path) if path else Path(default_store_path())
+        if path is not None and not isinstance(path, (str, Path)):
+            raise ValueError(
+                f"store path must be a string, "
+                f"got {type(path).__name__}")
+        self.path = (Path(path).expanduser() if path
+                     else Path(default_store_path()))
         self._works: dict[str, WorkRecord] = {}
         self._merges: list[MergeRecord] = []
         self._health: dict[str, dict[str, Any]] = {}
@@ -420,13 +515,21 @@ class UnionCatalogStore:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
                 raise ValueError("catalogue root is not an object")
-            for wid, data in (raw.get("works") or {}).items():
+            works = raw.get("works") or {}
+            merges = raw.get("merges") or []
+            health = raw.get("source_health") or {}
+            if not isinstance(works, dict) \
+                    or not isinstance(merges, list) \
+                    or not isinstance(health, dict) \
+                    or not all(isinstance(v, dict)
+                               for v in health.values()):
+                raise ValueError("catalogue store shape is corrupt")
+            for wid, data in works.items():
                 self._works[str(wid)] = WorkRecord.from_dict(data)
-            self._merges = [MergeRecord.from_dict(m)
-                            for m in (raw.get("merges") or [])]
-            self._health = {str(k): dict(v) for k, v in
-                            (raw.get("source_health") or {}).items()}
-        except (OSError, ValueError, TypeError) as exc:
+            self._merges = [MergeRecord.from_dict(m) for m in merges]
+            self._health = {str(k): dict(v)
+                            for k, v in health.items()}
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
             _log.warning("union catalogue corrupt at %s: %s — "
                          "quarantining and re-seeding", self.path, exc)
             try:
@@ -502,8 +605,12 @@ class UnionCatalogStore:
             row["fail_count"] = 0
             row["last_error"] = ""
         else:
-            row["fail_count"] = int(row.get("fail_count", 0) or 0) + 1
-            row["last_error"] = error
+            try:
+                fails = int(row.get("fail_count", 0) or 0)
+            except (TypeError, ValueError):
+                fails = 0
+            row["fail_count"] = fails + 1
+            row["last_error"] = str(error or "")
         self._health[source_id] = row
 
 
@@ -554,39 +661,45 @@ def search_openlibrary(query: str, *, limit: int = 5,
                        fetcher: Callable[..., Any] | None = None
                        ) -> tuple[list[Candidate], str, str]:
     """Open Library search API: public-domain + open ebooks, keyless."""
-    query = (query or "").strip()
+    if not isinstance(query, str):
+        raise ValueError("query must be a string")
+    limit = _check_limit(limit)
+    query = query.strip()
     if not query:
         return [], HEALTH_UNKNOWN, ""
     url = _OPENLIBRARY_SEARCH.format(
-        q=urllib.parse.quote_plus(query), n=max(limit, 0))
+        q=urllib.parse.quote_plus(query), n=limit)
     data = _fetch_json(url, fetcher)
     status, error = _classify_fetch(data)
     out: list[Candidate] = []
-    for doc in (data.get("docs") or []):
+    docs = data.get("docs")
+    for doc in docs if isinstance(docs, list) else []:
+        if not isinstance(doc, dict):
+            continue
         title = str(doc.get("title", "") or "").strip()
         key = str(doc.get("key", "") or "").strip()
         if not title or not key.startswith("/works/"):
             continue
         identifiers: dict[str, str] = {"openlibrary": key}
-        for raw_isbn in (doc.get("isbn") or []):
+        for raw_isbn in _str_list(doc.get("isbn")):
             isbn13 = _isbn13(str(raw_isbn))
             if isbn13:
                 identifiers["isbn"] = isbn13
                 break
-        for raw_oclc in (doc.get("oclc") or []):
+        for raw_oclc in _str_list(doc.get("oclc")):
             oclc = _norm_oclc(str(raw_oclc))
             if oclc:
                 identifiers["oclc"] = oclc
                 break
         out.append(Candidate(
             title=title,
-            authors=[str(a) for a in (doc.get("author_name") or [])],
+            authors=_str_list(doc.get("author_name")),
             identifiers=identifiers,
             source_id="openlibrary",
             source_ref=f"https://openlibrary.org{key}",
             format="ebook",
         ))
-        if len(out) >= max(limit, 0):
+        if len(out) >= limit:
             break
     return out, status, error
 
@@ -595,20 +708,27 @@ def search_archiveorg(query: str, *, limit: int = 5,
                       fetcher: Callable[..., Any] | None = None
                       ) -> tuple[list[Candidate], str, str]:
     """Archive.org advanced search: identifier + title, keyless JSON."""
-    query = (query or "").strip()
+    if not isinstance(query, str):
+        raise ValueError("query must be a string")
+    limit = _check_limit(limit)
+    query = query.strip()
     if not query:
         return [], HEALTH_UNKNOWN, ""
     url = _ARCHIVE_SEARCH.format(
-        q=urllib.parse.quote_plus(query), n=max(limit, 0))
+        q=urllib.parse.quote_plus(query), n=limit)
     data = _fetch_json(url, fetcher)
     status, error = _classify_fetch(data)
     out: list[Candidate] = []
-    for doc in ((data.get("response") or {}).get("docs") or []):
+    response = data.get("response")
+    docs = response.get("docs") if isinstance(response, dict) else []
+    for doc in docs if isinstance(docs, list) else []:
+        if not isinstance(doc, dict):
+            continue
         ident = str(doc.get("identifier", "") or "").strip()
         title = str(doc.get("title", "") or "").strip()
         if not ident or not title:
             continue
-        creator = str(doc.get("creator", "") or "").strip()
+        creator = ", ".join(_str_list(doc.get("creator")))
         out.append(Candidate(
             title=title,
             authors=[creator] if creator else [],
@@ -617,7 +737,7 @@ def search_archiveorg(query: str, *, limit: int = 5,
             source_ref=f"https://archive.org/details/{ident}",
             format="ebook (Archive.org)",
         ))
-        if len(out) >= max(limit, 0):
+        if len(out) >= limit:
             break
     return out, status, error
 
@@ -625,7 +745,8 @@ def search_archiveorg(query: str, *, limit: int = 5,
 def _gutenberg_formats(formats: dict[str, Any]) -> str:
     """Friendly format label for a Gutendex formats map."""
     labels = []
-    keys = list((formats or {}).keys())
+    keys = (list(formats.keys()) if isinstance(formats, dict)
+            else [])
     for prefix, label in (
             ("application/epub+zip", "EPUB"),
             ("text/plain", "Plain text"),
@@ -641,22 +762,36 @@ def search_gutenberg(query: str, *, limit: int = 5,
                      fetcher: Callable[..., Any] | None = None
                      ) -> tuple[list[Candidate], str, str]:
     """Project Gutenberg via Gutendex: public domain, keyless JSON."""
-    query = (query or "").strip()
+    if not isinstance(query, str):
+        raise ValueError("query must be a string")
+    limit = _check_limit(limit)
+    query = query.strip()
     if not query:
         return [], HEALTH_UNKNOWN, ""
     url = _GUTENDEX_SEARCH.format(
-        q=urllib.parse.quote_plus(query), n=max(limit, 0))
+        q=urllib.parse.quote_plus(query), n=limit)
     data = _fetch_json(url, fetcher)
     status, error = _classify_fetch(data)
     out: list[Candidate] = []
-    for book in (data.get("results") or []):
+    results = data.get("results")
+    for book in results if isinstance(results, list) else []:
+        if not isinstance(book, dict):
+            continue
         title = str(book.get("title", "") or "").strip()
         book_id = book.get("id")
-        if not title or book_id is None:
+        if not title or book_id is None \
+                or isinstance(book_id, bool) \
+                or not isinstance(book_id, (int, str)):
             continue
+        raw_authors = book.get("authors")
         authors = [str(a.get("name", "") or "").strip()
-                   for a in (book.get("authors") or [])
-                   if str(a.get("name", "") or "").strip()]
+                   for a in (raw_authors
+                             if isinstance(raw_authors, list)
+                             else [])
+                   if isinstance(a, dict)
+                   and str(a.get("name", "") or "").strip()]
+        authors += [a for a in _str_list(raw_authors)
+                    if a not in authors]
         out.append(Candidate(
             title=title,
             authors=authors,
@@ -665,7 +800,7 @@ def search_gutenberg(query: str, *, limit: int = 5,
             source_ref=f"https://www.gutenberg.org/ebooks/{book_id}",
             format=_gutenberg_formats(book.get("formats") or {}),
         ))
-        if len(out) >= max(limit, 0):
+        if len(out) >= limit:
             break
     return out, status, error
 
@@ -696,7 +831,10 @@ class UnionCatalog:
                  store: UnionCatalogStore | None = None,
                  library: Any = None,
                  fetcher: Callable[..., Any] | None = None) -> None:
-        self.home = home
+        if home is not None and not isinstance(home, (str, Path)):
+            raise ValueError(
+                f"home must be a string, got {type(home).__name__}")
+        self.home = str(home) if home else None
         self.store = store or UnionCatalogStore(default_store_path(home))
         self._library = library
         self._fetcher = fetcher
@@ -819,6 +957,29 @@ class UnionCatalog:
         already exists (same source + ref) is not duplicated. Returns
         ``{created, merged, holdings_added}``.
         """
+        if not isinstance(source_id, str) or not source_id.strip():
+            raise ValueError("ingest needs a source id")
+        source_id = source_id.strip()
+        if health not in _HEALTH_STATES:
+            raise ValueError(
+                f"health must be one of {', '.join(_HEALTH_STATES)}")
+        if not isinstance(candidates, (list, tuple)):
+            raise ValueError("candidates must be a list")
+        for cand in candidates:
+            if not isinstance(cand, Candidate):
+                raise ValueError(
+                    "candidates must be Candidate records, got "
+                    f"{type(cand).__name__}")
+            if not isinstance(cand.title, str):
+                raise ValueError("candidate title must be a string")
+            cand.authors = _str_list(cand.authors)
+            if not isinstance(cand.identifiers, dict):
+                raise ValueError(
+                    "candidate identifiers must be an object")
+            for name in ("source_ref", "format"):
+                if not isinstance(getattr(cand, name), str):
+                    raise ValueError(
+                        f"candidate {name} must be a string")
         created = merged = holdings_added = 0
         now = time.time()
         for cand in candidates:
@@ -902,6 +1063,9 @@ class UnionCatalog:
         reinstated work keeps its own holdings, and the surviving work
         keeps everything else.
         """
+        if not isinstance(canonical_id, str) \
+                or not isinstance(merged_id, str):
+            return False
         merge = next(
             (m for m in self.store.merges()
              if m.canonical_id == canonical_id and m.merged_id == merged_id),
@@ -942,7 +1106,9 @@ class UnionCatalog:
         if not tokens:
             return []
         out: list[Candidate] = []
-        for book in books or []:
+        for book in books if isinstance(books, (list, tuple)) else []:
+            if not isinstance(book, dict):
+                continue
             title = str(book.get("title", "") or "").strip()
             author = str(book.get("author", "") or "").strip()
             hay = _norm_title(title) + " " + _norm_author(author)
@@ -987,7 +1153,14 @@ class UnionCatalog:
         Returns ranked works: live holdings first, dead holdings last —
         degraded, never silently dropped.
         """
-        query = (query or "").strip()
+        if not isinstance(query, str):
+            raise ValueError("query must be a string")
+        if not isinstance(live, bool):
+            # live="false" is truthy — it used to fan out to the
+            # network when the caller said no.
+            raise ValueError("live must be a boolean")
+        limit = _check_limit(limit)
+        query = query.strip()
         if not query:
             return []
         seen: dict[str, WorkRecord] = {}
@@ -1013,15 +1186,18 @@ class UnionCatalog:
         ranked = sorted(seen.values(),
                         key=lambda w: (-w.rank_score(),
                                        -len(w.holdings), w.title.lower()))
-        return ranked[:max(limit, 0)]
+        return ranked[:limit]
 
     def get(self, canonical_id: str) -> WorkRecord | None:
+        if not isinstance(canonical_id, str):
+            return None
         return self.store.get(canonical_id)
 
     def list_works(self, *, limit: int = 20) -> list[WorkRecord]:
+        limit = _check_limit(limit)
         works = sorted(self.store.list(),
                        key=lambda w: (-w.rank_score(), w.title.lower()))
-        return works[:max(limit, 0)]
+        return works[:limit]
 
     # -- health ------------------------------------------------------------------
 
@@ -1042,7 +1218,13 @@ class UnionCatalog:
             try:
                 if prober is not None:
                     probe = prober(source_id)
-                    hits = int(probe.get("hits", 0) or 0)
+                    if not isinstance(probe, dict):
+                        raise ValueError("prober must return an object")
+                    raw_hits = probe.get("hits", 0)
+                    if isinstance(raw_hits, bool) or not isinstance(
+                            raw_hits, int):
+                        raise ValueError("probe hits must be an integer")
+                    hits = raw_hits
                     status = (HEALTH_LIVE if hits > 0 else HEALTH_DEAD)
                     error = str(probe.get("error", "") or "")
                 elif leg is not None:
@@ -1067,8 +1249,10 @@ class UnionCatalog:
             "merges": len(self.store.merges()),
             "sources": {
                 sid: {
-                    "label": row.get("label", sid),
-                    "licence": row.get("licence", ""),
+                    "label": (row.get("label", sid)
+                              if isinstance(row, dict) else sid),
+                    "licence": (row.get("licence", "")
+                                if isinstance(row, dict) else ""),
                     "health": (self.store.health(sid).get("status")
                                or HEALTH_UNKNOWN),
                 }
@@ -1087,7 +1271,12 @@ class UnionCatalog:
         so — the container is still the standard shape, and a host
         with zstandard gets the ``.zst`` beside it.
         """
-        path = Path(path)
+        if not isinstance(path, (str, Path)) or not str(path).strip():
+            raise ValueError("export needs a file path")
+        path = Path(path).expanduser()
+        if path.is_dir():
+            raise ValueError(
+                f"export path is a directory, not a file: {path}")
         path.parent.mkdir(parents=True, exist_ok=True)
         works = sorted(self.store.list(), key=lambda w: w.canonical_id)
         lines = [json.dumps(w.to_dict(), sort_keys=True) for w in works]
@@ -1102,7 +1291,7 @@ class UnionCatalog:
             zpath.write_bytes(cctx.compress(
                 ("\n".join(lines) + "\n").encode("utf-8")))
             compressed = str(zpath)
-        except ImportError:
+        except Exception:  # noqa: BLE001 — plain .jsonl already landed
             compressed = None
         return {
             "path": str(path),
@@ -1142,7 +1331,9 @@ def parse_catalog_request(text: str) -> dict[str, str] | None:
     "find me ..." with no book cue is not a catalogue ask: "find me a
     restaurant" must never land here.
     """
-    text = (text or "").strip()
+    if not isinstance(text, str):
+        return None
+    text = text.strip()
     if not text or text.startswith("/"):
         return None
     for pattern in _CATALOG_PATTERNS:
@@ -1174,6 +1365,8 @@ def _holding_line(holding: Holding) -> str:
 
 def format_work(work: WorkRecord) -> str:
     """One work with its holdings and their liveness, dead ones included."""
+    if not isinstance(work, WorkRecord):
+        raise ValueError("work must be a WorkRecord")
     authors = ", ".join(work.authors) if work.authors else "unknown author"
     lines = [f"{work.title} — {authors}"]
     identifiers = work.identifiers
@@ -1192,6 +1385,11 @@ def format_work(work: WorkRecord) -> str:
 
 def format_catalog_reply(query: str, works: list[WorkRecord]) -> str:
     """The NL answer: which sources hold it, and which are alive now."""
+    if not isinstance(query, str):
+        raise ValueError("query must be a string")
+    if not isinstance(works, (list, tuple)) or not all(
+            isinstance(w, WorkRecord) for w in works):
+        raise ValueError("works must be WorkRecord records")
     if not works:
         return (
             f"I couldn't find {query!r} in your library or the open "
