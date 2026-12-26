@@ -97,3 +97,19 @@ home — no credentials, no network.
   label-aware: pending/denied/permission count as neither success
   nor failure. Force-promotion records as `permission`, never
   success; refused force records as `denied`.
+
+## Parity surface (wave 264)
+
+`GET/POST /v1/devon/self-improvement`,
+`python -m nomorals.self_improvement <action>` and plain
+`self improvement <verb>` delegate to
+`nomorals.self_improvement.query` — catalog reads paged and
+create-nothing (counts only), scoped reads/writes POST-only
+behind tenant+owner, garbage/`"false"`/falsy-zero types named
+(workers 0 / brief timeout 0 = unlimited), deep-eval without a
+responder honest UNVERIFIED, symlinked/corrupt metrics store
+refused/unavailable and never emptied (scoped `store` names the
+damage). The department brain tool delegates query reads only.
+
+Tests: `tests/test_self_improvement_query.py` (wave 264) plus
+the wave-5 / wave-14 self-improvement suites.

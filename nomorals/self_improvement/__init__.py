@@ -30,6 +30,11 @@ from .department import (
     self_proof,
     verification_summary,
 )
+from .query import (
+    format_self_improvement_query,
+    self_improvement_is_write,
+    self_improvement_query,
+)
 from .pipeline import (
     PIPELINE_STEPS,
     AutomaticTrainingJob,
@@ -60,4 +65,7 @@ __all__ = [
     "self_improvement_health",
     "self_proof",
     "verification_summary",
+    "format_self_improvement_query",
+    "self_improvement_is_write",
+    "self_improvement_query",
 ]

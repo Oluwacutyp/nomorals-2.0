@@ -217,7 +217,8 @@ def _metrics_path() -> Path:
 
         return nm_path("self_improvement", "department-metrics.json")
     except Exception:  # noqa: BLE001 - standalone fallback
-        home = Path(os.environ.get("NM_HOME") or "~/.nomorals")
+        home = Path((os.environ.get("NM_HOME") or "").strip()
+                    or "~/.nomorals")
         return (home.expanduser() / "self_improvement"
                 / "department-metrics.json")
 
@@ -229,6 +230,10 @@ def _load_metrics_locked() -> None:
     path = _metrics_path()
     if _metrics_loaded_from == str(path):
         return
+    if _metrics_loaded_from:
+        # A different home is a different ledger: never carry one
+        # home's counters into another home's snapshot.
+        _metrics.clear()
     _metrics_loaded_from = str(path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -306,6 +311,8 @@ def record_outcome(department: str, action: str, success: bool, *,
     ``denied``, the access path; permission/force alone is never
     success).  Fail-open — learning never breaks training.
     """
+    if not isinstance(success, bool):
+        raise TypeError("success must be a boolean")
     _count(action, success, latency_ms,
            error="" if success else detail, status=status)
     if _suppressed.get():
@@ -354,6 +361,9 @@ def learning_stats() -> dict[str, Any]:
 
 def evolution_targets(limit: int = 10) -> list[dict[str, Any]]:
     """This department's evolution targets from the shared contract."""
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 0:
+        raise TypeError("limit must be an integer at least 0")
     try:
         from ..core.department_learning import evolution_targets as _targets
 
@@ -622,7 +632,9 @@ def evolution_brief(context_or_db: Any = None, *,
     evidence.  A missing source is reported, never invented.
     """
     started = time.perf_counter()
-    limit = max(0, int(limit))
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 0:
+        raise TypeError("limit must be an integer at least 0")
     sources: dict[str, Callable[[], dict[str, Any]]] = {
         "failure_digest": lambda: _failure_digest_source(
             context_or_db, limit),
