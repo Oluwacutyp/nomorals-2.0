@@ -252,6 +252,53 @@ class WeatherDoorTests(unittest.TestCase):
         self.assertIn("bar", out["error"])
         self.assertIn("foo", out["error"])
 
+    def test_huge_days_refuse_not_crash(self):
+        # Regression: a digit string past the int-string
+        # conversion limit raised ValueError out of the handler
+        # instead of refusing structured; so did a huge int
+        # (via the refusal's repr) and "²" (isdigit but not
+        # int()-parseable).
+        for bad in ("9" * 10000, "+" + "9" * 10000,
+                    "0" * 5000 + "8", 10 ** 10000, "²"):
+            with self.subTest(days=str(type(bad))):
+                out = self.tool("forecast", place="Lagos",
+                                days=bad)
+                self.assertFalse(out["ok"])
+                self.assertEqual(out["error_kind"], "bad_input")
+                self.assertLess(len(out["error"]), 500)
+        self.assertEqual(self.forecast_calls, [])
+        # Shapes that worked before still work exactly.
+        out = self.tool("forecast", place="Lagos", days="007")
+        self.assertTrue(out["ok"])
+        self.assertEqual(len(out["days"]), 7)
+        out = self.tool("forecast", place="Lagos",
+                        days="0" * 5000 + "3")
+        self.assertTrue(out["ok"])
+        self.assertEqual(len(out["days"]), 3)
+
+    def test_huge_garbage_echo_is_bounded(self):
+        # Regression: a 100k-char unknown action (and kin) was
+        # reflected whole in the refusal, twice via error+text.
+        cases = [
+            lambda: self.tool("x" * 100000, place="Lagos"),
+            lambda: self.tool("now", place="Lagos",
+                              **{"k" * 100000: 1}),
+            lambda: self.tool("now", place="Lagos",
+                              **{f"k{i}": 1
+                                 for i in range(5000)}),
+            lambda: self.tool("feed", kinds="k" * 100000),
+            lambda: self.tool("convert",
+                              time="2026-10-02 15:00",
+                              from_tz="Z" * 100000,
+                              to_tz="UTC"),
+        ]
+        for call in cases:
+            out = call()
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["error_kind"], "bad_input")
+            self.assertLess(len(out["error"]), 1000)
+            self.assertLess(len(out["text"]), 1000)
+
     def test_garbage_param_types_refuse(self):
         for kw in ({"place": 123}, {"kinds": 123},
                    {"from_tz": 5}, {"time": ["x"]}):
