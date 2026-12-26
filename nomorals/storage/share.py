@@ -138,7 +138,17 @@ def parse_share_expiry(value: str | None, *, now: float | None = None) -> float 
     ``ValueError`` naming the accepted forms — never a silent
     default.
     """
+    if isinstance(now, bool) or (now is not None and not isinstance(
+            now, (int, float))):
+        raise ValueError("share expiry clock must be a number")
     moment = float(now if now is not None else time.time())
+    if not math.isfinite(moment):
+        raise ValueError("share expiry clock must be finite")
+    if value is not None and not isinstance(value, str):
+        raise ValueError(
+            f"bad share expiry {value!r} — use a duration "
+            "(90s|30m|6h|2d|1w), a weekday (friday), an ISO date "
+            "(2026-12-25), or 'never'")
     text = (value or "").strip().lower()
     if not text:
         return moment + DEFAULT_TTL_S
@@ -146,7 +156,17 @@ def parse_share_expiry(value: str | None, *, now: float | None = None) -> float 
         return None
     match = _EXPIRY_RE.match(text)
     if match:
-        return moment + float(match.group(1)) * _UNIT_S[match.group(2)]
+        seconds = float(match.group(1)) * _UNIT_S[match.group(2)]
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError(
+                f"bad share expiry {value!r} — the expiry must be "
+                "a finite duration in the future, or 'never'")
+        when = moment + seconds
+        if not math.isfinite(when):
+            raise ValueError(
+                f"bad share expiry {value!r} — the expiry must be "
+                "a finite duration in the future, or 'never'")
+        return when
     if text in _WEEKDAYS:
         today = datetime.fromtimestamp(moment).date()
         delta = (_WEEKDAYS[text] - today.weekday()) % 7
@@ -161,7 +181,12 @@ def parse_share_expiry(value: str | None, *, now: float | None = None) -> float 
                           int(match.group(3)))
         except ValueError as exc:
             raise ValueError(f"bad share expiry {value!r}: {exc}") from exc
-        return datetime.combine(target, _time(23, 59, 59)).timestamp()
+        when = datetime.combine(target, _time(23, 59, 59)).timestamp()
+        if when <= moment:
+            raise ValueError(
+                f"bad share expiry {value!r} — that day is already "
+                "past; the expiry must be in the future, or 'never'")
+        return when
     raise ValueError(
         f"bad share expiry {value!r} — use a duration (90s|30m|6h|2d|1w), "
         "a weekday (friday), an ISO date (2026-12-25), or 'never'")
@@ -183,27 +208,34 @@ class ShareRecord:
     expires_at: float | None = None
 
     def __post_init__(self) -> None:
-        if not self.share_id:
+        if not isinstance(self.share_id, str) or not self.share_id:
             raise ValueError("share_id is required")
-        if not self.file_ref.startswith("blob:") or len(self.file_ref) != 69:
+        if not isinstance(self.file_ref, str) \
+                or not self.file_ref.startswith("blob:") \
+                or len(self.file_ref) != 69 \
+                or not re.fullmatch(r"[0-9a-f]{64}", self.file_ref[5:]):
             raise ValueError(f"bad file_ref {self.file_ref!r} — 'blob:<sha256>'")
-        if not self.filename:
+        if not isinstance(self.filename, str) or not self.filename:
             raise ValueError("filename is required")
-        if not _TOKEN_RE.match(self.token or ""):
+        if not isinstance(self.mime, str) or not self.mime:
+            raise ValueError("mime is required")
+        if not isinstance(self.token, str) \
+                or not _TOKEN_RE.match(self.token):
             raise ValueError("token must be 48 lowercase hex chars")
-        if isinstance(self.downloads_left, bool) \
-                or not isinstance(self.downloads_left, int) \
-                or self.downloads_left < 0:
-            raise ValueError("downloads_left must be a whole number >= 0")
-        if isinstance(self.size, bool) or not isinstance(self.size, int) \
-                or self.size < 0:
-            raise ValueError("size must be a whole number >= 0")
-        if self.expires_at is not None and (
-                isinstance(self.expires_at, bool)
-                or not math.isfinite(float(self.expires_at))):
-            raise ValueError("expires_at must be finite or None")
-        if not math.isfinite(float(self.created_at)):
-            raise ValueError("created_at must be finite")
+        for label, count in (("downloads_left", self.downloads_left),
+                             ("downloads_used", self.downloads_used),
+                             ("size", self.size)):
+            if isinstance(count, bool) or not isinstance(count, int) \
+                    or count < 0:
+                raise ValueError(f"{label} must be a whole number >= 0")
+        for label, stamp in (("created_at", self.created_at),
+                             ("expires_at", self.expires_at)):
+            if stamp is None and label == "expires_at":
+                continue
+            if isinstance(stamp, bool) \
+                    or not isinstance(stamp, (int, float)) \
+                    or not math.isfinite(float(stamp)) or stamp < 0:
+                raise ValueError(f"{label} must be finite and >= 0")
 
     @property
     def sha256(self) -> str:
@@ -258,18 +290,28 @@ class ShareRecord:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> ShareRecord:
+        # No silent coercion: a stored row whose counts/timestamps
+        # are bools, floats or strings is corrupt, and the loader
+        # skips it — int(True)==1 / int(1.5)==1 must never quietly
+        # rewrite a download budget.
+        if not isinstance(row, dict):
+            raise ValueError("share row must be an object")
+
+        def _field(name: str, default: Any) -> Any:
+            value = row.get(name)
+            return default if value is None else value
+
         return cls(
-            share_id=str(row["share_id"]),
-            file_ref=str(row["file_ref"]),
-            filename=str(row["filename"]),
-            mime=str(row.get("mime") or "application/octet-stream"),
-            size=int(row.get("size") or 0),
-            token=str(row["token"]),
-            downloads_left=int(row.get("downloads_left") or 0),
-            downloads_used=int(row.get("downloads_used") or 0),
-            created_at=float(row.get("created_at") or 0),
-            expires_at=(float(row["expires_at"])
-                        if row.get("expires_at") is not None else None),
+            share_id=row["share_id"],
+            file_ref=row["file_ref"],
+            filename=row["filename"],
+            mime=_field("mime", "application/octet-stream"),
+            size=_field("size", 0),
+            token=row["token"],
+            downloads_left=_field("downloads_left", 0),
+            downloads_used=_field("downloads_used", 0),
+            created_at=_field("created_at", 0),
+            expires_at=row.get("expires_at"),
         )
 
 
@@ -422,11 +464,15 @@ class ShareStore:
 
     # ── shares ───────────────────────────────────────────────────
     def get(self, share_id: str) -> ShareRecord | None:
+        if not isinstance(share_id, str):
+            return None
         return self.shares.get(share_id)
 
     def by_token(self, token: str) -> ShareRecord | None:
+        if not isinstance(token, str) or not token.isascii():
+            return None
         for rec in self.shares.values():
-            if rec.token == token:
+            if secrets.compare_digest(rec.token, token):
                 return rec
         return None
 
@@ -466,8 +512,11 @@ def mint_share(store: ShareStore, source: str, *,
     link. Never raises for a bad source — it refuses in-band with
     the reason named.
     """
+    if isinstance(now, bool) or (now is not None and not isinstance(
+            now, (int, float))):
+        return {"ok": False, "action": "mint", "error": "bad clock"}
     moment = float(now if now is not None else time.time())
-    if not math.isfinite(moment):
+    if not math.isfinite(moment) or moment < 0:
         return {"ok": False, "action": "mint", "error": "bad clock"}
     if isinstance(downloads, bool) or not isinstance(downloads, int) \
             or downloads < 1:
@@ -480,8 +529,38 @@ def mint_share(store: ShareStore, source: str, *,
             or expires_in_s <= 0):
         return {"ok": False, "action": "mint",
                 "error": "expiry must be a finite duration in the future"}
+    if not isinstance(never, bool):
+        return {"ok": False, "action": "mint",
+                "error": "never must be true or false"}
+    if filename is not None and not isinstance(filename, str):
+        return {"ok": False, "action": "mint",
+                "error": "filename must be a string"}
+    # The deadline is settled before any blob is stored or refcount
+    # bumped: a mint that cannot be recorded must not leak a ref.
+    if never:
+        expires_at = None
+    elif expires_in_s is not None:
+        expires_at = moment + float(expires_in_s)
+    else:
+        expires_at = moment + DEFAULT_TTL_S
+    if expires_at is not None and not math.isfinite(expires_at):
+        return {"ok": False, "action": "mint",
+                "error": "expiry must be a finite duration in the future"}
+    if not isinstance(source, str) or not source.strip():
+        return {"ok": False, "action": "mint",
+                "error": "mint needs a file (path or blob:<sha256>)"}
+    ref = source.strip()
+    path = None
+    if ref.startswith("blob:"):
+        if not re.fullmatch(r"[0-9a-f]{64}", ref[5:]):
+            return {"ok": False, "action": "mint",
+                    "error": "bad blob ref — blob:<64 lowercase hex>"}
+    else:
+        path = Path(ref).expanduser()
+        if not path.is_file():
+            return {"ok": False, "action": "mint",
+                    "error": f"no such file: {ref}"}
     blobs = store.blob_store()
-    ref = (source or "").strip()
     if ref.startswith("blob:"):
         sha = ref[5:]
         info = blobs.info(sha)
@@ -493,10 +572,7 @@ def mint_share(store: ShareStore, source: str, *,
         mime = info.mime
         size = info.size
     else:
-        path = Path(ref).expanduser()
-        if not path.is_file():
-            return {"ok": False, "action": "mint",
-                    "error": f"no such file: {ref}"}
+        assert path is not None
         try:
             info = blobs.put_file(path)
         except Exception as exc:  # noqa: BLE001 - a failed store is a refusal, not a crash
@@ -506,16 +582,12 @@ def mint_share(store: ShareStore, source: str, *,
         name = filename or path.name
         mime = info.mime
         size = info.size
+    # A supplied filename is a display name, never a path.
+    name = Path(str(name)).name.strip()
     if not name:
         name = f"shared-{sha[:12]}"
     if not mime:
         mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    if never:
-        expires_at = None
-    elif expires_in_s is not None:
-        expires_at = moment + expires_in_s
-    else:
-        expires_at = moment + DEFAULT_TTL_S
     rec = ShareRecord(
         share_id=secrets.token_hex(8),
         file_ref=f"blob:{sha}",
@@ -529,10 +601,20 @@ def mint_share(store: ShareStore, source: str, *,
     )
     # Blob bytes were stored outside the lock; the registry mutation
     # is load-mutate-save under thread + file lock with fresh reload.
-    with store._locked():
-        store.shares[rec.share_id] = rec
-        store._log(rec.share_id, "minted")
-        store._save()
+    try:
+        with store._locked():
+            store.shares[rec.share_id] = rec
+            store._log(rec.share_id, "minted")
+            store._save()
+    except Exception as exc:  # noqa: BLE001 - roll the ref back, refuse in-band
+        store.shares.pop(rec.share_id, None)
+        if store.journal and store.journal[-1].get(
+                "share_id") == rec.share_id:
+            store.journal.pop()
+        with contextlib.suppress(Exception):
+            blobs.release(sha, delete_at_zero=True)
+        return {"ok": False, "action": "mint",
+                "error": f"could not record share: {exc}"}
     return {"ok": True, "action": "mint", **rec.metadata()}
 
 
@@ -548,8 +630,12 @@ def serve_share(store: ShareStore, token: str, *,
     record whose bytes are gone from the blob store is killed as
     ``lost`` and answers gone — the record never outlives its file.
     """
+    if isinstance(now, bool) or (now is not None and not isinstance(
+            now, (int, float))) or not math.isfinite(
+            float(now if now is not None else time.time())):
+        return "gone", {"error": "no such share"}
     moment = float(now if now is not None else time.time())
-    token = (token or "").strip()
+    token = token.strip() if isinstance(token, str) else ""
     # Budget decrement is atomic: check + decrement + save under the
     # thread + cross-process lock, starting from a fresh reload — two
     # processes/threads can never spend the same last download.
@@ -586,7 +672,8 @@ def revoke_share(store: ShareStore, share_id: str) -> bool:
     """Revoke a share early (record + blob ref die now). False when
     the id is not a live share."""
     with store._locked():
-        rec = store.get((share_id or "").strip())
+        rec = store.get(share_id.strip()
+                        if isinstance(share_id, str) else "")
         if rec is None:
             return False
         store._kill(rec, "revoked")
@@ -601,7 +688,8 @@ def list_shares(store: ShareStore, *, now: float | None = None,
     moment = float(now if now is not None else time.time())
     out: list[dict[str, Any]] = []
     with store._locked():
-        for rec in sorted(store.shares.values(), key=lambda r: r.created_at):
+        for rec in sorted(store.shares.values(),
+                          key=lambda r: (r.created_at, r.share_id)):
             if not rec.live(now=moment):
                 store._kill(rec, "expired" if rec.expired(now=moment) else "exhausted")
                 continue
