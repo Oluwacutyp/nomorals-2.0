@@ -15,9 +15,9 @@ from nomorals.tools.verification_fabric import (
     EXECUTE_ACTIONS, ProofLedger, chain_receipts, contract_check,
     contract_hash, fuzz_tool, generate_cases, method_gate,
     live_registry_sweep, minimize_case, mutate_contracts,
-    normalize_spec, parse_plain, proof_paydown_plan,
-    proof_paydown_run, resolve_action, resolve_registry,
-    run_cases, safety_class, sweep_registry,
+    normalize_spec, parse_plain, proof_coverage_dashboard,
+    proof_paydown_plan, proof_paydown_run, resolve_action,
+    resolve_registry, run_cases, safety_class, sweep_registry,
     verification_fabric, verify_chain,
 )
 from nomorals.tools.verification_fabric import (
@@ -1754,6 +1754,302 @@ class LiveRegistrySweepTests(unittest.TestCase):
                       " ".join(row["execution_refused"]))
         self.assertEqual(calls, [])
         self.assertEqual(out["summary"]["executed"], 0)
+
+
+class DashboardTests(unittest.TestCase):
+    NOW = "2026-01-03T00:00:00+00:00"
+
+    def _specs(self):
+        return {
+            "live_tool": _spec(
+                name="live_tool", fn=_echo,
+                metadata={"department": "proof",
+                          "graph": {"surfaces": ["brain", "http"]}}),
+            "fixture_tool": _spec(
+                name="fixture_tool", fn=_echo,
+                metadata={"department": "proof",
+                          "verification": {"execute": True},
+                          "graph": {"surfaces": ["brain"]}}),
+            "contract_tool": _spec(name="contract_tool", fn=_echo),
+            "blocked_tool": _spec(
+                name="blocked_tool", capability="fs.write",
+                fn=_echo),
+            "stale_tool": _spec(name="stale_tool", fn=_echo),
+            "missing_tool": _spec(name="missing_tool", fn=_echo),
+        }
+
+    def _book(self, specs):
+        book = ProofLedger()
+        for tool, level, chash, stamp in (
+                ("live_tool", "live",
+                 contract_hash(specs["live_tool"]),
+                 "2026-01-02T00:00:00+00:00"),
+                ("fixture_tool", "fixture",
+                 contract_hash(specs["fixture_tool"]),
+                 "2026-01-02T00:00:00+00:00"),
+                ("contract_tool", "unknown",
+                 contract_hash(specs["contract_tool"]),
+                 "2026-01-02T00:00:00+00:00"),
+                ("stale_tool", "live", "d" * 64,
+                 "2026-01-02T00:00:00+00:00")):
+            book.append(
+                tool=tool, contract_hash=chash, seed=1,
+                proof_level=level,
+                outcome=("contract_only" if level == "unknown"
+                         else "passed"),
+                receipt_hash="a" * 64, recorded_at=stamp)
+        return book
+
+    def test_all_states_and_fixture_never_live(self):
+        specs = self._specs()
+        out = proof_coverage_dashboard(
+            specs, ledger=self._book(specs), max_age_s=604_800,
+            now=self.NOW)
+        self.assertTrue(out["ok"], out)
+        states = {r["tool"]: r["state"] for r in out["rows"]}
+        self.assertEqual(states, {
+            "live_tool": "live", "fixture_tool": "fixture",
+            "contract_tool": "contract_only",
+            "blocked_tool": "blocked", "stale_tool": "stale",
+            "missing_tool": "missing"})
+        self.assertEqual(out["denominator"]["tools"], 6)
+        self.assertEqual(out["coverage"]["live"]["pct"], 16.67)
+        self.assertEqual(out["coverage"]["fixture"]["pct"], 16.67)
+        executed = out["coverage"]["executed_including_fixture"]
+        self.assertEqual(executed["numerator"], 2)
+        self.assertIn("not live coverage", executed["note"])
+        stale = next(r for r in out["rows"]
+                     if r["tool"] == "stale_tool")
+        self.assertEqual(stale["stale_reasons"],
+                         ["contract_hash_changed"])
+        self.assertEqual(stale["proof_level"], "live")
+        self.assertEqual(len(out["dashboard_receipt_sha256"]), 64)
+        again = proof_coverage_dashboard(
+            specs, ledger=self._book(specs), max_age_s=604_800,
+            now=self.NOW)
+        self.assertEqual(again["dashboard_receipt_sha256"],
+                         out["dashboard_receipt_sha256"])
+        self.assertEqual(again["snapshot"], out["snapshot"])
+
+    def test_unknown_denominator_named_pct_null(self):
+        specs = self._specs()
+        out = proof_coverage_dashboard(
+            None, ledger=self._book(specs), now=self.NOW)
+        self.assertIsNone(out["denominator"]["tools"])
+        self.assertIn("unknown", out["denominator"]["note"])
+        for metric in out["coverage"].values():
+            self.assertIsNone(metric["pct"])
+            self.assertIsNone(metric["denominator"])
+        # Evidence rows only; missing/blocked cannot be invented
+        # without a registry denominator.
+        self.assertEqual(out["counts_by_state"]["missing"], 0)
+        self.assertEqual(out["counts_by_state"]["live"], 2)
+
+    def test_partial_denominator_and_orphans_named(self):
+        specs = self._specs()
+        book = self._book(specs)
+        book.append(tool="gone_tool", contract_hash="b" * 64,
+                    seed=1, proof_level="live", outcome="passed",
+                    receipt_hash="a" * 64,
+                    recorded_at="2026-01-02T00:00:00+00:00")
+        out = proof_coverage_dashboard(
+            specs, ledger=book, now=self.NOW,
+            failed_modules=[{"module": "nomorals.tools.broken",
+                             "error": "ImportError: nope"}])
+        self.assertFalse(out["denominator"]["complete"])
+        self.assertTrue(
+            out["denominator"]["unknown_beyond_resolved"])
+        self.assertIn("resolved denominator only",
+                      out["denominator"]["note"])
+        self.assertEqual(out["not_in_denominator"], ["gone_tool"])
+        self.assertEqual(out["denominator"]["tools"], 6)
+
+    def test_breakdowns_department_capability_surface(self):
+        specs = self._specs()
+        out = proof_coverage_dashboard(
+            specs, ledger=self._book(specs), now=self.NOW)
+        dept = out["breakdowns"]["by_department"]
+        self.assertEqual(dept["proof"]["total"], 2)
+        self.assertEqual(dept["proof"]["by_state"]["live"], 1)
+        self.assertEqual(dept["undeclared"]["total"], 4)
+        cap = out["breakdowns"]["by_capability"]
+        self.assertEqual(cap["fs.write"]["by_state"]["blocked"], 1)
+        surface = out["breakdowns"]["by_surface"]
+        self.assertEqual(surface["http"]["total"], 1)
+        self.assertEqual(surface["brain"]["total"], 2)
+        self.assertEqual(surface["undeclared"]["total"], 4)
+
+    def test_trend_hash_bound_and_tamper_refused(self):
+        specs = self._specs()
+        first = proof_coverage_dashboard(
+            specs, ledger=ProofLedger(), now=self.NOW)
+        self.assertFalse(first["trend"]["available"])
+        second = proof_coverage_dashboard(
+            specs, ledger=self._book(specs), now=self.NOW,
+            prior_snapshot=first["snapshot"])
+        trend = second["trend"]
+        self.assertTrue(trend["available"])
+        self.assertEqual(trend["counts_delta"]["live"], 1)
+        self.assertEqual(trend["improved_to_live"], 1)
+        self.assertEqual(trend["live_pct_delta"], 16.67)
+        self.assertFalse(trend["denominator_changed"])
+        tampered = dict(first["snapshot"])
+        tampered["counts_by_state"] = dict(
+            tampered["counts_by_state"], live=99)
+        with self.assertRaises(ValueError):
+            proof_coverage_dashboard(
+                specs, now=self.NOW, prior_snapshot=tampered)
+
+    def test_debt_ordering_cap_and_caps_refuse(self):
+        specs = self._specs()
+        out = proof_coverage_dashboard(
+            specs, ledger=self._book(specs), now=self.NOW, cap=3)
+        queue = out["debt_queue"]
+        self.assertEqual(queue["debt_total"], 5)
+        self.assertEqual(
+            [row["tool"] for row in queue["queue"]],
+            ["stale_tool", "missing_tool", "blocked_tool"])
+        self.assertEqual(queue["truncated"], 2)
+        self.assertEqual(queue["next_offset"], 3)
+        rest = proof_coverage_dashboard(
+            specs, ledger=self._book(specs), now=self.NOW, cap=3,
+            offset=3)
+        self.assertEqual(
+            [row["tool"] for row in rest["debt_queue"]["queue"]],
+            ["contract_tool", "fixture_tool"])
+        fixture_row = rest["debt_queue"]["queue"][1]
+        self.assertEqual(fixture_row["primary_reason"],
+                         "fixture_not_live")
+        self.assertEqual(fixture_row["paydown_route"],
+                         "upgrade_to_live")
+        for kwargs in ({"cap": 0}, {"cap": 257},
+                       {"offset": -1},
+                       {"dashboard_format": "pdf"},
+                       {"max_age_s": -1}):
+            with self.assertRaises(ValueError, msg=str(kwargs)):
+                proof_coverage_dashboard(specs, **kwargs)
+
+    def test_rendering_escaped_deterministic(self):
+        specs = self._specs()
+        specs["evil|<script>"] = _spec(
+            name="evil|<script>", fn=_echo,
+            metadata={"department": "a|b<script>"})
+        book = self._book(specs)
+        for fmt, needle in (("markdown", "evil\\|\\<script\\>"),
+                            ("html", "evil|&lt;script&gt;"),
+                            ("ascii", "evil|<script>")):
+            out = proof_coverage_dashboard(
+                specs, ledger=book, now=self.NOW,
+                dashboard_format=fmt)
+            content = out["rendered"]["content"]
+            self.assertIn(needle, content, fmt)
+            self.assertIn("never counted live", content, fmt)
+            again = proof_coverage_dashboard(
+                specs, ledger=book, now=self.NOW,
+                dashboard_format=fmt)
+            self.assertEqual(again["rendered"]["content"],
+                             content, fmt)
+            self.assertEqual(
+                again["rendered"]["sha256"],
+                out["rendered"]["sha256"], fmt)
+        html_out = proof_coverage_dashboard(
+            specs, ledger=book, now=self.NOW,
+            dashboard_format="html")["rendered"]["content"]
+        self.assertNotIn("<script>", html_out)
+
+    def test_sweep_evidence_and_live_claim_guard(self):
+        specs = self._specs()
+        sweep = sweep_registry(
+            {"fixture_tool": specs["fixture_tool"]}, execute=True,
+            count=2)
+        out = proof_coverage_dashboard(
+            specs, sweep=sweep, now=self.NOW)
+        states = {r["tool"]: r["state"] for r in out["rows"]}
+        self.assertEqual(states["fixture_tool"], "fixture")
+        self.assertEqual(out["evidence"]["sweep"]["rows"], 1)
+        forged = {"provenance": "injected_registry", "rows": [{
+            "tool": "fixture_tool", "outcome": "passed",
+            "executed": True, "proof_level": "live",
+            "contract_hash": contract_hash(
+                specs["fixture_tool"])}]}
+        with self.assertRaises(ValueError):
+            proof_coverage_dashboard(specs, sweep=forged,
+                                     now=self.NOW)
+        unprovenanced = {"rows": [dict(forged["rows"][0])]}
+        with self.assertRaises(ValueError):
+            proof_coverage_dashboard(
+                specs, sweep=unprovenanced, now=self.NOW)
+        exported = self._book(specs).export()
+        out = proof_coverage_dashboard(
+            specs, ledger=exported, now=self.NOW)
+        self.assertEqual(out["counts_by_state"]["live"], 1)
+        exported["entries"][0]["outcome"] = "findings"
+        with self.assertRaises(ValueError):
+            proof_coverage_dashboard(
+                specs, ledger=exported, now=self.NOW)
+
+    def test_age_stale_and_surface_plain_words(self):
+        from nomorals.tools.verification_fabric import READ_ACTIONS
+        specs = self._specs()
+        out = proof_coverage_dashboard(
+            specs, ledger=self._book(specs), max_age_s=3600,
+            now=self.NOW)
+        states = {r["tool"]: r["state"] for r in out["rows"]}
+        self.assertEqual(states["live_tool"], "stale")
+        self.assertEqual(
+            parse_plain("proof coverage dashboard markdown cap 9"),
+            {"action": "dashboard", "seed": 1,
+             "dashboard_format": "markdown", "cap": 9})
+        self.assertEqual(
+            parse_plain("run proof dashboard html")["action"],
+            "dashboard")
+        # B3 normalization: hyphenated/curly forms still read.
+        self.assertEqual(
+            parse_plain("proof-coverage dashboard")["action"],
+            "dashboard")
+        self.assertEqual(
+            parse_plain("don’t run dashboard")["action"],
+            "dashboard")
+        self.assertIn("dashboard", READ_ACTIONS)
+        book = self._book(specs)
+        surface = verification_fabric(
+            "ask", text="proof coverage dashboard ascii",
+            specs=specs, ledger=book, now=self.NOW)
+        self.assertTrue(surface["ok"], surface)
+        self.assertEqual(surface["rendered"]["format"], "ascii")
+        self.assertEqual(book.summary()["entries"], 4)
+        status = verification_fabric("status")
+        self.assertIn("dashboard", status["actions"])
+        self.assertIn("dashboard", status["read_actions"])
+
+    def test_live_surface_dashboard_denominator(self):
+        from nomorals.tools import verification_fabric as fabric
+        calls = []
+        book = ProofLedger()
+        with mock.patch.object(
+                fabric, "_build_live_registry",
+                return_value=_live_registry(calls)):
+            out = verification_fabric(
+                "dashboard", ledger=book, now=self.NOW,
+                dashboard_format="markdown")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(calls, [])
+        self.assertEqual(out["denominator"]["tools"], 6)
+        self.assertEqual(out["denominator"]["source"],
+                         "live_registry_resolution")
+        self.assertFalse(out["denominator"]["complete"])
+        self.assertEqual(
+            out["denominator"]["failed_modules"][0]["module"],
+            "nomorals.tools.broken_mod")
+        states = {r["tool"]: r["state"] for r in out["rows"]}
+        self.assertEqual(states["alpha_echo"], "missing")
+        self.assertEqual(states["epsilon_ghost"], "blocked")
+        self.assertEqual(states["beta_writer"], "blocked")
+        self.assertEqual(out["coverage"]["live"]["pct"], 0.0)
+        self.assertIn("resolved denominator only",
+                      out["rendered"]["content"]
+                      .replace("\\n", " ")
+                      + out["denominator"]["note"])
 
 
 if __name__ == "__main__":

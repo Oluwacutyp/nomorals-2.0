@@ -63,6 +63,16 @@ the live surface. Per-case capability rungs are guarded: a case
 whose declared ``capability_for`` rung is not a local read rung
 is skipped by name, never executed to earn proof, and an
 all-guarded tool earns no proof at all.
+
+The proof coverage dashboard reads that evidence back over an
+explicit registry denominator: per-tool state (live, fixture,
+contract-only, blocked, stale, missing) from the chain-verified
+ledger plus sweep rows, department/capability/surface
+breakdowns, trend against a hash-bound prior snapshot, and the
+top debt queue in paydown order, rendered as deterministic
+escaped markdown/html/ascii. Fixture proof is never counted
+live, and an unknown or partial denominator is named with null
+or resolved-only percentages, never rounded up to the registry.
 """
 
 from __future__ import annotations
@@ -71,6 +81,7 @@ import base64
 import contextlib
 import copy
 import hashlib
+import html
 import inspect
 import json
 import math
@@ -3832,6 +3843,872 @@ def _normalize_plain(text: str) -> str:
     cleaned = re.sub(r"[-\u2010-\u2015\u2212]+", " ", cleaned)
     return " ".join(cleaned.split())
 
+# ------------------------------------------------------------------
+# Proof coverage dashboard: denominator-honest coverage, per-tool
+# proof state, breakdowns, trend, and the top debt queue.
+# ------------------------------------------------------------------
+
+PROOF_STATES = ("live", "fixture", "contract_only", "blocked",
+                "stale", "missing")
+DASHBOARD_FORMATS = ("json", "markdown", "html", "ascii")
+MAX_DASHBOARD_DEBT = 256
+MAX_DASHBOARD_GROUPS = 512
+MAX_DASHBOARD_RENDER_BYTES = 262_144
+MAX_DASHBOARD_TRANSITIONS = 256
+DASHBOARD_SNAPSHOT_FORMAT = (
+    "verification-fabric-proof-dashboard-snapshot/1")
+# Debt ordering extends the paydown ranks (contract changed, then
+# no proof, then age) with the dashboard-only states. Fixture
+# proof is real proof but not live proof, so it is debt last;
+# contract-only eligible tools are one execution from proof.
+_DASHBOARD_DEBT_RANK = {
+    "contract_hash_changed": 0,
+    "findings": 1,
+    "deadline_skipped": 1,
+    "no_proof": 2,
+    "contract_findings": 3,
+    "blocked_ineligible": 3,
+    "unknown_outcome": 3,
+    "age_exceeded": 4,
+    "contract_only_not_executed": 5,
+    "fixture_not_live": 6,
+}
+
+
+def _dashboard_specs(specs: Any) -> dict[str, dict[str, Any]]:
+    if isinstance(specs, dict):
+        spec_list = list(specs.values())
+    else:
+        spec_list = list(specs or [])
+    if len(spec_list) > MAX_SWEEP_TOOLS:
+        raise ValueError(
+            f"dashboard denominator {len(spec_list)} exceeds cap "
+            f"{MAX_SWEEP_TOOLS}; refused, never truncated into a "
+            "smaller denominator")
+    by_name: dict[str, dict[str, Any]] = {}
+    for spec in spec_list:
+        normalized = normalize_spec(spec)
+        if not normalized["name"]:
+            raise ValueError(
+                "dashboard denominator holds an unnamed tool; "
+                "refused, coverage over unnamed tools is fiction")
+        if normalized["name"] in by_name:
+            raise ValueError(
+                f"duplicate tool name {normalized['name']!r} in "
+                "dashboard denominator; refused")
+        by_name[normalized["name"]] = normalized
+    return by_name
+
+
+def _dashboard_ledger(ledger: Any) -> tuple[dict[str, Any], dict]:
+    """Latest entry per tool from a chain-verified ledger.
+
+    Accepts a ProofLedger, its export object, or a raw entry
+    list; every route re-verifies the hash chain, so a tampered
+    or truncated ledger is refused, never dashboarded as proof.
+    """
+    if ledger is None:
+        return {}, {"entries": 0, "head_hash": "genesis",
+                    "chain_valid": True, "source": "none"}
+    if isinstance(ledger, ProofLedger):
+        book = ledger
+        source = "ledger_object"
+    elif isinstance(ledger, dict):
+        book = ProofLedger.from_export(ledger)
+        source = "ledger_export"
+    elif isinstance(ledger, list):
+        book = ProofLedger(ledger)
+        source = "ledger_entries"
+    else:
+        raise ValueError(
+            "dashboard ledger must be a ProofLedger, an export "
+            "object, or an entry list")
+    verified = book.verify()
+    if not verified["chain_valid"]:
+        raise ValueError(
+            "dashboard ledger chain broken at index "
+            f"{verified['broken_at']}: {verified['reason']}; "
+            "refused")
+    summary = book.summary()
+    return book.latest_per_tool(), {
+        "entries": summary["entries"],
+        "head_hash": summary["head_hash"],
+        "chain_valid": True, "source": source,
+        "tools_covered": summary["tools_covered"],
+    }
+
+
+def _dashboard_sweep(sweep: Any) -> tuple[dict[str, Any], dict]:
+    if sweep is None:
+        return {}, {"rows": 0, "provenance": None,
+                    "receipt_sha256": None}
+    if not isinstance(sweep, dict) \
+            or not isinstance(sweep.get("rows"), list):
+        raise ValueError(
+            "dashboard sweep must be a sweep object with a rows "
+            "list")
+    rows_in = sweep["rows"]
+    if len(rows_in) > MAX_SWEEP_TOOLS:
+        raise ValueError(
+            f"dashboard sweep holds {len(rows_in)} rows, cap "
+            f"{MAX_SWEEP_TOOLS}; refused, never truncated")
+    provenance = sweep.get("provenance")
+    by_tool: dict[str, dict[str, Any]] = {}
+    for row in rows_in:
+        if not isinstance(row, dict) \
+                or not str(row.get("tool") or ""):
+            raise ValueError("dashboard sweep row has no tool name")
+        tool = str(row["tool"])
+        if tool in by_tool:
+            raise ValueError(
+                f"duplicate sweep row for {tool!r}; refused, "
+                "one state per tool")
+        level = row.get("proof_level", "unknown")
+        if level not in PROOF_LEVELS:
+            raise ValueError(
+                f"sweep row {tool!r} proof_level {level!r} "
+                "unknown; refused")
+        if level == "live" and provenance != "live_registry":
+            raise ValueError(
+                f"sweep row {tool!r} claims live proof from "
+                f"{provenance!r} provenance; live proof needs "
+                "live_registry provenance, fixture proof is "
+                "never relabeled live, refused")
+        by_tool[tool] = row
+    return by_tool, {
+        "rows": len(by_tool),
+        "provenance": provenance or "caller_supplied_sweep",
+        "receipt_sha256": (sweep.get("live_sweep_receipt_sha256")
+                           or sweep.get("sweep_receipt_sha256")),
+        "action": sweep.get("action"),
+    }
+
+
+def _dashboard_department(spec: dict[str, Any]) -> tuple[str, str]:
+    metadata = spec.get("metadata") or {}
+    for key in ("department", "dept", "category", "group"):
+        value = metadata.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:128], f"metadata.{key}"
+    return "undeclared", "undeclared"
+
+
+def _dashboard_surfaces(spec: dict[str, Any]) -> list[str]:
+    metadata = spec.get("metadata") or {}
+    graph = metadata.get("graph") \
+        if isinstance(metadata.get("graph"), dict) else {}
+    raw = metadata.get("surfaces") or graph.get("surfaces")
+    if isinstance(raw, (list, tuple)):
+        surfaces = sorted({str(s).strip()[:128] for s in raw
+                           if str(s).strip()})
+        if surfaces:
+            return surfaces
+    return ["undeclared"]
+
+
+def _pct(numerator: int, denominator: int | None) -> float | None:
+    if not denominator:
+        return None
+    return round(100.0 * numerator / denominator, 2)
+
+
+def _dashboard_breakdown(rows: list[dict[str, Any]], key: str,
+                         *, multi: bool = False) -> dict[str, Any]:
+    groups: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        names = row[key] if multi else [row[key]]
+        for name in names:
+            group = groups.setdefault(name, {
+                "total": 0,
+                "by_state": {state: 0 for state in PROOF_STATES},
+            })
+            group["total"] += 1
+            group["by_state"][row["state"]] += 1
+    if len(groups) > MAX_DASHBOARD_GROUPS:
+        raise ValueError(
+            f"dashboard {key} breakdown holds {len(groups)} "
+            f"groups, cap {MAX_DASHBOARD_GROUPS}; refused, "
+            "never folded silently")
+    for group in groups.values():
+        group["live_pct"] = _pct(group["by_state"]["live"],
+                                 group["total"])
+        group["executed_pct"] = _pct(
+            group["by_state"]["live"]
+            + group["by_state"]["fixture"], group["total"])
+    return {name: groups[name] for name in sorted(groups)}
+
+
+def _dashboard_snapshot(denominator: dict[str, Any],
+                        counts: dict[str, int],
+                        rows: list[dict[str, Any]]) -> dict[str, Any]:
+    body = {
+        "format": DASHBOARD_SNAPSHOT_FORMAT,
+        "denominator": denominator,
+        "counts_by_state": counts,
+        "tool_states": {row["tool"]: row["state"]
+                        for row in rows},
+    }
+    return {**body, "snapshot_sha256": _sha(body)}
+
+
+def _verify_dashboard_snapshot(prior: Any) -> dict[str, Any]:
+    if not isinstance(prior, dict):
+        raise ValueError("prior dashboard snapshot must be an object")
+    if prior.get("format") != DASHBOARD_SNAPSHOT_FORMAT:
+        raise ValueError(
+            f"prior snapshot format {prior.get('format')!r} != "
+            f"{DASHBOARD_SNAPSHOT_FORMAT!r}; refused")
+    states = prior.get("tool_states")
+    counts = prior.get("counts_by_state")
+    if not isinstance(states, dict) \
+            or len(states) > MAX_SWEEP_TOOLS \
+            or not all(isinstance(k, str) and v in PROOF_STATES
+                       for k, v in states.items()):
+        raise ValueError(
+            "prior snapshot tool_states invalid or over cap; "
+            "refused")
+    if not isinstance(counts, dict) or any(
+            counts.get(state) != sum(
+                1 for value in states.values() if value == state)
+            for state in PROOF_STATES):
+        raise ValueError(
+            "prior snapshot counts do not match its tool states; "
+            "refused")
+    body = {key: prior.get(key) for key in (
+        "format", "denominator", "counts_by_state", "tool_states")}
+    if prior.get("snapshot_sha256") != _sha(body):
+        raise ValueError(
+            "prior snapshot hash mismatch; trend against a "
+            "tampered snapshot is refused")
+    return prior
+
+
+def proof_coverage_dashboard(
+        specs: Any = None, *, ledger: Any = None,
+        sweep: Any = None, prior_snapshot: Any = None,
+        max_age_s: int = 604_800, cap: int = 64, offset: int = 0,
+        dashboard_format: str = "json",
+        now: str | None = None,
+        denominator_source: str | None = None,
+        registry_complete: bool | None = None,
+        failed_modules: Any = None,
+        unresolved_tools: Any = None,
+        registry_fingerprint: str | None = None,
+        ) -> dict[str, Any]:
+    """Proof coverage over an explicit registry denominator.
+
+    Per-tool state precedence (never inflated): fresh executed
+    ``passed`` proof reads ``live`` or ``fixture`` by its own
+    provenance (fixture is never counted live); passed proof
+    whose contract hash moved or whose age exceeds ``max_age_s``
+    reads ``stale``; attempted-and-failed or execution-ineligible
+    tools read ``blocked`` with blockers named; statically
+    checked eligible tools read ``contract_only``; eligible
+    tools with no evidence read ``missing``. With no ``specs``
+    the denominator is unknown by name: evidence rows are shown
+    and every coverage percentage is null, never computed over
+    the evidence subset as if it were the registry. A partial
+    registry (failed modules) percentages over the resolved
+    denominator only and says so. Nothing executes and nothing
+    is appended; the dashboard is a read.
+    """
+    if dashboard_format not in DASHBOARD_FORMATS:
+        raise ValueError(
+            f"dashboard_format must be one of {DASHBOARD_FORMATS}, "
+            f"got {dashboard_format!r}")
+    cap = _bounded_int(cap, "cap", 1, MAX_DASHBOARD_DEBT)
+    offset = _bounded_int(offset, "offset", 0, MAX_SWEEP_TOOLS)
+    max_age_s = _bounded_int(max_age_s, "max_age_s", 0,
+                             MAX_PROOF_AGE_S)
+    moment = _parse_time(now) if now else datetime.now(timezone.utc)
+    latest, ledger_info = _dashboard_ledger(ledger)
+    sweep_rows, sweep_info = _dashboard_sweep(sweep)
+    unresolved = {str(name) for name in (unresolved_tools or [])}
+    failed = None
+    if failed_modules is not None:
+        failed = [{
+            "module": str(entry.get("module", ""))[:200]
+            if isinstance(entry, dict) else str(entry)[:200],
+            "error": str(entry.get("error", ""))[:300]
+            if isinstance(entry, dict) else "",
+        } for entry in list(failed_modules)]
+        if registry_complete is None:
+            registry_complete = not failed
+    if specs is None:
+        by_name: dict[str, dict[str, Any]] = {}
+        universe = sorted(set(latest) | set(sweep_rows))
+        denominator_tools: int | None = None
+        source = denominator_source or "unknown_no_registry_input"
+    else:
+        by_name = _dashboard_specs(specs)
+        universe = sorted(by_name)
+        denominator_tools = len(by_name)
+        source = denominator_source or "injected_specs"
+    fingerprint = registry_fingerprint
+    if fingerprint is None and by_name:
+        fingerprint = _sha([{
+            "tool": name,
+            "contract_hash": contract_hash(by_name[name]),
+        } for name in universe])
+    denominator = {
+        "tools": denominator_tools,
+        "source": source,
+        "complete": registry_complete,
+        "fingerprint_sha256": fingerprint,
+        "failed_modules": failed[:64] if failed is not None else None,
+        "failed_modules_truncated": (
+            max(0, len(failed) - 64) if failed is not None else None),
+        "unresolved_tools": sorted(unresolved)[:64],
+        "unknown_beyond_resolved": bool(failed),
+        "note": (
+            "denominator unknown: no registry input, percentages "
+            "are null and evidence rows are not a registry"
+            if denominator_tools is None else
+            "percentages cover the resolved denominator only; "
+            "failed modules may hold tools this dashboard "
+            "cannot see" if failed else
+            "registry completeness unreported; percentages cover "
+            "the resolved denominator"
+            if registry_complete is None else
+            "denominator is the resolved registry"),
+    }
+    rows: list[dict[str, Any]] = []
+    for tool in universe:
+        spec = by_name.get(tool)
+        entry = latest.get(tool)
+        sweep_row = sweep_rows.get(tool)
+        current_hash = contract_hash(spec) if spec else None
+        blockers: list[str] = []
+        findings: list[str] = []
+        eligible = guarded_eligible = live_eligible = False
+        contract_clean = None
+        if spec is not None:
+            contract = contract_check(spec)
+            contract_clean = contract["contract_clean"]
+            findings = [f["code"] for f in contract["findings"]]
+            safety = safety_class(spec)
+            guarded = safety_class(spec, guarded=True)
+            blockers = list(safety["blockers"])
+            if safety["safe_to_execute"] \
+                    and not callable(spec["fn"]):
+                blockers.append("no callable handler to execute")
+            if findings:
+                blockers.append("contract findings: "
+                                + ",".join(findings))
+            if tool in unresolved:
+                blockers.append(
+                    "handler unresolved in registry resolution")
+            eligible = bool(safety["safe_to_execute"]
+                            and callable(spec["fn"])
+                            and contract_clean
+                            and tool not in unresolved)
+            live_eligible = bool(
+                safety["live_execution_allowed"]
+                and callable(spec["fn"])
+                and contract_clean
+                and tool not in unresolved)
+            guarded_eligible = bool(
+                guarded["safe_to_execute"]
+                and callable(spec["fn"]) and contract_clean
+                and tool not in unresolved)
+        elif sweep_row is not None:
+            blockers = [str(b)[:300] for b in
+                        (sweep_row.get("blockers") or [])][:16]
+            eligible = bool(sweep_row.get("eligible_to_execute"))
+            guarded_eligible = eligible
+            contract_clean = sweep_row.get("contract_clean")
+        # Passed-proof candidates from ledger + sweep evidence.
+        candidates: list[dict[str, Any]] = []
+        if entry is not None \
+                and entry["outcome"] == "passed" \
+                and entry["proof_level"] in ("live", "fixture"):
+            reasons = []
+            if current_hash is not None \
+                    and entry["contract_hash"] != current_hash:
+                reasons.append("contract_hash_changed")
+            age_s = int((moment - _parse_time(
+                entry["recorded_at"])).total_seconds())
+            if age_s < 0:
+                reasons.append("recorded_in_future")
+            if age_s > max_age_s:
+                reasons.append("age_exceeded")
+            candidates.append({
+                "source": "ledger",
+                "proof_level": entry["proof_level"],
+                "stale_reasons": reasons, "age_s": age_s})
+        if sweep_row is not None \
+                and sweep_row.get("outcome") == "passed" \
+                and sweep_row.get("executed") \
+                and sweep_row.get("proof_level") in (
+                    "live", "fixture"):
+            reasons = []
+            row_hash = sweep_row.get("contract_hash")
+            if current_hash is not None and row_hash \
+                    and row_hash != current_hash:
+                reasons.append("contract_hash_changed")
+            candidates.append({
+                "source": "sweep",
+                "proof_level": sweep_row["proof_level"],
+                "stale_reasons": reasons, "age_s": None})
+        fresh = [c for c in candidates if not c["stale_reasons"]]
+        outcomes = [str(x.get("outcome") or "") for x in
+                    (entry, sweep_row) if x is not None]
+        age_s = None
+        if entry is not None:
+            age_s = int((moment - _parse_time(
+                entry["recorded_at"])).total_seconds())
+        if fresh:
+            state = ("live" if any(
+                c["proof_level"] == "live" for c in fresh)
+                else "fixture")
+            proof_level = state
+            primary_reason = (None if state == "live"
+                              else "fixture_not_live")
+            stale_reasons: list[str] = []
+        elif candidates:
+            state = "stale"
+            proof_level = ("live" if any(
+                c["proof_level"] == "live" for c in candidates)
+                else "fixture")
+            stale_reasons = sorted({
+                reason for c in candidates
+                for reason in c["stale_reasons"]})
+            primary_reason = (
+                "contract_hash_changed"
+                if "contract_hash_changed" in stale_reasons
+                else "recorded_in_future"
+                if "recorded_in_future" in stale_reasons
+                else "age_exceeded")
+        elif any(outcome in ("findings", "deadline_skipped",
+                             "contract_findings")
+                 for outcome in outcomes):
+            state, proof_level = "blocked", "unknown"
+            stale_reasons = []
+            primary_reason = next(
+                outcome for outcome in outcomes if outcome in (
+                    "findings", "deadline_skipped",
+                    "contract_findings"))
+        elif outcomes and any(
+                outcome not in ("contract_only",)
+                for outcome in outcomes):
+            state, proof_level = "blocked", "unknown"
+            stale_reasons = []
+            primary_reason = "unknown_outcome"
+            blockers = blockers + [
+                f"unrecognized proof outcome {outcome!r}; "
+                "never counted as proof"
+                for outcome in outcomes
+                if outcome not in ("contract_only",)]
+        elif blockers:
+            state, proof_level = "blocked", "unknown"
+            stale_reasons = []
+            primary_reason = ("contract_findings" if findings
+                              else "blocked_ineligible")
+        elif outcomes:
+            state, proof_level = "contract_only", "unknown"
+            stale_reasons = []
+            primary_reason = "contract_only_not_executed"
+        else:
+            state, proof_level = "missing", "unknown"
+            stale_reasons = []
+            primary_reason = "no_proof"
+        if state == "live":
+            route = "none_live_proven"
+        elif eligible:
+            route = ("upgrade_to_live"
+                     if state == "fixture" and live_eligible
+                     else "fixture_only_live_requires_"
+                          "allowlist_or_opt_in"
+                     if state == "fixture" else "execute")
+        elif guarded_eligible:
+            route = "live_sweep_guarded_execute"
+        else:
+            route = "external_proof_required"
+        department, department_source = (
+            _dashboard_department(spec) if spec is not None
+            else ("undeclared", "undeclared"))
+        rows.append({
+            "tool": tool, "state": state,
+            "proof_level": proof_level,
+            "primary_reason": primary_reason,
+            "stale_reasons": stale_reasons,
+            "contract_hash": current_hash,
+            "contract_clean": contract_clean,
+            "findings": findings,
+            "capability": (spec["capability"] or "undeclared"
+                           if spec is not None else
+                           str((sweep_row or {}).get(
+                               "capability") or "undeclared")),
+            "department": department,
+            "department_source": department_source,
+            "surfaces": (_dashboard_surfaces(spec)
+                         if spec is not None else ["undeclared"]),
+            "eligible_to_execute": eligible,
+            "live_execution_allowed": live_eligible,
+            "guarded_eligible": guarded_eligible,
+            "blockers": blockers,
+            "blocker_kinds": sorted({_blocker_kind(b)
+                                     for b in blockers}),
+            "evidence_sources": sorted(
+                (["ledger"] if entry is not None else [])
+                + (["sweep"] if sweep_row is not None else [])),
+            "ledger_seq": entry["seq"] if entry else None,
+            "ledger_outcome": entry["outcome"] if entry else None,
+            "sweep_outcome": (sweep_row.get("outcome")
+                              if sweep_row else None),
+            "recorded_at": entry["recorded_at"] if entry else None,
+            "age_s": age_s,
+            "paydown_route": route,
+        })
+    counts = {state: 0 for state in PROOF_STATES}
+    for row in rows:
+        counts[row["state"]] += 1
+    executed = counts["live"] + counts["fixture"]
+    coverage = {
+        "live": {"numerator": counts["live"],
+                 "denominator": denominator_tools,
+                 "pct": _pct(counts["live"], denominator_tools)},
+        "fixture": {"numerator": counts["fixture"],
+                    "denominator": denominator_tools,
+                    "pct": _pct(counts["fixture"],
+                                denominator_tools)},
+        "executed_including_fixture": {
+            "numerator": executed,
+            "denominator": denominator_tools,
+            "pct": _pct(executed, denominator_tools),
+            "note": "fixture included; this is not live coverage"},
+        "contract_only": {
+            "numerator": counts["contract_only"],
+            "denominator": denominator_tools,
+            "pct": _pct(counts["contract_only"],
+                        denominator_tools)},
+        "debt_not_live": {
+            "numerator": len(rows) - counts["live"],
+            "denominator": denominator_tools,
+            "pct": _pct(len(rows) - counts["live"],
+                        denominator_tools)},
+    }
+    debt = [row for row in rows if row["state"] != "live"]
+    debt.sort(key=lambda r: (
+        _DASHBOARD_DEBT_RANK[r["primary_reason"]],
+        -(r["age_s"] if r["age_s"] is not None else -1),
+        r["tool"]))
+    selected_debt = debt[offset:offset + cap]
+    truncated = max(0, len(debt) - offset - len(selected_debt))
+    snapshot = _dashboard_snapshot(denominator, counts, rows)
+    if prior_snapshot is None:
+        trend: dict[str, Any] = {
+            "available": False,
+            "reason": "no prior snapshot supplied; pass this "
+                      "dashboard's snapshot back to trend",
+            "prior_snapshot_sha256": None,
+        }
+    else:
+        prior = _verify_dashboard_snapshot(prior_snapshot)
+        prior_states = prior["tool_states"]
+        current_states = snapshot["tool_states"]
+        transitions = [{
+            "tool": tool, "from": prior_states[tool],
+            "to": current_states[tool],
+        } for tool in sorted(set(prior_states) & set(current_states))
+            if prior_states[tool] != current_states[tool]]
+        prior_denominator = (prior.get("denominator") or {}).get(
+            "tools")
+        trend = {
+            "available": True,
+            "prior_snapshot_sha256": prior["snapshot_sha256"],
+            "denominator_changed": (
+                prior_denominator != denominator_tools),
+            "denominator_delta": (
+                denominator_tools - prior_denominator
+                if isinstance(prior_denominator, int)
+                and denominator_tools is not None else None),
+            "counts_delta": {
+                state: counts[state]
+                - prior["counts_by_state"][state]
+                for state in PROOF_STATES},
+            "live_pct_delta": (
+                round(coverage["live"]["pct"] - _pct(
+                    prior["counts_by_state"]["live"],
+                    prior_denominator), 2)
+                if coverage["live"]["pct"] is not None
+                and _pct(prior["counts_by_state"]["live"],
+                         prior_denominator) is not None
+                else None),
+            "improved_to_live": sum(
+                1 for t in transitions if t["to"] == "live"),
+            "regressed_from_live": sum(
+                1 for t in transitions if t["from"] == "live"),
+            "transitions": transitions[
+                :MAX_DASHBOARD_TRANSITIONS],
+            "transitions_truncated": max(
+                0, len(transitions) - MAX_DASHBOARD_TRANSITIONS),
+            "tools_added": sorted(
+                set(current_states) - set(prior_states))[:256],
+            "tools_removed": sorted(
+                set(prior_states) - set(current_states))[:256],
+        }
+    orphans = sorted((set(latest) | set(sweep_rows))
+                     - set(universe)) if specs is not None else []
+    dashboard: dict[str, Any] = {
+        "ok": True, "organ": "verification_fabric",
+        "action": "dashboard",
+        "checked_at": moment.isoformat(),
+        "max_age_s": max_age_s,
+        "denominator": denominator,
+        "counts_by_state": counts,
+        "coverage": coverage,
+        "rows": rows,
+        "breakdowns": {
+            "by_department": _dashboard_breakdown(
+                rows, "department"),
+            "by_capability": _dashboard_breakdown(
+                rows, "capability"),
+            "by_surface": _dashboard_breakdown(
+                rows, "surfaces", multi=True),
+            "surface_note": "a tool counts once per declared "
+                            "surface; surface totals may exceed "
+                            "the denominator",
+        },
+        "debt_queue": {
+            "debt_total": len(debt), "offset": offset,
+            "cap": cap, "selected": len(selected_debt),
+            "truncated": truncated,
+            "next_offset": (offset + len(selected_debt)
+                            if truncated else None),
+            "ordering": "contract-changed stale, failed proof, "
+                        "missing, blocked, age-stale, "
+                        "contract-only, fixture-not-live; "
+                        "oldest proof first inside a class, "
+                        "then tool name",
+            "queue": [{
+                "tool": row["tool"], "state": row["state"],
+                "primary_reason": row["primary_reason"],
+                "paydown_route": row["paydown_route"],
+                "eligible_to_execute":
+                    row["eligible_to_execute"],
+                "age_s": row["age_s"],
+                "blocker_kinds": row["blocker_kinds"],
+            } for row in selected_debt],
+        },
+        "evidence": {"ledger": ledger_info, "sweep": sweep_info},
+        "not_in_denominator": orphans[:256],
+        "not_in_denominator_truncated": max(0, len(orphans) - 256),
+        "trend": trend,
+        "snapshot": snapshot,
+        "honesty": "live counts only fresh executed passed proof "
+                   "with live provenance on the current contract; "
+                   "fixture is counted separately and never as "
+                   "live; contract-only, blocked, stale, and "
+                   "missing are debt by name; an unknown or "
+                   "partial denominator is named, never rounded "
+                   "up to the registry; ledger entries are "
+                   "unauthenticated recorded claims (unkeyed "
+                   "hash chain), not signed proof",
+    }
+    dashboard["dashboard_receipt_sha256"] = _sha({
+        "denominator": denominator, "counts_by_state": counts,
+        "coverage": coverage,
+        "rows": [{key: row[key] for key in (
+            "tool", "state", "proof_level", "primary_reason",
+            "contract_hash", "ledger_seq", "sweep_outcome")}
+            for row in rows],
+        "debt_tools": [row["tool"] for row in selected_debt],
+        "snapshot_sha256": snapshot["snapshot_sha256"],
+        "prior_snapshot_sha256": trend["prior_snapshot_sha256"],
+        "max_age_s": max_age_s,
+    })
+    if dashboard_format != "json":
+        rendered = render_proof_dashboard(dashboard,
+                                          dashboard_format)
+        dashboard["rendered"] = {
+            "format": dashboard_format,
+            "content": rendered,
+            "bytes": len(rendered.encode()),
+            "sha256": hashlib.sha256(
+                rendered.encode()).hexdigest(),
+        }
+    else:
+        dashboard["rendered"] = None
+    return dashboard
+
+
+def _md_escape(value: Any) -> str:
+    text = str(value).replace("\\", "\\\\")
+    for char in ("|", "`", "<", ">", "[", "]"):
+        text = text.replace(char, "\\" + char)
+    return " ".join(text.splitlines())[:300]
+
+
+def _ascii_text(value: Any) -> str:
+    text = str(value).encode("ascii", "replace").decode()
+    return "".join(char if 32 <= ord(char) < 127 else "?"
+                   for char in text)[:300]
+
+
+def render_proof_dashboard(dashboard: dict[str, Any],
+                           dashboard_format: str) -> str:
+    """Deterministic escaped rendering of a dashboard dict.
+
+    Same dashboard in, same bytes out: groups and debt render in
+    the dashboard's own sorted order, every interpolated name is
+    escaped for the target format, and an over-cap rendering is
+    refused rather than truncated mid-table.
+    """
+    if dashboard_format not in ("markdown", "html", "ascii"):
+        raise ValueError(
+            f"render format must be markdown, html, or ascii, "
+            f"got {dashboard_format!r}")
+    denominator = dashboard["denominator"]
+    counts = dashboard["counts_by_state"]
+    coverage = dashboard["coverage"]
+    denom_text = (
+        "unknown (no registry input; percentages are null)"
+        if denominator["tools"] is None else
+        f"{denominator['tools']} resolved tools "
+        f"({denominator['source']}, complete="
+        f"{denominator['complete']})")
+    live_pct = coverage["live"]["pct"]
+    live_text = ("unknown" if live_pct is None
+                 else f"{live_pct:.2f}%")
+    debt = dashboard["debt_queue"]["queue"]
+    breakdowns = []
+    for label, key in (("department", "by_department"),
+                       ("capability", "by_capability"),
+                       ("surface", "by_surface")):
+        groups = dashboard["breakdowns"][key]
+        ordered = sorted(groups.items(),
+                         key=lambda item: (-item[1]["total"],
+                                           item[0]))[:64]
+        breakdowns.append((label, ordered,
+                           max(0, len(groups) - len(ordered))))
+    if dashboard_format == "markdown":
+        lines = [
+            "# Proof coverage dashboard", "",
+            f"- Denominator: {_md_escape(denom_text)}",
+            f"- Live coverage: {counts['live']} tools "
+            f"({live_text}); fixture {counts['fixture']} "
+            "(never counted live)",
+            f"- Receipt: `{dashboard['dashboard_receipt_sha256']}`",
+            "", "| State | Tools |", "| --- | ---: |",
+        ]
+        lines += [f"| {state} | {counts[state]} |"
+                  for state in PROOF_STATES]
+        for label, ordered, extra in breakdowns:
+            lines += ["", f"## By {label}", "",
+                      "| Group | Total | Live | Fixture | "
+                      "Debt |", "| --- | ---: | ---: | ---: | "
+                      "---: |"]
+            for name, group in ordered:
+                by_state = group["by_state"]
+                lines.append(
+                    f"| {_md_escape(name)} | {group['total']} | "
+                    f"{by_state['live']} | {by_state['fixture']} "
+                    f"| {group['total'] - by_state['live']} |")
+            if extra:
+                lines.append(f"\n_{extra} more groups not "
+                             "rendered._")
+        lines += ["", "## Top proof debt", "",
+                  "| Tool | State | Reason | Route |",
+                  "| --- | --- | --- | --- |"]
+        lines += [
+            f"| {_md_escape(row['tool'])} | {row['state']} | "
+            f"{_md_escape(row['primary_reason'])} | "
+            f"{_md_escape(row['paydown_route'])} |"
+            for row in debt]
+        lines += ["", f"_{_md_escape(dashboard['honesty'])}_"]
+        rendered = "\n".join(lines) + "\n"
+    elif dashboard_format == "html":
+        esc = html.escape
+        state_rows = "".join(
+            f"<tr><td>{esc(state)}</td><td>{counts[state]}</td>"
+            "</tr>" for state in PROOF_STATES)
+        sections = []
+        for label, ordered, extra in breakdowns:
+            group_rows = "".join(
+                f"<tr><td>{esc(name)}</td>"
+                f"<td>{group['total']}</td>"
+                f"<td>{group['by_state']['live']}</td>"
+                f"<td>{group['by_state']['fixture']}</td>"
+                f"<td>{group['total'] - group['by_state']['live']}"
+                "</td></tr>" for name, group in ordered)
+            note = (f"<p>{extra} more groups not rendered.</p>"
+                    if extra else "")
+            sections.append(
+                f"<h2>By {esc(label)}</h2><table><thead><tr>"
+                "<th>Group</th><th>Total</th><th>Live</th>"
+                "<th>Fixture</th><th>Debt</th></tr></thead>"
+                f"<tbody>{group_rows}</tbody></table>{note}")
+        debt_rows = "".join(
+            f"<tr><td>{esc(row['tool'])}</td>"
+            f"<td>{esc(row['state'])}</td>"
+            f"<td>{esc(str(row['primary_reason']))}</td>"
+            f"<td>{esc(row['paydown_route'])}</td></tr>"
+            for row in debt)
+        rendered = (
+            "<section class=\"proof-coverage-dashboard\">"
+            "<h1>Proof coverage dashboard</h1>"
+            f"<p>Denominator: {esc(denom_text)}</p>"
+            f"<p>Live coverage: {counts['live']} tools "
+            f"({esc(live_text)}); fixture {counts['fixture']} "
+            "(never counted live)</p>"
+            f"<p>Receipt: <code>"
+            f"{esc(dashboard['dashboard_receipt_sha256'])}"
+            "</code></p>"
+            "<table><thead><tr><th>State</th><th>Tools</th>"
+            f"</tr></thead><tbody>{state_rows}</tbody></table>"
+            + "".join(sections)
+            + "<h2>Top proof debt</h2><table><thead><tr>"
+            "<th>Tool</th><th>State</th><th>Reason</th>"
+            "<th>Route</th></tr></thead><tbody>"
+            f"{debt_rows}</tbody></table>"
+            f"<p>{esc(dashboard['honesty'])}</p></section>\n")
+    else:
+        total = max(1, sum(counts.values()))
+        lines = [
+            "Proof coverage dashboard",
+            f"Denominator: {_ascii_text(denom_text)}",
+            f"Live coverage: {counts['live']} tools "
+            f"({live_text}); fixture {counts['fixture']} "
+            "(never counted live)",
+            f"Receipt: {dashboard['dashboard_receipt_sha256']}",
+            "",
+        ]
+        for state in PROOF_STATES:
+            bar = "#" * round(30 * counts[state] / total)
+            lines.append(
+                f"{state:<14} {counts[state]:>5} "
+                f"{bar:<30}")
+        for label, ordered, extra in breakdowns:
+            lines += ["", f"By {label}:"]
+            lines += [
+                f"  {_ascii_text(name):<40} "
+                f"total={group['total']} "
+                f"live={group['by_state']['live']} "
+                f"fixture={group['by_state']['fixture']}"
+                for name, group in ordered]
+            if extra:
+                lines.append(f"  ... {extra} more groups not "
+                             "rendered")
+        lines += ["", "Top proof debt:"]
+        lines += [
+            f"  {_ascii_text(row['tool'])} [{row['state']}] "
+            f"{_ascii_text(row['primary_reason'])} -> "
+            f"{_ascii_text(row['paydown_route'])}"
+            for row in debt]
+        lines += ["", _ascii_text(dashboard["honesty"])]
+        rendered = "\n".join(lines) + "\n"
+    if len(rendered.encode()) > MAX_DASHBOARD_RENDER_BYTES:
+        raise ValueError(
+            f"dashboard rendering {len(rendered.encode())} bytes "
+            f"exceeds cap {MAX_DASHBOARD_RENDER_BYTES}; refused, "
+            "never truncated mid-table")
+    return rendered
+
+
+def _live_specs() -> dict[str, dict[str, Any]]:
+    return resolve_registry(_build_live_registry())["specs"]
+
 
 def _plain_execute(cleaned: str) -> bool:
     """Affirmative execute verb only. Negation/plan-only wins
@@ -3865,6 +4742,23 @@ def parse_plain(text: str) -> dict[str, Any] | None:
         action = {"verify": "run", "test": "run", "fuzz": "fuzz",
                   "mutate": "mutate"}.get(verb, "contract")
         return {"action": action, "tool": tool, "seed": seed}
+    if re.search(r"\bdashboard\b", cleaned) \
+            or "proof coverage" in cleaned:
+        # A dashboard is a read: a stray "run" verb never turns
+        # it into execution.
+        fmt = ("markdown" if re.search(r"\b(markdown|md)\b",
+                                       cleaned)
+               else "html" if "html" in cleaned
+               else "ascii" if re.search(
+                   r"\b(ascii|text)\b", cleaned)
+               else "json")
+        parsed_dash: dict[str, Any] = {
+            "action": "dashboard", "seed": seed,
+            "dashboard_format": fmt}
+        cap_match = re.search(r"cap\s+(\d+)", cleaned)
+        if cap_match:
+            parsed_dash["cap"] = int(cap_match.group(1))
+        return parsed_dash
     if re.search(r"\bpay\s+down\b|\bpaydown\b", cleaned):
         cap_match = re.search(r"cap\s+(\d+)", cleaned)
         parsed = {"action": "ledger_paydown_run"
@@ -3935,7 +4829,7 @@ def parse_plain(text: str) -> dict[str, Any] | None:
 READ_ACTIONS = ("status", "contract", "generate", "mutate",
                 "sweep", "live_sweep", "ledger_summary",
                 "ledger_latest", "ledger_stale", "ledger_export",
-                "ledger_paydown_plan")
+                "ledger_paydown_plan", "dashboard")
 EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "live_sweep_run",
                    "ledger_import", "ledger_paydown_run")
 ACTIONS = READ_ACTIONS + EXECUTE_ACTIONS + ("ask",)
@@ -3963,7 +4857,8 @@ def resolve_action(action: str = "status", text: str = "",
                 "<name>', 'sweep registry proofs', 'live "
                 "registry proof sweep', 'run live registry "
                 "proof sweep cap 32', 'proof ledger summary', "
-                "'stale proofs', or 'proof status'")
+                "'stale proofs', 'proof coverage dashboard "
+                "markdown', or 'proof status'")
         if normalized not in ("ask", "status") \
                 and parsed["action"] != normalized:
             return _err(
@@ -3973,7 +4868,8 @@ def resolve_action(action: str = "status", text: str = "",
         resolved = {"ok": True, "action": parsed["action"],
                     "tool": parsed.get("tool", tool),
                     "seed": parsed.get("seed", seed)}
-        for key in ("cap", "max_age_s", "offset"):
+        for key in ("cap", "max_age_s", "offset",
+                    "dashboard_format"):
             if key in parsed:
                 resolved[key] = parsed[key]
         return resolved
@@ -4025,6 +4921,9 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         ledger: Any = None,
                         ledger_data: Any = None,
                         append_ledger: bool = True,
+                        dashboard_format: str = "json",
+                        sweep_data: Any = None,
+                        prior_snapshot: Any = None,
                         now: str | None = None,
                         ) -> dict[str, Any]:
     """Verification fabric surface.
@@ -4044,6 +4943,8 @@ def verification_fabric(action: str = "status", *, tool: str = "",
         cap = resolved.get("cap", cap)
         offset = resolved.get("offset", offset)
         max_age_s = resolved.get("max_age_s", max_age_s)
+        dashboard_format = resolved.get(
+            "dashboard_format", dashboard_format)
         if action == "status":
             return {
                 "ok": True, "organ": "verification_fabric",
@@ -4078,7 +4979,10 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "max_ledger_entries": MAX_LEDGER_ENTRIES,
                     "max_paydown_batch": MAX_PAYDOWN_BATCH,
                     "default_live_sweep_cap":
-                        DEFAULT_LIVE_SWEEP_CAP},
+                        DEFAULT_LIVE_SWEEP_CAP,
+                    "max_dashboard_debt": MAX_DASHBOARD_DEBT,
+                    "dashboard_formats":
+                        list(DASHBOARD_FORMATS)},
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
@@ -4089,6 +4993,42 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "unauthenticated recorded claims (unkeyed "
                     "hash chain), import extend-only"),
             }
+        if action == "dashboard":
+            book = ledger if ledger is not None else _LEDGER
+            # Absent cap (None sentinel) defaults to the debt
+            # queue bound; an explicit cap above it refuses,
+            # never clamps or reinterpreted as the default.
+            debt_cap = 64 if cap is None else cap
+            if specs is not None:
+                return proof_coverage_dashboard(
+                    specs, ledger=book, sweep=sweep_data,
+                    prior_snapshot=prior_snapshot,
+                    max_age_s=max_age_s, cap=debt_cap,
+                    offset=offset,
+                    dashboard_format=dashboard_format, now=now)
+            resolved = resolve_registry(_build_live_registry())
+            resolved_specs = resolved["specs"]
+            fingerprint = _sha([{
+                "tool": name,
+                "contract_hash": contract_hash(
+                    resolved_specs[name]),
+                "handler": _handler_identity(
+                    resolved_specs[name]["fn"])["handler"],
+            } for name in sorted(resolved_specs)])
+            failed = resolved["failed_modules"]
+            return proof_coverage_dashboard(
+                resolved_specs, ledger=book, sweep=sweep_data,
+                prior_snapshot=prior_snapshot,
+                max_age_s=max_age_s, cap=debt_cap, offset=offset,
+                dashboard_format=dashboard_format, now=now,
+                denominator_source="live_registry_resolution",
+                registry_complete=(not failed
+                                   if failed is not None
+                                   else None),
+                failed_modules=failed,
+                unresolved_tools=[row["tool"] for row in
+                                  resolved["unresolved"]],
+                registry_fingerprint=fingerprint)
         if action in ("live_sweep", "live_sweep_run"):
             if specs is not None or spec is not None:
                 return _err(
@@ -4322,7 +5262,16 @@ def register(registry: Any) -> None:
             "that resolves the real registry and its handlers "
             "(failed modules named, per-case capability rungs "
             "guarded, proof live only for executed allowlisted/"
-            "opted-in live handlers, fixture never relabeled). "
+            "opted-in live handlers, fixture never relabeled), "
+            "and a proof coverage dashboard over the registry "
+            "denominator (per-tool live/fixture/contract-only/"
+            "blocked/stale/missing state from ledger+sweep "
+            "evidence, department/capability/surface "
+            "breakdowns, hash-bound snapshot trend, top debt "
+            "queue in paydown order, escaped markdown/html/"
+            "ascii rendering; fixture never counted live, "
+            "unknown denominator named with null percentages; "
+            "dashboard is a read, executes nothing). "
             "This tool is not read-only: "
             "run/fuzz/sweep_run/live_sweep_run/"
             "ledger_paydown_run execute "
@@ -4332,13 +5281,15 @@ def register(registry: Any) -> None:
             "ask|sweep|sweep_run|live_sweep|live_sweep_run|"
             "ledger_summary|ledger_latest|ledger_stale|"
             "ledger_export|ledger_import|ledger_paydown_plan|"
-            "ledger_paydown_run>; plain words via text='verify "
-            "tool <name> seed 7', 'fuzz <name>', 'sweep "
-            "registry proofs', 'live registry proof sweep', "
-            "'run live registry proof sweep cap 32', 'proof "
-            "ledger summary', 'plan stale proof paydown', or "
-            "'run pay down stale proofs' (negation/plan-only "
-            "never executes). Caps refuse, never clamp."),
+            "ledger_paydown_run|dashboard>; plain words via "
+            "text='verify tool <name> seed 7', 'fuzz <name>', "
+            "'sweep registry proofs', 'live registry proof "
+            "sweep', 'run live registry proof sweep cap 32', "
+            "'proof ledger summary', 'plan stale proof "
+            "paydown', 'run pay down stale proofs', or 'proof "
+            "coverage dashboard markdown' (negation/plan-only "
+            "never executes; dashboard never executes). Caps "
+            "refuse, never clamp."),
         capability=Capability.VERIFY_RUN,
         annotations={"read_only": False, "destructive": False,
                      "idempotent": False, "open_world": True},
@@ -4364,6 +5315,7 @@ def register(registry: Any) -> None:
                       expected_plan_hash: str = "",
                       append_ledger: bool = True,
                       ledger_data: dict[str, Any] | None = None,
+                      dashboard_format: str = "json",
                       ) -> dict[str, Any]:
         return verification_fabric(
             action, tool=tool, text=text, seed=seed, count=count,
@@ -4373,4 +5325,5 @@ def register(registry: Any) -> None:
             max_age_s=max_age_s,
             expected_plan_hash=expected_plan_hash or None,
             append_ledger=append_ledger,
-            ledger_data=ledger_data)
+            ledger_data=ledger_data,
+            dashboard_format=dashboard_format)
