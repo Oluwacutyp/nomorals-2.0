@@ -19,6 +19,7 @@ __all__ = [
     "preferences",
 ]
 
+import contextlib
 import struct
 
 from .idml_attrs import (
@@ -417,12 +418,10 @@ def fonts(w):
             if t is not None:
                 x.attr("FontType", t)
             # The schema's `xsd:int`; one file stores 0xFFFFFFFF.
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 w32 = f.writing_script
                 if -(2 ** 31) <= w32 < 2 ** 31:
                     x.attr("WritingScript", str(w32))
-            except (TypeError, ValueError):
-                pass
             x.attr("FullName", font.full_name) \
                 .attr("FullNameNative", font.full_name_native) \
                 .attr("FontStyleNameNative", font.style_native) \

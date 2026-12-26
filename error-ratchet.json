@@ -11,7 +11,7 @@
   "ceilings": {
     "E101": 0,
     "E102": 4,
-    "E103": 434
+    "E103": 420
   },
   "e103_by_department": {
     "accounts": 2,
@@ -43,7 +43,7 @@
     "core": 25,
     "craftlibs": 7,
     "device_takeover": 4,
-    "documents": 14,
+    "documents": 0,
     "execbox": 5,
     "exporter": 1,
     "files": 1,
@@ -115,6 +115,6 @@
     "wisdom": 1,
     "workspace": 4
   },
-  "total_error_debt": 438,
+  "total_error_debt": 424,
   "note": "Error-debt ratchet: ceilings may only decrease. E101 stays 0. Tighten in the same commit that pays debt down; --ratchet --update refuses to raise any ceiling. Green means debt-at-ceiling, never clean."
 }

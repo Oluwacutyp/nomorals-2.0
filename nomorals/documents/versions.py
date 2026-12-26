@@ -33,6 +33,7 @@ versions.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -44,6 +45,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.logging_setup import get_logger
 from .compare import DocumentComparison, compare_documents
 from .errors import DocumentError
 from .model import Document, full_text
@@ -61,6 +63,8 @@ __all__ = [
     "prune_versions",
     "format_versions_reply",
 ]
+
+_log = get_logger(__name__)
 
 STORE_DIRNAME = "document-versions"
 
@@ -97,10 +101,8 @@ def _atomic_write(path: Path, data: bytes) -> None:
             os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise
 
 
@@ -186,7 +188,8 @@ class VersionStore:
         try:
             shutil.copyfile(path, str(path) + ".corrupt")
         except OSError:
-            pass
+            _log.warning("could not quarantine corrupt version "
+                         "manifest %s", path, exc_info=True)
 
     def _save_manifest(self, source: str, data: dict[str, Any]) -> None:
         _atomic_write(self._manifest_path(source),
@@ -395,7 +398,9 @@ class VersionStore:
                 try:
                     (directory / name).unlink(missing_ok=True)
                 except OSError:
-                    pass
+                    _log.warning("could not unlink pruned version "
+                                 "file %s", directory / name,
+                                 exc_info=True)
             removed += 1
         return removed
 

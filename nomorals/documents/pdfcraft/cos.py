@@ -16,6 +16,7 @@ The document model lives in :mod:`model`, edits in :mod:`edit`.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import zlib
 from dataclasses import dataclass, field
@@ -227,10 +228,8 @@ class _Lexer:
             self.pos += match.end()
             return PdfRef(int(match.group(1)), int(match.group(2)))
         token = self._token()
-        try:
+        with contextlib.suppress(ValueError):
             return int(token)
-        except ValueError:
-            pass
         try:
             value = float(token)
         except ValueError:

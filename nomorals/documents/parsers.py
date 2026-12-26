@@ -12,6 +12,7 @@ Use :func:`detect_format` to sniff a format without parsing.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import os
@@ -202,11 +203,9 @@ def _probe_structured(text: str) -> str:
         except Exception:  # noqa: BLE001 - not JSON, keep sniffing
             pass
     if text[:1] == "<" and not text.startswith("</"):
-        try:
+        with contextlib.suppress(ET.ParseError):
             ET.fromstring(text)
             return "xml"
-        except ET.ParseError:
-            pass
     return ""
 
 

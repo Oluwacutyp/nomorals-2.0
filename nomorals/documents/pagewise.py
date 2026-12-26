@@ -213,10 +213,8 @@ def _parse_value(data: bytes, i: int) -> tuple[Any, int]:
         if m2:
             return ("ref", int(tok), int(m2.group(1))), i + len(m2.group(0))
         return int(tok), i
-    try:
+    with contextlib.suppress(ValueError):
         return float(tok), i
-    except ValueError:
-        pass
     return tok, i
 
 
@@ -766,11 +764,9 @@ def _emit_pdf(pages: list[_OutPage], *,
         d = _remap_value(d, cmap)
         if payload is not None:
             if compress_level and d.get("/Filter") == "/FlateDecode":
-                try:
+                with contextlib.suppress(zlib.error):
                     raw = zlib.decompress(payload.rstrip(b"\r\n"))
                     payload = zlib.compress(raw, compress_level)
-                except zlib.error:
-                    pass
             elif (compress_level and jpeg_quality is not None
                     and _is_jpeg_image(d) and _pillow_available()):
                 recompressed = _reencode_jpeg(payload, jpeg_quality)
@@ -779,12 +775,10 @@ def _emit_pdf(pages: list[_OutPage], *,
             elif compress_level and d.get("/Filter") is None:
                 # uncompressed stream: flate it (the compress rung —
                 # this is what shrinks plain-text fixture PDFs)
-                try:
+                with contextlib.suppress(zlib.error):
                     payload = zlib.compress(payload.rstrip(b"\r\n"),
                                             compress_level)
                     d["/Filter"] = "/FlateDecode"
-                except zlib.error:
-                    pass
             d["/Length"] = len(payload)
             out = _render_value(d) + b"\nstream\n" + payload + b"\nendstream"
         else:
