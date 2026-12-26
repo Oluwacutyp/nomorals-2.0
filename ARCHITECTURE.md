@@ -34,7 +34,7 @@ Diagram regenerated 2026-12-23 (wave-34 suite builder A) from
 `tests/test_layering.py` (`LAYERS`: 135 packages, 183 `MODULE_PINS`,
 71 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
-Command census (2026-12-24, wave-57): 254 `nm` CLI commands with
+Command census (2026-12-24, wave-57): 255 `nm` CLI commands with
 131 aliases (`nomorals/cmdline/parser.py::command_index`), 1016 chat
 commands (566 public, all 1016 listed) in
 `nomorals/social/chat/control.py`.

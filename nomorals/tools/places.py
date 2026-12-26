@@ -34,7 +34,9 @@ Doors delegate to this composition so every door answers
 identically by construction: the HTTP door landed in slice 2
 (``GET /v1/devon/places``), the brain tool registers below
 (``register`` — read-only ``net.out``, declared needs-brain
-False), and chat verb / CLI remain follow-on claims.
+False), the CLI door is ``nm places``
+(``nomorals.cmdline.commands.places``), and the chat verb
+remains a follow-on claim.
 """
 
 from __future__ import annotations

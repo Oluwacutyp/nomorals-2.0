@@ -228,6 +228,7 @@ _LAZY_HANDLERS: dict[str, tuple[str, str]] = {
     "_cmd_partner": ("commands.partner", "_cmd_partner"),
     "_cmd_pattern": ("commands.pattern", "_cmd_pattern"),
     "_cmd_people": ("commands.people", "_cmd_people"),
+    "_cmd_places": ("commands.places", "_cmd_places"),
     "_cmd_plan": ("commands.plan", "_cmd_plan"),
     "_cmd_planning": ("commands.planning", "_cmd_planning"),
     "_cmd_plugin": ("commands.plugin", "_cmd_plugin"),
@@ -1376,6 +1377,9 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "craft": _CommandSpec("_cmd_craft"),
     "webgame": _CommandSpec("_cmd_webgame"),
     "weather": _CommandSpec("_cmd_weather", needs_context=False),
+    # Places search needs no context boot: the composition reads
+    # owner policy from the environment, like weather/health.
+    "places": _CommandSpec("_cmd_places", needs_context=False),
     "why": _CommandSpec("_cmd_why"),
     "agency": _CommandSpec("_cmd_agency"),
     "vision": _CommandSpec("_cmd_vision"),
