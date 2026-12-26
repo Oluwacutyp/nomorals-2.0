@@ -1,5 +1,5 @@
 {
   "library": true,
-  "reason": "Identity document expiry tracker (vault refs only, owner-only). Wired: chat /iddocs (identity/chat.py), service layer identity/service.py with expiry-reminder job registrar, brain tool tools/identity_standalone.py, CLI cmdline/commands/iddocs.py. Marker kept for package-data/reachability tests; the package is reachable, not import-only.",
+  "reason": "Identity document expiry tracker (vault refs only, owner-only). Wired: composed identity_query (identity/query.py, wave 231) behind GET/POST /v1/devon/identity, chat /iddocs (identity/chat.py), service layer identity/service.py with expiry-reminder job registrar, brain tool tools/identity_standalone.py, CLI cmdline/commands/iddocs.py \u2014 all delegating to the one query. Marker kept for package-data/reachability tests; the package is reachable, not import-only.",
   "owner_decision_needed": "None \u2014 wiring applied census #15 (registry, CLI, boot expiry job)."
 }

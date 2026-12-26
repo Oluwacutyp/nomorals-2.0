@@ -1110,7 +1110,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "people": (0, None),     # /people list|show|add|note — the people spine
     "commitments": (0, None),  # /commitments status|list|add|kept|broken|cancel|overdue|due|remind [hours]|reliability|verify|household|extract|audit
     "decisions": (0, None),  # /decisions status|list|add <decision> [| chosen | prediction | conf%]|resolve <id> [good|bad] <outcome>|show|review|calibration|whatif|rfc
-    "iddocs": (0, None),     # /iddocs list|add <type> <expiry YYYY-MM-DD> <vault:ref> [country]|expiring [days]|overdue|renew <id> (owner-only)
+    "iddocs": (0, None),     # /iddocs list|add <type> <expiry YYYY-MM-DD> <vault:ref> [country]|expiring [days]|overdue|renew <id>|show <id>|search <words>|status|update <id> expiry=..|delete <id>|remind [days]|actions (owner-only, wave-231 identity_query parity TG/WA)
     "focus": (0, None),      # /focus start|pause|resume|stop|interrupt|status|today|week|month|mix
     "assets": (0, None),     # /assets list|add <name> [| kind | interval_km | interval_days | odometer_km]|service <id> <description> [| cost | odometer_km | vendor | YYYY-MM-DD]|due [days]|costs [id]|show <id>
     "legacy": (0, None),     # /legacy show|create <owner> | <executor> [| contact | backup]|executor <name> [| contact | backup]|beneficiary <name> [| relationship | share note]|asset <label> [| kind | location hint | instruction]|instruction <text>|witness <name>|seal <text>|reveal|reset yes (owner-only, sealed)
@@ -9490,7 +9490,7 @@ LIST_ONELINERS: dict[str, str] = {
     "people": "the people spine: /people list | show <name> | add <name> | note <name> <text>",
     "commitments": "the obligation layer: /commitments status | list | add <what> [by <deadline>] | kept|broken|cancel <id> | overdue | due | reliability | verify | household | extract <text> | audit",
     "decisions": "the decision journal — calibrate your own calls: /decisions status | add <decision> [| chosen | prediction | conf%] | resolve <id> [good|bad] <outcome> | list | show <id> | review [weekly|monthly] | calibration | whatif <id>",
-    "iddocs": "identity document expiry tracker (owner-only): /iddocs list | add <type> <expiry YYYY-MM-DD> <vault:ref> [country] | expiring [days] | overdue | renew <id> — vault references only, never document numbers",
+    "iddocs": "identity document expiry tracker (owner-only): /iddocs list | add <type> <expiry YYYY-MM-DD> <vault:ref> [country] | expiring [days] | overdue | renew <id> | show <id> | search <words> | status | update <id> expiry=YYYY-MM-DD | delete <id> | remind [days] | actions — vault references only, never document numbers",
     "focus": "focus sessions: /focus start [label] | pause | resume | stop [note] | interrupt [note] | status | today | week | month | mix",
     "assets": "vehicle & asset maintenance: /assets add <name> [| kind | interval_km | interval_days | odometer_km] | service <id> <description> [| cost | odometer_km | vendor | date] | due [days] | costs [id] | show <id> | list",
     "legacy": "digital will (owner-only, sealed): /legacy create <owner> | <executor> [| contact | backup] | beneficiary <name> | asset <label> | instruction <text> | witness <name> | seal <text> | reveal | show | reset yes",

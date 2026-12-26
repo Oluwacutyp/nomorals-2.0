@@ -414,7 +414,7 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('health', (), 'health organ: timeline, readiness, patterns, form, caps'),
     ('household', ('hh',), 'shared household: commitments/calendar/assets/audit'),
     ('family', ('fam',), 'private household members/items (CLI parity for /family)'),
-    ('iddocs', (), 'identity documents: list, add, expiring, overdue, renew, show, status, remind (vault refs only)'),
+    ('iddocs', (), 'identity documents: list, add, expiring, overdue, renew, show, search, update, delete, status, remind, actions (vault refs only)'),
     ('life', (), 'life archive: list, add, show, search, status (append-only)'),
     ('people', (), 'people spine: list, show, add, note, search, closeness, status'),
     ('prefs', (), 'learned cross-domain taste (same store as chat /prefs)'),
@@ -3905,10 +3905,15 @@ def _build_cmd_family_88(sub: Any, _shared: dict[str, Any]) -> None:
 def _build_cmd_iddocs_89(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: iddocs."""
     iddocs_p = sub.add_parser("iddocs", aliases=CLI_ALIASES["iddocs"],
-        help="identity documents: list, add, expiring, overdue, renew, show, status, remind (vault refs only)")
+        help="identity documents: list, add, expiring, overdue, renew, show, search, update, delete, status, remind, actions (vault refs only)")
     iddocs_p.add_argument("iddocs_action", nargs="?", default="list",
                           choices=["list", "add", "expiring", "overdue",
-                                   "renew", "show", "status", "remind"],
+                                   "renew", "show", "status", "remind",
+                                   "search", "update", "delete",
+                                   "home", "actions", "config",
+                                   "capabilities", "doctor",
+                                   "health", "metrics", "learning",
+                                   "lanes", "department", "qa"],
                           help="Action to perform")
     iddocs_p.add_argument("iddocs_rest", nargs="*", default=[], help="action arguments")
     iddocs_p.add_argument("--json", action="store_true", help="Output as JSON")

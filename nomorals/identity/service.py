@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import time
 from datetime import datetime
@@ -67,9 +68,11 @@ def _env_float(name: str, default: float) -> float:
     if raw is None or not str(raw).strip():
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except (TypeError, ValueError):
         return default
+    # "nan"/"inf" env values are garbage, never a window.
+    return value if math.isfinite(value) else default
 
 
 def _env_int(name: str, default: int) -> int:
@@ -77,16 +80,22 @@ def _env_int(name: str, default: int) -> int:
     if raw is None or not str(raw).strip():
         return default
     try:
-        return int(float(raw))
+        value = float(raw)
     except (TypeError, ValueError):
         return default
+    return int(value) if math.isfinite(value) else default
 
 
 def _env_bool(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
     if raw is None or not str(raw).strip():
         return default
-    return str(raw).strip().lower() not in ("0", "false", "no", "off")
+    text = str(raw).strip().lower()
+    if text in ("0", "false", "no", "off"):
+        return False
+    if text in ("1", "true", "yes", "on"):
+        return True
+    return default  # garbage never launders into on/off
 
 
 # Registration only (slice 33): identity_config() already reads
@@ -99,18 +108,29 @@ def identity_config() -> dict[str, Any]:
     """Effective identity configuration (env over defaults)."""
     return {
         "max_results": max(0, _env_int("NM_IDENTITY_MAX_RESULTS", 0)),
-        "reminder_lead_days": _env_float(
-            "NM_IDENTITY_REMINDER_LEAD_DAYS", _DEFAULT_LEAD_DAYS),
+        "reminder_lead_days": max(0.0, _env_float(
+            "NM_IDENTITY_REMINDER_LEAD_DAYS", _DEFAULT_LEAD_DAYS)),
         "reminder_spec": (os.environ.get("NM_IDENTITY_REMINDER_SPEC")
                           or _DEFAULT_SPEC).strip() or _DEFAULT_SPEC,
         "reminder_enabled": _env_bool("NM_IDENTITY_REMINDER_ENABLED", True),
-        "reminder_repeat_days": _env_float(
-            "NM_IDENTITY_REMINDER_REPEAT_DAYS", 7.0),
+        "reminder_repeat_days": max(0.0, _env_float(
+            "NM_IDENTITY_REMINDER_REPEAT_DAYS", 7.0)),
     }
 
 
 def _cap(rows: list[Any], limit: int | None) -> list[Any]:
-    """Apply an explicit limit, else the env cap; 0/None-of-both = all."""
+    """Apply an explicit limit, else the env cap.
+
+    Legacy contract kept exactly: an explicit ``0`` (and the
+    env cap ``0``) means unlimited — that is the documented
+    knob, not a widening.  Garbage (bool, negative, non-int)
+    refuses by name instead of laundering into unlimited.
+    """
+    if limit is not None and (isinstance(limit, bool)
+                              or not isinstance(limit, int)
+                              or limit < 0):
+        raise ValueError("limit must be a non-negative integer "
+                         "(0 = unlimited)")
     effective = limit
     if effective is None:
         effective = identity_config()["max_results"]
@@ -120,35 +140,55 @@ def _cap(rows: list[Any], limit: int | None) -> list[Any]:
 
 
 def _home_of(context: Any = None, home: Any = None) -> Path | None:
-    if home:
-        return Path(os.path.expanduser(str(home)))
-    settings = getattr(context, "settings", None) if context is not None else None
-    for attr in ("home_path", "home", "workspace_dir"):
-        value = getattr(settings, attr, None)
-        if value:
-            return Path(os.path.expanduser(str(value)))
-    env_home = os.environ.get("NM_HOME")
-    if env_home:
-        return Path(os.path.expanduser(env_home))
+    """NM_HOME seam: explicit home, context home, NM_HOME,
+    legacy NOMORALS_HOME — blank/garbage never falls through
+    to the current working directory."""
+    candidates: list[Any] = [home]
+    settings = getattr(context, "settings", None) \
+        if context is not None else None
+    if settings is not None:
+        candidates += [getattr(settings, attr, None) for attr in
+                       ("home_path", "home", "workspace_dir")]
+    if context is not None:
+        candidates.append(getattr(context, "home", None))
+    candidates += [os.environ.get("NM_HOME"),
+                   os.environ.get("NOMORALS_HOME")]
+    for value in candidates:
+        if isinstance(value, (str, Path)) and str(value).strip() \
+                and "\x00" not in str(value):
+            return Path(os.path.expanduser(str(value).strip()))
     return None
 
 
 def default_db_path(context: Any = None, home: Any = None) -> Path:
-    base = _home_of(context, home) or Path.cwd()
+    base = _home_of(context, home) or Path(
+        os.path.expanduser("~/.nomorals"))
     return base / "data" / "identity_documents.sqlite"
 
 
 def _parse_expiry(value: Any) -> float:
     """Epoch seconds from a float, an ISO date, or an ISO datetime."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    text = str(value or "").strip()
+        stamp = float(value)
+        if not math.isfinite(stamp) or stamp <= 0:
+            raise ValueError(
+                "expiry must be YYYY-MM-DD or epoch seconds")
+        return stamp
+    if not isinstance(value, str):
+        raise ValueError(
+            "expiry must be YYYY-MM-DD or epoch seconds")
+    text = value.strip()
     if not text:
         raise ValueError("expiry is required (YYYY-MM-DD or epoch seconds)")
     try:
-        return float(text)
+        stamp = float(text)
     except ValueError:
-        pass
+        stamp = None
+    if stamp is not None:
+        if not math.isfinite(stamp) or stamp <= 0:
+            raise ValueError(
+                "expiry must be YYYY-MM-DD or epoch seconds")
+        return stamp
     for fmt in ("%Y-%m-%d", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S"):
         try:
             return datetime.strptime(text, fmt).timestamp()
@@ -157,9 +197,9 @@ def _parse_expiry(value: Any) -> float:
     try:
         return datetime.fromisoformat(text).timestamp()
     except ValueError:
+        # The caller value is never echoed back.
         raise ValueError(
-            f"expiry must be YYYY-MM-DD or epoch seconds — got {text!r}"
-        ) from None
+            "expiry must be YYYY-MM-DD or epoch seconds") from None
 
 
 def _doc_dict(doc: IdentityDocument, now: float,
@@ -220,17 +260,21 @@ class IdentityService:
     def list(self, owner_id: str | None = None, *,
              limit: int | None = None,
              now: float | None = None) -> list[dict[str, Any]]:
+        if owner_id is not None and (not isinstance(owner_id, str)
+                                     or not owner_id.strip()):
+            raise ValueError("owner_id must be non-blank")
         now = time.time() if now is None else float(now)
         lead = identity_config()["reminder_lead_days"]
-        docs = self.tracker.list(owner_id, owner=True)
+        docs = self.tracker.list(
+            owner_id.strip() if owner_id else None, owner=True)
         return _cap([_doc_dict(d, now, lead) for d in docs], limit)
 
     def resolve(self, ref: str, *,
                 now: float | None = None) -> dict[str, Any] | None:
         """Exact id, else unique id-prefix, else None (as chat does)."""
-        ref = (ref or "").strip()
-        if not ref:
+        if not isinstance(ref, str) or not ref.strip():
             return None
+        ref = ref.strip()
         now = time.time() if now is None else float(now)
         lead = identity_config()["reminder_lead_days"]
         hit = self.tracker.get(ref, owner=True)
@@ -246,6 +290,11 @@ class IdentityService:
                  limit: int | None = None,
                  now: float | None = None) -> list[dict[str, Any]]:
         now = time.time() if now is None else float(now)
+        if days is not None and (isinstance(days, bool)
+                                 or not isinstance(days, (int, float))
+                                 or not math.isfinite(days)
+                                 or days < 0):
+            raise ValueError("days must be a number >= 0")
         lead = (identity_config()["reminder_lead_days"]
                 if days is None else float(days))
         docs = self.tracker.expiring_within(lead, now=now, owner=True)
@@ -266,14 +315,27 @@ class IdentityService:
         """Track a document. ``number_ref`` must be a ``vault:`` ref —
         the tracker rejects raw numbers; this layer never sees one."""
         now = time.time() if now is None else float(now)
+        for fname, value in (("doc_type", doc_type),
+                             ("number_ref", number_ref),
+                             ("issuing_country", issuing_country),
+                             ("owner_id", owner_id),
+                             ("notes", notes)):
+            if not isinstance(value, str):
+                raise ValueError(f"{fname} must be a string")
+        if not owner_id.strip():
+            raise ValueError("owner_id must be non-blank")
+        if not doc_type.strip():
+            raise ValueError(
+                "doc_type must be one of " + " | ".join(DOC_TYPES))
         doc = IdentityDocument(
-            owner_id=(owner_id or "owner").strip() or "owner",
-            doc_type=(doc_type or "other").strip().lower(),
-            issuing_country=issuing_country or "",
-            number_ref=number_ref or "",
+            owner_id=owner_id.strip(),
+            doc_type=doc_type.strip().lower(),
+            issuing_country=issuing_country,
+            number_ref=number_ref,
             expiry_ts=_parse_expiry(expiry),
-            issued_ts=_parse_expiry(issued) if issued else 0.0,
-            notes=notes or "",
+            issued_ts=(_parse_expiry(issued)
+                       if issued is not None else 0.0),
+            notes=notes,
         )
         self.tracker.add(doc, owner=True)
         return _doc_dict(doc, now, identity_config()["reminder_lead_days"])
@@ -286,6 +348,20 @@ class IdentityService:
             return None
         steps = self.tracker.renewal_checklist(doc["id"], owner=True)
         return {"document": doc, "checklist": steps}
+
+    def update(self, doc_id: str, *, now: float | None = None,
+               **fields: Any) -> dict[str, Any] | None:
+        """Update one document's stored fields (owner-only)."""
+        now = time.time() if now is None else float(now)
+        updated = self.tracker.update(doc_id, owner=True, **fields)
+        if updated is None:
+            return None
+        return _doc_dict(updated, now,
+                         identity_config()["reminder_lead_days"])
+
+    def delete(self, doc_id: str) -> bool:
+        """Remove one tracked document (owner-only)."""
+        return self.tracker.delete(doc_id, owner=True)
 
     def status(self, *, now: float | None = None) -> dict[str, Any]:
         now = time.time() if now is None else float(now)
@@ -322,11 +398,23 @@ class IdentityService:
             return self._reminder_state
         state: dict[str, Any] = {}
         path = self._state_path()
+        if path is not None and path.is_symlink():
+            raise PermissionError(
+                "reminder state is a symlink — refused")
         if path is not None and path.is_file():
-            with contextlib.suppress(Exception):
+            try:
                 loaded = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    state = loaded
+            except (ValueError, OSError) as exc:
+                # Corrupt dedupe state is named, never silently
+                # emptied into a re-reminder spam.
+                raise ValueError(
+                    "reminder state is corrupt — named here, "
+                    "never silently emptied") from exc
+            if not isinstance(loaded, dict):
+                raise ValueError(
+                    "reminder state is corrupt — named here, "
+                    "never silently emptied")
+            state = loaded
         self._reminder_state = state
         return state
 
@@ -334,10 +422,12 @@ class IdentityService:
         path = self._state_path()
         if path is None or self._reminder_state is None:
             return
-        with contextlib.suppress(Exception):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(self._reminder_state, indent=2),
-                            encoding="utf-8")
+        if path.is_symlink() or path.parent.is_symlink():
+            raise PermissionError(
+                "reminder state is a symlink — refused")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self._reminder_state, indent=2),
+                        encoding="utf-8")
 
     def expiry_reminder_payload(
             self, *, now: float | None = None,
@@ -350,6 +440,13 @@ class IdentityService:
         same expiry/state (unless ``mark_sent`` records this send).
         Pure probe when ``mark_sent`` is False.
         """
+        if not isinstance(mark_sent, bool):
+            raise ValueError("mark_sent must be a boolean")
+        if lead_days is not None and (
+                isinstance(lead_days, bool)
+                or not isinstance(lead_days, (int, float))
+                or not math.isfinite(lead_days) or lead_days < 0):
+            raise ValueError("lead_days must be a number >= 0")
         now = time.time() if now is None else float(now)
         cfg = identity_config()
         lead = cfg["reminder_lead_days"] if lead_days is None else float(lead_days)

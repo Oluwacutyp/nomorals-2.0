@@ -51,6 +51,7 @@ from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DEPARTMENT",
+    "WORKERS_ENV",
     "SPECIALISTS",
     "health",
     "learning_stats",
@@ -64,6 +65,7 @@ __all__ = [
 ]
 
 DEPARTMENT = "identity"
+WORKERS_ENV = "NM_IDENTITY_WORKERS"
 _log = logging.getLogger(__name__)
 
 #: The corporation: sub-department -> (module, responsibility).
@@ -74,6 +76,8 @@ SPECIALISTS: dict[str, dict[str, str]] = {
               "responsibility": 'Identity documents — expiry tracking over vault references'},
     "service": {"module": "nomorals.identity.service",
               "responsibility": 'Identity standalone service — one front door over IdentityTracker'},
+    "query": {"module": "nomorals.identity.query",
+              "responsibility": "composed parity query: paged reads, POST-only writes, validation before touch, ambiguous refs named, vault references only"},
     "pipeline_lanes": {"module": "nomorals.identity.department",
                        "responsibility": "parallel batch lanes, "
                                          "per-key ordering, error "
@@ -179,6 +183,13 @@ def resolve_workers(workers: int | None = None, *,
     work itself.  Capability is invariant: every profile runs the
     same domain pipeline; only width adapts.
     """
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise ValueError("workers must be an integer")
+    if items is not None and (isinstance(items, bool)
+                              or not isinstance(items, int)
+                              or items < 0):
+        raise ValueError("items must be a non-negative integer")
     chosen: int | None = workers
     if chosen is None:
         raw = (os.environ.get("NM_IDENTITY_WORKERS") or "").strip()
@@ -283,7 +294,13 @@ def health() -> dict[str, Any]:
         "specialists": SPECIALISTS,
         "state": 'the durable document store (owner-gated) plus the shared department-learning journal',
         "surface": ["python -m nomorals.identity "
-                    "[demo|doctor|health|json]"],
+                    "[demo|doctor|health|json]",
+                    "GET/POST /v1/devon/identity",
+                    "/iddocs list|add|expiring|overdue|renew|"
+                    "show|search|status|actions "
+                    "(Telegram + WhatsApp)",
+                    "nm iddocs list|add|expiring|overdue|renew|"
+                    "show|search|status|actions"],
         "metrics": metrics(),
         "learning": learning_stats().get("shared", {}),
         "lanes": {"workers": resolve_workers(),

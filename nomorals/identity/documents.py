@@ -142,7 +142,11 @@ def validate_number_ref(number_ref: str) -> str:
     reference (``"vault:"`` prefix + non-empty remainder, no
     whitespace). Raw numbers never satisfy this shape.
     """
-    ref = (number_ref or "").strip()
+    if not isinstance(number_ref, str):
+        raise ValueError(
+            "number_ref must be a vault reference starting with "
+            "'vault:' — raw document numbers are never stored")
+    ref = number_ref.strip()
     if not ref.startswith("vault:"):
         raise ValueError(
             "number_ref must be a vault reference starting with 'vault:' — "
@@ -174,15 +178,31 @@ class IdentityDocument:
     notes: str = ""
 
     def __post_init__(self) -> None:
-        if not self.owner_id.strip():
+        if not isinstance(self.owner_id, str) \
+                or not self.owner_id.strip():
             raise ValueError("owner_id is required")
-        doc_type = (self.doc_type or "").strip().lower()
+        if not isinstance(self.doc_type, str):
+            raise ValueError(
+                "doc_type must be one of " + " | ".join(DOC_TYPES))
+        doc_type = self.doc_type.strip().lower()
         if doc_type not in DOC_TYPES:
-            raise ValueError(f"unknown doc_type {self.doc_type!r}; expected one of {DOC_TYPES}")
+            # The caller value is never echoed back.
+            raise ValueError(
+                "doc_type must be one of " + " | ".join(DOC_TYPES))
+        for fname in ("issuing_country", "notes"):
+            if not isinstance(getattr(self, fname), str):
+                raise ValueError(f"{fname} must be a string")
+        for fname in ("expiry_ts", "issued_ts"):
+            value = getattr(self, fname)
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float)):
+                raise ValueError(f"{fname} must be epoch seconds")
+            setattr(self, fname, float(value))
         self.doc_type = doc_type
         # Validates the reference shape; raw numbers raise here.
         self.number_ref = validate_number_ref(self.number_ref)
-        if self.expiry_ts <= 0:
+        if not (self.expiry_ts > 0) or self.expiry_ts in (
+                float("inf"), float("-inf")):
             raise ValueError("expiry_ts is required (epoch seconds)")
 
     def to_dict(self) -> dict[str, Any]:
@@ -190,15 +210,34 @@ class IdentityDocument:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> "IdentityDocument":
+        """Strict row load: garbage types are corruption, never
+        laundered through ``str()``/``float()`` into a document
+        the store never held.  Values are never echoed."""
+        if not isinstance(row, dict):
+            raise ValueError("identity document row is corrupt")
+        for fname in ("id", "owner_id", "doc_type",
+                      "issuing_country", "number_ref", "notes"):
+            if fname in row and row[fname] is not None and \
+                    not isinstance(row[fname], str):
+                raise ValueError(
+                    "identity document row is corrupt")
+        for fname in ("expiry_ts", "issued_ts"):
+            value = row.get(fname, 0.0)
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float)):
+                raise ValueError(
+                    "identity document row is corrupt")
+        if not str(row.get("id") or "").strip():
+            raise ValueError("identity document row is corrupt")
         return cls(
-            id=str(row.get("id", "")),
-            owner_id=str(row.get("owner_id", "")),
-            doc_type=str(row.get("doc_type", "other")),
-            issuing_country=str(row.get("issuing_country", "")),
-            number_ref=str(row.get("number_ref", "")),
+            id=row.get("id", ""),
+            owner_id=row.get("owner_id", ""),
+            doc_type=row.get("doc_type", "other"),
+            issuing_country=row.get("issuing_country") or "",
+            number_ref=row.get("number_ref", ""),
             expiry_ts=float(row.get("expiry_ts", 0.0)),
             issued_ts=float(row.get("issued_ts", 0.0)),
-            notes=str(row.get("notes", "")),
+            notes=row.get("notes") or "",
         )
 
 
@@ -242,6 +281,16 @@ class IdentityTracker:
             port.ensure_imported({"identity_documents": write_documents})
             self._port = port
             return
+        if not isinstance(db_path, str) or not db_path.strip() \
+                or "\x00" in db_path:
+            raise ValueError("identity store path must be non-blank")
+        if db_path != ":memory:":
+            from pathlib import Path
+
+            store = Path(db_path)
+            if store.is_symlink() or store.parent.is_symlink():
+                raise PermissionError(
+                    "identity store is a symlink — refused")
         self._db = sqlite3.connect(db_path)
         self._db.row_factory = sqlite3.Row
         self._db.execute(_DDL)
@@ -261,13 +310,13 @@ class IdentityTracker:
         if self._port is not None:
             table = self._port.tables["identity_documents"]
             if table.get(doc.id) is not None:
-                raise ValueError(f"document {doc.id!r} already exists")
+                raise ValueError("document id already exists")
             table.put(doc.to_dict())
             return doc
         existing = self._db.execute(
             "SELECT id FROM identity_documents WHERE id = ?", (doc.id,)).fetchone()
         if existing is not None:
-            raise ValueError(f"document {doc.id!r} already exists")
+            raise ValueError("document id already exists")
         self._db.execute(
             "INSERT INTO identity_documents VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (doc.id, doc.owner_id, doc.doc_type, doc.issuing_country,
@@ -284,6 +333,56 @@ class IdentityTracker:
         row = self._db.execute(
             "SELECT * FROM identity_documents WHERE id = ?", (doc_id,)).fetchone()
         return IdentityDocument.from_dict(dict(row)) if row is not None else None
+
+    def update(self, doc_id: str, *, owner: bool = False,
+               **fields: Any) -> IdentityDocument | None:
+        """Update stored fields of one document (owner-only).
+
+        Only doc_type/expiry_ts/issued_ts/number_ref/
+        issuing_country/notes may change; the merged document
+        re-validates whole, so a raw number or garbage type
+        can never ride an update in.  None = no such document.
+        """
+        _require_owner(owner)
+        allowed = {"doc_type", "expiry_ts", "issued_ts",
+                   "number_ref", "issuing_country", "notes"}
+        if set(fields) - allowed:
+            raise ValueError(
+                "update fields must be doc_type, expiry_ts, "
+                "issued_ts, number_ref, issuing_country or notes")
+        current = self.get(doc_id, owner=True)
+        if current is None:
+            return None
+        merged = current.to_dict()
+        merged.update(fields)
+        updated = IdentityDocument.from_dict(merged)
+        if self._port is not None:
+            self._port.tables["identity_documents"].put(
+                updated.to_dict())
+            return updated
+        self._db.execute(
+            "UPDATE identity_documents SET doc_type = ?, "
+            "issuing_country = ?, number_ref = ?, expiry_ts = ?, "
+            "issued_ts = ?, notes = ? WHERE id = ?",
+            (updated.doc_type, updated.issuing_country,
+             updated.number_ref, updated.expiry_ts,
+             updated.issued_ts, updated.notes, updated.id))
+        self._db.commit()
+        return updated
+
+    def delete(self, doc_id: str, *, owner: bool = False) -> bool:
+        """Remove one tracked document (owner-only)."""
+        _require_owner(owner)
+        if self._port is not None:
+            table = self._port.tables["identity_documents"]
+            if table.get(doc_id) is None:
+                return False
+            return bool(table.delete(doc_id))
+        cursor = self._db.execute(
+            "DELETE FROM identity_documents WHERE id = ?",
+            (doc_id,))
+        self._db.commit()
+        return cursor.rowcount > 0
 
     def list(self, owner_id: str | None = None, *, owner: bool = False) -> list[IdentityDocument]:
         """All documents (optionally filtered by ``owner_id``), by expiry."""
@@ -352,7 +451,7 @@ class IdentityTracker:
         if isinstance(doc, str):
             found = self.get(doc, owner=True)
             if found is None:
-                raise KeyError(f"no identity document {doc!r}")
+                raise KeyError("no identity document matches")
             doc = found
         steps = RENEWAL_CHECKLISTS.get(doc.doc_type, RENEWAL_CHECKLISTS["other"])
         return [dict(s) for s in sorted(steps, key=lambda s: s["order"])]
