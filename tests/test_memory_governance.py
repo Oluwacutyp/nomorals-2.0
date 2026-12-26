@@ -292,7 +292,17 @@ def test_granular_tools_work(memory):
 
     class Reg:
         def __init__(self):
-            self.context = type("X", (), {"memory": memory})()
+            # Claim #16: absent audience fails closed, so this
+            # internal caller stamps a private scope explicitly.
+            self.context = type("X", (), {
+                "memory": memory,
+                "loop_ctx": {
+                    "chat_key": "local:owner",
+                    "context_scope": {
+                        "chat_key": "local:owner",
+                        "restricted": False,
+                        "allow_owner_private": True,
+                        "allow_cross_chat": True}}})()
             self.tools = {}
 
         def register(self, name, **kw):

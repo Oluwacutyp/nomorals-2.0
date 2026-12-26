@@ -1308,7 +1308,8 @@ class PartnerBrain:
         context_lines: list[Any] | tuple[Any, ...] = (),
         history: list[Any] | tuple[Any, ...] = (),
         gate_mode: str = "open",
-        is_owner: bool = True,
+        is_owner: bool = False,
+        restricted_grant: str = "outsider",
         media_notes: list[str] | tuple[str, ...] = (),
         context_records: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     ) -> Any:
@@ -1355,7 +1356,15 @@ class PartnerBrain:
         from ...core.policy import CapabilitySet, Capability
         loop = self._tool_loop()
         chat = message.chat
-        actor = "owner" if is_owner else "outsider"
+        # Claim #16: capabilities follow AUDIENCE, not identity.
+        # Owner in a group/channel is a public room — outsider
+        # actor, narrowed grant, no GeneralAgent delegation. Only
+        # owner + DM is a private audience. (The digest strips
+        # owner_context_override before it reaches here; the
+        # override widens prompt context only, never tool caps.)
+        private_audience = bool(
+            is_owner and str(getattr(chat, "kind", "") or "") == "dm")
+        actor = "owner" if private_audience else "outsider"
         # Restricted chats: the model only sees public-safe tools, and the
         # registry denies anything else at call time. Code-enforced, not
         # prompt-only. Outsiders get model-call + public game playing:
@@ -1366,11 +1375,16 @@ class PartnerBrain:
         # capability-bearing tool. The registry's "context" default
         # now also covers None, but the owner path states its grant.
         capabilities: Any = getattr(self.context, "capabilities", None)
-        if capabilities is None and is_owner:
+        if capabilities is None and private_audience:
             capabilities = CapabilitySet.all()
-        if not is_owner:
+        if not private_audience:
             try:
+                # Digest/wisdom turns are minimal (MODEL_CALL only);
+                # conversational restricted turns keep the outsider
+                # set. Neither carries MEM_READ/MEM_WRITE or exec.
                 capabilities = CapabilitySet.of(
+                    Capability.MODEL_CALL,
+                ) if restricted_grant == "digest" else CapabilitySet.of(
                     Capability.MODEL_CALL,
                     Capability.SOCIAL_PLAY,
                     Capability.FS_READ,
@@ -1391,7 +1405,11 @@ class PartnerBrain:
             "platform": getattr(chat, "platform", ""),
             "chat_key": getattr(chat, "key", ""),
             "chat_kind": str(getattr(chat, "kind", "")),
-            "is_owner": is_owner,
+            # Tools reading loop_ctx is_owner get the audience
+            # truth, not bare identity (claim #16).
+            "is_owner": private_audience,
+            "owner_identity": bool(is_owner),
+            "private_audience": private_audience,
             "gate_mode": gate_mode,
             "sender_id": str(getattr(message, "sender_id", "") or ""),
             # The replay identity for this turn's tool effects: if the
@@ -1502,7 +1520,7 @@ class PartnerBrain:
         _general_nl = getattr(
             getattr(self.settings, "partner", None),
             "general_agent_nl", True)
-        if is_owner and _general_nl is not False:
+        if private_audience and _general_nl is not False:
             try:
                 from ..general import GeneralAgent
                 agent = GeneralAgent(
