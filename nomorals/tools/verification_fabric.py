@@ -42,6 +42,15 @@ and cannot roll history back or swap in a divergent chain — and
 hash-chained with an UNKEYED sha256: that detects edits that do
 not rehash, it does not authenticate origin, so entries are
 recorded claims, never signed proof, and every surface says so.
+Stale-proof paydown plans deterministic batches from stale/no-proof
+debt and executes only safety-eligible tools (live: only
+allowlisted/opted-in, through registry dispatch); a tool leaves
+debt only on an executed ``passed`` entry bound to the current
+contract. Contract-only, findings, and deadline outcomes remain
+named debt: freshness requires latest outcome ``passed`` at a
+proven level (fixture/live), current contract hash, and an
+in-age, non-future timestamp — a fresh timestamp alone is
+never proof.
 """
 
 from __future__ import annotations
@@ -2308,6 +2317,7 @@ def sweep_registry(specs: Any, *, seed: int = 1, count: int = 4,
                    cap: int = MAX_SWEEP_TOOLS, offset: int = 0,
                    names: Any = None, execute: bool = False,
                    ledger: Any = None, live_registry: Any = None,
+                   now: str | None = None,
                    known_capabilities: Any = None,
                    _monotonic: Callable[[], float] = time.monotonic,
                    ) -> dict[str, Any]:
@@ -2344,6 +2354,8 @@ def sweep_registry(specs: Any, *, seed: int = 1, count: int = 4,
         MAX_SWEEP_DEADLINE_S)
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError(f"seed must be an integer, got {seed!r}")
+    if now is not None:
+        _parse_time(now)
     live = live_registry is not None
     proof_level = "live" if live else "fixture"
     if isinstance(specs, dict):
@@ -2505,7 +2517,7 @@ def sweep_registry(specs: Any, *, seed: int = 1, count: int = 4,
                     outcome=row["outcome"],
                     receipt_hash=row["receipt_sha256"],
                     action="sweep_run" if execute else "sweep",
-                    **append_kwargs)
+                    recorded_at=now, **append_kwargs)
                 row["ledger_seq"] = entry["seq"]
                 row["ledger_entry_hash"] = entry["entry_hash"]
             rows.append(row)
@@ -2941,11 +2953,14 @@ class ProofLedger:
 
     def stale(self, specs: Any, *, max_age_s: int = 604_800,
               now: str | None = None) -> dict[str, Any]:
-        """Latest proof per tool vs the current registry: stale
-        when the contract hash moved or the entry is older than
-        the caller's bound. Tools with no proof and ledger tools
-        gone from the registry are named separately, never folded
-        into stale."""
+        """Latest proof per tool vs the current registry. Fresh
+        requires ALL of: latest outcome ``passed``, proof level
+        fixture/live (``unknown`` is not proof), current contract
+        hash, and a non-future timestamp inside the caller's age
+        bound. Anything else is stale by named reason — a fresh
+        contract-only/findings/deadline row is debt, not proof.
+        Tools with no proof and ledger tools gone from the
+        registry are named separately, never folded into stale."""
         max_age_s = _bounded_int(max_age_s, "max_age_s", 0,
                                  MAX_PROOF_AGE_S)
         moment = _parse_time(now) if now else datetime.now(
@@ -2967,10 +2982,16 @@ class ProofLedger:
             reasons = []
             if entry["contract_hash"] != current[tool]:
                 reasons.append("contract_hash_changed")
+            if entry["outcome"] != "passed":
+                reasons.append("outcome_not_passed")
+            if entry["proof_level"] not in ("fixture", "live"):
+                reasons.append("proof_level_unknown")
             age_s = int((moment
                          - _parse_time(entry["recorded_at"])
                          ).total_seconds())
-            if age_s > max_age_s:
+            if age_s < 0:
+                reasons.append("recorded_in_future")
+            elif age_s > max_age_s:
                 reasons.append("age_exceeded")
             row = {"tool": tool, "seq": entry["seq"],
                    "proof_level": entry["proof_level"],
@@ -2978,7 +2999,8 @@ class ProofLedger:
                    "recorded_at": entry["recorded_at"],
                    "age_s": age_s, "reasons": reasons,
                    "ledger_contract_hash": entry["contract_hash"],
-                   "current_contract_hash": current[tool]}
+                   "current_contract_hash": current[tool],
+                   "entry_hash": entry["entry_hash"]}
             (stale_rows if reasons else fresh_rows).append(row)
         return {
             "ok": True, "organ": "verification_fabric",
@@ -2997,9 +3019,353 @@ class ProofLedger:
                 "age_exceeded": sum(
                     1 for r in stale_rows
                     if "age_exceeded" in r["reasons"]),
+                "outcome_not_passed": sum(
+                    1 for r in stale_rows
+                    if "outcome_not_passed" in r["reasons"]),
+                "proof_level_unknown": sum(
+                    1 for r in stale_rows
+                    if "proof_level_unknown" in r["reasons"]),
+                "recorded_in_future": sum(
+                    1 for r in stale_rows
+                    if "recorded_in_future" in r["reasons"]),
             },
         }
 
+
+# ------------------------------------------------------------------
+# Stale-proof paydown: plan debt, execute a bounded batch, recount
+# ------------------------------------------------------------------
+
+MAX_PAYDOWN_BATCH = 256
+_PAYDOWN_REASON_RANK = {
+    "contract_hash_changed": 0,
+    "outcome_not_passed": 1,
+    "proof_level_unknown": 1,
+    "recorded_in_future": 1,
+    "no_proof": 2,
+    "age_exceeded": 3,
+}
+
+
+def _paydown_specs(specs: Any) -> dict[str, dict[str, Any]]:
+    if isinstance(specs, dict):
+        spec_list = list(specs.values())
+    else:
+        spec_list = list(specs or [])
+    by_name: dict[str, dict[str, Any]] = {}
+    for spec in spec_list:
+        normalized = normalize_spec(spec)
+        if normalized["name"] in by_name:
+            raise ValueError(
+                f"duplicate tool name {normalized['name']!r} in "
+                "paydown input; refused")
+        by_name[normalized["name"]] = normalized
+    return by_name
+
+
+def proof_paydown_plan(specs: Any, ledger: ProofLedger, *,
+                       max_age_s: int = 604_800,
+                       cap: int = 64, offset: int = 0,
+                       count: int = 4, seed: int = 1,
+                       now: str | None = None,
+                       live_registry: Any = None,
+                       known_capabilities: Any = None,
+                       ) -> dict[str, Any]:
+    """Deterministic stale/no-proof debt queue.
+
+    Debt is every tool whose latest ledger entry is not a fresh
+    proof: outcome not ``passed``, proof level ``unknown``,
+    contract hash moved, timestamp future-dated or aged out — or
+    with no entry at all. Ordering is severity-first (contract
+    changed, then non-passing/unproven/future, then no proof,
+    then age-only), oldest proof first inside a class, then tool
+    name. ``cap``/``offset`` page the queue and truncation is
+    named; an offset past the debt total refuses instead of
+    returning a silently empty page. Planning executes nothing
+    and appends nothing. Eligibility/blockers are computed per
+    tool so an operator can see which debt this organ can
+    actually pay down and which needs a different proof route.
+    ``plan_hash`` binds the selected rows with their reasons,
+    ledger seq/entry hashes, the ledger head, seed, offset, cap,
+    count, and age bound, so a run can demand the exact plan it
+    reviewed via ``expected_plan_hash``.
+    """
+    cap = _bounded_int(cap, "cap", 1, MAX_PAYDOWN_BATCH)
+    offset = _bounded_int(offset, "offset", 0, MAX_SWEEP_TOOLS)
+    count = _bounded_int(count, "count", 1, MAX_CASES)
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed must be an integer, got {seed!r}")
+    by_name = _paydown_specs(specs)
+    stale = ledger.stale(list(by_name.values()),
+                         max_age_s=max_age_s, now=now)
+    rows: list[dict[str, Any]] = []
+    for row in stale["stale"]:
+        reasons = list(row["reasons"])
+        primary = min(reasons, key=lambda r: _PAYDOWN_REASON_RANK[r])
+        rows.append({**row, "primary_reason": primary,
+                     "debt_kind": "stale"})
+    for tool in stale["no_proof"]:
+        rows.append({
+            "tool": tool, "seq": None, "proof_level": "unknown",
+            "outcome": "no_proof", "recorded_at": None,
+            "age_s": None, "reasons": ["no_proof"],
+            "primary_reason": "no_proof", "debt_kind": "no_proof",
+            "ledger_contract_hash": None,
+            "current_contract_hash": contract_hash(by_name[tool]),
+            "entry_hash": None,
+        })
+    if offset > len(rows):
+        raise ValueError(
+            f"offset {offset} exceeds debt_total {len(rows)}; "
+            "refused, never a silently empty page that reads "
+            "as no debt")
+    live = live_registry is not None
+    for row in rows:
+        spec = by_name[row["tool"]]
+        contract = contract_check(
+            spec, known_capabilities=known_capabilities)
+        safety = contract["safety"]
+        if live:
+            # Live paydown may execute only allowlisted /
+            # author-opted-in tools, through registry dispatch;
+            # a merely safe live tool is external-proof debt.
+            blockers = list(safety["live_blockers"])
+            eligible = bool(safety["live_execution_allowed"])
+        else:
+            blockers = list(safety["blockers"])
+            eligible = bool(safety["safe_to_execute"]
+                            and callable(spec["fn"]))
+            if safety["safe_to_execute"] \
+                    and not callable(spec["fn"]):
+                blockers.append("no callable handler to execute")
+        if not contract["contract_clean"]:
+            blockers.append("contract findings: " + ",".join(
+                f["code"] for f in contract["findings"]))
+        row["eligible_to_execute"] = bool(
+            eligible and contract["contract_clean"])
+        row["blockers"] = blockers
+        row["estimated_cases"] = count if row[
+            "eligible_to_execute"] else 0
+        row["paydown_route"] = (
+            "execute" if row["eligible_to_execute"]
+            else "external_proof_required")
+    rows.sort(key=lambda r: (
+        _PAYDOWN_REASON_RANK[r["primary_reason"]],
+        -(r["age_s"] or 0), r["tool"]))
+    selected = rows[offset:offset + cap]
+    truncated = max(0, len(rows) - offset - len(selected))
+    entries = ledger.entries()
+    ledger_head = (entries[-1]["entry_hash"]
+                   if entries else "genesis")
+    fresh_tools = sorted(r["tool"] for r in stale["fresh"])
+    return {
+        "ok": True, "organ": "verification_fabric",
+        "action": "ledger_paydown_plan",
+        "max_age_s": max_age_s, "checked_at": stale["checked_at"],
+        "seed": seed, "count": count,
+        "debt_total": len(rows),
+        "debt_tools": [r["tool"] for r in rows],
+        "debt_by_primary_reason": {
+            reason: sum(1 for r in rows
+                        if r["primary_reason"] == reason)
+            for reason in sorted({r["primary_reason"]
+                                  for r in rows})},
+        "offset": offset, "cap": cap,
+        "selected": len(selected), "truncated": truncated,
+        "next_offset": offset + len(selected) if truncated else None,
+        "eligible_in_batch": sum(
+            1 for r in selected if r["eligible_to_execute"]),
+        "external_proof_in_batch": sum(
+            1 for r in selected if not r["eligible_to_execute"]),
+        "estimated_cases": sum(r["estimated_cases"]
+                               for r in selected),
+        "tool_missing": stale["tool_missing"],
+        "fresh": len(fresh_tools),
+        "fresh_passed": len(fresh_tools),
+        "fresh_tools": fresh_tools,
+        "ledger_entries": len(entries),
+        "ledger_head_hash": ledger_head,
+        "batch": selected,
+        "plan_hash": _sha({
+            "version": 2,
+            "mode": "live" if live else "fixture",
+            "rows": [{
+                "tool": r["tool"], "reasons": r["reasons"],
+                "primary_reason": r["primary_reason"],
+                "outcome": r["outcome"],
+                "proof_level": r["proof_level"],
+                "seq": r["seq"], "entry_hash": r["entry_hash"],
+                "recorded_at": r["recorded_at"],
+                "ledger_contract_hash":
+                    r["ledger_contract_hash"],
+                "current_contract_hash":
+                    r["current_contract_hash"],
+                "eligible_to_execute": r["eligible_to_execute"],
+                "blockers": r["blockers"],
+            } for r in selected],
+            "debt_total": len(rows), "offset": offset,
+            "cap": cap, "count": count, "seed": seed,
+            "max_age_s": max_age_s,
+            "ledger_entries": len(entries),
+            "ledger_head_hash": ledger_head,
+            "fresh_tools": fresh_tools,
+            "tool_missing": stale["tool_missing"]}),
+        "honesty": "plan only: nothing executed, nothing "
+                   "appended; debt is latest-not-passed, "
+                   "unproven, contract-changed, future-dated, "
+                   "aged, or absent proof; ineligible debt "
+                   "needs an external proof route and is "
+                   "never counted paid",
+    }
+
+
+def proof_paydown_run(specs: Any, ledger: ProofLedger, *,
+                      max_age_s: int = 604_800, cap: int = 64,
+                      offset: int = 0, seed: int = 1,
+                      count: int = 4, deadline_s: int = 5,
+                      sweep_deadline_s: int = 60,
+                      expected_plan_hash: str | None = None,
+                      now: str | None = None,
+                      live_registry: Any = None,
+                      known_capabilities: Any = None,
+                      ) -> dict[str, Any]:
+    """Execute one planned paydown batch and recount debt.
+
+    Only an executed ``passed`` sweep row bound to the current
+    contract hash counts as paid down. Findings, contract-only,
+    contract-findings, and deadline-skipped rows append their
+    honest ledger entry and remain debt by name on the recount
+    and on any immediate replan — a fresh timestamp alone never
+    erases debt. When ``expected_plan_hash`` is supplied it must
+    match the freshly computed plan or the run refuses before
+    executing or appending anything. Ledger capacity for the
+    whole batch is pre-checked before any tool executes; a
+    mid-batch failure names the partial entries appended.
+    """
+    by_name = _paydown_specs(specs)
+    plan = proof_paydown_plan(
+        list(by_name.values()), ledger, max_age_s=max_age_s,
+        cap=cap, offset=offset, count=count, seed=seed, now=now,
+        live_registry=live_registry,
+        known_capabilities=known_capabilities)
+    if expected_plan_hash is not None and \
+            expected_plan_hash != plan["plan_hash"]:
+        raise ValueError(
+            "expected_plan_hash "
+            f"{expected_plan_hash!r} != current plan_hash "
+            f"{plan['plan_hash']!r}; the reviewed plan is stale, "
+            "refused before executing or appending anything")
+    names = [row["tool"] for row in plan["batch"]]
+    entries_before = len(ledger.entries())
+    if not names:
+        return {
+            "ok": True, "organ": "verification_fabric",
+            "action": "ledger_paydown_run",
+            "plan_hash": plan["plan_hash"],
+            "expected_plan_hash": expected_plan_hash,
+            "debt_before": plan["debt_total"],
+            "debt_after": plan["debt_total"],
+            "batch_tools": [], "executed_batch": 0,
+            "paid_down": [], "paid_down_count": 0,
+            "remaining_debt": [], "remaining_in_batch": 0,
+            "remaining_debt_total": plan["debt_total"],
+            "debt_beyond_batch": plan["debt_tools"],
+            "ledger_entries_before": entries_before,
+            "ledger_entries_after": entries_before,
+            "tool_missing": plan["tool_missing"],
+            "sweep": None,
+            "honesty": ("no debt at all; nothing executed or "
+                        "appended" if not plan["debt_total"] else
+                        "batch is empty at this offset but "
+                        f"{plan['debt_total']} debt tool(s) "
+                        "remain named in debt_beyond_batch; "
+                        "nothing executed or appended"),
+        }
+    available = (ledger.capacity_remaining()
+                 if hasattr(ledger, "capacity_remaining")
+                 else MAX_LEDGER_ENTRIES - entries_before)
+    if len(names) > available:
+        raise ValueError(
+            f"ledger capacity pre-check: batch of {len(names)} "
+            f"needs {len(names)} entries but only {available} "
+            f"of {MAX_LEDGER_ENTRIES} remain "
+            f"({entries_before} recorded); refused before "
+            "executing or appending anything, never a partial "
+            "batch")
+    try:
+        sweep = sweep_registry(
+            list(by_name.values()), seed=seed, count=count,
+            deadline_s=deadline_s,
+            sweep_deadline_s=sweep_deadline_s,
+            cap=len(names), names=names, execute=True,
+            ledger=ledger, now=now,
+            live_registry=live_registry,
+            known_capabilities=known_capabilities)
+    except ValueError as exc:
+        partial = ledger.entries()[entries_before:]
+        raise ValueError(
+            "paydown sweep failed mid-batch; partial ledger "
+            f"entries appended: {len(partial)} "
+            f"(seq {[e['seq'] for e in partial]}, tools "
+            f"{[e['tool'] for e in partial]}); unpaid debt is "
+            f"unchanged by those rows; cause: {exc}") from None
+    current = {name: contract_hash(spec)
+               for name, spec in by_name.items()}
+    paid, remaining = [], []
+    for row in sweep["rows"]:
+        entry = {
+            "tool": row["tool"], "outcome": row["outcome"],
+            "executed": row["executed"],
+            "proof_level": row["proof_level"],
+            "contract_hash": row["contract_hash"],
+            "ledger_seq": row.get("ledger_seq"),
+            "blockers": row.get("blockers", []),
+            "findings": row.get("run_findings", row["findings"]),
+        }
+        if row["executed"] and row["outcome"] == "passed" \
+                and row["contract_hash"] == current[row["tool"]]:
+            paid.append(entry)
+        else:
+            entry["remaining_reason"] = (
+                "not_executed" if not row["executed"] else
+                "executed_not_passed")
+            remaining.append(entry)
+    after = proof_paydown_plan(
+        list(by_name.values()), ledger, max_age_s=max_age_s,
+        cap=MAX_PAYDOWN_BATCH, offset=0, count=count, seed=seed,
+        now=now, live_registry=live_registry,
+        known_capabilities=known_capabilities)
+    return {
+        "ok": True, "organ": "verification_fabric",
+        "action": "ledger_paydown_run",
+        "plan_hash": plan["plan_hash"],
+        "expected_plan_hash": expected_plan_hash,
+        "debt_before": plan["debt_total"],
+        "debt_after": after["debt_total"],
+        "batch_tools": names,
+        "executed_batch": sweep["executed"],
+        "paid_down": paid, "remaining_debt": remaining,
+        "paid_down_count": len(paid),
+        "remaining_in_batch": len(remaining),
+        "remaining_debt_total": after["debt_total"],
+        "debt_beyond_batch": [
+            tool for tool in after["debt_tools"]
+            if tool not in set(names)],
+        "fresh_passed_after": after["fresh_passed"],
+        "ledger_entries_before": entries_before,
+        "ledger_entries_after": len(ledger.entries()),
+        "tool_missing": after["tool_missing"],
+        "sweep": sweep,
+        "honesty": "paid_down requires executed+passed+current "
+                   "contract hash; a fresh ledger timestamp, "
+                   "contract-only row, or findings row remains "
+                   "debt on the recount and on replan. Proof "
+                   "provenance is derived by the sweep "
+                   "(fixture for injected specs, live only "
+                   "for registry dispatch), never upgraded; "
+                   "ledger entries are unauthenticated "
+                   "recorded claims",
+    }
 
 
 _LEDGER = ProofLedger()
@@ -3009,8 +3375,47 @@ def default_ledger() -> ProofLedger:
     """Process-wide ledger the endpoint/tool surface records to."""
     return _LEDGER
 
+_PLAIN_NEGATION = re.compile(
+    r"\b(do not|don't|dont|never|without|plan only|only plan|"
+    r"just plan|dry run|preview only|no execution|"
+    r"cannot|can not|cant|wont|shouldnt|mustnt|[a-z]+n't|"
+    r"no\s+(?:run|running|execute|executing|execution)|"
+    r"not\s+(?:to\s+)?(?:run|running|execute|executing))\b")
+
+
+def _normalize_plain(text: str) -> str:
+    """Normalize plain words before any keyword matching.
+
+    Chat autocorrect writes curly apostrophes and people
+    hyphenate negations: without this, ``don’t run``,
+    ``no-run`` and ``do-not-run`` slipped past the negation
+    guard while ``\\brun\\b`` still matched, so a negated
+    instruction executed. Curly/modifier apostrophes become
+    ASCII and hyphens/dashes become spaces, so those forms
+    negate exactly like their spaced ASCII spellings.
+    Underscores survive: tool names (``paydown_helper``)
+    are not keywords.
+    """
+    cleaned = str(text or "").strip().lower()
+    for mark in ("’", "‘", "ʼ", "`", "´"):
+        cleaned = cleaned.replace(mark, "'")
+    cleaned = re.sub(r"[-\u2010-\u2015\u2212]+", " ", cleaned)
+    return " ".join(cleaned.split())
+
+
+def _plain_execute(cleaned: str) -> bool:
+    """Affirmative execute verb only. Negation/plan-only wins
+    over any run/execute word, and ``live`` alone never
+    executes — it names a proof level, not an instruction.
+    ``cleaned`` must already be ``_normalize_plain`` output."""
+    if _PLAIN_NEGATION.search(cleaned):
+        return False
+    return bool(re.search(r"\b(run|execute|executing)\b",
+                          cleaned))
+
+
 def parse_plain(text: str) -> dict[str, Any] | None:
-    cleaned = " ".join(str(text or "").strip().lower().split())
+    cleaned = _normalize_plain(text)
     if not cleaned:
         return None
     if cleaned in ("verification fabric status", "proof status",
@@ -3018,9 +3423,28 @@ def parse_plain(text: str) -> dict[str, Any] | None:
         return {"action": "status"}
     seed_match = re.search(r"seed\s+(\d+)", cleaned)
     seed = int(seed_match.group(1)) if seed_match else 1
-    if "sweep" in cleaned:
-        execute = bool(re.search(
-            r"\b(run|execute|executing|live)\b", cleaned))
+    # An explicit tool request wins over every keyword below:
+    # 'verify tool paydown_helper' verifies that tool, it does
+    # not plan a paydown. Word boundaries below also keep
+    # paydown_helper/sweep_tool from matching as keywords.
+    explicit = re.match(
+        r"(verify|fuzz|contract(?: check)?|mutate|test)\s+"
+        r"tool\s+([a-z0-9_]+)", cleaned)
+    if explicit:
+        verb, tool = explicit.group(1), explicit.group(2)
+        action = {"verify": "run", "test": "run", "fuzz": "fuzz",
+                  "mutate": "mutate"}.get(verb, "contract")
+        return {"action": action, "tool": tool, "seed": seed}
+    if re.search(r"\bpay\s+down\b|\bpaydown\b", cleaned):
+        cap_match = re.search(r"cap\s+(\d+)", cleaned)
+        parsed = {"action": "ledger_paydown_run"
+                  if _plain_execute(cleaned)
+                  else "ledger_paydown_plan", "seed": seed}
+        if cap_match:
+            parsed["cap"] = int(cap_match.group(1))
+        return parsed
+    if re.search(r"\bsweep\b", cleaned):
+        execute = _plain_execute(cleaned)
         cap_match = re.search(r"cap\s+(\d+)", cleaned)
         parsed: dict[str, Any] = {
             "action": "sweep_run" if execute else "sweep",
@@ -3064,8 +3488,10 @@ def parse_plain(text: str) -> dict[str, Any] | None:
 
 READ_ACTIONS = ("status", "contract", "generate", "mutate",
                 "sweep", "ledger_summary", "ledger_latest",
-                "ledger_stale", "ledger_export")
-EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "ledger_import")
+                "ledger_stale", "ledger_export",
+                "ledger_paydown_plan")
+EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "ledger_import",
+                   "ledger_paydown_run")
 ACTIONS = READ_ACTIONS + EXECUTE_ACTIONS + ("ask",)
 EXECUTING_ACTIONS = frozenset(EXECUTE_ACTIONS)
 
@@ -3144,7 +3570,8 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         total_budget_s: int = DEFAULT_TOTAL_BUDGET_S,
                         spec: Any = None,
                         fn: Callable[..., Any] | None = None,
-                        cap: int = MAX_SWEEP_TOOLS, offset: int = 0,
+                        cap: int | None = None, offset: int = 0,
+                        expected_plan_hash: str | None = None,
                         sweep_deadline_s: int = 60,
                         max_age_s: int = 604_800,
                         specs: Any = None, names: Any = None,
@@ -3199,7 +3626,8 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "max_sweep_tools": MAX_SWEEP_TOOLS,
                     "max_sweep_deadline_s":
                         MAX_SWEEP_DEADLINE_S,
-                    "max_ledger_entries": MAX_LEDGER_ENTRIES},
+                    "max_ledger_entries": MAX_LEDGER_ENTRIES,
+                    "max_paydown_batch": MAX_PAYDOWN_BATCH},
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
@@ -3212,7 +3640,9 @@ def verification_fabric(action: str = "status", *, tool: str = "",
             }
         if action in ("sweep", "sweep_run", "ledger_summary",
                       "ledger_latest", "ledger_stale",
-                      "ledger_export", "ledger_import"):
+                      "ledger_export", "ledger_import",
+                      "ledger_paydown_plan",
+                      "ledger_paydown_run"):
             book = ledger if ledger is not None else _LEDGER
             if action == "ledger_summary":
                 return book.summary()
@@ -3235,34 +3665,74 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         "object; nothing imported")
                 return {"ok": True, "organ": "verification_fabric",
                         "imported": book.load_export(ledger_data)}
+            # cap=None means "not supplied": paydown defaults
+            # to a 64 batch, sweep to MAX_SWEEP_TOOLS. An
+            # explicit cap is never reinterpreted — cap=2048
+            # on paydown refuses above MAX_PAYDOWN_BATCH
+            # instead of silently clamping to 64.
             execute = action == "sweep_run"
             if specs is not None:
                 if action == "ledger_stale":
                     return book.stale(specs, max_age_s=max_age_s,
                                       now=now)
+                if action == "ledger_paydown_plan":
+                    return proof_paydown_plan(
+                        specs, book, max_age_s=max_age_s,
+                        cap=64 if cap is None else cap,
+                        offset=offset, count=count, seed=seed,
+                        now=now)
+                if action == "ledger_paydown_run":
+                    return proof_paydown_run(
+                        specs, book, max_age_s=max_age_s,
+                        cap=64 if cap is None else cap,
+                        offset=offset, seed=seed,
+                        count=count, deadline_s=deadline_s,
+                        sweep_deadline_s=sweep_deadline_s,
+                        expected_plan_hash=expected_plan_hash,
+                        now=now)
                 return sweep_registry(
                     specs, seed=seed, count=count,
                     deadline_s=deadline_s,
-                    sweep_deadline_s=sweep_deadline_s, cap=cap,
+                    sweep_deadline_s=sweep_deadline_s,
+                    cap=MAX_SWEEP_TOOLS if cap is None else cap,
                     offset=offset, names=names, execute=execute,
                     # A contract sweep is a read: it records
                     # nothing. An executing sweep appends one
                     # ledger entry per selected tool.
-                    ledger=book if execute else None)
+                    ledger=book if execute else None, now=now)
             registry = _live_registry()
             live_specs = list(registry._tools.values())
+            known = getattr(
+                registry, "_capability_extensions", set())
             if action == "ledger_stale":
                 return book.stale(live_specs,
                                   max_age_s=max_age_s, now=now)
+            if action == "ledger_paydown_plan":
+                return proof_paydown_plan(
+                    live_specs, book, max_age_s=max_age_s,
+                    cap=64 if cap is None else cap,
+                    offset=offset, count=count, seed=seed,
+                    now=now, live_registry=registry,
+                    known_capabilities=known)
+            if action == "ledger_paydown_run":
+                return proof_paydown_run(
+                    live_specs, book, max_age_s=max_age_s,
+                    cap=64 if cap is None else cap,
+                    offset=offset, seed=seed,
+                    count=count, deadline_s=deadline_s,
+                    sweep_deadline_s=sweep_deadline_s,
+                    expected_plan_hash=expected_plan_hash,
+                    now=now, live_registry=registry,
+                    known_capabilities=known)
             return sweep_registry(
                 live_specs, seed=seed, count=count,
                 deadline_s=deadline_s,
-                sweep_deadline_s=sweep_deadline_s, cap=cap,
+                sweep_deadline_s=sweep_deadline_s,
+                cap=MAX_SWEEP_TOOLS if cap is None else cap,
                 offset=offset, names=names, execute=execute,
-                ledger=book if execute else None,
+                ledger=book if execute else None, now=now,
                 live_registry=registry,
-                known_capabilities=getattr(
-                    registry, "_capability_extensions", set()))
+                known_capabilities=known)
         count, deadline_s, total_budget_s = _validate_bounds(
             count, deadline_s, total_budget_s)
         if spec is not None or fn is not None:
@@ -3369,16 +3839,26 @@ def register(registry: Any) -> None:
             "an append-only unkeyed-hash-chained proof ledger "
             "(recorded claims, not signed proof; import is "
             "extend-only and cannot roll history back) with "
-            "latest-proof-per-tool and stale detection. This "
-            "tool is not read-only: run/fuzz/sweep_run execute "
+            "latest-proof-per-tool and stale detection where "
+            "fresh requires latest passed proof at a proven "
+            "level on the current contract in-age, and "
+            "stale-proof paydown planning/execution "
+            "(plan_hash-bound, expected_plan_hash checked) "
+            "where only executed passed proof on the current "
+            "contract leaves debt and non-passing rows remain "
+            "debt on replan. This tool is not read-only: "
+            "run/fuzz/sweep_run/ledger_paydown_run execute "
             "other tools and append ledger entries, "
             "ledger_import extends the ledger. "
             "action=<status|contract|generate|run|fuzz|mutate|"
             "ask|sweep|sweep_run|ledger_summary|ledger_latest|"
-            "ledger_stale|ledger_export|ledger_import>; plain "
+            "ledger_stale|ledger_export|ledger_import|"
+            "ledger_paydown_plan|ledger_paydown_run>; plain "
             "words via text='verify tool <name> seed 7', 'fuzz "
-            "<name>', 'sweep registry proofs', or 'proof ledger "
-            "summary'. Caps refuse, never clamp."),
+            "<name>', 'sweep registry proofs', 'proof ledger "
+            "summary', 'plan stale proof paydown', or 'run pay "
+            "down stale proofs' (negation/plan-only never "
+            "executes). Caps refuse, never clamp."),
         capability=Capability.VERIFY_RUN,
         annotations={"read_only": False, "destructive": False,
                      "idempotent": False, "open_world": True},
@@ -3398,9 +3878,10 @@ def register(registry: Any) -> None:
                       text: str = "", seed: int = 1,
                       count: int = 8, deadline_s: int = 5,
                       total_budget_s: int = DEFAULT_TOTAL_BUDGET_S,
-                      cap: int = MAX_SWEEP_TOOLS, offset: int = 0,
+                      cap: int | None = None, offset: int = 0,
                       sweep_deadline_s: int = 60,
                       max_age_s: int = 604_800,
+                      expected_plan_hash: str = "",
                       ledger_data: dict[str, Any] | None = None,
                       ) -> dict[str, Any]:
         return verification_fabric(
@@ -3408,4 +3889,6 @@ def register(registry: Any) -> None:
             deadline_s=deadline_s, total_budget_s=total_budget_s,
             cap=cap, offset=offset,
             sweep_deadline_s=sweep_deadline_s,
-            max_age_s=max_age_s, ledger_data=ledger_data)
+            max_age_s=max_age_s,
+            expected_plan_hash=expected_plan_hash or None,
+            ledger_data=ledger_data)

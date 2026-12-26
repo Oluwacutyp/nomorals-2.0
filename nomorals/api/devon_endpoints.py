@@ -588,8 +588,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
-    "GET /v1/devon/verify-fabric": "Verification fabric reads only: status/contract/generate/mutate, contract sweep (?action=sweep&cap=256), proof-ledger summary/latest/stale/export (?action=ledger_stale&max_age_s=604800); text/plain words and run/fuzz/sweep_run/ledger_import execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance, ledger entries unauthenticated recorded claims",
-    "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask/sweep_run/ledger_import POST-only (JSON {action, tool, text, seed, count, deadline_s, total_budget_s, cap, offset, sweep_deadline_s, max_age_s, names, ledger}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, executing sweep appends proof-ledger entries under a hard sweep deadline with ledger capacity reserved first, ledger import extend-only so rollback/divergent imports refused, unsafe refused by name)",
+    "GET /v1/devon/verify-fabric": "Verification fabric reads only: status/contract/generate/mutate, contract sweep (?action=sweep&cap=256), proof-ledger summary/latest/stale/export/paydown-plan (?action=ledger_paydown_plan&cap=64, cap<=256 refused above, never clamped); fresh requires latest passed proof on current contract, contract-only stays unknown debt; text/plain words and execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance, ledger entries unauthenticated recorded claims",
+    "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask/sweep_run/ledger_import/ledger_paydown_run POST-only (JSON {action, tool, text, seed, count, deadline_s, total_budget_s, cap, offset, sweep_deadline_s, max_age_s, names, ledger, expected_plan_hash}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, executing sweep/paydown appends proof-ledger entries under a hard sweep deadline with ledger capacity reserved first, only executed passed current-contract proof leaves paydown debt, ledger import extend-only so rollback/divergent imports refused, unsafe refused by name)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2457,13 +2457,14 @@ class DevonEndpoints:
         allowed = {"action", "tool", "text", "seed", "count",
                    "deadline_s", "total_budget_s", "cap",
                    "offset", "sweep_deadline_s", "max_age_s",
-                   "names", "ledger"}
+                   "names", "ledger", "expected_plan_hash"}
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(
                 400, "bad_input",
                 f"unknown field(s): {', '.join(unknown)}")
-        for name in ("action", "tool", "text"):
+        for name in ("action", "tool", "text",
+                     "expected_plan_hash"):
             if src.get(name) is not None \
                     and not isinstance(src.get(name), str):
                 raise HttpError(400, "bad_input",
@@ -2492,7 +2493,6 @@ class DevonEndpoints:
         for name, default in (("seed", 1), ("count", 8),
                               ("deadline_s", 5),
                               ("total_budget_s", 30),
-                              ("cap", fabric.MAX_SWEEP_TOOLS),
                               ("offset", 0),
                               ("sweep_deadline_s", 60),
                               ("max_age_s", 604800)):
@@ -2517,6 +2517,32 @@ class DevonEndpoints:
                     raise HttpError(
                         400, "bad_input",
                         f"{name} must be an integer, got {raw!r}")
+        # cap absent stays None so each action applies its own
+        # default (sweep 2048, paydown 64); an explicit cap is
+        # passed through untouched and refused above its bound,
+        # never clamped or reinterpreted as the default.
+        raw_cap = src.get("cap")
+        if raw_cap in (None, ""):
+            cap = None
+        elif isinstance(raw_cap, bool) \
+                or isinstance(raw_cap, float):
+            raise HttpError(400, "bad_input",
+                            f"cap must be an integer, "
+                            f"got {raw_cap!r}")
+        else:
+            try:
+                cap = int(raw_cap)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"cap must be an integer, "
+                    f"got {raw_cap!r}") from None
+            if isinstance(raw_cap, str) \
+                    and raw_cap.strip() not in (
+                        str(cap), f"+{cap}"):
+                raise HttpError(
+                    400, "bad_input",
+                    f"cap must be an integer, got {raw_cap!r}")
         out = fabric.verification_fabric(
             gate["action"],
             tool=str(src.get("tool") or "").strip(),
@@ -2524,9 +2550,12 @@ class DevonEndpoints:
             seed=numbers["seed"], count=numbers["count"],
             deadline_s=numbers["deadline_s"],
             total_budget_s=numbers["total_budget_s"],
-            cap=numbers["cap"], offset=numbers["offset"],
+            cap=cap, offset=numbers["offset"],
             sweep_deadline_s=numbers["sweep_deadline_s"],
             max_age_s=numbers["max_age_s"], names=names,
+            expected_plan_hash=(
+                str(src.get("expected_plan_hash") or "")
+                .strip() or None),
             ledger_data=ledger_data)
         if not out.get("ok"):
             status = {"bad_input": 400, "unknown_tool": 404,

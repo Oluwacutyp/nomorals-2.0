@@ -14,7 +14,8 @@ from nomorals.tools.verification_fabric import (
     EXECUTE_ACTIONS, ProofLedger, chain_receipts, contract_check,
     contract_hash, fuzz_tool, generate_cases, method_gate,
     minimize_case, mutate_contracts, normalize_spec, parse_plain,
-    resolve_action, run_cases, safety_class, sweep_registry,
+    proof_paydown_plan, proof_paydown_run, resolve_action,
+    run_cases, safety_class, sweep_registry,
     verification_fabric, verify_chain,
 )
 from nomorals.tools.verification_fabric import (
@@ -840,7 +841,13 @@ class SweepSurfaceTests(unittest.TestCase):
         stale = verification_fabric(
             "ledger_stale", specs=_registry(), ledger=book,
             max_age_s=10**7)
-        self.assertEqual(stale["summary"]["fresh"], 4)
+        # Fresh requires latest passed proof: only echo_tool
+        # passed; contract-only/contract-findings rows are
+        # stale debt by outcome, never fresh by timestamp.
+        self.assertEqual(stale["summary"]["fresh"], 1)
+        self.assertEqual(stale["summary"]["stale"], 3)
+        self.assertEqual(
+            stale["summary"]["outcome_not_passed"], 3)
 
     def test_surface_import_tamper_refused_unchanged(self):
         book = ProofLedger()
@@ -1130,6 +1137,301 @@ class Striker58Finding5LedgerCap(unittest.TestCase):
                             _reservation=token)
         self.assertEqual(book.summary()["entries"], 2)
         self.assertEqual(book.summary()["reserved_entries"], 0)
+
+
+
+class PaydownTests(unittest.TestCase):
+    def _debt_book(self):
+        book = ProofLedger()
+        book.append(
+            tool="echo_tool", contract_hash="d" * 64, seed=1,
+            proof_level="fixture", outcome="passed",
+            receipt_hash="a" * 64,
+            recorded_at="2026-01-01T00:00:00+00:00")
+        return book
+
+    def test_plan_orders_debt_and_records_nothing(self):
+        book = self._debt_book()
+        out = proof_paydown_plan(
+            _registry(), book, max_age_s=3600, cap=2,
+            now="2026-01-03T00:00:00+00:00")
+        self.assertEqual(out["debt_total"], 4)
+        self.assertEqual(out["batch"][0]["tool"], "echo_tool")
+        self.assertEqual(out["batch"][0]["primary_reason"],
+                         "contract_hash_changed")
+        self.assertTrue(out["batch"][0]["eligible_to_execute"])
+        self.assertEqual(out["truncated"], 2)
+        self.assertEqual(out["next_offset"], 2)
+        self.assertEqual(book.summary()["entries"], 1)
+        with self.assertRaises(ValueError):
+            proof_paydown_plan(_registry(), book, cap=257)
+
+    def test_run_only_executed_passed_leaves_debt(self):
+        book = self._debt_book()
+        out = proof_paydown_run(
+            _registry(), book, max_age_s=3600, cap=4, count=2,
+            now="2026-01-03T00:00:00+00:00")
+        self.assertEqual([r["tool"] for r in out["paid_down"]],
+                         ["echo_tool"])
+        self.assertEqual(out["paid_down_count"], 1)
+        self.assertEqual(out["remaining_in_batch"], 3)
+        remaining = {r["tool"]: r for r in out["remaining_debt"]}
+        self.assertEqual(remaining["writer_tool"]
+                         ["remaining_reason"], "not_executed")
+        self.assertEqual(remaining["broken_tool"]["outcome"],
+                         "contract_findings")
+        # Fresh timestamps alone do not erase remaining debt:
+        # the recount and an immediate replan still name the
+        # three unpaid tools as debt (Striker B1 regression).
+        self.assertEqual(out["debt_before"], 4)
+        self.assertEqual(out["debt_after"], 3)
+        self.assertEqual(out["remaining_debt_total"], 3)
+        replan = proof_paydown_plan(
+            _registry(), book, max_age_s=3600, cap=4,
+            now="2026-01-03T00:00:00+00:00")
+        self.assertEqual(replan["debt_total"], 3)
+        self.assertEqual(replan["fresh_passed"], 1)
+        self.assertEqual(
+            set(replan["debt_tools"]),
+            {"brain_tool", "broken_tool", "writer_tool"})
+        self.assertEqual(book.latest_per_tool()["echo_tool"]
+                         ["outcome"], "passed")
+        self.assertTrue(book.verify()["chain_valid"])
+
+    def test_surface_plain_words_and_execute_class(self):
+        from nomorals.tools.verification_fabric import (
+            EXECUTE_ACTIONS, READ_ACTIONS)
+        self.assertEqual(
+            parse_plain("plan stale proof paydown cap 9"),
+            {"action": "ledger_paydown_plan", "seed": 1,
+             "cap": 9})
+        self.assertEqual(
+            parse_plain("run pay down stale proofs seed 3"),
+            {"action": "ledger_paydown_run", "seed": 3})
+        self.assertIn("ledger_paydown_plan", READ_ACTIONS)
+        self.assertIn("ledger_paydown_run", EXECUTE_ACTIONS)
+        book = self._debt_book()
+        out = verification_fabric(
+            "ledger_paydown_plan", specs=_registry(), ledger=book,
+            max_age_s=3600, now="2026-01-03T00:00:00+00:00")
+        self.assertTrue(out["ok"])
+        self.assertEqual(book.summary()["entries"], 1)
+
+    def test_fresh_nonpassing_and_unproven_rows_are_debt(self):
+        book = ProofLedger()
+        sweep_registry(_registry(), count=2, execute=True,
+                       ledger=book)
+        plan = proof_paydown_plan(_registry(), book,
+                                  max_age_s=10**7)
+        self.assertEqual(plan["debt_total"], 3)
+        self.assertEqual(plan["fresh_passed"], 1)
+        self.assertEqual(plan["fresh_tools"], ["echo_tool"])
+        for row in plan["batch"]:
+            self.assertIn("outcome_not_passed", row["reasons"])
+        # Passed-but-unknown and future-dated rows cannot even
+        # enter the ledger on the new fabric (label + clock-skew
+        # refusal at append); stale() still names both reasons
+        # defensively if such a claim is ever present.
+        for kwargs in (
+                {"proof_level": "unknown", "outcome": "passed",
+                 "recorded_at": "2026-01-01T00:00:00+00:00"},
+                {"proof_level": "fixture", "outcome": "passed",
+                 "recorded_at": "2999-01-01T00:00:00+00:00"}):
+            with self.assertRaises(ValueError):
+                ProofLedger().append(
+                    tool="echo_tool",
+                    contract_hash=contract_hash(_spec()), seed=1,
+                    receipt_hash="a" * 64, **kwargs)
+        book2 = ProofLedger()
+        book2.append(
+            tool="echo_tool",
+            contract_hash=contract_hash(_spec()), seed=1,
+            proof_level="unknown", outcome="contract_only",
+            receipt_hash="a" * 64,
+            recorded_at="2026-01-01T00:00:00+00:00")
+        plan = proof_paydown_plan(
+            {"echo_tool": _spec(fn=_echo)}, book2,
+            max_age_s=10**7, now="2026-01-02T00:00:00+00:00")
+        self.assertEqual(plan["debt_total"], 1)
+        self.assertIn("proof_level_unknown",
+                      plan["batch"][0]["reasons"])
+        self.assertIn("outcome_not_passed",
+                      plan["batch"][0]["reasons"])
+        # Future relative to the check moment (not wall clock):
+        # a row recorded after `now` is debt, never fresh.
+        plan = proof_paydown_plan(
+            {"echo_tool": _spec(fn=_echo)}, book2,
+            max_age_s=10**7, now="2025-12-31T00:00:00+00:00")
+        self.assertIn("recorded_in_future",
+                      plan["batch"][0]["reasons"])
+
+    def test_cap_2048_refused_never_clamped(self):
+        book = self._debt_book()
+        for kwargs in ({"cap": 2048}, {"cap": 257}):
+            out = verification_fabric(
+                "ledger_paydown_plan", specs=_registry(),
+                ledger=book, **kwargs)
+            self.assertFalse(out["ok"], kwargs)
+            self.assertIn("cap", out["error"])
+        out = verification_fabric(
+            "ask", text="plan stale proof paydown cap 2048",
+            specs=_registry(), ledger=book)
+        self.assertFalse(out["ok"])
+        # Absent cap still defaults to the 64 paydown batch,
+        # and an explicit in-bound cap is honoured as given.
+        out = verification_fabric(
+            "ledger_paydown_plan", specs=_registry(),
+            ledger=book)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["cap"], 64)
+        out = verification_fabric(
+            "ledger_paydown_plan", specs=_registry(),
+            ledger=book, cap=256)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["cap"], 256)
+        self.assertEqual(book.summary()["entries"], 1)
+
+    def test_plain_words_negation_live_and_tool_name(self):
+        for text in (
+                "plan stale proof paydown, do not run it",
+                "paydown plan only, never execute",
+                "live paydown plan",
+                "pay down stale proofs, don't execute",
+                "dry run paydown"):
+            self.assertEqual(
+                parse_plain(text)["action"],
+                "ledger_paydown_plan", text)
+        self.assertEqual(
+            parse_plain("run pay down stale proofs")["action"],
+            "ledger_paydown_run")
+        self.assertEqual(
+            parse_plain("verify tool paydown_helper"),
+            {"action": "run", "tool": "paydown_helper",
+             "seed": 1})
+        self.assertEqual(
+            parse_plain("verify tool sweep_tool")["tool"],
+            "sweep_tool")
+        self.assertEqual(
+            parse_plain("sweep registry proofs, do not run it")
+            ["action"], "sweep")
+        self.assertEqual(
+            parse_plain("live sweep registry proofs")["action"],
+            "sweep")
+        # Striker B3 residual: autocorrect/hyphenated and
+        # modal negations must plan, never execute, for both
+        # paydown and sweep. Curly apostrophe is U+2019.
+        for text in (
+                "don’t run paydown",
+                "no-run paydown",
+                "not to run paydown",
+                "do-not run paydown",
+                "do-not-run paydown",
+                "don’t-run paydown",
+                "cannot run paydown",
+                "can't run paydown",
+                "can’t run paydown",
+                "won't run paydown",
+                "shouldn't run paydown",
+                "pay-down stale proofs, don’t execute"):
+            self.assertEqual(
+                parse_plain(text)["action"],
+                "ledger_paydown_plan", text)
+        for text in (
+                "don’t run sweep",
+                "no-run sweep",
+                "not to run sweep",
+                "do-not-run sweep",
+                "don’t-run sweep",
+                "cannot run sweep",
+                "can’t run sweep",
+                "won't run sweep",
+                "shouldn't run sweep"):
+            self.assertEqual(
+                parse_plain(text)["action"], "sweep", text)
+        # Hyphen normalization is not a blanket plan: an
+        # affirmative hyphenated instruction still executes.
+        self.assertEqual(
+            parse_plain("run-paydown")["action"],
+            "ledger_paydown_run")
+        self.assertEqual(
+            parse_plain("run sweep registry proofs")["action"],
+            "sweep_run")
+
+    def test_ledger_capacity_precheck_before_execution(self):
+        from unittest import mock
+        from nomorals.tools import verification_fabric as fabric
+        calls = {"n": 0}
+
+        def counting(word="", times=1, loud=False):
+            calls["n"] += 1
+            return _echo(word=word, times=times, loud=loud)
+
+        registry = _registry()
+        registry["echo_tool"] = _spec(fn=counting)
+        book = self._debt_book()
+        with mock.patch.object(fabric, "MAX_LEDGER_ENTRIES", 2):
+            with self.assertRaises(ValueError) as caught:
+                proof_paydown_run(
+                    registry, book, max_age_s=3600, cap=4,
+                    count=2, now="2026-01-03T00:00:00+00:00")
+        self.assertIn("capacity pre-check", str(caught.exception))
+        self.assertEqual(calls["n"], 0)
+        self.assertEqual(len(book.entries()), 1)
+
+    def test_plan_hash_binds_identity_and_expected_checked(self):
+        registry = {"echo_tool": _spec(fn=_echo)}
+        aged = ProofLedger()
+        aged.append(
+            tool="echo_tool",
+            contract_hash=contract_hash(_spec()), seed=1,
+            proof_level="fixture", outcome="passed",
+            receipt_hash="a" * 64,
+            recorded_at="2026-01-01T00:00:00+00:00")
+        changed = ProofLedger()
+        changed.append(
+            tool="echo_tool", contract_hash="d" * 64, seed=1,
+            proof_level="fixture", outcome="passed",
+            receipt_hash="a" * 64,
+            recorded_at="2026-01-01T00:00:00+00:00")
+        now = "2026-01-03T00:00:00+00:00"
+        plan_age = proof_paydown_plan(
+            registry, aged, max_age_s=3600, count=2, now=now)
+        plan_chg = proof_paydown_plan(
+            registry, changed, max_age_s=3600, count=2, now=now)
+        self.assertNotEqual(plan_age["plan_hash"],
+                            plan_chg["plan_hash"])
+        self.assertNotEqual(
+            plan_age["plan_hash"],
+            proof_paydown_plan(registry, aged, max_age_s=3600,
+                               count=2, seed=9, now=now)["plan_hash"])
+        # A mismatched expected hash refuses before executing
+        # or appending; the matching hash runs.
+        with self.assertRaises(ValueError):
+            proof_paydown_run(
+                registry, aged, max_age_s=3600, count=2,
+                expected_plan_hash="0" * 64, now=now)
+        self.assertEqual(len(aged.entries()), 1)
+        out = proof_paydown_run(
+            registry, aged, max_age_s=3600, count=2,
+            expected_plan_hash=plan_age["plan_hash"], now=now)
+        self.assertEqual(out["paid_down_count"], 1)
+        self.assertEqual(out["debt_after"], 0)
+
+    def test_offset_past_debt_refuses_empty_batch_names_debt(self):
+        book = self._debt_book()
+        with self.assertRaises(ValueError):
+            proof_paydown_plan(_registry(), book, cap=4,
+                               offset=2048,
+                               now="2026-01-03T00:00:00+00:00")
+        out = proof_paydown_run(
+            _registry(), book, max_age_s=3600, cap=4, offset=4,
+            now="2026-01-03T00:00:00+00:00")
+        self.assertEqual(out["executed_batch"], 0)
+        self.assertEqual(out["debt_before"], 4)
+        self.assertEqual(out["debt_after"], 4)
+        self.assertEqual(out["remaining_debt_total"], 4)
+        self.assertEqual(len(out["debt_beyond_batch"]), 4)
+        self.assertEqual(book.summary()["entries"], 1)
 
 
 if __name__ == "__main__":
