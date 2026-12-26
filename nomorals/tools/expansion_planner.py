@@ -31,7 +31,9 @@ __all__ = ["register", "expansion_planner", "gap_scan",
            "plan_waves", "sequence_tasks", "risk_register",
            "scenario_coverage", "verify_receipt", "audit_plan",
            "dispatch_audit", "ack_audit", "verify_audit_packet",
-           "deliver_audit", "verify_delivery", "ack_delivery"]
+           "deliver_audit", "verify_delivery", "ack_delivery",
+           "watch_audit_delivery", "verify_audit_watch",
+           "ack_audit_watch"]
 
 MAX_DOMAINS = 200
 MAX_DEPARTMENTS = 200
@@ -44,6 +46,9 @@ MAX_TEXT = 20000
 MAX_FINDINGS = 500
 MAX_PRIOR = 1000
 MAX_COOLDOWN = 86400
+MAX_WATCH = 500
+MAX_WATCH_ACKS = 1000
+MAX_WATCH_SLA = 2592000  # 30 days; a watch SLA is not forever
 
 _SECRET = re.compile(
     r"(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -1251,11 +1256,482 @@ def ack_delivery(delivery_receipt: Any = None,
         "receipt_only": True})
 
 
+
+# --- Expansion audit-watch layer (successor on delivery): watch a
+# --- batch of delivery receipts (and their ack receipts) over time
+# --- and name what is overdue. The watcher is distinct from
+# --- delivery: it has no sender, sends nothing, redelivers
+# --- nothing, and fixes nothing. It verifies every receipt by
+# --- hash, accounts for every input (silent_skips=0), and emits
+# --- an escalation *plan* -- plan != bytes, watch != fix,
+# --- ack != fix, delivery != fix, fixture != live. A watch with
+# --- no clock evidence is refused rather than guessed clear.
+
+def _sla(value: Any, label: str) -> int | dict[str, Any]:
+    """SLA seconds: strict int (or digit string), capped, >= 0."""
+    if isinstance(value, bool):
+        return _err("bad_input", f"{label} must be int seconds")
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if type(value) is not int:
+        return _err("bad_input", f"{label} must be int seconds")
+    if not 0 <= value <= MAX_WATCH_SLA:
+        return _err("refused", f"{label} cap {MAX_WATCH_SLA}")
+    return value
+
+
+def _ack_receipt_critical(rec: Any) -> list[str]:
+    """Critical codes for one delivery-ack receipt, [] if sound."""
+    if not isinstance(rec, dict) or not rec:
+        return ["ack_not_an_object"]
+    critical = []
+    if rec.get("kind") != "expansion_audit_delivery_ack":
+        critical.append("not_a_delivery_ack_receipt")
+    if not _receipt_hash_ok(rec):
+        critical.append("ack_receipt_hash_mismatch")
+    for flag in ("acknowledged", "delivered", "fixed",
+                 "ack_is_fix", "delivery_is_fix", "live", "built",
+                 "plan_is_bytes"):
+        if type(rec.get(flag)) is not bool:
+            critical.append(f"ack_{flag}_not_strict_bool")
+    if rec.get("fixed") is True:
+        critical.append("ack_claims_fixed")
+    if rec.get("ack_is_fix") is True:
+        critical.append("ack_claimed_as_fix")
+    if rec.get("delivery_is_fix") is True:
+        critical.append("delivery_claimed_as_fix")
+    if rec.get("live") is True or rec.get("built") is True:
+        critical.append("ack_claims_live_or_built")
+    if rec.get("silent_skips") != 0:
+        critical.append("ack_silent_skips_nonzero")
+    return critical
+
+
+def watch_audit_delivery(deliveries: Any = None,
+                         delivery_acks: Any = None,
+                         now: Any = None,
+                         ack_sla_seconds: Any = 86400,
+                         remediation_sla_seconds: Any = 604800,
+                         fixture: Any = False) -> dict[str, Any]:
+    """Watch delivery receipts over time; name overdue, send none.
+
+    Every delivery receipt is hash-verified (``verify_delivery``)
+    and every ack receipt likewise; invalid, duplicate, orphan,
+    fixture, clock-less and future-dated entries are named in
+    ``findings`` and still accounted -- nothing is silently
+    skipped. ``now`` is required: without clock evidence the
+    watcher refuses rather than pronouncing a batch clear.
+    Escalations are a plan for a human/sender elsewhere;
+    ``escalated``/``sent`` stay False on this receipt.
+    """
+    fx = _strict_bool(fixture, "fixture")
+    if isinstance(fx, dict):
+        return fx
+    moment = _moment(now)
+    if isinstance(moment, dict):
+        return moment
+    if moment is None:
+        return _err("bad_input",
+                    "now (epoch seconds) required: a watch "
+                    "without clock evidence cannot judge overdue")
+    ack_sla = _sla(ack_sla_seconds, "ack_sla_seconds")
+    if isinstance(ack_sla, dict):
+        return ack_sla
+    rem_sla = _sla(remediation_sla_seconds,
+                   "remediation_sla_seconds")
+    if isinstance(rem_sla, dict):
+        return rem_sla
+    rows = _rows(deliveries, MAX_WATCH, "deliveries")
+    if isinstance(rows, dict):
+        return rows
+    if not rows:
+        return _err("bad_input",
+                    "deliveries required (non-empty): an empty "
+                    "watch must not pose as all-clear")
+    ack_rows = _rows(delivery_acks, MAX_WATCH_ACKS,
+                     "delivery_acks")
+    if isinstance(ack_rows, dict):
+        return ack_rows
+    findings: list[dict[str, Any]] = []
+
+    def note(code: str, severity: str, detail: str) -> None:
+        _finding(findings, code, severity, detail)
+
+    # Validate acks first; only a sound, strictly-acknowledged
+    # ack counts. Invalid/duplicate/orphan acks are named.
+    ack_by_key: dict[str, dict[str, Any]] = {}
+    refused_ack_keys: set[str] = set()
+    delivery_keys = {r.get("delivery_key") for r in rows
+                     if isinstance(r, dict)}
+    invalid_acks = orphan_acks = duplicate_acks = 0
+    for ack in ack_rows:
+        crit = _ack_receipt_critical(ack)
+        if crit:
+            invalid_acks += 1
+            note("invalid_ack_receipt", "critical",
+                 "ack receipt invalid: " + ",".join(crit))
+            continue
+        key = ack.get("delivery_key")
+        if key not in delivery_keys:
+            orphan_acks += 1
+            note("orphan_ack", "critical",
+                 "ack names a delivery_key not in this watch; "
+                 "it closes nothing here")
+            continue
+        if ack.get("acknowledged") is not True:
+            refused_ack_keys.add(key)
+            note("ack_refused", "warning",
+                 "acknowledged=False recorded; delivery still "
+                 "counts as unacked")
+            continue
+        if key in ack_by_key:
+            duplicate_acks += 1
+            note("duplicate_ack", "warning",
+                 "second sound ack for one delivery; first "
+                 "counts, duplicate named not double-counted")
+            continue
+        ack_by_key[key] = ack
+
+    entries: list[dict[str, Any]] = []
+    escalations: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    counts = {"total": len(rows), "accounted": 0, "acked": 0,
+              "unacked": 0, "ack_overdue": 0,
+              "remediation_overdue": 0, "invalid": 0,
+              "fixture_not_live": 0, "not_delivered": 0,
+              "duplicates_named": 0, "orphan_acks": orphan_acks,
+              "invalid_acks": invalid_acks,
+              "duplicate_acks": duplicate_acks}
+    for rec in rows:
+        counts["accounted"] += 1
+        if not isinstance(rec, dict) or not rec:
+            counts["invalid"] += 1
+            note("delivery_not_an_object", "critical",
+                 "deliveries entry is not an object; accounted, "
+                 "not skipped")
+            entries.append({"delivery_key": None,
+                            "packet_hash": None,
+                            "recipient_masked": "***",
+                            "state": "invalid_delivery",
+                            "age_seconds": None,
+                            "acknowledged": False,
+                            "remediation_owed": [],
+                            "codes": ["delivery_not_an_object"]})
+            continue
+        key = rec.get("delivery_key")
+        masked = rec.get("recipient_masked")
+        codes: list[str] = []
+        if not isinstance(masked, str) or "***" not in masked:
+            # Never echo a possibly-raw recipient from a receipt.
+            masked = "***"
+            codes.append("recipient_not_masked")
+            note("recipient_not_masked", "critical",
+                 "delivery receipt recipient is not masked; "
+                 "withheld from the watch receipt")
+        owed = [str(c)[:120] for c in
+                (rec.get("remediation_owed") or [])][:50] \
+            if isinstance(rec.get("remediation_owed"), list) \
+            else []
+        entry = {"delivery_key": key if isinstance(key, str)
+                 else None,
+                 "packet_hash": rec.get("packet_hash"),
+                 "recipient_masked": masked,
+                 "state": None, "age_seconds": None,
+                 "acknowledged": False,
+                 "remediation_owed": owed, "codes": codes}
+        verdict = verify_delivery(rec)
+        if not verdict.get("ok") or not verdict["valid"]:
+            counts["invalid"] += 1
+            crit = verdict.get("critical") or ["unverifiable"]
+            codes.extend(crit)
+            note("invalid_delivery_receipt", "critical",
+                 "delivery receipt invalid: " + ",".join(crit))
+            entry["state"] = "invalid_delivery"
+            entries.append(entry)
+            escalations.append({
+                "delivery_key": entry["delivery_key"],
+                "recipient_masked": masked,
+                "reason": "invalid_delivery_receipt",
+                "age_seconds": None,
+                "next": "re-audit the named packet; an invalid "
+                        "receipt proves no delivery"})
+            continue
+        if isinstance(key, str) and key in seen_keys:
+            counts["duplicates_named"] += 1
+            codes.append("duplicate_delivery_key")
+            note("duplicate_delivery_key", "warning",
+                 "same delivery_key watched twice; duplicate "
+                 "named, primary entry carries the state")
+            entry["state"] = "duplicate_delivery"
+            entry["acknowledged"] = key in ack_by_key
+            entries.append(entry)
+            continue
+        if isinstance(key, str):
+            seen_keys.add(key)
+        if rec.get("fixture") is True and fx is not True:
+            counts["fixture_not_live"] += 1
+            codes.append("fixture_not_live")
+            note("fixture_not_live", "warning",
+                 "fixture delivery in a live watch; fixture "
+                 "!= live, never overdue, never escalated")
+            entry["state"] = "fixture_not_live"
+            entries.append(entry)
+            continue
+        if fx is True and rec.get("delivered") is True:
+            counts["invalid"] += 1
+            codes.append("fixture_watch_of_live_delivery")
+            note("fixture_watch_of_live_delivery", "critical",
+                 "fixture watch presented with a live delivered "
+                 "receipt; fixture != live")
+            entry["state"] = "fixture_watch_of_live_delivery"
+            entries.append(entry)
+            continue
+        if rec.get("delivered") is not True:
+            counts["not_delivered"] += 1
+            status = str(rec.get("status") or "unknown")[:80]
+            if status == "suppressed_duplicate":
+                entry["state"] = "suppressed_duplicate"
+                codes.append("suppressed_duplicate")
+            else:
+                entry["state"] = "not_delivered"
+                codes.append("not_delivered")
+                note("not_delivered", "warning",
+                     f"delivery status {status}: nothing was "
+                     "delivered to ack")
+                escalations.append({
+                    "delivery_key": entry["delivery_key"],
+                    "recipient_masked": masked,
+                    "reason": "not_delivered",
+                    "age_seconds": None,
+                    "next": "deliver via an injected sender "
+                            "elsewhere; the watcher sends "
+                            "nothing"})
+            entries.append(entry)
+            continue
+        delivered_at = rec.get("delivered_at")
+        age = None
+        if isinstance(delivered_at, bool) or not isinstance(
+                delivered_at, (int, float)):
+            codes.append("clock_evidence_missing")
+            note("clock_evidence_missing", "critical",
+                 "delivered receipt carries no delivered_at; "
+                 "age unprovable, not assumed fresh")
+            entry["state"] = "clock_evidence_missing"
+            entries.append(entry)
+            escalations.append({
+                "delivery_key": entry["delivery_key"],
+                "recipient_masked": masked,
+                "reason": "clock_evidence_missing",
+                "age_seconds": None,
+                "next": "obtain a clock-stamped delivery "
+                        "receipt; do not assume freshness"})
+            continue
+        age = moment - float(delivered_at)
+        entry["age_seconds"] = age
+        if age < 0:
+            codes.append("future_delivered_at")
+            note("future_delivered_at", "critical",
+                 "delivered_at is after now; clock evidence "
+                 "inconsistent, not overdue-by-arithmetic")
+            entry["state"] = "future_timestamp"
+            entries.append(entry)
+            escalations.append({
+                "delivery_key": entry["delivery_key"],
+                "recipient_masked": masked,
+                "reason": "future_delivered_at",
+                "age_seconds": age,
+                "next": "reconcile clocks and re-receipt; "
+                        "future proof is no proof"})
+            continue
+        acked = key in ack_by_key
+        entry["acknowledged"] = acked
+        if key in refused_ack_keys and not acked:
+            codes.append("ack_refused")
+        if owed and age > rem_sla:
+            codes.append("remediation_overdue")
+        if acked:
+            counts["acked"] += 1
+            if owed and age > rem_sla:
+                counts["remediation_overdue"] += 1
+                entry["state"] = "remediation_overdue"
+                note("remediation_overdue", "critical",
+                     "acked but remediation still owed past "
+                     "the remediation SLA; ack != fix")
+                escalations.append({
+                    "delivery_key": entry["delivery_key"],
+                    "recipient_masked": masked,
+                    "reason": "remediation_overdue",
+                    "age_seconds": age,
+                    "remediation_owed": owed,
+                    "next": "remediation receipts owed; "
+                            "delivery and ack closed nothing"})
+            elif owed:
+                entry["state"] = "acked_remediation_owed"
+            else:
+                entry["state"] = "acked_no_remediation_owed"
+        else:
+            counts["unacked"] += 1
+            if age > ack_sla:
+                counts["ack_overdue"] += 1
+                entry["state"] = "ack_overdue"
+                note("ack_overdue", "critical",
+                     "delivered, unacked, past the ack SLA")
+                escalations.append({
+                    "delivery_key": entry["delivery_key"],
+                    "recipient_masked": masked,
+                    "reason": "ack_overdue",
+                    "age_seconds": age,
+                    "remediation_owed": owed,
+                    "next": "escalate to the masked recipient "
+                            "via an injected sender elsewhere; "
+                            "the watcher sends nothing"})
+                if owed and age > rem_sla:
+                    counts["remediation_overdue"] += 1
+                    note("remediation_overdue", "critical",
+                         "remediation also past its SLA while "
+                         "unacked")
+            else:
+                entry["state"] = "delivered_unacked_within_sla"
+        entries.append(entry)
+    critical = [f for f in findings
+                if f["severity"] == "critical"]
+    verdict_word = ("escalate" if escalations else
+                    "attention" if findings or any(
+                        e["remediation_owed"] for e in entries)
+                    else "clear")
+    return _receipt("watch_audit_delivery", {
+        "kind": "expansion_audit_delivery_watch",
+        "verdict": verdict_word,
+        "watched_at": moment,
+        "ack_sla_seconds": ack_sla,
+        "remediation_sla_seconds": rem_sla,
+        "entries": entries,
+        "escalations": escalations,
+        "escalation_count": len(escalations),
+        "findings": findings,
+        "finding_count": len(findings),
+        "critical_count": len(critical),
+        "counts": counts,
+        "fixture": fx,
+        "fixed": False, "ack_is_fix": False,
+        "delivery_is_fix": False, "watch_is_fix": False,
+        "escalated": False, "sent": False,
+        "delivered_by_watch": False,
+        "receipt_only": True,
+        "next": "escalations are a plan, not bytes: a sender/"
+                "human elsewhere acts; this watch sent and "
+                "fixed nothing"})
+
+
+def verify_audit_watch(receipt: Any = None) -> dict[str, Any]:
+    """Recompute a watch receipt hash; claim inflation fails."""
+    try:
+        rec = _parse(receipt, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be a JSON object")
+    if not isinstance(rec, dict) or not rec:
+        return _err("bad_input", "watch receipt object required")
+    if _secret_scan(rec):
+        return _err("refused",
+                    "secret-bearing receipt refused, not echoed")
+    critical = []
+    if rec.get("kind") != "expansion_audit_delivery_watch":
+        critical.append("not_a_watch_receipt")
+    if not _receipt_hash_ok(rec):
+        critical.append("receipt_hash_mismatch")
+    for flag in ("fixture", "fixed", "ack_is_fix",
+                 "delivery_is_fix", "watch_is_fix", "escalated",
+                 "sent", "delivered_by_watch", "live", "built",
+                 "plan_is_bytes"):
+        if type(rec.get(flag)) is not bool:
+            critical.append(f"{flag}_not_strict_bool")
+    if rec.get("fixed") is True:
+        critical.append("watch_claims_fixed")
+    if rec.get("watch_is_fix") is True:
+        critical.append("watch_claimed_as_fix")
+    if rec.get("ack_is_fix") is True:
+        critical.append("ack_claimed_as_fix")
+    if rec.get("delivery_is_fix") is True:
+        critical.append("delivery_claimed_as_fix")
+    if rec.get("escalated") is True or rec.get("sent") is True \
+            or rec.get("delivered_by_watch") is True:
+        critical.append("watch_claims_it_sent_or_escalated")
+    if rec.get("live") is True or rec.get("built") is True:
+        critical.append("watch_claims_live_or_built")
+    if rec.get("silent_skips") != 0:
+        critical.append("silent_skips_nonzero")
+    counts = rec.get("counts") or {}
+    entries = rec.get("entries")
+    if not isinstance(entries, list) or \
+            counts.get("accounted") != counts.get("total") or \
+            counts.get("accounted") != len(entries or []):
+        critical.append("watch_accounting_inconsistent")
+    if rec.get("verdict") not in ("clear", "attention",
+                                  "escalate"):
+        critical.append("watch_verdict_unknown")
+    if rec.get("escalation_count") != len(
+            rec.get("escalations") or []):
+        critical.append("escalation_count_inconsistent")
+    return {"ok": True, "action": "verify_audit_watch",
+            "valid": not critical, "critical": critical,
+            "verdict": rec.get("verdict"),
+            "escalation_count": rec.get("escalation_count"),
+            "live": False, "fixture": False,
+            "plan_is_bytes": False, "built": False,
+            "fixed": False, "ack_is_fix": False,
+            "delivery_is_fix": False, "watch_is_fix": False,
+            "silent_skips": 0}
+
+
+def ack_audit_watch(watch_receipt: Any = None,
+                    acknowledged: Any = None,
+                    acknowledged_by: Any = None
+                    ) -> dict[str, Any]:
+    """Ack a verified watch. Ack is not a fix, ever."""
+    ack = _strict_bool(acknowledged, "acknowledged")
+    if isinstance(ack, dict):
+        return ack
+    verdict = verify_audit_watch(watch_receipt)
+    if not verdict.get("ok"):
+        return verdict
+    if not verdict["valid"]:
+        return _err("refused",
+                    "ack refused: watch receipt invalid: "
+                    + ",".join(verdict["critical"]))
+    rec = _parse(watch_receipt, {})
+    masked = _mask_recipient(acknowledged_by) \
+        if acknowledged_by else "***"
+    if isinstance(masked, dict):
+        return masked
+    escalations = rec.get("escalations") or []
+    owed = sorted({code for e in rec.get("entries") or []
+                   for code in e.get("remediation_owed") or []})
+    return _receipt("ack_audit_watch", {
+        "kind": "expansion_audit_delivery_watch_ack",
+        "watch_receipt_hash": rec.get("receipt_hash"),
+        "verdict": rec.get("verdict"),
+        "acknowledged": ack,
+        "acknowledged_by_masked": masked,
+        "escalations_still_owed": [e.get("reason")
+                                   for e in escalations],
+        "escalation_count": len(escalations),
+        "remediation_owed": owed,
+        "remediation_still_owed": bool(owed),
+        "fixed": False, "ack_is_fix": False,
+        "delivery_is_fix": False, "watch_is_fix": False,
+        "escalated": False, "sent": False,
+        "next": "escalations/remediation still owed; watch "
+                "and ack close nothing" if escalations or owed
+                else "no escalation owed; ack recorded",
+        "receipt_only": True})
+
+
 _ACTIONS = ("status", "gap_scan", "departments", "primitives",
             "waves", "plan", "sequence", "risk", "coverage",
             "verify", "audit", "dispatch_audit", "ack_audit",
             "verify_packet", "deliver_audit", "verify_delivery",
-            "ack_delivery")
+            "ack_delivery", "watch_audit_delivery",
+            "verify_audit_watch", "ack_audit_watch")
 
 
 def expansion_planner(action: str = "status", query: str = "",
@@ -1278,7 +1754,12 @@ def expansion_planner(action: str = "status", query: str = "",
                       acknowledged_by: Any = None,
                       prior_deliveries: Any = None,
                       delivery_receipt: Any = None,
-                      dispatch_receipt: Any = None
+                      dispatch_receipt: Any = None,
+                      deliveries: Any = None,
+                      delivery_acks: Any = None,
+                      ack_sla_seconds: Any = 86400,
+                      remediation_sla_seconds: Any = 604800,
+                      watch_receipt: Any = None
                       ) -> dict[str, Any]:
     act = (action or "status").strip().lower().replace("-", "_")
     q = (query or "").strip().lower()
@@ -1297,6 +1778,14 @@ def expansion_planner(action: str = "status", query: str = "",
             act = "sequence"
         elif "risk" in q:
             act = "risk"
+        elif "watch" in q and ("audit" in q or "deliver" in q) \
+                and (" ack" in q or "acknowledg" in q):
+            act = "ack_audit_watch"
+        elif "watch" in q and ("audit" in q or "deliver" in q) \
+                and "verify" in q:
+            act = "verify_audit_watch"
+        elif "watch" in q and ("audit" in q or "deliver" in q):
+            act = "watch_audit_delivery"
         elif "audit" in q and "deliver" in q and \
                 (" ack" in q or "acknowledg" in q):
             act = "ack_delivery"
@@ -1363,6 +1852,15 @@ def expansion_planner(action: str = "status", query: str = "",
     if act == "ack_delivery":
         return ack_delivery(delivery_receipt, acknowledged,
                             acknowledged_by)
+    if act == "watch_audit_delivery":
+        return watch_audit_delivery(
+            deliveries, delivery_acks, now, ack_sla_seconds,
+            remediation_sla_seconds, fixture)
+    if act == "verify_audit_watch":
+        return verify_audit_watch(watch_receipt)
+    if act == "ack_audit_watch":
+        return ack_audit_watch(watch_receipt, acknowledged,
+                               acknowledged_by)
     if act == "plan":
         gap = gap_scan(domains, existing_departments,
                        existing_tools, goals)
@@ -1451,7 +1949,18 @@ def register(registry: Any) -> None:
             "dedupe/cooldown, strict acceptance, fixture never "
             "delivered live), verify_delivery recomputes the "
             "delivery receipt hash, ack_delivery acks a verified "
-            "delivery and is still never a fix."),
+            "delivery and is still never a fix, plus the "
+            "audit-watch layer over delivery: "
+            "watch_audit_delivery hash-verifies a batch of "
+            "delivery and ack receipts against a required clock "
+            "and ack/remediation SLAs, naming overdue, invalid, "
+            "duplicate, orphan-ack, fixture, clock-less and "
+            "future-dated entries with silent_skips=0 -- the "
+            "watcher has no sender, sends and fixes nothing, "
+            "escalations are a plan not bytes; "
+            "verify_audit_watch recomputes the watch hash, "
+            "ack_audit_watch acks a verified watch and is still "
+            "never a fix."),
         capability=Capability.VERIFY_RUN,
         action_capabilities={name: Capability.VERIFY_RUN
                              for name in _ACTIONS},
@@ -1468,7 +1977,9 @@ def register(registry: Any) -> None:
             "action": "str — status|gap_scan|departments|primitives|"
                       "waves|plan|sequence|risk|coverage|verify|"
                       "audit|dispatch_audit|ack_audit|verify_packet|"
-                      "deliver_audit|verify_delivery|ack_delivery",
+                      "deliver_audit|verify_delivery|ack_delivery|"
+                      "watch_audit_delivery|verify_audit_watch|"
+                      "ack_audit_watch",
             "receipt": "JSON expansion receipt to audit",
             "recipient": "str — masked in every packet/receipt",
             "expected_sha": "str — must prefix receipt_hash",
@@ -1476,6 +1987,15 @@ def register(registry: Any) -> None:
             "delivery_receipt": "JSON delivery receipt to verify/ack",
             "prior_deliveries": "JSON list [{delivery_key, "
                                 "delivered, delivered_at}]",
+            "deliveries": "JSON list of delivery receipts to "
+                          "watch",
+            "delivery_acks": "JSON list of delivery ack "
+                             "receipts",
+            "now": "epoch seconds (required for watch)",
+            "ack_sla_seconds": "int seconds, cap 2592000",
+            "remediation_sla_seconds": "int seconds, cap "
+                                       "2592000",
+            "watch_receipt": "JSON watch receipt to verify/ack",
             "query": "str — plain words",
             "goal": "str",
             "domains": "JSON list of wanted domains",
@@ -1504,7 +2024,14 @@ def register(registry: Any) -> None:
                                acknowledged_by: str = "",
                                prior_deliveries: str = "",
                                delivery_receipt: str = "",
-                               dispatch_receipt: str = ""
+                               dispatch_receipt: str = "",
+                               deliveries: str = "",
+                               delivery_acks: str = "",
+                               now: Any = "",
+                               fixture: Any = False,
+                               ack_sla_seconds: Any = 86400,
+                               remediation_sla_seconds: Any = 604800,
+                               watch_receipt: str = ""
                                ) -> dict[str, Any]:
         # No sender on the registry surface: dispatch_audit and
         # deliver_audit here seal and receipt only, sent/delivered
@@ -1520,4 +2047,9 @@ def register(registry: Any) -> None:
             acknowledged_by=acknowledged_by,
             prior_deliveries=prior_deliveries,
             delivery_receipt=delivery_receipt,
-            dispatch_receipt=dispatch_receipt)
+            dispatch_receipt=dispatch_receipt,
+            deliveries=deliveries,
+            delivery_acks=delivery_acks, now=now,
+            fixture=fixture, ack_sla_seconds=ack_sla_seconds,
+            remediation_sla_seconds=remediation_sla_seconds,
+            watch_receipt=watch_receipt)

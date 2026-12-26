@@ -703,3 +703,275 @@ class ExpansionAuditDeliveryTests(unittest.TestCase):
         for act in ("deliver_audit", "verify_delivery",
                     "ack_delivery"):
             self.assertIn(act, status["actions"])
+
+
+class ExpansionAuditWatchTests(unittest.TestCase):
+    def _delivery(self, now=1000, owed=False, sender=True):
+        plan = expansion_planner(
+            action="plan", goal="g", domains=["legal"],
+            existing_departments=["music"])
+        if owed:
+            plan = dict(plan, silent_skips=3)
+            import hashlib as _h
+            body = {k: v for k, v in plan.items()
+                    if k not in ("ok", "action", "receipt_hash")}
+            plan["receipt_hash"] = _h.sha256(json.dumps(
+                body, sort_keys=True,
+                separators=(",", ":")).encode()).hexdigest()
+        disp = expansion_planner(
+            action="dispatch_audit", receipt=plan,
+            recipient="ops@example.com")
+        kw = {"sender": (lambda env: True)} if sender else {}
+        return expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            now=now, **kw)
+
+    def _ack(self, delivery, acked=True):
+        return expansion_planner(
+            action="ack_delivery", delivery_receipt=delivery,
+            acknowledged=acked,
+            acknowledged_by="lead@example.com")
+
+    def _watch(self, deliveries, acks=None, now=2000, **kw):
+        return expansion_planner(
+            action="watch_audit_delivery",
+            deliveries=deliveries, delivery_acks=acks or [],
+            now=now, **kw)
+
+    def test_watch_unacked_within_sla(self):
+        d = self._delivery(now=1000)
+        out = self._watch([d], now=2000, ack_sla_seconds=3600)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["entries"][0]["state"],
+                         "delivered_unacked_within_sla")
+        self.assertEqual(out["counts"]["accounted"], 1)
+        self.assertEqual(out["silent_skips"], 0)
+        self.assertFalse(out["sent"])
+        self.assertFalse(out["watch_is_fix"])
+        self.assertFalse(out["plan_is_bytes"])
+
+    def test_watch_ack_overdue_escalation_plan_only(self):
+        d = self._delivery(now=1000)
+        out = self._watch([d], now=100000, ack_sla_seconds=3600)
+        self.assertEqual(out["verdict"], "escalate")
+        self.assertEqual(out["entries"][0]["state"], "ack_overdue")
+        self.assertEqual(out["escalations"][0]["reason"],
+                         "ack_overdue")
+        self.assertEqual(
+            out["escalations"][0]["recipient_masked"],
+            "o***@example.com")
+        self.assertNotIn("ops@", json.dumps(out))
+        # Escalation is a plan: nothing was sent or fixed.
+        self.assertFalse(out["escalated"])
+        self.assertFalse(out["delivered_by_watch"])
+        self.assertFalse(out["fixed"])
+
+    def test_watch_acked_remediation_owed_then_overdue(self):
+        d = self._delivery(now=1000, owed=True)
+        self.assertTrue(d["remediation_still_owed"])
+        ack = self._ack(d)
+        out = self._watch([d], [ack], now=2000,
+                          remediation_sla_seconds=3600)
+        self.assertEqual(out["entries"][0]["state"],
+                         "acked_remediation_owed")
+        self.assertEqual(out["counts"]["acked"], 1)
+        out = self._watch([d], [ack], now=100000,
+                          remediation_sla_seconds=3600)
+        self.assertEqual(out["entries"][0]["state"],
+                         "remediation_overdue")
+        self.assertEqual(out["verdict"], "escalate")
+        self.assertFalse(out["ack_is_fix"])
+
+    def test_watch_acked_no_remediation_clear_not_fixed(self):
+        d = self._delivery(now=1000)
+        out = self._watch([d], [self._ack(d)], now=100000)
+        self.assertEqual(out["entries"][0]["state"],
+                         "acked_no_remediation_owed")
+        self.assertEqual(out["verdict"], "clear")
+        self.assertFalse(out["fixed"])
+        verdict = expansion_planner(
+            action="verify_audit_watch", watch_receipt=out)
+        self.assertTrue(verdict["valid"])
+
+    def test_watch_invalid_delivery_named_accounted(self):
+        d = self._delivery(now=1000)
+        forged = dict(d, delivered=False)
+        out = self._watch([forged, "junk", d], now=2000)
+        self.assertEqual(out["counts"]["total"], 3)
+        self.assertEqual(out["counts"]["accounted"], 3)
+        self.assertEqual(out["counts"]["invalid"], 2)
+        self.assertEqual(out["entries"][0]["state"],
+                         "invalid_delivery")
+        self.assertEqual(out["silent_skips"], 0)
+        self.assertEqual(out["verdict"], "escalate")
+
+    def test_watch_fixture_never_live(self):
+        plan = expansion_planner(
+            action="plan", goal="g", domains=["legal"],
+            existing_departments=["music"])
+        disp = expansion_planner(
+            action="dispatch_audit", receipt=plan,
+            recipient="ops@example.com", fixture=True)
+        fx_delivery = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            fixture=True, sender=lambda env: True)
+        self.assertFalse(fx_delivery["delivered"])
+        out = self._watch([fx_delivery], now=100000)
+        self.assertEqual(out["entries"][0]["state"],
+                         "fixture_not_live")
+        self.assertEqual(out["escalation_count"], 0)
+        # Fixture watch of a live delivered receipt is named.
+        live = self._delivery(now=1000)
+        out = self._watch([live], now=2000, fixture=True)
+        self.assertEqual(out["entries"][0]["state"],
+                         "fixture_watch_of_live_delivery")
+        out = self._watch([live], now=2000, fixture="true")
+        self.assertFalse(out["ok"])
+
+    def test_watch_clock_missing_and_future(self):
+        plan = expansion_planner(
+            action="plan", goal="g", domains=["legal"],
+            existing_departments=["music"])
+        disp = expansion_planner(
+            action="dispatch_audit", receipt=plan,
+            recipient="ops@example.com")
+        no_clock = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            sender=lambda env: True)
+        self.assertTrue(no_clock["delivered"])
+        self.assertIsNone(no_clock["delivered_at"])
+        out = self._watch([no_clock], now=2000)
+        self.assertEqual(out["entries"][0]["state"],
+                         "clock_evidence_missing")
+        future = self._delivery(now=999999)
+        out = self._watch([future], now=2000)
+        self.assertEqual(out["entries"][0]["state"],
+                         "future_timestamp")
+
+    def test_watch_duplicates_orphan_and_invalid_acks(self):
+        d = self._delivery(now=1000)
+        ack = self._ack(d)
+        orphan = dict(ack)
+        import hashlib as _h
+        orphan["delivery_key"] = "0" * 64
+        body = {k: v for k, v in orphan.items()
+                if k not in ("ok", "action", "receipt_hash")}
+        orphan["receipt_hash"] = _h.sha256(json.dumps(
+            body, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+        bad_ack = dict(ack, acknowledged=False)
+        out = self._watch([d, d], [ack, ack, orphan, bad_ack],
+                          now=2000)
+        self.assertEqual(out["counts"]["duplicates_named"], 1)
+        self.assertEqual(out["counts"]["duplicate_acks"], 1)
+        self.assertEqual(out["counts"]["orphan_acks"], 1)
+        self.assertEqual(out["counts"]["invalid_acks"], 1)
+        self.assertEqual(out["entries"][1]["state"],
+                         "duplicate_delivery")
+        self.assertEqual(out["counts"]["acked"], 1)
+
+    def test_watch_ack_refused_still_unacked(self):
+        d = self._delivery(now=1000)
+        out = self._watch([d], [self._ack(d, acked=False)],
+                          now=100000, ack_sla_seconds=3600)
+        self.assertEqual(out["entries"][0]["state"], "ack_overdue")
+        self.assertIn("ack_refused", out["entries"][0]["codes"])
+        self.assertEqual(out["counts"]["unacked"], 1)
+
+    def test_watch_now_and_sla_strict(self):
+        d = self._delivery(now=1000)
+        out = expansion_planner(action="watch_audit_delivery",
+                                deliveries=[d])
+        self.assertFalse(out["ok"])  # no clock, no verdict
+        for bad in (True, -1, 2592001, 1.5, "soon"):
+            out = self._watch([d], ack_sla_seconds=bad)
+            self.assertFalse(out["ok"], bad)
+        out = self._watch([d], ack_sla_seconds="3600")
+        self.assertTrue(out["ok"])
+        out = self._watch([], now=2000)
+        self.assertFalse(out["ok"])  # empty != all-clear
+
+    def test_watch_not_delivered_and_suppressed(self):
+        d = self._delivery(now=1000, sender=False)
+        self.assertFalse(d["delivered"])
+        out = self._watch([d], now=2000)
+        self.assertEqual(out["entries"][0]["state"],
+                         "not_delivered")
+        self.assertEqual(out["verdict"], "escalate")
+        self.assertFalse(out["sent"])
+
+    def test_watch_secret_and_unmasked_recipient(self):
+        d = self._delivery(now=1000)
+        secret = dict(d, note="api_key='supersecretvalue123'")
+        out = self._watch([secret], now=2000)
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue123", json.dumps(out))
+        raw = dict(d, recipient_masked="ops@example.com")
+        import hashlib as _h
+        body = {k: v for k, v in raw.items()
+                if k not in ("ok", "action", "receipt_hash")}
+        raw["receipt_hash"] = _h.sha256(json.dumps(
+            body, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+        out = self._watch([raw], now=2000)
+        self.assertIn("recipient_not_masked",
+                      out["entries"][0]["codes"])
+        self.assertNotIn("ops@example.com", json.dumps(out))
+
+    def test_verify_watch_tamper_and_claims(self):
+        d = self._delivery(now=1000)
+        out = self._watch([d], now=100000, ack_sla_seconds=3600)
+        for forged, code in (
+                (dict(out, fixed=True), "watch_claims_fixed"),
+                (dict(out, escalated=True),
+                 "watch_claims_it_sent_or_escalated"),
+                (dict(out, watch_is_fix=True),
+                 "watch_claimed_as_fix"),
+                (dict(out, silent_skips=2),
+                 "silent_skips_nonzero")):
+            verdict = expansion_planner(
+                action="verify_audit_watch", watch_receipt=forged)
+            self.assertFalse(verdict["valid"])
+            self.assertIn(code, verdict["critical"])
+            self.assertIn("receipt_hash_mismatch",
+                          verdict["critical"])
+
+    def test_ack_watch_is_not_a_fix(self):
+        d = self._delivery(now=1000, owed=True)
+        watch = self._watch([d], now=100000,
+                            ack_sla_seconds=3600)
+        ack = expansion_planner(
+            action="ack_audit_watch", watch_receipt=watch,
+            acknowledged=True,
+            acknowledged_by="lead@example.com")
+        self.assertTrue(ack["ok"])
+        self.assertTrue(ack["acknowledged"])
+        self.assertFalse(ack["fixed"])
+        self.assertFalse(ack["watch_is_fix"])
+        self.assertIn("ack_overdue",
+                      ack["escalations_still_owed"])
+        self.assertTrue(ack["remediation_still_owed"])
+        self.assertEqual(ack["acknowledged_by_masked"],
+                         "l***@example.com")
+        self.assertNotIn("lead@", json.dumps(ack))
+        bad = expansion_planner(
+            action="ack_audit_watch", watch_receipt=watch,
+            acknowledged="yes")
+        self.assertFalse(bad["ok"])
+        forged = dict(watch, verdict="clear")
+        bad = expansion_planner(
+            action="ack_audit_watch", watch_receipt=forged,
+            acknowledged=True)
+        self.assertFalse(bad["ok"])
+
+    def test_watch_plain_words_and_status(self):
+        d = self._delivery(now=1000)
+        out = expansion_planner(
+            query="watch the expansion audit deliveries",
+            deliveries=[d], now=2000)
+        self.assertEqual(out["action"], "watch_audit_delivery")
+        self.assertFalse(out["sent"])
+        status = expansion_planner()
+        for act in ("watch_audit_delivery",
+                    "verify_audit_watch", "ack_audit_watch"):
+            self.assertIn(act, status["actions"])

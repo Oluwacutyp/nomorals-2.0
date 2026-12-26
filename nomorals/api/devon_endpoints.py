@@ -722,7 +722,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
-    "GET /v1/devon/expansion-planner": "Universal expansion planner status/gap_scan/departments/primitives/waves/plan/sequence/risk/coverage/verify/audit/verify_packet/deliver_audit/verify_delivery/ack_delivery, originates departments beyond existing, silent_skips=0, plan is not bytes (?action=plan)",
+    "GET /v1/devon/expansion-planner": "Universal expansion planner status/gap_scan/departments/primitives/waves/plan/sequence/risk/coverage/verify/audit/verify_packet/deliver_audit/verify_delivery/ack_delivery/watch_audit_delivery/verify_audit_watch/ack_audit_watch, originates departments beyond existing, silent_skips=0, plan is not bytes (?action=plan)",
     "POST /v1/devon/expansion-planner": "Universal expansion planner + audit layer (JSON {action, goal, domains, existing_departments, existing_tools, candidates, scenarios, tasks, risks, receipt, recipient, expected_sha, packet, acknowledged}; dispatch/delivery over HTTP is receipt-only sealed_not_sent_no_sender/sealed_not_delivered_no_sender, ack is not a fix, delivery is not a fix, fixture never live)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
@@ -2780,7 +2780,10 @@ class DevonEndpoints:
         # carries domains, candidates, scenarios, tasks and risks.
         # No sender is injected over HTTP, so dispatch_audit and
         # deliver_audit seal and receipt only (sent/delivered=False);
-        # ack_audit/ack_delivery never claim a fix.
+        # ack_audit/ack_delivery never claim a fix. The
+        # audit-watch over delivery has no sender either: it
+        # verifies receipts against the caller's clock/SLAs and
+        # names overdue entries, sending and fixing nothing.
         # Caps and secret refusals live in the organ, never clamped
         # or echoed here. A plan receipt is not built bytes.
         params = dict(request.query)
@@ -2819,7 +2822,17 @@ class DevonEndpoints:
             acknowledged_by=params.get("acknowledged_by") or "",
             prior_deliveries=params.get("prior_deliveries") or "",
             delivery_receipt=params.get("delivery_receipt") or "",
-            dispatch_receipt=params.get("dispatch_receipt") or "")
+            dispatch_receipt=params.get("dispatch_receipt") or "",
+            deliveries=params.get("deliveries") or "",
+            delivery_acks=params.get("delivery_acks") or "",
+            ack_sla_seconds=params.get("ack_sla_seconds")
+            if params.get("ack_sla_seconds") not in (None, "")
+            else 86400,
+            remediation_sla_seconds=params.get(
+                "remediation_sla_seconds")
+            if params.get("remediation_sla_seconds")
+            not in (None, "") else 604800,
+            watch_receipt=params.get("watch_receipt") or "")
         if not out.get("ok"):
             status = {"bad_input": 400,
                       "refused": 400}.get(
