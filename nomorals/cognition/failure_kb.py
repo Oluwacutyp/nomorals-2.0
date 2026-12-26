@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ..core.ids import new_short_id
 from ..storage.db import Database
-from .trajectories import TrajectoryStore, cluster_key_for, normalize_error
+from .trajectories import TrajectoryStore, normalize_error
 
 _log = logging.getLogger(__name__)
 

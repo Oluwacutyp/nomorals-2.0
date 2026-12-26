@@ -58,6 +58,7 @@ from typing import Any
 
 from ..accounts.vault import Credential
 from ..core.errors import NotFound
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
 from ..core.proxy_tiers import TierGate, normalize_tier, tier_satisfies
 from .base import (
@@ -68,7 +69,6 @@ from .base import (
     ConnectResult,
 )
 from .registry import register_connector
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["ProxyPoolConnector", "ProxyPoolError", "import_lab_proxies"]
 

@@ -41,7 +41,6 @@ import json
 import os
 import sqlite3
 import time
-import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -142,8 +141,8 @@ def default_whatsapp_sender(phone: str, text: str) -> bool:
     Returns False when the bridge is down — the step stays failed, not lost.
     """
     try:
+        from ..social.chat.base import ChatKind, ChatRef
         from ..social.chat.whatsapp import WhatsAppAdapter
-        from ..social.chat.base import ChatRef, ChatKind
         adapter = WhatsAppAdapter()
         result = adapter.send(
             ChatRef(platform="whatsapp", chat_id=phone, kind=ChatKind.DM),

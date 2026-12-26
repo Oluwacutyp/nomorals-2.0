@@ -35,12 +35,11 @@ score.  Those rules are *reused*, never reimplemented.
 from __future__ import annotations
 
 import logging
-import time
 from typing import Any
 
 from .action_registry import (
-    ACTION_CLASSES,
     ACTION_CLASS_TO_LEDGER_TYPE,
+    ACTION_CLASSES,
     normalize_action_class,
 )
 from .representation import OUTCOMES, RepresentationLedger

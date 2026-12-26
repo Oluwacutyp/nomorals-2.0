@@ -24,8 +24,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from .engine import BuiltContext
 from .budget import ContextBudget
+from .engine import BuiltContext
 from .sections import Section, token_count
 
 __all__ = [

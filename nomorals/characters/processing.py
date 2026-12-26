@@ -15,9 +15,9 @@ from typing import Any
 
 from .arcs import grow_from_interaction
 from .character import Character
+from .failures import record_failure
 from .relationships import RelationshipGraph
 from .voice import fingerprint as _voice_fingerprint
-from .failures import record_failure
 
 __all__ = ["process_session", "SessionEvent"]
 
@@ -176,6 +176,7 @@ def _refresh_voice(chars: dict[str, Character],
             old = getattr(char, "voice_fingerprint", None)
             if isinstance(old, dict) and old.get("n_samples", 0) >= 5:
                 from collections import Counter
+
                 from .voice import VoiceFingerprint
                 old_fp = VoiceFingerprint.from_dict(old)
                 total = old_fp.n_samples + fp.n_samples

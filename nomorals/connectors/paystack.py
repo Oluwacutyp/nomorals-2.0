@@ -35,7 +35,6 @@ from ..core.logging_setup import get_logger
 from ..finance.mandate import (
     SCOPE_TRANSFER,
     MandateError,
-    MandateStore,
     require_mandate,
 )
 from ._confirm import confirm_or_checkpoint

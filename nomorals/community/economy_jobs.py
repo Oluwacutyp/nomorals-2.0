@@ -91,10 +91,12 @@ import re
 import time
 from typing import Any
 
-from ..agents.routine_jobs import (cadence_from_env,
-                                   ensure_routine_job,
-                                   parse_cadence,
-                                   remove_job_by_name)
+from ..agents.routine_jobs import (
+    cadence_from_env,
+    ensure_routine_job,
+    parse_cadence,
+    remove_job_by_name,
+)
 
 ECONOMY_JOB = "economy claim tick"
 ECONOMY_SPEC = "every 15m"
@@ -160,8 +162,7 @@ def _scoped(action: str, key: str) -> str:
     ``/mine in <key>`` form; both resolve in the handler,
     which validates membership — a bare ``mine`` in a DM met
     "that's a group command", 2026-12-24 live)."""
-    from ..social.chat.notification_ledger import (
-        group_scope_token)
+    from ..social.chat.notification_ledger import group_scope_token
 
     return f"{action} {group_scope_token(key)}"
 
@@ -171,8 +172,7 @@ def claim_person_key(platform: str, dm_id: Any) -> str:
     a hash of the canonical DM destination (see _claim_person
     in the tick).  Exported so other producers claiming the
     same economy event use the SAME identity."""
-    from ..social.chat.notification_ledger import (
-        destination_scope)
+    from ..social.chat.notification_ledger import destination_scope
 
     dest = destination_scope(platform, dm_id)
     return hashlib.sha256(dest.encode()).hexdigest()[:16]
@@ -200,8 +200,7 @@ _ledger_by_path: dict[str, Any] = {}
 def _ledger_at_path(path: str) -> Any:
     ledger = _ledger_by_path.get(path)
     if ledger is None:
-        from ..social.chat.notification_ledger import (
-            NotificationLedger)
+        from ..social.chat.notification_ledger import NotificationLedger
 
         ledger = NotificationLedger(path)
         _ledger_by_path[path] = ledger
@@ -235,8 +234,7 @@ def _resolve_ledger(explicit: Any, surface: Any,
         else None
     if db is not None:
         with contextlib.suppress(Exception):
-            from ..social.chat.notification_ledger import (
-                notification_ledger_for)
+            from ..social.chat.notification_ledger import notification_ledger_for
 
             return notification_ledger_for(db)
     env_path = os.environ.get(
@@ -543,8 +541,7 @@ def _tick_group(surface: Any, key: str, platform: str,
         # already excludes bot/self/system/left): a DM target
         # that is group-shaped is never a person — personal
         # economy details do not land in a group, ever.
-        from ..social.chat.notification_ledger import (
-            is_group_chat_id)
+        from ..social.chat.notification_ledger import is_group_chat_id
 
         if is_group_chat_id(person.get("dm_id")):
             continue
@@ -1020,8 +1017,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                 buttons_keep, home_action=_scoped("quests", key))
             event_keys = [
                 c.event_key for c in claims if c is not None]
-            from ..social.chat.notification_ledger import (
-                is_bot_surface, is_own_account_surface)
+            from ..social.chat.notification_ledger import is_bot_surface, is_own_account_surface
 
             def _queue_pending(reason: str) -> bool:
                 """Queue the personal card for start-the-bot
@@ -1059,8 +1055,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                 dm_delivered += 1
                 summary["dm_nudged"] += 1
                 delivered_stamps.update(out["pending"])
-                from ..social.chat.notification_ledger import (
-                    destination_scope)
+                from ..social.chat.notification_ledger import destination_scope
 
                 personal_destinations.add(destination_scope(
                     platform, person["dm_id"]))
@@ -1139,8 +1134,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                         parse_mode=eparse, buttons=button_rows)
                 except TypeError:
                     from ..social.chat.platforms import strip_html
-                    from ..social.chat.tgbot_buttons import (
-                        append_action_lines)
+                    from ..social.chat.tgbot_buttons import append_action_lines
 
                     try:
                         eres = ephemeral(
@@ -1159,8 +1153,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                     summary["dm_ephemeral"] += 1
                     _delivered(f"{platform}-ephemeral")
                     continue
-                from ..social.chat.notification_ledger import (
-                    ephemeral_outcome_unknown)
+                from ..social.chat.notification_ledger import ephemeral_outcome_unknown
 
                 if ephemeral_outcome_unknown(eres):
                     # Wave 81/86 (breaker F8): ephemeral dispatch
@@ -1238,8 +1231,7 @@ def _tick_group(surface: Any, key: str, platform: str,
     # (pending/opt-out/failed) or a summary-only audience, and
     # never into a destination that already got a personal card
     # (the circular DM aggregate).
-    from ..social.chat.notification_ledger import (
-        destination_scope as _dest_scope)
+    from ..social.chat.notification_ledger import destination_scope as _dest_scope
 
     _summary_dest = _dest_scope(
         platform, str(key).partition(":")[2] or key)
@@ -1397,8 +1389,7 @@ def _tick_group(surface: Any, key: str, platform: str,
         # pass names its trigger, surface and basis, so a
         # userbot texting every member can never again be
         # invisible in the record.
-        from ..social.chat.notification_ledger import (
-            is_own_account_surface)
+        from ..social.chat.notification_ledger import is_own_account_surface
 
         surface._audit(
             key, "economy_dm_fanout", trigger="economy_tick",

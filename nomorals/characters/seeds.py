@@ -11,9 +11,9 @@ from typing import Any
 
 from .arcs import add_belief
 from .character import Character
-from .relationships import RelationshipGraph, BRAIN_ID, OWNER_ID
-from .store import CharacterStore
 from .failures import record_failure
+from .relationships import RelationshipGraph
+from .store import CharacterStore
 
 __all__ = [
     "seed_characters",
@@ -323,6 +323,7 @@ def seed_bank(store: CharacterStore | None = None) -> dict[str, Any]:
             created.append(c.name)
     # relationships: merge into the sidecar (don't clobber existing edges)
     import json
+
     from .relationships import RelationshipGraph
     gpath = store.dir / "_relationships.json"
     existing = RelationshipGraph()

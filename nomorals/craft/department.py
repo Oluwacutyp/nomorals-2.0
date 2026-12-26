@@ -123,8 +123,7 @@ def record_craft_outcome(action: str, success: bool, *,
 
 def learning_stats() -> dict[str, Any]:
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
         return {"stats": department_learning_stats(DEPARTMENT),
                 "evolution_targets": [
                     t for t in evolution_targets()
@@ -160,8 +159,7 @@ def backend_status() -> dict[str, Any]:
 
 def _dept_checks(check: Any) -> None:
     from .composer import ComposerError, compose_plan, preset_names
-    from .levels import (LevelError, LevelFacts, cap_claim,
-                         derive_level, parse_level)
+    from .levels import LevelError, LevelFacts, cap_claim, derive_level, parse_level
     from .seed import SEED_DOMAINS, seed_domain
 
     check("seed taxonomy present", len(SEED_DOMAINS) >= 5,
@@ -254,8 +252,7 @@ def qa_self_check() -> dict[str, Any]:
 def parallel_proof() -> dict[str, Any]:
     """Owner lane never waits behind background; per-key FIFO;
     failure isolation — on the one shared lane executor."""
-    from ..core.lanes import (BACKGROUND, INTERACTIVE,
-                              PriorityLaneExecutor)
+    from ..core.lanes import BACKGROUND, INTERACTIVE, PriorityLaneExecutor
     started = time.perf_counter()
     executor = PriorityLaneExecutor(workers=4, interactive_reserve=1, work_kind="io")
     try:

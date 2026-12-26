@@ -17,9 +17,9 @@ import os
 import threading
 import time
 import uuid
-from urllib.parse import quote, unquote
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 from .engine import BuiltContext
 from .scope import ContextScope

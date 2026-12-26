@@ -24,9 +24,9 @@ Snapshot shape (all keys optional — missing sections render as "n/a")::
 from __future__ import annotations
 
 import datetime
-import time
 from typing import Any
 
+from .failures import record_failure
 from .palette import (
     ACCENT,
     BOLD,
@@ -35,7 +35,6 @@ from .palette import (
     DIM,
     GREEN,
     MAGENTA,
-    RESET,
     SUBTLE,
     TITLE,
     WARN,
@@ -44,7 +43,6 @@ from .palette import (
 )
 from .themes import Theme, get_theme
 from .widgets import gauge, panel, sparkline, table
-from .failures import record_failure
 
 _WIDTH = 58
 

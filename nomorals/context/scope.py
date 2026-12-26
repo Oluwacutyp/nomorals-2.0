@@ -29,7 +29,7 @@ chat objects; they can delegate the filtering here.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 __all__ = [
     "ContextScope",

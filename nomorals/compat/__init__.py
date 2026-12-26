@@ -493,8 +493,7 @@ def learning_stats() -> dict[str, Any]:
     shared: dict[str, Any] = {}
     targets: list[dict[str, Any]] = []
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
 
         shared = department_learning_stats("compat")
         targets = evolution_targets(department="compat")
@@ -1073,7 +1072,6 @@ from .department import (  # noqa: E402
     resolve_workers,
     self_proof,
 )
-
 
 
 # Snapshot/environment specialists are lazy: importing compat stays

@@ -492,7 +492,7 @@ def verify_tenant_onboarding(spec: Mapping[str, Any], work: Path,
 
 def _reference_price(spec: Mapping[str, Any], subtotal: int, tier: str,
                      coupon: bool) -> Any:
-    from decimal import Decimal, ROUND_HALF_UP
+    from decimal import ROUND_HALF_UP, Decimal
     sub = Decimal(subtotal)
     if subtotal < spec["min_subtotal_cents"]:
         discount = Decimal(0)

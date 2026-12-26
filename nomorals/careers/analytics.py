@@ -22,8 +22,7 @@ import statistics
 import time
 from typing import Any, Iterable, Sequence
 
-from .store import (ACTIVE_STAGES, FUNNEL_STAGES, STAGES,
-                    TERMINAL_STAGES, Application, CareerStore)
+from .store import ACTIVE_STAGES, FUNNEL_STAGES, STAGES, TERMINAL_STAGES, Application, CareerStore
 
 __all__ = [
     "pipeline_analytics",

@@ -19,9 +19,9 @@ from typing import Any, Callable
 
 from .casting import chemistry
 from .character import Character, SuggestFn
-from .dialogue import Dialogue, DialogueTurn
-from .relationships import RelationshipGraph
+from .dialogue import DialogueTurn
 from .failures import record_failure
+from .relationships import RelationshipGraph
 
 __all__ = [
     "Scene",

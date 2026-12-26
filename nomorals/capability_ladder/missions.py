@@ -24,10 +24,10 @@ import json
 import re
 import shutil
 import threading
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Mapping
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from .core import Ledger, py, run_subprocess
 
 STRATEGIES = {
@@ -2410,8 +2410,7 @@ def produce_surface_parity(spec: Mapping[str, Any], work: Path,
                json.dumps(record, indent=2), ledger)
         return {"log": "parity_log.json"}
 
-    from ..social.chat.parity import (DispatchContext,
-                                      ParityDispatcher, chunk_reply)
+    from ..social.chat.parity import DispatchContext, ParityDispatcher, chunk_reply
 
     for surface in surfaces:
         room_texts: list[str] = []
@@ -2541,8 +2540,7 @@ def _produce_economy_v2(spec: Mapping[str, Any], work: Path,
     (nomorals.community.group_economy) and MemberRegistry
     (nomorals.community.member_registry), simulated surfaces only
     in the spellings/keys fed to their public APIs."""
-    from ..community.group_economy import (GroupEconomy, PrizePool,
-                                           canonical_member_key)
+    from ..community.group_economy import GroupEconomy, PrizePool, canonical_member_key
     from ..community.member_registry import MemberRegistry
 
     a, b = str(spec["tenant_a"]), str(spec["tenant_b"])
@@ -2979,8 +2977,7 @@ def _produce_arena_v2(spec: Mapping[str, Any], work: Path,
     living world + command dispatch, state in the mission tmp
     workdir.  Simulated surfaces are only the tenant/member ids
     and the injected clock/rng."""
-    from ..arena import Arena, dispatch, plan_tick_batch, \
-        run_tick_batch, tick_slot
+    from ..arena import Arena, dispatch, plan_tick_batch, run_tick_batch, tick_slot
 
     a, b = str(spec["tenant_a"]), str(spec["tenant_b"])
     hero, voter2, voter3 = (str(spec["hero"]), str(spec["voter2"]),
@@ -3484,10 +3481,17 @@ def _produce_home_v2(spec: Mapping[str, Any], work: Path,
     registry/gate/presence/safety/scenes/queue/energy are the
     product code), gate + registry persisted in the mission
     workdir, injected clock throughout."""
-    from ..integrations.home import (Action, Command, ControlGate,
-                                     EnergyLedger, FakeHomeBackend,
-                                     HomeHub, Principal, Scene,
-                                     Tariff)
+    from ..integrations.home import (
+        Action,
+        Command,
+        ControlGate,
+        EnergyLedger,
+        FakeHomeBackend,
+        HomeHub,
+        Principal,
+        Scene,
+        Tariff,
+    )
 
     t0 = float(spec["t0"])
     owner, member, guest = (str(spec["owner"]), str(spec["member"]),
@@ -3952,8 +3956,7 @@ def _produce_season_v2(spec: Mapping[str, Any], work: Path,
     surface.  Simulated surfaces are only tenant/member ids and
     the injected clock/rng; state lives in the mission tmp
     workdir."""
-    from ..arena import (Arena, DepartmentHub, build_departments,
-                         run_tick_batch)
+    from ..arena import Arena, DepartmentHub, build_departments, run_tick_batch
 
     a, b = str(spec["tenant_a"]), str(spec["tenant_b"])
     hero, ally, rival = (str(spec["hero"]), str(spec["ally"]),
@@ -4905,14 +4908,27 @@ def _produce_design_v2(spec: Mapping[str, Any], work: Path,
     transport only, nothing sends."""
     from datetime import date, timedelta
 
-    from ..designux import (DesignUXDepartment, Experiment, RichCard,
-                            audit_card,
-                            Variant, accessible_text, audit_theme,
-                            benchmark_report, daily_surprise,
-                            evaluate_fun, attractiveness_score, preset,
-                            preview_all, render, rotation_schedule,
-                            seasonal_event, sticker_pack_spec,
-                            theme_for_day, themed_identity)
+    from ..designux import (
+        DesignUXDepartment,
+        Experiment,
+        RichCard,
+        Variant,
+        accessible_text,
+        attractiveness_score,
+        audit_card,
+        audit_theme,
+        benchmark_report,
+        daily_surprise,
+        evaluate_fun,
+        preset,
+        preview_all,
+        render,
+        rotation_schedule,
+        seasonal_event,
+        sticker_pack_spec,
+        theme_for_day,
+        themed_identity,
+    )
     from ..designux.formatting import Block, Button, Message
     from ..designux.identity import RotationPolicy
 
@@ -5783,9 +5799,15 @@ def _produce_home_failure_v2(spec: Mapping[str, Any], work: Path,
     HomeHub + registry/gate/geofence/away-planner/safety/queue/
     sync/multi-admin/optimizer over FakeHomeBackend transports
     (simulated transport only; every decision is product code)."""
-    from ..integrations.home import (Command, ControlGate,
-                                     DeviceRegistry, FakeHomeBackend,
-                                     HomeHub, Principal, Slot)
+    from ..integrations.home import (
+        Command,
+        ControlGate,
+        DeviceRegistry,
+        FakeHomeBackend,
+        HomeHub,
+        Principal,
+        Slot,
+    )
 
     t0 = float(spec["t0"])
     owner, guest = str(spec["owner"]), str(spec["guest"])
@@ -6349,10 +6371,17 @@ def _produce_anticipation_v2(spec: Mapping[str, Any], work: Path,
                              ledger: Ledger,
                              strategy: str) -> dict[str, str]:
     """Drive the REAL anticipation department end to end."""
-    from ..anticipation import (AnticipationEngine, evaluate_foresight,
-                                generate_curriculum, teach_curriculum)
+    from ..anticipation import (
+        AnticipationEngine,
+        evaluate_foresight,
+        generate_curriculum,
+        teach_curriculum,
+    )
     from ..anticipation.self_evolution import (
-        evaluate_generated, teach_generated, weaknesses_from_foresight)
+        evaluate_generated,
+        teach_generated,
+        weaknesses_from_foresight,
+    )
     from ..anticipation.world import ActionSpec
 
     plan = generate_curriculum(seed=int(spec["curriculum_seed"]),
@@ -6552,8 +6581,7 @@ def _produce_evolution_v2(spec: Mapping[str, Any], work: Path,
                           ledger: Ledger,
                           strategy: str) -> dict[str, str]:
     """Drive the REAL evolution loop + tech-radar velocity port."""
-    from ..anticipation import (EvolutionLoop, SelfProposedChange,
-                                bind_evolution_loop)
+    from ..anticipation import EvolutionLoop, SelfProposedChange, bind_evolution_loop
     from ..anticipation.self_evolution import simulate_rollback
     from ..tech_radar import velocity_from_ladder_entries
 
@@ -6835,8 +6863,7 @@ def _produce_host_takeover_v2(spec: Mapping[str, Any], work: Path,
                               ledger: Ledger,
                               strategy: str) -> dict[str, str]:
     """Drive the REAL device-takeover command surface, fake legs."""
-    from ..device_takeover.commands import (FakeBrowserLeg,
-                                            HostCommandSurface)
+    from ..device_takeover.commands import FakeBrowserLeg, HostCommandSurface
     from ..device_takeover.devices import DeviceKind, OSKind
     from ..device_takeover.drivers import VirtualApp, make_fake_device
     from ..device_takeover.sovereignty import OwnerGate, Scope

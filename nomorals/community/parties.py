@@ -52,7 +52,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -142,7 +141,8 @@ def _theme_seed(theme: str) -> str:
     named artist, else first genre), or "" when the theme has no
     catalogue match."""
     try:
-        from ..music.themes import resolve_theme, theme_seed as _seed
+        from ..music.themes import resolve_theme
+        from ..music.themes import theme_seed as _seed
 
         profile = resolve_theme(theme)
         return _seed(profile) if profile is not None else ""
@@ -2013,8 +2013,8 @@ def _control_party(tail: str, context: Any, chat: Any,
                    radio_search: Callable[[str, int], Any] | None = None,
                    audio_resolver: Callable[[str], dict[str, Any] | None] | None = None,
                    ) -> Any:
-    from .miniapps import _group_key
     from ..social.chat.tgbot_buttons import actionable
+    from .miniapps import _group_key
 
     group_id = _group_key(chat)
     who = sender_id or sender or "anon"

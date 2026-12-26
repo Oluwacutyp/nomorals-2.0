@@ -8,13 +8,6 @@ from __future__ import annotations
 import random
 
 from .palette import (
-    BOLD,
-    BRIGHT_WHITE,
-    CYAN,
-    DIM,
-    GREEN,
-    MAGENTA,
-    TITLE,
     paint,
     strip_ansi,
 )

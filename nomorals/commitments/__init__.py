@@ -8,6 +8,7 @@ alone, universal language packs.
 from __future__ import annotations
 
 from .ledger import (
+    LANGUAGE_PACKS,
     Commitment,
     CommitmentLedger,
     LedgerEntry,
@@ -16,7 +17,6 @@ from .ledger import (
     nudge_text,
     parse_deadline,
     register_language_pack,
-    LANGUAGE_PACKS,
 )
 from .service import (
     COMMITMENT_VERBS,

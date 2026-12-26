@@ -753,8 +753,7 @@ class GoldenSwingSupervisor:
             self._active_fingerprints = []
 
     def _build_process(self) -> Any:
-        from ..core.own_processes import (SupervisedProcess,
-                                          SupervisionPolicy)
+        from ..core.own_processes import SupervisedProcess, SupervisionPolicy
 
         cfg = self.config
         popen_kwargs: dict[str, Any] = {"env": cfg.child_env()}
@@ -1078,8 +1077,7 @@ def stop_registered_goldenswing(registry: Any = None, *,
     GoldenSwing has no registry row, so this can never touch one —
     that refusal is the fence working, and it is reported, not
     hidden."""
-    from ..core.own_processes import (
-        OwnProcessRefusal, default_own_process_registry)
+    from ..core.own_processes import OwnProcessRefusal, default_own_process_registry
 
     reg = registry or default_own_process_registry()
     stopped: list[dict[str, Any]] = []

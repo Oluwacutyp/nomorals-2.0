@@ -126,8 +126,12 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from nomorals.community.member_registry import (
-    DAILY_RECONCILE_INTERVAL_S, BotApiLimitedRosterAdapter,
-    RosterFetch, redact_phone_shaped, scrub_phone_text)
+    DAILY_RECONCILE_INTERVAL_S,
+    BotApiLimitedRosterAdapter,
+    RosterFetch,
+    redact_phone_shaped,
+    scrub_phone_text,
+)
 
 __all__ = [
     "ALLOWED_SCOPES",

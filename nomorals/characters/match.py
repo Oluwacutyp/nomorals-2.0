@@ -212,8 +212,9 @@ def run_agent_match(game_name: str, seats: list[AgentSeat],
     chat_key = f"local:agent-match-{rng.randrange(10**9)}"
     players = [Player(key=s.key, platform="ai", name=s.display, is_ai=True)
                for s in seats]
-    from ..games.games.base import Room
     import uuid as _uuid
+
+    from ..games.games.base import Room
     room = Room(id=_uuid.uuid4().hex[:12], game=game.name,
                 chat_key=chat_key, platform="local", kind="dm",
                 players=players, seed=seed or 0)

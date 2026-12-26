@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import difflib
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+
 from .failures import record_failure
 
 

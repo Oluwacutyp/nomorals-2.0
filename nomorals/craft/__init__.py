@@ -48,7 +48,6 @@ from .composer import (
     preset_names,
     settle_plan,
 )
-from .run import CraftRunError, compose_for_goal, run_goal
 from .coverage import (
     CoverageReport,
     DomainCoverage,
@@ -93,6 +92,7 @@ from .receipts import (
     handoff_for,
     render_receipt_chain,
 )
+from .run import CraftRunError, compose_for_goal, run_goal
 from .seed import SEED_DOMAINS, seed_domain, seed_occupation
 from .temporary import (
     DEFAULT_GRANT_TTL_SECONDS,

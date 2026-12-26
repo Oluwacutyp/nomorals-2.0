@@ -15,7 +15,7 @@ from __future__ import annotations
 import random
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from .character import Character, SuggestFn
 from .failures import record_failure
@@ -135,7 +135,7 @@ def converse(brain_persona: str, char: Character, opener: str,
     kind = "deep_conversation" if deep else "good_conversation"
     try:
         from .processing import SessionEvent, process_session
-        from .relationships import RelationshipGraph, BRAIN_ID
+        from .relationships import BRAIN_ID, RelationshipGraph
         graph = graph if graph is not None else RelationshipGraph()
         process_session(
             [SessionEvent(char.id, BRAIN_ID, kind, salience=0.6,
