@@ -42,6 +42,25 @@ CLI::
         --out gate-attribution.json --markdown gate-attribution.md
     python3 -m nomorals.tools.gate_attribution validate-ledger \
         --debt docs/gate-debt.json
+    python3 -m nomorals.tools.gate_attribution paydown \
+        --debt docs/gate-debt.json \
+        --head head-checks.json --base base-checks.json \
+        --out docs/gate-debt-paydown.json \
+        --markdown gate-debt-paydown.md
+
+``paydown`` turns the ledger into an ordered burn-down plan.  Every
+entry is classified ``retire_now`` (head gate proven passing — the only
+classification that may delete an entry, and only in a reviewed PR;
+the plan itself never deletes), ``blocked_by_new_failure`` (head fails
+where base passed: debt does not cover it, fix the regression first),
+``expired`` (review date passed), ``expiring_soon`` (review date inside
+the warning window), or ``keep`` (still failing pre-existing, or the
+evidence is pending/missing/skipped/unknown — absence of proof keeps
+the entry, it never retires it).  The plan orders successor lanes by
+that precedence, then review date, owner and gate; reports owner load
+and burn-down counts; and carries the same SHA-256 receipt discipline.
+Paydown exit codes: 0 no expired or new-failure-blocked debt, 2 either
+present, 3 invalid input.
 
 Exit codes: 0 clear (with or without recorded debt), 2 blocked,
 3 invalid input.  Snapshots may be a bare list, ``{"check_runs": [...]}``,
@@ -63,6 +82,7 @@ from typing import Any
 
 SCHEMA = "gate-attribution/v1"
 LEDGER_SCHEMA = "gate-debt/v1"
+PAYDOWN_SCHEMA = "gate-debt-paydown/v1"
 
 FAIL_CONCLUSIONS = {"failure", "timed_out", "action_required", "startup_failure"}
 PASS_CONCLUSIONS = {"success", "neutral"}
@@ -309,6 +329,203 @@ def render_markdown(report: dict[str, Any]) -> str:
                   + ", ".join(f"`{gate}`" for gate in report["base_only_gates"])]
     return "\n".join(lines) + "\n"
 
+PAYDOWN_PRIORITY = {
+    "retire_now": 0,
+    "blocked_by_new_failure": 1,
+    "expired": 2,
+    "expiring_soon": 3,
+    "keep": 4,
+}
+PAYDOWN_ACTIONS = {
+    "retire_now": "delete_entry_in_reviewed_pr",
+    "blocked_by_new_failure": "fix_head_regression_before_paydown",
+    "expired": "reprove_or_repair_then_renew_or_delete",
+    "expiring_soon": "schedule_repair_or_renewal_before_review_by",
+    "keep": "keep_entry_and_work_successor_lane",
+}
+
+
+def _lane_id(owner: str, gate: str) -> str:
+    slug = "".join(ch if ch.isalnum() else "-" for ch in f"{owner}-{gate}".lower())
+    return "paydown-" + "-".join(part for part in slug.split("-") if part)
+
+
+def paydown(
+    ledger_entries: list[dict[str, Any]],
+    head_runs: list[dict[str, Any]],
+    base_runs: list[dict[str, Any]] | None = None,
+    *,
+    today: datetime.date | None = None,
+    expiring_within_days: int = 14,
+    exclude_prefixes: tuple[str, ...] = (),
+    head_sha: str | None = None,
+    base_sha: str | None = None,
+) -> dict[str, Any]:
+    """Ordered gate-debt burn-down plan; never deletes anything itself.
+
+    ``retire_now`` requires the head gate proven passing in the head
+    snapshot.  Pending, missing, skipped or unknown head evidence keeps
+    the entry (``keep``/``evidence_pending``) however old it is: expiry
+    can demand re-proof, it can never manufacture a pass.
+    """
+    if not isinstance(expiring_within_days, int) or expiring_within_days < 0:
+        raise InvalidInput("expiring_within_days must be a non-negative integer")
+    today = today or datetime.date.today()
+    entries = validate_ledger({"schema": LEDGER_SCHEMA, "entries": ledger_entries})
+    head = latest_by_gate(head_runs, exclude_prefixes)
+    base = latest_by_gate(base_runs or [], exclude_prefixes)
+
+    plan_entries = []
+    for entry in entries:
+        gate = entry["gate"]
+        head_state = gate_state(head[gate]) if gate in head else None
+        base_state = gate_state(base[gate]) if gate in base else None
+        attribution = (
+            _classify(head_state, base_state) if head_state is not None else "missing"
+        )
+        review_by = _parse_date(entry["review_by"], "review_by")
+        first_seen = _parse_date(entry["first_seen"], "first_seen")
+        days_to_review = (review_by - today).days
+        flags = []
+        if days_to_review < 0:
+            flags.append("expired")
+        elif days_to_review <= expiring_within_days:
+            flags.append("expiring_soon")
+        if head_state == "pass":
+            classification, keep_reason = "retire_now", None
+        elif attribution == "new_failure":
+            classification, keep_reason = "blocked_by_new_failure", None
+        elif days_to_review < 0:
+            classification, keep_reason = "expired", None
+        elif days_to_review <= expiring_within_days:
+            classification, keep_reason = "expiring_soon", None
+        else:
+            classification = "keep"
+            keep_reason = (
+                "still_failing_pre_existing"
+                if attribution == "pre_existing_failure"
+                else attribution
+                if attribution in ("unattributed_failure", "skipped_masking_failure")
+                else "evidence_pending"
+                if head_state in (None, "pending", "unknown", "skipped")
+                else attribution
+            )
+        if classification == "keep" and keep_reason is None:
+            keep_reason = attribution
+        action = PAYDOWN_ACTIONS[classification]
+        plan_entries.append(
+            {
+                "gate": gate,
+                "owner": entry["owner"],
+                "classification": classification,
+                "action": action,
+                "keep_reason": keep_reason if classification == "keep" else None,
+                "flags": flags,
+                "head_state": head_state,
+                "base_state": base_state,
+                "attribution": attribution,
+                "first_seen": entry["first_seen"],
+                "review_by": entry["review_by"],
+                "age_days": (today - first_seen).days,
+                "days_to_review": days_to_review,
+                "evidence": entry["evidence"],
+                "reason": entry["reason"],
+                "successor_lane": {
+                    "lane_id": _lane_id(entry["owner"], gate),
+                    "owner": entry["owner"],
+                    "gate": gate,
+                    "action": action,
+                },
+            }
+        )
+    plan_entries.sort(
+        key=lambda e: (
+            PAYDOWN_PRIORITY[e["classification"]],
+            e["review_by"],
+            e["owner"],
+            e["gate"],
+        )
+    )
+    for rank, entry in enumerate(plan_entries, start=1):
+        entry["rank"] = rank
+
+    counts = {name: 0 for name in PAYDOWN_PRIORITY}
+    for entry in plan_entries:
+        counts[entry["classification"]] += 1
+    owner_load: dict[str, dict[str, Any]] = {}
+    for entry in plan_entries:
+        load = owner_load.setdefault(
+            entry["owner"],
+            {
+                "owner": entry["owner"],
+                "total": 0,
+                "counts": {name: 0 for name in PAYDOWN_PRIORITY},
+                "gates": [],
+                "earliest_review_by": entry["review_by"],
+                "remaining_after_retire": 0,
+            },
+        )
+        load["total"] += 1
+        load["counts"][entry["classification"]] += 1
+        load["gates"].append(entry["gate"])
+        load["earliest_review_by"] = min(load["earliest_review_by"], entry["review_by"])
+        if entry["classification"] != "retire_now":
+            load["remaining_after_retire"] += 1
+    blocked = bool(counts["expired"] or counts["blocked_by_new_failure"])
+    report: dict[str, Any] = {
+        "schema": PAYDOWN_SCHEMA,
+        "head_sha": head_sha,
+        "base_sha": base_sha,
+        "today": today.isoformat(),
+        "expiring_within_days": expiring_within_days,
+        "auto_delete": False,
+        "blocked": blocked,
+        "verdict": "paydown_blocked" if blocked else "paydown_planned",
+        "burn_down": {
+            "total": len(plan_entries),
+            "retire_now": counts["retire_now"],
+            "remaining_after_retire": len(plan_entries) - counts["retire_now"],
+            "counts": counts,
+        },
+        "owner_load": [owner_load[name] for name in sorted(owner_load)],
+        "plan": plan_entries,
+    }
+    canonical = json.dumps(report, sort_keys=True, separators=(",", ":"))
+    report["receipt_sha256"] = hashlib.sha256(canonical.encode()).hexdigest()
+    return report
+
+
+def render_paydown_markdown(report: dict[str, Any]) -> str:
+    burn = report["burn_down"]
+    lines = [
+        f"## Gate-debt paydown: `{report['verdict']}`",
+        "",
+        f"Head `{report.get('head_sha') or 'unknown'}` vs base "
+        f"`{report.get('base_sha') or 'unknown'}` · {report['today']} · "
+        f"receipt `{report['receipt_sha256'][:12]}` · auto-delete: never",
+        "",
+        f"Burn-down: {burn['total']} entries, {burn['retire_now']} retire now, "
+        f"{burn['remaining_after_retire']} remain after retirements.",
+        "",
+        "| Rank | Gate | Owner | Class | Head | Base | Review by | Successor lane |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for entry in report["plan"]:
+        lines.append(
+            f"| {entry['rank']} | {entry['gate']} | {entry['owner']} | "
+            f"{entry['classification']} | {entry['head_state'] or 'missing'} | "
+            f"{entry['base_state'] or 'missing'} | {entry['review_by']} | "
+            f"`{entry['successor_lane']['lane_id']}` ({entry['action']}) |"
+        )
+    lines += ["", "Owner load:"]
+    for load in report["owner_load"]:
+        lines.append(
+            f"- `{load['owner']}`: {load['total']} entries, "
+            f"{load['remaining_after_retire']} remain after retirements, "
+            f"earliest review {load['earliest_review_by']}"
+        )
+    return "\n".join(lines) + "\n"
+
 
 def _load_json(path: str) -> Any:
     try:
@@ -333,6 +550,17 @@ def main(argv: list[str] | None = None) -> int:
     compare_cmd.add_argument("--base-sha")
     ledger_cmd = sub.add_parser("validate-ledger")
     ledger_cmd.add_argument("--debt", required=True)
+    paydown_cmd = sub.add_parser("paydown")
+    paydown_cmd.add_argument("--debt", required=True)
+    paydown_cmd.add_argument("--head", required=True)
+    paydown_cmd.add_argument("--base")
+    paydown_cmd.add_argument("--out")
+    paydown_cmd.add_argument("--markdown")
+    paydown_cmd.add_argument("--today")
+    paydown_cmd.add_argument("--expiring-within-days", type=int, default=14)
+    paydown_cmd.add_argument("--exclude-prefix", action="append", default=[])
+    paydown_cmd.add_argument("--head-sha")
+    paydown_cmd.add_argument("--base-sha")
     args = parser.parse_args(argv)
 
     try:
@@ -340,6 +568,26 @@ def main(argv: list[str] | None = None) -> int:
             entries = validate_ledger(_load_json(args.debt))
             print(f"gate-debt ledger valid: {len(entries)} entries")
             return 0
+        if args.command == "paydown":
+            plan = paydown(
+                validate_ledger(_load_json(args.debt)),
+                extract_check_runs(_load_json(args.head)),
+                extract_check_runs(_load_json(args.base)) if args.base else [],
+                today=_parse_date(args.today, "--today") if args.today else None,
+                expiring_within_days=args.expiring_within_days,
+                exclude_prefixes=tuple(args.exclude_prefix),
+                head_sha=args.head_sha,
+                base_sha=args.base_sha,
+            )
+            if args.out:
+                Path(args.out).write_text(
+                    json.dumps(plan, indent=2) + "\n", encoding="utf-8"
+                )
+            markdown = render_paydown_markdown(plan)
+            if args.markdown:
+                Path(args.markdown).write_text(markdown, encoding="utf-8")
+            print(markdown, end="")
+            return 2 if plan["blocked"] else 0
         entries = validate_ledger(_load_json(args.debt)) if args.debt else []
         report = compare(
             extract_check_runs(_load_json(args.head)),

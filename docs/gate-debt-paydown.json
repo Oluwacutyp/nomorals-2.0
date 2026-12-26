@@ -1,0 +1,262 @@
+{
+  "schema": "gate-debt-paydown/v1",
+  "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
+  "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
+  "today": "2026-12-25",
+  "expiring_within_days": 14,
+  "auto_delete": false,
+  "blocked": false,
+  "verdict": "paydown_planned",
+  "burn_down": {
+    "total": 7,
+    "retire_now": 0,
+    "remaining_after_retire": 7,
+    "counts": {
+      "retire_now": 0,
+      "blocked_by_new_failure": 0,
+      "expired": 0,
+      "expiring_soon": 0,
+      "keep": 7
+    }
+  },
+  "owner_load": [
+    {
+      "owner": "merlin-seam",
+      "total": 1,
+      "counts": {
+        "retire_now": 0,
+        "blocked_by_new_failure": 0,
+        "expired": 0,
+        "expiring_soon": 0,
+        "keep": 1
+      },
+      "gates": [
+        "ci / layering (gate)"
+      ],
+      "earliest_review_by": "2027-01-24",
+      "remaining_after_retire": 1
+    },
+    {
+      "owner": "striker-ci-gates",
+      "total": 1,
+      "counts": {
+        "retire_now": 0,
+        "blocked_by_new_failure": 0,
+        "expired": 0,
+        "expiring_soon": 0,
+        "keep": 1
+      },
+      "gates": [
+        "ci / lint-ratchet (gate)"
+      ],
+      "earliest_review_by": "2027-01-24",
+      "remaining_after_retire": 1
+    },
+    {
+      "owner": "striker-error-ratchet",
+      "total": 4,
+      "counts": {
+        "retire_now": 0,
+        "blocked_by_new_failure": 0,
+        "expired": 0,
+        "expiring_soon": 0,
+        "keep": 4
+      },
+      "gates": [
+        "ci / CI (py3.11, shard 0)",
+        "ci / CI (py3.11, shard 1)",
+        "ci / CI (py3.12, shard 0)",
+        "ci / CI (py3.12, shard 1)"
+      ],
+      "earliest_review_by": "2027-01-24",
+      "remaining_after_retire": 4
+    },
+    {
+      "owner": "striker-privacy",
+      "total": 1,
+      "counts": {
+        "retire_now": 0,
+        "blocked_by_new_failure": 0,
+        "expired": 0,
+        "expiring_soon": 0,
+        "keep": 1
+      },
+      "gates": [
+        "ci / secret-scan (gate)"
+      ],
+      "earliest_review_by": "2027-01-24",
+      "remaining_after_retire": 1
+    }
+  ],
+  "plan": [
+    {
+      "gate": "ci / layering (gate)",
+      "owner": "merlin-seam",
+      "classification": "keep",
+      "action": "keep_entry_and_work_successor_lane",
+      "keep_reason": "evidence_pending",
+      "flags": [],
+      "head_state": null,
+      "base_state": "pending",
+      "attribution": "missing",
+      "first_seen": "2026-12-25",
+      "review_by": "2027-01-24",
+      "age_days": 0,
+      "days_to_review": 30,
+      "evidence": "ci run 51850527042 (PR20 head b3fc8af) failing set attributed to pre-existing main debt",
+      "reason": "Standing layering contract failure on main; repair owned by the seam seat, PR heads do not wait on it but must not add violations.",
+      "successor_lane": {
+        "lane_id": "paydown-merlin-seam-ci-layering-gate",
+        "owner": "merlin-seam",
+        "gate": "ci / layering (gate)",
+        "action": "keep_entry_and_work_successor_lane"
+      },
+      "rank": 1
+    },
+    {
+      "gate": "ci / lint-ratchet (gate)",
+      "owner": "striker-ci-gates",
+      "classification": "keep",
+      "action": "keep_entry_and_work_successor_lane",
+      "keep_reason": "evidence_pending",
+      "flags": [],
+      "head_state": null,
+      "base_state": "pending",
+      "attribution": "missing",
+      "first_seen": "2026-12-25",
+      "review_by": "2027-01-24",
+      "age_days": 0,
+      "days_to_review": 30,
+      "evidence": "ci run 51850527042 (PR20 head b3fc8af) failing set attributed to pre-existing main debt",
+      "reason": "Ruff ratchet ceilings recorded 2026-11-08 sit below live findings; paydown tranches lower findings and ceilings downward only, never raise.",
+      "successor_lane": {
+        "lane_id": "paydown-striker-ci-gates-ci-lint-ratchet-gate",
+        "owner": "striker-ci-gates",
+        "gate": "ci / lint-ratchet (gate)",
+        "action": "keep_entry_and_work_successor_lane"
+      },
+      "rank": 2
+    },
+    {
+      "gate": "ci / CI (py3.11, shard 0)",
+      "owner": "striker-error-ratchet",
+      "classification": "keep",
+      "action": "keep_entry_and_work_successor_lane",
+      "keep_reason": "evidence_pending",
+      "flags": [],
+      "head_state": null,
+      "base_state": "pending",
+      "attribution": "missing",
+      "first_seen": "2026-12-25",
+      "review_by": "2027-01-24",
+      "age_days": 0,
+      "days_to_review": 30,
+      "evidence": "ci run 51850527042 (PR20 head b3fc8af) E101 failing on all shards, attributed to pre-existing main debt",
+      "reason": "Offline suite shard carries E101 bare-except error-scan debt on main; error-ratchet paydown tranches own the repair.",
+      "successor_lane": {
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-11-shard-0",
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.11, shard 0)",
+        "action": "keep_entry_and_work_successor_lane"
+      },
+      "rank": 3
+    },
+    {
+      "gate": "ci / CI (py3.11, shard 1)",
+      "owner": "striker-error-ratchet",
+      "classification": "keep",
+      "action": "keep_entry_and_work_successor_lane",
+      "keep_reason": "evidence_pending",
+      "flags": [],
+      "head_state": null,
+      "base_state": "pending",
+      "attribution": "missing",
+      "first_seen": "2026-12-25",
+      "review_by": "2027-01-24",
+      "age_days": 0,
+      "days_to_review": 30,
+      "evidence": "ci run 51850527042 (PR20 head b3fc8af) E101 failing on all shards plus shard timeout, attributed to pre-existing main debt",
+      "reason": "Offline suite shard carries E101 bare-except error-scan debt on main and has timed out at the 90-minute suite cap; both are base debt, not head regressions.",
+      "successor_lane": {
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-11-shard-1",
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.11, shard 1)",
+        "action": "keep_entry_and_work_successor_lane"
+      },
+      "rank": 4
+    },
+    {
+      "gate": "ci / CI (py3.12, shard 0)",
+      "owner": "striker-error-ratchet",
+      "classification": "keep",
+      "action": "keep_entry_and_work_successor_lane",
+      "keep_reason": "evidence_pending",
+      "flags": [],
+      "head_state": null,
+      "base_state": "pending",
+      "attribution": "missing",
+      "first_seen": "2026-12-25",
+      "review_by": "2027-01-24",
+      "age_days": 0,
+      "days_to_review": 30,
+      "evidence": "ci run 51850527042 (PR20 head b3fc8af) E101 failing on all shards, attributed to pre-existing main debt",
+      "reason": "Offline suite shard carries E101 bare-except error-scan debt on main; error-ratchet paydown tranches own the repair.",
+      "successor_lane": {
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-12-shard-0",
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.12, shard 0)",
+        "action": "keep_entry_and_work_successor_lane"
+      },
+      "rank": 5
+    },
+    {
+      "gate": "ci / CI (py3.12, shard 1)",
+      "owner": "striker-error-ratchet",
+      "classification": "keep",
+      "action": "keep_entry_and_work_successor_lane",
+      "keep_reason": "evidence_pending",
+      "flags": [],
+      "head_state": null,
+      "base_state": "pending",
+      "attribution": "missing",
+      "first_seen": "2026-12-25",
+      "review_by": "2027-01-24",
+      "age_days": 0,
+      "days_to_review": 30,
+      "evidence": "ci run 51850527042 (PR20 head b3fc8af) E101 failing on all shards, attributed to pre-existing main debt",
+      "reason": "Offline suite shard carries E101 bare-except error-scan debt on main; error-ratchet paydown tranches own the repair.",
+      "successor_lane": {
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-12-shard-1",
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.12, shard 1)",
+        "action": "keep_entry_and_work_successor_lane"
+      },
+      "rank": 6
+    },
+    {
+      "gate": "ci / secret-scan (gate)",
+      "owner": "striker-privacy",
+      "classification": "keep",
+      "action": "keep_entry_and_work_successor_lane",
+      "keep_reason": "evidence_pending",
+      "flags": [],
+      "head_state": null,
+      "base_state": "pending",
+      "attribution": "missing",
+      "first_seen": "2026-12-25",
+      "review_by": "2027-01-24",
+      "age_days": 0,
+      "days_to_review": 30,
+      "evidence": "ci run 51850527042 (PR20 head b3fc8af) failing set attributed to pre-existing main debt",
+      "reason": "Standing secret-scan failure on main under hash-allowlist adjudication; patterns are never weakened to go green.",
+      "successor_lane": {
+        "lane_id": "paydown-striker-privacy-ci-secret-scan-gate",
+        "owner": "striker-privacy",
+        "gate": "ci / secret-scan (gate)",
+        "action": "keep_entry_and_work_successor_lane"
+      },
+      "rank": 7
+    }
+  ],
+  "receipt_sha256": "214c8e1ef211163e3d0ccfd275aaa05c2b10734a2d4ba0ac820903f3d908ae51"
+}
