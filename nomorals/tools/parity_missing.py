@@ -341,7 +341,11 @@ def _fdroid(query: str, package: str, timeout: float,
     if not text or len(text) > 120:
         return _err("bad_input",
                     "fdroid needs a search query (q) or a package id")
-    url = ("https://f-droid.org/en/packages/?q="
+    # Live proof 2026-12-26: f-droid.org/en/packages/?q= ignores q
+    # server-side (JS search) and returns the generic listing, so
+    # parsing it fabricates unrelated "results". The dedicated
+    # search host renders results server-side.
+    url = ("https://search.f-droid.org/?q="
            + urllib.parse.quote(text))
     try:
         status, _headers, body = _fetch(url, timeout, fetcher)
@@ -352,11 +356,12 @@ def _fdroid(query: str, package: str, timeout: float,
         return _err("rung_down", f"f-droid search page: HTTP {status}")
     html = body.decode("utf-8", "replace")
     seen: list[str] = []
-    for pkg in re.findall(r"/en/packages/([a-zA-Z0-9_.]+)/", html):
+    for pkg in re.findall(
+            r"/en/packages/([a-zA-Z0-9_.]+)/?(?=[\"\'\s<>])", html):
         if _PACKAGE.fullmatch(pkg) and pkg not in seen:
             seen.append(pkg)
     return _row(
-        "f-droid-search-page",
+        "f-droid-search",
         {"query": text,
          "packages": [{"package": pkg,
                        "url": f"https://f-droid.org/en/packages/{pkg}/"}
