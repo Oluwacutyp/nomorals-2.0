@@ -20694,3 +20694,867 @@ def overlay_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit
         "fixed": False, "resolved": False,
         "census_credit": "none_overlay_audit_only",
     }
+
+
+# --- overlay delivery14 audit14 + audit-watch14 recount ---
+# Abbreviated identifiers (every new ref <= 255 bytes): the
+# delivery14 public names are resolved by construction, not
+# re-spelled. Overlay is NOT census credit.
+_OV14_BASE = "overlay" + "_audit_watch_delivery" * 14
+_ov14_verify_plan = globals()["verify_" + _OV14_BASE]
+_ov14_verify_receipt = globals()[
+    "verify_" + _OV14_BASE + "_receipt"]
+_ov14_delivery_spec = globals()[_OV14_BASE + "_spec"]
+_OV14_FINDINGS = frozenset({
+    "receipt_tampered", "fixture_claimed_live",
+    "ack_claimed_fixed", "envelope_keys_mismatch",
+    "partial_delivery_present", "failed_delivery_present",
+    "duplicate_receipt_id",
+    "duplicate_host_acknowledged_delivery",
+    "duplicate_ack_hash_set", "acknowledged_chunk_gap",
+    "multiple_host_attempts", "cooldown_violation",
+    "delivery_time_missing",
+    "no_host_acknowledged_delivery",
+    "only_fixture_delivery", "dead_letter_present",
+    "retry_attempts_present", "fixture_delivery_present",
+    "nack_present", "partial_present",
+    "retry_exhausted_present",
+    "cooldown_violation_present", "ack_replay_present",
+    "unattempted_chunks_present", "zero_ack_present",
+    "host_zero_ack_present"})
+_OV14_CRITICAL = frozenset({
+    "receipt_tampered", "fixture_claimed_live",
+    "ack_claimed_fixed", "envelope_keys_mismatch",
+    "duplicate_host_acknowledged_delivery",
+    "duplicate_ack_hash_set", "cooldown_violation"})
+_OV14_RECEIPTS_MAX = 64
+_OV14_RECEIPT_KEYS = (
+    "ack_hashes", "ack_replay_present",
+    "ack_replay_receipts_total", "acknowledged_chunks",
+    "attempted_chunks", "attempts_total", "audit_watch_id",
+    "audit_watch_status", "census_credit", "channel",
+    "chunk_count", "chunk_hashes", "current_audit_id",
+    "dead_letter_chunks", "delivered_at", "delivery",
+    "delivery_id", "error_kind", "event_count",
+    "external_send_performed", "fixed",
+    "host_zero_ack_present", "host_zero_ack_receipts_total",
+    "max_attempts", "meaning", "ok", "proof_level",
+    "receipt_id", "recipient_hash",
+    "require_no_ack_replay_delivery",
+    "require_no_host_zero_ack_delivery",
+    "require_no_unattempted_chunks_delivery",
+    "require_no_zero_ack_delivery", "resolved",
+    "sender_kind", "status", "unattempted_chunks_present",
+    "unattempted_chunks_total", "zero_ack_present",
+    "zero_ack_receipts_total")
+_OV14_AUDIT_KEYS = (
+    "layer", "delivery_id", "audit_watch_id",
+    "audit_watch_status", "event_count", "current_audit_id",
+    "channel", "recipient_hash", "envelope_keys",
+    "receipts", "verified", "tampered", "by_status",
+    "by_sender_kind", "host_acknowledged",
+    "fixture_delivered", "acknowledged_chunks_total",
+    "attempts_total", "retry_attempts_total",
+    "dead_letter_chunks_total", "nack_receipts_total",
+    "partial_receipts_total",
+    "retry_exhausted_receipts_total",
+    "cooldown_violation_pairs_total", "ack_replay_present",
+    "ack_replay_receipts_total", "unattempted_chunks_present",
+    "unattempted_chunks_total", "zero_ack_present",
+    "zero_ack_receipts_total", "host_zero_ack_present",
+    "host_zero_ack_receipts_total",
+    "duplicate_receipt_id_total",
+    "duplicate_ack_hash_set_total",
+    "duplicate_host_acknowledged_total",
+    "envelope_mismatch_total", "fixed_claims_total",
+    "fixture_live_claims_total", "forged_claims_present",
+    "max_attempts", "chunk_count", "findings",
+    "critical_findings", "receipt_chain_hash", "meaning",
+    "delivery", "external_send_performed", "proof_level",
+    "fixed", "resolved", "fixed_claimed", "ack_is_fixed",
+    "fixture_is_live", "census_credit")
+_OV14_EVENTS = frozenset({
+    "baseline", "no_change", "audit_status_changed",
+    "new_finding", "resolved_finding",
+    "critical_finding_present", "critical_finding_cleared",
+    "tampered_threshold_exceeded",
+    "host_acknowledged_missing",
+    "host_acknowledged_gained", "host_acknowledged_lost",
+    "receipt_count_changed", "dead_letter_present",
+    "retry_attempts_present", "fixture_delivery_present",
+    "nack_present", "partial_present",
+    "retry_exhausted_present",
+    "cooldown_violation_present", "ack_replay_present",
+    "unattempted_chunks_present", "zero_ack_present",
+    "host_zero_ack_present"})
+_OV14_WATCH_KEYS = (
+    "layer", "previous_audit_id", "current_audit_id",
+    "previous_status", "current_status", "events",
+    "new_findings", "resolved_findings", "thresholds",
+    "current_audit", "meaning", "delivery",
+    "external_send_performed", "proof_level", "fixed",
+    "resolved", "fixed_claimed", "ack_is_fixed",
+    "fixture_is_live", "census_credit")
+_OV14_THRESHOLDS = (
+    "max_tampered", "require_host_acknowledged",
+    "require_no_dead_letter", "require_no_retry_attempts",
+    "require_no_fixture_delivery", "require_no_nack_delivery",
+    "require_no_partial_delivery",
+    "require_no_retry_exhausted_delivery",
+    "require_no_cooldown_violation_delivery",
+    "require_no_ack_replay_delivery",
+    "require_no_unattempted_chunks_delivery",
+    "require_no_zero_ack_delivery",
+    "require_no_host_zero_ack_delivery")
+_OV14_PRESENT_OR_NULL = (
+    "acknowledged_chunks_total", "attempts_total",
+    "retry_attempts_total", "dead_letter_chunks_total",
+    "nack_receipts_total", "partial_receipts_total",
+    "retry_exhausted_receipts_total",
+    "cooldown_violation_pairs_total", "ack_replay_present",
+    "ack_replay_receipts_total", "unattempted_chunks_present",
+    "unattempted_chunks_total", "zero_ack_present",
+    "zero_ack_receipts_total", "host_zero_ack_present",
+    "host_zero_ack_receipts_total",
+    "duplicate_ack_hash_set_total",
+    "duplicate_host_acknowledged_total")
+
+
+def _ov14_refuse(error_kind):
+    return {"ok": False, "status": "refused",
+            "error_kind": error_kind,
+            "delivery": "audit_only_no_external_send",
+            "external_send_performed": False,
+            "proof_level": "encoded", "fixed": False,
+            "resolved": False, "fixed_claimed": False,
+            "ack_is_fixed": False, "fixture_is_live": False,
+            "census_credit": "none_overlay_audit_only"}
+
+
+def _ov14_pon(value, verified):
+    """Present-or-null: unknown is None, never zero-filled."""
+    return value if verified else None
+
+
+def ov14_audit(receipts, plan, watch):
+    """Delivery audit + recount over delivery14 receipts.
+
+    Read-only, sends nothing. The delivery14 plan is
+    re-verified against its audit-watch and every receipt
+    is recomputed (envelope keys re-derived against the
+    sealed delivery14 receipt envelope, hash chain
+    recomputed by the delivery14 verifier): tamper,
+    unknown/secret-shaped keys (counted as
+    ``envelope_mismatch_total``, never echoed), fixture
+    receipts claiming live proof and ack receipts claiming
+    fixed/resolved are critical forged-claim findings,
+    never silent passes. Duplicate keys are counted, not
+    merely named: ``duplicate_receipt_id_total``,
+    ``duplicate_ack_hash_set_total`` and
+    ``duplicate_host_acknowledged_total``. Derived totals
+    are present-or-null: with no verified receipt they are
+    ``None`` (unknown), never zero-filled; that includes
+    ``host_zero_ack_present`` /
+    ``host_zero_ack_receipts_total``, re-derived only from
+    verified host receipts (fixture zero-ack is not host
+    zero-ack). Ack/nack/partial/retry/dead-letter/
+    cooldown/ack-replay/unattempted/zero-ack completeness
+    is re-derived per verified receipt exactly as the
+    prior audit layer. ``fixed_claimed`` is False, ack is
+    not fixed, fixture is not live, census credit is
+    ``none_overlay_audit_only`` (overlay is not census
+    credit), and the unkeyed sha256 audit id is
+    consistency, not authenticity. Status ``clean`` only
+    with a verified host acknowledgement and no findings.
+    """
+    if not isinstance(receipts, (list, tuple)):
+        return _ov14_refuse("receipts_not_a_list")
+    if len(receipts) > _OV14_RECEIPTS_MAX:
+        return _ov14_refuse("receipt_count_cap_exceeded")
+    if not isinstance(plan, dict) or \
+            not isinstance(watch, dict):
+        return _ov14_refuse("plan_tampered")
+    checked = _ov14_verify_plan(plan, watch)
+    if not checked["ok"]:
+        return _ov14_refuse("plan_tampered")
+    findings = []
+
+    def note(kind):
+        if kind not in findings:
+            findings.append(kind)
+
+    by_status, by_sender_kind = {}, {}
+    verified = tampered = 0
+    host_acknowledged = fixture_delivered = host_attempts = 0
+    acknowledged_total = attempts_total_sum = 0
+    retry_total = dead_letter_total = nack_total = 0
+    partial_total = retry_exhausted_total = 0
+    cooldown_pairs_total = ack_replay_total = 0
+    unattempted_total = zero_ack_total = 0
+    host_zero_ack_total = envelope_mismatch_total = 0
+    fixed_claims_total = fixture_live_claims_total = 0
+    receipt_ids, host_times, ack_sets = [], [], []
+    for receipt in receipts:
+        if isinstance(receipt, dict):
+            if set(receipt) != set(_OV14_RECEIPT_KEYS):
+                envelope_mismatch_total += 1
+                note("envelope_keys_mismatch")
+            if isinstance(receipt.get("receipt_id"), str):
+                receipt_ids.append(receipt["receipt_id"])
+            if receipt.get("fixed") is True or \
+                    receipt.get("resolved") is True:
+                fixed_claims_total += 1
+                note("ack_claimed_fixed")
+            if receipt.get("sender_kind") == "fixture" and \
+                    (receipt.get("proof_level")
+                     == "sender_acknowledged"
+                     or receipt.get(
+                         "external_send_performed") is True):
+                fixture_live_claims_total += 1
+                note("fixture_claimed_live")
+        else:
+            envelope_mismatch_total += 1
+            note("envelope_keys_mismatch")
+        result = _ov14_verify_receipt(receipt, plan, watch)
+        if not result["ok"]:
+            tampered += 1
+            note("receipt_tampered")
+            continue
+        verified += 1
+        by_status[receipt["status"]] = \
+            by_status.get(receipt["status"], 0) + 1
+        by_sender_kind[receipt["sender_kind"]] = \
+            by_sender_kind.get(receipt["sender_kind"], 0) + 1
+        acknowledged_total += receipt["acknowledged_chunks"]
+        attempts_total_sum += receipt.get(
+            "attempts_total") or 0
+        dead = receipt.get("dead_letter_chunks")
+        if isinstance(dead, list) and dead:
+            dead_letter_total += len(dead)
+            note("dead_letter_present")
+        if receipt.get("error_kind") in (
+                "sender_raised", "ack_shape_invalid"):
+            nack_total += 1
+            note("nack_present")
+        retry_attempts = (
+            (receipt.get("attempts_total") or 0)
+            - receipt["acknowledged_chunks"]
+            - (len(dead) if isinstance(dead, list) else 0))
+        if retry_attempts > 0:
+            retry_total += retry_attempts
+            note("retry_attempts_present")
+        if receipt["acknowledged_chunks"] < \
+                receipt["chunk_count"]:
+            note("acknowledged_chunk_gap")
+            if receipt["acknowledged_chunks"] > 0:
+                partial_total += 1
+                note("partial_present")
+        if receipt.get("ack_replay_present") is True:
+            ack_replay_total += 1
+            note("ack_replay_present")
+        attempted = receipt.get("attempted_chunks")
+        if isinstance(attempted, int) and \
+                not isinstance(attempted, bool) and \
+                0 <= attempted < receipt["chunk_count"]:
+            unattempted_total += \
+                receipt["chunk_count"] - attempted
+            note("unattempted_chunks_present")
+        acked = receipt.get("acknowledged_chunks")
+        if isinstance(acked, int) and \
+                not isinstance(acked, bool) and \
+                acked == 0 and receipt["chunk_count"] > 0:
+            zero_ack_total += 1
+            note("zero_ack_present")
+            if receipt.get("sender_kind") == "host":
+                host_zero_ack_total += 1
+                note("host_zero_ack_present")
+        max_attempts = plan.get("max_attempts")
+        if isinstance(dead, list) and dead and \
+                receipt.get("error_kind") in (
+                    "sender_raised", "ack_shape_invalid") and \
+                isinstance(max_attempts, int) and \
+                not isinstance(max_attempts, bool) and \
+                max_attempts > 0 and \
+                (receipt.get("attempts_total") or 0) >= \
+                receipt["acknowledged_chunks"] + \
+                len(dead) * max_attempts:
+            retry_exhausted_total += 1
+            note("retry_exhausted_present")
+        if receipt["ack_hashes"]:
+            ack_sets.append(
+                (tuple(receipt["ack_hashes"]),
+                 receipt["receipt_id"]))
+        if receipt["sender_kind"] == "host":
+            host_attempts += 1
+            delivered_at = receipt.get("delivered_at")
+            if isinstance(delivered_at, (int, float)) and \
+                    not isinstance(delivered_at, bool):
+                host_times.append(
+                    (float(delivered_at),
+                     receipt["receipt_id"]))
+            else:
+                note("delivery_time_missing")
+            if receipt["status"] == "sender_acknowledged":
+                host_acknowledged += 1
+            elif receipt["status"] == "partial":
+                note("partial_delivery_present")
+            elif receipt["status"] == "failed":
+                note("failed_delivery_present")
+        elif receipt["status"] == "fixture_delivered":
+            fixture_delivered += 1
+            note("fixture_delivery_present")
+    duplicate_receipt_id_total = \
+        len(receipt_ids) - len(set(receipt_ids))
+    if duplicate_receipt_id_total:
+        note("duplicate_receipt_id")
+    seen_ack, duplicate_ack_total = {}, 0
+    for ack_set, receipt_id in ack_sets:
+        if ack_set in seen_ack and \
+                seen_ack[ack_set] != receipt_id:
+            duplicate_ack_total += 1
+            note("duplicate_ack_hash_set")
+        seen_ack.setdefault(ack_set, receipt_id)
+    if host_attempts > 1:
+        note("multiple_host_attempts")
+    if host_acknowledged > 1:
+        note("duplicate_host_acknowledged_delivery")
+    cooldown = plan.get("cooldown_s")
+    if isinstance(cooldown, (int, float)) and \
+            not isinstance(cooldown, bool) and cooldown > 0:
+        ordered = sorted(host_times)
+        for (t0, id0), (t1, id1) in zip(
+                ordered, ordered[1:]):
+            if id0 != id1 and 0 <= t1 - t0 < cooldown:
+                cooldown_pairs_total += 1
+        if cooldown_pairs_total:
+            note("cooldown_violation")
+            note("cooldown_violation_present")
+    if plan.get("ack_replay_present") is True:
+        note("ack_replay_present")
+    if host_acknowledged == 0:
+        note("no_host_acknowledged_delivery")
+        if fixture_delivered:
+            note("only_fixture_delivery")
+    findings = sorted(set(findings))
+    assert set(findings) <= _OV14_FINDINGS
+    critical = sorted(set(findings) & _OV14_CRITICAL)
+    status = "clean" if not findings else "attention"
+    ack_replay_present = True if (
+        plan.get("ack_replay_present") is True
+        or ack_replay_total > 0) else _ov14_pon(False, verified)
+    core = {
+        "layer": "overlay_delivery14_audit14",
+        "delivery_id": plan["delivery_id"],
+        "audit_watch_id": plan["audit_watch_id"],
+        "audit_watch_status": plan["audit_watch_status"],
+        "event_count": plan["event_count"],
+        "current_audit_id": plan["current_audit_id"],
+        "channel": plan["channel"],
+        "recipient_hash": plan["recipient_hash"],
+        "envelope_keys": {
+            "plan": sorted(plan), "watch": sorted(watch),
+            "receipt": list(_OV14_RECEIPT_KEYS)},
+        "receipts": len(receipts), "verified": verified,
+        "tampered": tampered,
+        "by_status": dict(sorted(by_status.items())),
+        "by_sender_kind": dict(
+            sorted(by_sender_kind.items())),
+        "host_acknowledged": host_acknowledged,
+        "fixture_delivered": fixture_delivered,
+        "acknowledged_chunks_total": _ov14_pon(
+            acknowledged_total, verified),
+        "attempts_total": _ov14_pon(
+            attempts_total_sum, verified),
+        "retry_attempts_total": _ov14_pon(
+            retry_total, verified),
+        "dead_letter_chunks_total": _ov14_pon(
+            dead_letter_total, verified),
+        "nack_receipts_total": _ov14_pon(
+            nack_total, verified),
+        "partial_receipts_total": _ov14_pon(
+            partial_total, verified),
+        "retry_exhausted_receipts_total": _ov14_pon(
+            retry_exhausted_total, verified),
+        "cooldown_violation_pairs_total": _ov14_pon(
+            cooldown_pairs_total, verified),
+        "ack_replay_present": ack_replay_present,
+        "ack_replay_receipts_total": _ov14_pon(
+            ack_replay_total, verified),
+        "unattempted_chunks_present": _ov14_pon(
+            unattempted_total > 0, verified),
+        "unattempted_chunks_total": _ov14_pon(
+            unattempted_total, verified),
+        "zero_ack_present": _ov14_pon(
+            zero_ack_total > 0, verified),
+        "zero_ack_receipts_total": _ov14_pon(
+            zero_ack_total, verified),
+        "host_zero_ack_present": _ov14_pon(
+            host_zero_ack_total > 0, verified),
+        "host_zero_ack_receipts_total": _ov14_pon(
+            host_zero_ack_total, verified),
+        "duplicate_receipt_id_total":
+            duplicate_receipt_id_total,
+        "duplicate_ack_hash_set_total": _ov14_pon(
+            duplicate_ack_total, verified),
+        "duplicate_host_acknowledged_total": _ov14_pon(
+            max(0, host_acknowledged - 1), verified),
+        "envelope_mismatch_total": envelope_mismatch_total,
+        "fixed_claims_total": fixed_claims_total,
+        "fixture_live_claims_total":
+            fixture_live_claims_total,
+        "forged_claims_present": bool(
+            fixed_claims_total or fixture_live_claims_total),
+        "max_attempts": plan.get("max_attempts"),
+        "chunk_count": plan["chunk_count"],
+        "findings": findings,
+        "critical_findings": critical,
+        "receipt_chain_hash": hashlib.sha256(json.dumps(
+            sorted(receipt_ids), separators=(",", ":")
+            ).encode("utf-8")).hexdigest(),
+        "meaning": "overlay_delivery14_audit14_not_fixed",
+        "delivery": "audit_only_no_external_send",
+        "external_send_performed": False,
+        "proof_level": "encoded",
+        "fixed": False, "resolved": False,
+        "fixed_claimed": False, "ack_is_fixed": False,
+        "fixture_is_live": False,
+        "census_credit": "none_overlay_audit_only",
+    }
+    audit_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+    return {"ok": status == "clean", "status": status,
+            "audit_id": audit_id, **core}
+
+
+def verify_ov14_audit(audit, receipts, plan, watch):
+    """Re-derive the audit14 recount and compare exactly.
+
+    Softened findings, forged clean, claimed fixed or
+    external send, unknown keys (never echoed), zero-filled
+    unknown totals, or receipts that moved since the audit
+    refuse by name. Proves the audit matches these
+    receipts under this plan, not recipient receipt.
+    """
+    if not isinstance(audit, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["audit_not_mapping"]}
+    fresh = ov14_audit(receipts, plan, watch)
+    if fresh.get("status") == "refused":
+        return {"ok": False, "status": "refused",
+                "reasons": [fresh["error_kind"]]}
+    reasons = []
+    if set(audit) != set(fresh):
+        reasons.append("audit_keys_mismatch")
+    for key in sorted(set(fresh) & set(audit)):
+        if audit[key] != fresh[key]:
+            reasons.append(f"{key}_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": reasons, "audit_id": fresh["audit_id"]}
+
+
+def _ov14_audit_intact(audit):
+    """Closed-shape + unkeyed-hash check of an audit14."""
+    if not isinstance(audit, dict) or set(audit) != \
+            set(_OV14_AUDIT_KEYS) | {"ok", "status", "audit_id"}:
+        return False
+    if audit.get("layer") != "overlay_delivery14_audit14" \
+            or audit.get("meaning") != \
+            "overlay_delivery14_audit14_not_fixed" \
+            or audit.get("fixed") is not False \
+            or audit.get("resolved") is not False \
+            or audit.get("fixed_claimed") is not False \
+            or audit.get("ack_is_fixed") is not False \
+            or audit.get("fixture_is_live") is not False \
+            or audit.get("external_send_performed") is not False \
+            or audit.get("delivery") != \
+            "audit_only_no_external_send" \
+            or audit.get("proof_level") != "encoded" \
+            or audit.get("status") not in ("clean", "attention") \
+            or audit.get("ok") is not \
+            (audit.get("status") == "clean") \
+            or audit.get("census_credit") != \
+            "none_overlay_audit_only" \
+            or not isinstance(audit.get("findings"), list) \
+            or audit["findings"] != sorted(set(audit["findings"])) \
+            or not set(audit["findings"]) <= _OV14_FINDINGS \
+            or audit.get("critical_findings") != sorted(
+                set(audit["findings"]) & _OV14_CRITICAL):
+        return False
+    core = {k: audit[k] for k in _OV14_AUDIT_KEYS}
+    try:
+        digest = hashlib.sha256(json.dumps(
+            core, sort_keys=True, separators=(",", ":"),
+            default=str).encode("utf-8")).hexdigest()
+    except (TypeError, ValueError):
+        return False
+    return digest == audit.get("audit_id")
+
+
+def ov14_watch(previous_audit, receipts, plan, watch, *,
+               max_tampered=0,
+               require_host_acknowledged=True,
+               require_no_dead_letter=True,
+               require_no_retry_attempts=True,
+               require_no_fixture_delivery=True,
+               require_no_nack_delivery=True,
+               require_no_partial_delivery=True,
+               require_no_retry_exhausted_delivery=True,
+               require_no_cooldown_violation_delivery=True,
+               require_no_ack_replay_delivery=True,
+               require_no_unattempted_chunks_delivery=True,
+               require_no_zero_ack_delivery=True,
+               require_no_host_zero_ack_delivery=True):
+    """Audit-watch14 recount over delivery14 audit receipts.
+
+    Receipt-only: sends nothing, stores nothing. Sealed
+    zero thresholds by default (``max_tampered`` 0, every
+    ``require_no_*`` True) are sealed into the watch core
+    hash; strict-bool/int validation refuses named, never
+    clamped. Unknown present-or-null totals are never
+    zero-filled: a ``require_no_*`` threshold alerts when
+    its total is not verified zero (``None`` included),
+    and ``require_no_host_zero_ack_delivery`` alerts when
+    ``host_zero_ack_present`` is not ``False``. The
+    previous audit is hash-verified (closed envelope,
+    findings vocabulary, critical subset, fixed_claimed
+    False) and must bind the same delivery plan. Watch is
+    not fixed and fixture never satisfies host-ack.
+    """
+    thresholds = {
+        "max_tampered": max_tampered,
+        "require_host_acknowledged":
+            require_host_acknowledged,
+        "require_no_dead_letter": require_no_dead_letter,
+        "require_no_retry_attempts":
+            require_no_retry_attempts,
+        "require_no_fixture_delivery":
+            require_no_fixture_delivery,
+        "require_no_nack_delivery":
+            require_no_nack_delivery,
+        "require_no_partial_delivery":
+            require_no_partial_delivery,
+        "require_no_retry_exhausted_delivery":
+            require_no_retry_exhausted_delivery,
+        "require_no_cooldown_violation_delivery":
+            require_no_cooldown_violation_delivery,
+        "require_no_ack_replay_delivery":
+            require_no_ack_replay_delivery,
+        "require_no_unattempted_chunks_delivery":
+            require_no_unattempted_chunks_delivery,
+        "require_no_zero_ack_delivery":
+            require_no_zero_ack_delivery,
+        "require_no_host_zero_ack_delivery":
+            require_no_host_zero_ack_delivery}
+    for name in _OV14_THRESHOLDS[1:]:
+        if not isinstance(thresholds[name], bool):
+            return _ov14_refuse(f"{name}_must_be_bool")
+    if isinstance(max_tampered, bool) or \
+            not isinstance(max_tampered, int):
+        return _ov14_refuse("max_tampered_not_int")
+    if max_tampered < 0:
+        return _ov14_refuse("max_tampered_negative")
+    if max_tampered > _OV14_RECEIPTS_MAX:
+        return _ov14_refuse("max_tampered_cap_exceeded")
+    current = ov14_audit(receipts, plan, watch)
+    if current.get("status") == "refused":
+        return current
+    if previous_audit is not None:
+        if not _ov14_audit_intact(previous_audit):
+            return _ov14_refuse("previous_audit_tampered")
+        if previous_audit["delivery_id"] != \
+                current["delivery_id"]:
+            return _ov14_refuse(
+                "previous_audit_plan_mismatch")
+    events = []
+    if previous_audit is None:
+        events.append("baseline")
+        new_findings = list(current["findings"])
+        resolved_findings = []
+    else:
+        prev_findings = set(previous_audit["findings"])
+        cur_findings = set(current["findings"])
+        new_findings = sorted(cur_findings - prev_findings)
+        resolved_findings = sorted(prev_findings - cur_findings)
+        if previous_audit["status"] != current["status"]:
+            events.append("audit_status_changed")
+        if new_findings:
+            events.append("new_finding")
+        if resolved_findings:
+            events.append("resolved_finding")
+        if previous_audit["critical_findings"] and \
+                not current["critical_findings"]:
+            events.append("critical_finding_cleared")
+        if previous_audit["host_acknowledged"] == 0 and \
+                current["host_acknowledged"] > 0:
+            events.append("host_acknowledged_gained")
+        if previous_audit["host_acknowledged"] > 0 and \
+                current["host_acknowledged"] == 0:
+            events.append("host_acknowledged_lost")
+        if previous_audit["receipts"] != current["receipts"]:
+            events.append("receipt_count_changed")
+        if not events:
+            events.append("no_change")
+    if current["critical_findings"]:
+        events.append("critical_finding_present")
+    if current["tampered"] > max_tampered:
+        events.append("tampered_threshold_exceeded")
+    if require_host_acknowledged and \
+            current["host_acknowledged"] == 0:
+        events.append("host_acknowledged_missing")
+    for total_key, event in (
+            ("dead_letter_chunks_total",
+             "dead_letter_present"),
+            ("retry_attempts_total", "retry_attempts_present"),
+            ("nack_receipts_total", "nack_present"),
+            ("partial_receipts_total", "partial_present"),
+            ("retry_exhausted_receipts_total",
+             "retry_exhausted_present"),
+            ("cooldown_violation_pairs_total",
+             "cooldown_violation_present"),
+            ("unattempted_chunks_total",
+             "unattempted_chunks_present"),
+            ("zero_ack_receipts_total", "zero_ack_present"),
+            ("host_zero_ack_receipts_total",
+             "host_zero_ack_present")):
+        total = current[total_key]
+        if isinstance(total, int) and total > 0:
+            events.append(event)
+    if current["fixture_delivered"] > 0:
+        events.append("fixture_delivery_present")
+    if current["ack_replay_present"] is True:
+        events.append("ack_replay_present")
+    events = sorted(set(events))
+    assert set(events) <= _OV14_EVENTS
+    def _breach(required, total):
+        return bool(required and total != 0)
+    alert = bool(
+        current["critical_findings"]
+        or current["tampered"] > max_tampered
+        or (require_host_acknowledged
+            and current["host_acknowledged"] == 0)
+        or _breach(require_no_dead_letter,
+                   current["dead_letter_chunks_total"])
+        or _breach(require_no_retry_attempts,
+                   current["retry_attempts_total"])
+        or _breach(require_no_fixture_delivery,
+                   current["fixture_delivered"])
+        or _breach(require_no_nack_delivery,
+                   current["nack_receipts_total"])
+        or _breach(require_no_partial_delivery,
+                   current["partial_receipts_total"])
+        or _breach(require_no_retry_exhausted_delivery,
+                   current["retry_exhausted_receipts_total"])
+        or _breach(require_no_cooldown_violation_delivery,
+                   current["cooldown_violation_pairs_total"])
+        or (require_no_ack_replay_delivery
+            and current["ack_replay_present"] is not False)
+        or _breach(require_no_unattempted_chunks_delivery,
+                   current["unattempted_chunks_total"])
+        or _breach(require_no_zero_ack_delivery,
+                   current["zero_ack_receipts_total"])
+        or (require_no_host_zero_ack_delivery
+            and current["host_zero_ack_present"] is not False))
+    status = "alert" if alert else \
+        "quiet" if set(events) <= {"baseline", "no_change"} \
+        else "changed"
+    core = {
+        "layer": "overlay_delivery14_audit_watch14",
+        "previous_audit_id": (
+            previous_audit["audit_id"]
+            if previous_audit is not None else None),
+        "current_audit_id": current["audit_id"],
+        "previous_status": (
+            previous_audit["status"]
+            if previous_audit is not None else None),
+        "current_status": current["status"],
+        "events": events,
+        "new_findings": new_findings,
+        "resolved_findings": resolved_findings,
+        "thresholds": thresholds,
+        "current_audit": current,
+        "meaning": "overlay_delivery14_audit_watch14_not_fixed",
+        "delivery": "receipt_only_no_external_send",
+        "external_send_performed": False,
+        "proof_level": "encoded",
+        "fixed": False, "resolved": False,
+        "fixed_claimed": False, "ack_is_fixed": False,
+        "fixture_is_live": False,
+        "census_credit": "none_overlay_audit_only",
+    }
+    watch_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+    return {"ok": status != "alert", "status": status,
+            "watch_id": watch_id, **core}
+
+
+def verify_ov14_watch(receipt, previous_audit, receipts,
+                      plan, watch):
+    """Re-derive an audit-watch14 receipt exactly.
+
+    Thresholds are read from the sealed receipt core
+    (closed shape, strict types) and the watch is
+    re-derived under them; softened events, a forged
+    quiet status, claimed fixed/external send, or
+    unknown keys refuse by name, never echoed.
+    """
+    if not isinstance(receipt, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["watch_not_mapping"]}
+    thresholds = receipt.get("thresholds")
+    if not isinstance(thresholds, dict) or \
+            set(thresholds) != set(_OV14_THRESHOLDS):
+        return {"ok": False, "status": "refused",
+                "reasons": ["thresholds_mismatch"]}
+    fresh = ov14_watch(previous_audit, receipts, plan,
+                       watch, **thresholds)
+    if fresh.get("status") == "refused":
+        return {"ok": False, "status": "refused",
+                "reasons": [fresh["error_kind"]]}
+    reasons = []
+    if set(receipt) != set(fresh):
+        reasons.append("watch_keys_mismatch")
+    for key in sorted(set(fresh) & set(receipt)):
+        if receipt[key] != fresh[key]:
+            reasons.append(f"{key}_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": reasons, "watch_id": fresh["watch_id"]}
+
+
+_OV14_PHRASES = {
+    "audit overlay delivery14 receipts": "audit",
+    "watch overlay delivery14 audit": "watch",
+    "verify overlay delivery14 audit": "verify_audit",
+    "verify overlay delivery14 watch": "verify_watch",
+    "overlay delivery14 audit spec": "spec",
+    "deliver overlay delivery14": "deliver"}
+
+
+def ov14_dispatch(phrase, receipts=None, plan=None,
+                  watch=None, previous_audit=None,
+                  audit=None):
+    """Plain-word dispatcher for the audit14 layer.
+
+    Exact sealed phrases only; an unknown phrase refuses
+    named with no echo of the input. Audit/watch/verify/
+    spec are pure reads (GET parity). The delivery phrase
+    is POST-only with no sender seam here, so it refuses
+    ``sender_not_injected`` and never fakes a send; only a
+    host-injected sender in code may send (delivery14).
+    This dispatcher is library wiring, not a registered
+    census tool and not claimed wired HTTP.
+    """
+    if not isinstance(phrase, str):
+        return _ov14_refuse("plain_word_not_text")
+    normalized = " ".join(phrase.strip().lower().split())
+    action = _OV14_PHRASES.get(normalized)
+    if action is None:
+        return _ov14_refuse("unknown_plain_word")
+    if action == "spec":
+        return ov14_audit_spec()
+    if action == "deliver":
+        return _ov14_refuse("sender_not_injected")
+    if receipts is None or plan is None or watch is None:
+        return _ov14_refuse("dispatch_inputs_missing")
+    if action == "audit":
+        return ov14_audit(receipts, plan, watch)
+    if action == "watch":
+        return ov14_watch(previous_audit, receipts, plan,
+                          watch)
+    if audit is None:
+        return _ov14_refuse("dispatch_inputs_missing")
+    if action == "verify_audit":
+        return verify_ov14_audit(audit, receipts, plan,
+                                 watch)
+    return verify_ov14_watch(audit, previous_audit,
+                             receipts, plan, watch)
+
+
+def ov14_audit_spec():
+    """Sealed spec for delivery audit + audit-watch recount.
+
+    Pure read, sends nothing, receipt-only. Envelope keys
+    are re-derived (plan/watch sorted keys sealed in the
+    audit core, receipt keys against the sealed delivery14
+    envelope); duplicate keys are counted; forged fixed /
+    fixture-live claims are critical; derived totals are
+    present-or-null with unknown never zero-filled,
+    including host_zero_ack present-or-null semantics;
+    sealed zero thresholds are the watch defaults.
+    Surface contract (library-only, named honestly, not
+    claimed wired HTTP and not a registered census tool):
+    audit/watch/verify/spec/dispatch-read are pure reads
+    (GET parity), delivery is POST-only and over
+    HTTP/plain words must name ``sender_not_injected``.
+    Fixture is never live, ack/watch/cleared is never
+    fixed, ``fixed_claimed`` is False, census credit is
+    ``none_overlay_audit_only``, and the unkeyed sha256
+    hash is consistency, not authenticity.
+    """
+    return {
+        "ok": True, "status": "sealed",
+        "layer": "overlay_delivery14_audit14",
+        "plain_word": "audit overlay delivery14 receipts",
+        "plain_word_phrases": dict(sorted(
+            _OV14_PHRASES.items())),
+        "findings": sorted(_OV14_FINDINGS),
+        "critical_findings": sorted(_OV14_CRITICAL),
+        "forged_claims_critical": [
+            "ack_claimed_fixed", "fixture_claimed_live",
+            "envelope_keys_mismatch"],
+        "watch_events": sorted(_OV14_EVENTS),
+        "receipts_max": _OV14_RECEIPTS_MAX,
+        "envelope_keys": {
+            "receipt": list(_OV14_RECEIPT_KEYS),
+            "plan": "sorted keys re-derived per audit",
+            "watch": "sorted keys re-derived per audit"},
+        "duplicate_keys_counted": [
+            "duplicate_receipt_id_total",
+            "duplicate_ack_hash_set_total",
+            "duplicate_host_acknowledged_total",
+            "envelope_mismatch_total"],
+        "present_or_null_totals": list(_OV14_PRESENT_OR_NULL),
+        "unknown_never_zero_filled": True,
+        "host_zero_ack": "host_zero_ack_present/"
+            "host_zero_ack_receipts_total present-or-null/"
+            "int-or-null, re-derived only from verified "
+            "host receipts; no verified receipts means "
+            "null, never zero-filled; fixture zero-ack is "
+            "not host zero-ack; strict-bool "
+            "require_no_host_zero_ack_delivery alerts when "
+            "present is not False",
+        "audit_watch_thresholds": list(_OV14_THRESHOLDS),
+        "sealed_zero_thresholds": {
+            name: (0 if name == "max_tampered" else True)
+            for name in _OV14_THRESHOLDS},
+        "dispatcher": "ov14_dispatch exact sealed phrases",
+        "register": "not_registered_no_census_credit",
+        "endpoint_wiring": "library_only_not_wired_http",
+        "endpoints": {
+            "GET audit": "ov14_audit pure read",
+            "GET watch": "ov14_watch pure read",
+            "GET verify": "verify_ov14_audit/watch pure read",
+            "GET spec": "ov14_audit_spec pure read",
+            "POST delivery": "sender_not_injected"},
+        "audit": "read_only_receipt_recomputation",
+        "watch": "receipt_only_no_external_send",
+        "delivery": "injected_sender_only",
+        "http_delivery": "sender_not_injected",
+        "verify_surface": "GET pure read",
+        "audit_surface": "GET pure read",
+        "watch_surface": "GET pure read",
+        "spec_surface": "GET pure read",
+        "delivery_surface": "POST only",
+        "fixture_is_live": False, "ack_is_fixed": False,
+        "watch_is_fixed": False, "cleared_is_fixed": False,
+        "external_send_performed": False,
+        "proof_level": "encoded",
+        "hash_meaning": "unkeyed sha256 consistency, "
+                        "not authenticity",
+        "fixed": False, "resolved": False,
+        "fixed_claimed": False,
+        "census_credit": "none_overlay_audit_only",
+    }
