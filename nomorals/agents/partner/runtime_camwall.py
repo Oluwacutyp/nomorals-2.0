@@ -38,15 +38,24 @@ class RuntimeCamwallMixin:
         /camwall serve <dir>            serve an exported wall
         /camwall unserve <dir>          stop serving it
         /camwall served                 servers running now
+        /camwall cameras [wall]         cameras, paged plain words
+        /camwall home                   where the default config lives
+        /camwall actions                every camwall action
         """
         from ...tools.camwall import camwall_sync
 
         parts = (tail or "").split()
         if not parts:
             return self._control_camwall_help()
-        verb = parts[0]
+        verb = parts[0].lower()
         rest = parts[1:]
         try:
+            if verb in ("cameras", "home", "actions"):
+                from ...tools.camwall import camwall_query
+                result = camwall_query(
+                    verb, name=rest[0] if rest else "",
+                    limit=100)
+                return result.get("reply") or "camwall: done"
             if verb == "list":
                 result = camwall_sync(action="list")
                 walls = result.get("walls", [])
@@ -79,8 +88,10 @@ class RuntimeCamwallMixin:
                         server = "local"
                     elif item == "remote":
                         server = "remote"
-                    elif item.isdigit():
+                    elif item.isdigit() and int(item) >= 1:
                         rows = int(item)
+                    else:
+                        return self._control_camwall_help()
                 result = camwall_sync(
                     action="load",
                     params={"config": config, "rows": rows,
@@ -163,6 +174,8 @@ class RuntimeCamwallMixin:
                 if not rest:
                     return self._control_camwall_help()
                 result = camwall_sync(action="unserve", output=rest[0])
+                if not result.get("ok"):
+                    return f"camwall: {result.get('error')}"
                 return f"camwall: stopped serving {result.get('dir')}"
             return self._control_camwall_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
@@ -178,7 +191,8 @@ class RuntimeCamwallMixin:
             "/camwall tick [wall] | pause <camera> | resume <camera>\n"
             "/camwall focus <camera> | wall | server local|remote\n"
             "/camwall rows <1-6> | snapshot <camera> <path>\n"
-            "/camwall export <dir> | serve <dir> | unserve <dir> | served")
+            "/camwall export <dir> | serve <dir> | unserve <dir> | served\n"
+            "/camwall cameras [wall] | home | actions")
 
     def _camwall_status_text(self, status: dict[str, Any]) -> str:
         lines = [f"wall {status.get('wall')}: "

@@ -13,16 +13,34 @@ the queue enforces that, not the camera.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
+from .errors import CamWallError
+
 __all__ = ["RequestQueue"]
+
+
+def _check_time(value: Any) -> None:
+    if value is not None and (isinstance(value, bool)
+                              or not isinstance(value, (int, float))
+                              or not math.isfinite(value)):
+        raise CamWallError("time must be a finite number",
+                           kind="bad_run")
 
 
 class RequestQueue:
     """One camera's in-flight request queue (max 4, the clone's)."""
 
     def __init__(self, *, max_length: int = 4) -> None:
+        if isinstance(max_length, bool) \
+                or not isinstance(max_length, int) \
+                or max_length < 1:
+            raise CamWallError(
+                "queue max_length must be an integer >= 1 "
+                "(0 is refused, never a silent default)",
+                kind="bad_run")
         self.max_length = max_length
         self.queue: list[dict[str, Any]] = []
         #: The request time of the last frame that actually loaded.
@@ -37,6 +55,10 @@ class RequestQueue:
         When the queue is full, the oldest entry is dropped first
         (the clone shifts it out and nulls its image).
         """
+        if not isinstance(url, str) or not url.strip():
+            raise CamWallError("queue request needs a URL string",
+                               kind="bad_url")
+        _check_time(now)
         at = now if now is not None else time.time()
         while len(self.queue) >= self.max_length:
             self.queue.pop(0)
@@ -45,6 +67,11 @@ class RequestQueue:
 
     def resolve(self, request_time: float, state: str) -> None:
         """Mark the entry for ``request_time`` loaded/failed/aborted."""
+        _check_time(request_time)
+        if state not in ("loaded", "failed", "aborted"):
+            raise CamWallError(
+                "queue state must be loaded, failed or aborted",
+                kind="bad_run")
         for entry in self.queue:
             if entry["date"] == request_time:
                 entry["state"] = state
@@ -76,6 +103,7 @@ class RequestQueue:
     def is_stale(self, request_time: float) -> bool:
         """True when a frame from ``request_time`` must not display —
         a newer frame already loaded (the clone's onLoad guard)."""
+        _check_time(request_time)
         last = self.last_loaded_request_time
         return last is not None and request_time <= last
 

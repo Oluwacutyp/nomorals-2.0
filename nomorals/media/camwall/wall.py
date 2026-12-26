@@ -19,6 +19,8 @@ state; there is no shared hub.
 from __future__ import annotations
 
 import contextlib
+import math
+import os
 import threading
 import time
 from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
@@ -39,6 +41,7 @@ __all__ = [
     "get_wall",
     "list_walls",
     "load_wall",
+    "reset_walls",
 ]
 
 #: Main-loop interval, seconds — the clone's 800 ms setTimeout.
@@ -56,17 +59,50 @@ class Wall:
     def __init__(self, name: str, cameras: list[CameraConfig], *,
                  rows: int = 2, server: str = "remote",
                  loop_interval_s: float = LOOP_INTERVAL_S) -> None:
-        if not cameras:
+        if not isinstance(name, str) or not name.strip() \
+                or "\x00" in name:
+            raise CamWallError("wall name must be a non-blank string",
+                               kind="bad_config")
+        if not isinstance(cameras, (list, tuple)) or not cameras \
+                or not all(isinstance(c, CameraConfig)
+                           for c in cameras):
             raise CamWallError("a wall needs at least one camera",
                                kind="no_cameras")
-        self.name = name
+        seen: set[str] = set()
+        for cfg in cameras:
+            key = cfg.name.strip().lower()
+            if key in seen:
+                raise CamWallError(
+                    "a wall cannot hold two cameras with the "
+                    "same name", kind="bad_config")
+            seen.add(key)
+        if isinstance(rows, bool) or not isinstance(rows, int) \
+                or rows < 1:
+            raise CamWallError(
+                "camwall rows must be an integer >= 1 "
+                "(0 is refused, never a silent default)",
+                kind="bad_run")
+        if server not in ("local", "remote"):
+            raise CamWallError(
+                "camwall server is 'local' or 'remote'",
+                kind="bad_config")
+        if isinstance(loop_interval_s, bool) \
+                or not isinstance(loop_interval_s, (int, float)) \
+                or not math.isfinite(loop_interval_s) \
+                or loop_interval_s <= 0:
+            raise CamWallError(
+                "loop_interval_s must be a positive number",
+                kind="bad_run")
+        self.name = name.strip()
         from ..caps import env_cap
 
         _max_rows = env_cap("NM_CAMWALL_MAX_ROWS", 0)
-        self.rows = max(1, int(rows))
-        if _max_rows:
-            self.rows = min(self.rows, _max_rows)
-        self.server = "local" if server == "local" else "remote"
+        if _max_rows and rows > _max_rows:
+            raise CamWallError(
+                f"camwall rows must be <={_max_rows} "
+                "(NM_CAMWALL_MAX_ROWS)", kind="bad_run")
+        self.rows = rows
+        self.server = server
         self.loop_interval_s = float(loop_interval_s)
         self.cameras = [Camera(cfg, cam_id=i)
                         for i, cfg in enumerate(cameras)]
@@ -89,6 +125,14 @@ class Wall:
     # -- cameras ----------------------------------------------------
     def find(self, name_or_id: str | int) -> Camera:
         """A camera by name or numeric id, or a named refusal."""
+        if isinstance(name_or_id, bool) \
+                or not isinstance(name_or_id, (str, int)) \
+                or (isinstance(name_or_id, int) and name_or_id < 0) \
+                or (isinstance(name_or_id, str)
+                    and not name_or_id.strip()):
+            raise CamWallError(
+                "camera must be a name or an id >= 0",
+                kind="unknown_camera")
         if isinstance(name_or_id, int) or (
                 isinstance(name_or_id, str)
                 and name_or_id.strip().isdigit()):
@@ -102,12 +146,21 @@ class Wall:
                 if camera.name.lower() == wanted:
                     return camera
         raise CamWallError(
-            f"wall {self.name!r} has no camera {name_or_id!r}",
+            "that wall has no such camera",
             kind="unknown_camera")
 
     def add_camera(self, entry: dict[str, Any]) -> Camera:
-        """Add a camera from a config entry (validated, then live)."""
+        """Add a camera from a config entry (validated, then live).
+        A duplicate name is refused before anything changes, and a
+        failed config write-back rolls the camera back out — never
+        a half-added camera."""
         config = camera_from_dict(entry, index=len(self.cameras))
+        if any(cam.name.strip().lower()
+               == config.name.strip().lower()
+               for cam in self.cameras):
+            raise CamWallError(
+                "that wall already has a camera with that name",
+                kind="bad_config")
         camera = Camera(config, cam_id=len(self.cameras))
         if self.server == "local":
             camera.url.set_local()
@@ -116,8 +169,14 @@ class Wall:
             self.queues[camera.id] = RequestQueue()
         if self.config_path:
             from .config import dump_config
-            dump_config([cam.config for cam in self.cameras],
-                        self.config_path)
+            try:
+                dump_config([cam.config for cam in self.cameras],
+                            self.config_path)
+            except Exception:
+                with self._lock:
+                    self.cameras.remove(camera)
+                    self.queues.pop(camera.id, None)
+                raise
         return camera
 
     # -- the loop ---------------------------------------------------
@@ -174,6 +233,16 @@ class Wall:
         fetches concurrently exactly like the loop does, so a slow
         camera never stalls the rest even without ``start()``.
         """
+        if not isinstance(wait, bool):
+            raise CamWallError(
+                "tick wait must be true or false — the word "
+                "\"false\" never waits", kind="bad_run")
+        if isinstance(timeout, bool) \
+                or not isinstance(timeout, (int, float)) \
+                or not math.isfinite(timeout) or timeout <= 0:
+            raise CamWallError(
+                "tick timeout must be a positive number",
+                kind="bad_run")
         now = time.time()
         if self._executor is None:
             self._executor = ThreadPoolExecutor(
@@ -304,7 +373,7 @@ class Wall:
         """Switch every camera between its local and remote host."""
         if server not in ("local", "remote"):
             raise CamWallError(
-                f"camwall server is 'local' or 'remote', got {server!r}",
+                "camwall server is 'local' or 'remote'",
                 kind="bad_config")
         self.server = server
         for camera in self.cameras:
@@ -320,13 +389,12 @@ class Wall:
         from ..caps import env_cap
 
         _max_rows = env_cap("NM_CAMWALL_MAX_ROWS", 0)
-        if not isinstance(rows, int) or rows < 1 or (
-                _max_rows and rows > _max_rows):
+        if isinstance(rows, bool) or not isinstance(rows, int) \
+                or rows < 1 or (_max_rows and rows > _max_rows):
             raise CamWallError(
-                "camwall rows must be >=1"
+                "camwall rows must be an integer >=1"
                 + (f" and <={_max_rows} (NM_CAMWALL_MAX_ROWS)"
-                   if _max_rows else "")
-                + f", got {rows!r}",
+                   if _max_rows else ""),
                 kind="bad_run")
         self.rows = rows
         return self.status()
@@ -336,8 +404,8 @@ class Wall:
         camera = self.find(name_or_id)
         if camera.cur_frame is None:
             raise CamWallError(
-                f"camera {camera.name!r} has staged no frame yet — "
-                f"start the wall and tick first",
+                "that camera has staged no frame yet — start "
+                "the wall and tick first",
                 kind="no_frame")
         return camera.cur_frame
 
@@ -356,22 +424,34 @@ def load_wall(name: str, source: Any, *,
     same name is stopped first. When ``source`` is a path, the wall
     remembers it so `add` can write the config back.
     """
+    if not isinstance(name, str) or not name.strip() \
+            or "\x00" in name:
+        raise CamWallError("wall name must be a non-blank string",
+                           kind="bad_config")
+    name = name.strip()
     configs = load_config(source)
-    old = _WALLS.get(name)
-    if old is not None and old.running:
-        old.stop()
+    # Build (and validate rows/server) BEFORE stopping the wall
+    # being replaced: a bad reload leaves the old wall running.
     wall = Wall(name, configs, rows=rows, server=server)
-    if isinstance(source, (str, Path)) and not str(source).strip().startswith(("{", "[")):
-        wall.config_path = str(Path(str(source)).expanduser())
+    if isinstance(source, (str, os.PathLike)) \
+            and not os.fspath(source).strip().startswith(("{", "[")):
+        wall.config_path = str(
+            Path(os.path.expanduser(os.fspath(source))))
+    old = _WALLS.get(name)
+    if old is not None:
+        old.stop()
     _WALLS[name] = wall
     return wall
 
 
 def get_wall(name: str) -> Wall:
     """A loaded wall by name, or a named refusal."""
-    wall = _WALLS.get(name)
+    if not isinstance(name, str) or not name.strip():
+        raise CamWallError("wall name must be a non-blank string",
+                           kind="no_wall")
+    wall = _WALLS.get(name.strip())
     if wall is None:
-        raise CamWallError(f"no camwall {name!r} is loaded",
+        raise CamWallError("no such camwall is loaded",
                            kind="no_wall")
     return wall
 
@@ -383,11 +463,22 @@ def list_walls() -> list[dict[str, Any]]:
 
 def drop_wall(name: str) -> dict[str, Any]:
     """Stop and forget a named wall."""
+    if not isinstance(name, str) or not name.strip():
+        raise CamWallError("wall name must be a non-blank string",
+                           kind="no_wall")
+    name = name.strip()
     wall = _WALLS.pop(name, None)
     if wall is None:
-        raise CamWallError(f"no camwall {name!r} is loaded",
+        raise CamWallError("no such camwall is loaded",
                            kind="no_wall")
     # Always stop: a wall ticked by hand owns fetch workers even
     # though its loop never started.
     wall.stop()
     return {"wall": name, "dropped": True}
+
+
+def reset_walls() -> None:
+    """Stop and forget every wall (tests / shutdown)."""
+    for wall in list(_WALLS.values()):
+        wall.stop()
+    _WALLS.clear()

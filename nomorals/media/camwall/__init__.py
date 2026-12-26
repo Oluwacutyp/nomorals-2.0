@@ -21,8 +21,10 @@ from .config import (
     DEFAULT_CONFIG_PATH,
     CameraConfig,
     cameras_from_json,
+    default_config_path,
     dump_config,
     load_config,
+    redact_url,
 )
 from .errors import CamWallError
 from .fetch import (
@@ -33,7 +35,14 @@ from .fetch import (
     is_jpeg,
 )
 from .queue import RequestQueue
-from .wall import Wall, drop_wall, get_wall, list_walls, load_wall
+from .wall import (
+    Wall,
+    drop_wall,
+    get_wall,
+    list_walls,
+    load_wall,
+    reset_walls,
+)
 from .web import (
     WallServer,
     export_web,

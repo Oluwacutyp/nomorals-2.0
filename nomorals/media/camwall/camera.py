@@ -18,12 +18,22 @@ not as browser Image objects.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
-from .config import CameraConfig
+from .config import CameraConfig, redact_url
+from .errors import CamWallError
 
 __all__ = ["Camera", "CameraUrl"]
+
+
+def _check_time(value: Any) -> None:
+    if value is not None and (isinstance(value, bool)
+                              or not isinstance(value, (int, float))
+                              or not math.isfinite(value)):
+        raise CamWallError("time must be a finite number",
+                           kind="bad_run")
 
 
 class CameraUrl:
@@ -50,10 +60,15 @@ class CameraUrl:
                              else self.local_host)
 
     def base_url(self) -> str:
-        """The snapshot URL before the cache-busting timestamp."""
+        """The snapshot URL before the cache-busting timestamp
+        (internal: may embed credentials — never show it raw)."""
         if self.full_url:
             return self.full_url
         return f"http://{self.current_host}{self.image_path}"
+
+    def display_url(self) -> str:
+        """The snapshot URL safe to show: userinfo stripped."""
+        return redact_url(self.base_url())
 
     def get_image_url(self, *, now_ms: int | None = None) -> str:
         """A timestamped snapshot URL — the timestamp breaks caches.
@@ -63,6 +78,11 @@ class CameraUrl:
         appends the Linksys ``size``/``quality`` pair after it.
         """
         url = self.base_url()
+        if now_ms is not None and (isinstance(now_ms, bool)
+                                   or not isinstance(now_ms, int)
+                                   or now_ms < 0):
+            raise CamWallError(
+                "now_ms must be an integer >= 0", kind="bad_run")
         stamp = str(now_ms if now_ms is not None
                     else int(time.time() * 1000))
         url += ("?t=" if "?" not in url else "&t=") + stamp
@@ -75,6 +95,13 @@ class Camera:
     """One camera's live state — the clone's Camera, as data."""
 
     def __init__(self, config: CameraConfig, *, cam_id: int = 0) -> None:
+        if not isinstance(config, CameraConfig):
+            raise CamWallError("camera needs a CameraConfig",
+                               kind="bad_config")
+        if isinstance(cam_id, bool) or not isinstance(cam_id, int) \
+                or cam_id < 0:
+            raise CamWallError("camera id must be an integer >= 0",
+                               kind="bad_config")
         self.id = cam_id
         self.config = config
         self.name = config.name
@@ -114,8 +141,12 @@ class Camera:
 
     # -- pause ------------------------------------------------------
     def set_pause(self, pause: bool = True) -> None:
-        """Set the pause state (no argument means pause)."""
-        self.is_paused = bool(pause)
+        """Set the pause state (no argument means pause). A real
+        boolean only — the word "false" never pauses."""
+        if not isinstance(pause, bool):
+            raise CamWallError("pause must be true or false",
+                               kind="bad_run")
+        self.is_paused = pause
 
     def toggle_pause(self) -> bool:
         """Flip the pause state; returns the new state."""
@@ -125,6 +156,7 @@ class Camera:
     # -- frame bookkeeping (the queue calls these) ------------------
     def note_request(self, url: str, *, now: float | None = None) -> float:
         """Record a request going out; returns its request time."""
+        _check_time(now)
         at = now if now is not None else time.time()
         self.counts["request"] += 1
         self.times["last_requested"] = at
@@ -138,6 +170,12 @@ class Camera:
         stale — older than the frame already showing — so the wall
         never displays an older image over a newer one (the clone's
         onLoad rule)."""
+        if not isinstance(frame, (bytes, bytearray)) or not frame:
+            raise CamWallError("frame must be non-empty bytes",
+                               kind="bad_image")
+        _check_time(request_time)
+        _check_time(now)
+        frame = bytes(frame)
         last = self.times["last_loaded_request_time"]
         if last is not None and request_time <= last:
             return False
@@ -154,12 +192,17 @@ class Camera:
     def note_failed(self, kind: str | None = None, *,
                     now: float | None = None) -> None:
         """Record a failed request — and why it failed."""
+        if kind is not None and not isinstance(kind, str):
+            raise CamWallError("error kind must be a string",
+                               kind="bad_run")
+        _check_time(now)
         self.counts["fail"] += 1
         self.last_error = kind
         self.times["last_failed"] = now if now is not None else time.time()
 
     def note_aborted(self, *, now: float | None = None) -> None:
         """Record an aborted request."""
+        _check_time(now)
         self.counts["abort"] += 1
         self.times["last_aborted"] = (now if now is not None
                                       else time.time())
@@ -168,6 +211,7 @@ class Camera:
     def fps(self, *, now: float | None = None) -> float:
         """Frames per second since the first request (the clone's
         titlebar figure: loads / seconds since first request)."""
+        _check_time(now)
         first = self.times["first_requested"]
         if first is None or self.counts["load"] == 0:
             return 0.0
@@ -186,7 +230,7 @@ class Camera:
             "transport": self.transport,
             "paused": self.is_paused,
             "throttle_ms": self.throttle_ms,
-            "url": self.url.base_url(),
+            "url": self.url.display_url(),
             "has_frame": self.cur_frame is not None,
             "frame_bytes": (len(self.cur_frame)
                             if self.cur_frame is not None else 0),

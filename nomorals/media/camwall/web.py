@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -76,20 +77,51 @@ def export_web(wall: Any, out_dir: str | Path, *,
     camera URLs; a camera the viewer's browser cannot reach keeps
     showing its last exported frame, marked stale.
     """
-    target = Path(out_dir).expanduser()
+    if not (isinstance(out_dir, (str, os.PathLike))
+            and str(out_dir).strip()):
+        raise CamWallError("export needs an output directory",
+                           kind="bad_demo")
+    if title is not None and not isinstance(title, str):
+        raise CamWallError("export title must be a string",
+                           kind="bad_demo")
+    if not isinstance(overwrite, bool):
+        raise CamWallError(
+            "export overwrite must be true or false — the word "
+            "\"false\" never overwrites", kind="bad_demo")
+    if wall is None or not hasattr(wall, "status") \
+            or not hasattr(wall, "snapshot"):
+        raise CamWallError("export needs a loaded wall",
+                           kind="no_wall")
+    target = Path(os.path.expanduser(os.fspath(out_dir)))
+    if target.is_symlink() or (target.exists()
+                               and not target.is_dir()):
+        raise CamWallError(
+            "refusing to export through a symlink or onto a file",
+            kind="out_not_empty")
     if target.exists() and any(target.iterdir()) and not overwrite:
         raise CamWallError(
-            f"camwall web export refuses non-empty {target} — pick "
-            f"an empty directory or pass overwrite=True",
+            "camwall web export refuses a non-empty directory — "
+            "pick an empty directory or pass overwrite=True",
             kind="out_not_empty")
+    for rel in ("index.html", "main.js", "styles.css",
+                "data", "data/wall.json"):
+        if (target / rel).is_symlink():
+            raise CamWallError(
+                "refusing to export through a symlinked file",
+                kind="out_not_empty")
     status = wall.status()
     if not status.get("camera_list"):
         raise CamWallError(
-            f"wall {wall.name!r} has no cameras to export",
+            "that wall has no cameras to export",
             kind="no_cameras")
+    # Read templates and frames before touching the target: a
+    # failure here leaves any existing export intact.
+    templates = {
+        name: (_TEMPLATES / name).read_text(encoding="utf-8")
+        for name in ("index.html", "main.js", "styles.css")}
     data_dir = target / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
     frames: list[str] = []
+    frame_bytes: dict[str, bytes] = {}
     cameras: list[dict[str, Any]] = []
     for cam in status["camera_list"]:
         entry = {
@@ -109,9 +141,12 @@ def export_web(wall: Any, out_dir: str | Path, *,
             "times": cam["times"],
         }
         if cam["has_frame"]:
-            frame_bytes = wall.snapshot(cam["id"])
             name = f"frame-{cam['id']}.jpg"
-            (data_dir / name).write_bytes(frame_bytes)
+            if (data_dir / name).is_symlink():
+                raise CamWallError(
+                    "refusing to export through a symlinked frame",
+                    kind="out_not_empty")
+            frame_bytes[name] = wall.snapshot(cam["id"])
             entry["frame_file"] = f"data/{name}"
             frames.append(name)
         cameras.append(entry)
@@ -125,18 +160,21 @@ def export_web(wall: Any, out_dir: str | Path, *,
         "cameras": cameras,
         "frames": frames,
     }
+    data_dir.mkdir(parents=True, exist_ok=True)
+    for name, payload in frame_bytes.items():
+        (data_dir / name).write_bytes(payload)
     (data_dir / _MANIFEST_NAME).write_text(
         json.dumps(manifest, indent=1), encoding="utf-8")
     title_html = html.escape(str(title or wall.name))
-    index_html = (_TEMPLATES / "index.html").read_text(
-        encoding="utf-8").replace("{{TITLE}}", title_html)
+    index_html = templates["index.html"].replace(
+        "{{TITLE}}", title_html)
     (target / "index.html").write_text(index_html, encoding="utf-8")
     manifest_js = json.dumps(manifest).replace("<", "\\u003c")
-    main_js = (_TEMPLATES / "main.js").read_text(
-        encoding="utf-8").replace("{{MANIFEST}}", manifest_js)
+    main_js = templates["main.js"].replace(
+        "{{MANIFEST}}", manifest_js)
     (target / "main.js").write_text(main_js, encoding="utf-8")
-    styles = (_TEMPLATES / "styles.css").read_text(encoding="utf-8")
-    (target / "styles.css").write_text(styles, encoding="utf-8")
+    (target / "styles.css").write_text(
+        templates["styles.css"], encoding="utf-8")
     return {
         "wall": wall.name,
         "dir": str(target),
@@ -162,6 +200,11 @@ class WallServer:
 
     def __init__(self, root: Path, *,
                  host: str = "127.0.0.1", port: int = 0) -> None:
+        if isinstance(port, bool) or not isinstance(port, int) \
+                or port < 0 or port > 65535 \
+                or not isinstance(host, str) or not host.strip():
+            raise CamWallError("bad wall server host/port",
+                               kind="bad_port")
         self.root = root
         self.host = host
         self._httpd = ThreadingHTTPServer((host, port), _WallHandler)
@@ -249,30 +292,50 @@ def serve_wall(out_dir: str | Path, *,
     serves it. ``host="0.0.0.0"`` is an explicit opt-in that
     exposes the wall on the network — the receipt says so.
     """
-    root = Path(out_dir).expanduser().resolve()
-    if not (root / "index.html").is_file():
+    if not (isinstance(out_dir, (str, os.PathLike))
+            and str(out_dir).strip()):
+        raise CamWallError("serve needs an exported wall directory",
+                           kind="bad_demo")
+    if not isinstance(host, str) or not host.strip() \
+            or any(ch.isspace() for ch in host) \
+            or "/" in host or "@" in host:
+        raise CamWallError("serve host must be a bare host string",
+                           kind="bad_port")
+    if isinstance(port, bool) or not isinstance(port, int) \
+            or port < 0 or port > 65535:
         raise CamWallError(
-            f"serve needs an exported wall directory — "
-            f"{root} has no index.html",
-            kind="bad_demo")
-    if not isinstance(port, int) or port < 0 or port > 65535:
+            "wall port must be an integer 0..65535 "
+            "(0 picks a free port)", kind="bad_port")
+    root = Path(os.path.expanduser(os.fspath(out_dir))).resolve()
+    if not (root / "index.html").is_file() \
+            or (root / "index.html").is_symlink():
         raise CamWallError(
-            f"wall port must be 0..65535, got {port}",
-            kind="bad_port")
+            "serve needs an exported wall directory with an "
+            "index.html", kind="bad_demo")
     key = str(root)
     server = _SERVERS.get(key)
-    if server is None:
-        server = WallServer(root, host=host, port=port)
-        _SERVERS[key] = server
+    if server is not None:
+        if server.host != host or (port and server.port != port):
+            raise CamWallError(
+                "that wall is already served on a different "
+                "host/port — unserve it first", kind="bad_port")
+        return server.status()
+    server = WallServer(root, host=host, port=port)
+    _SERVERS[key] = server
     return server.status()
 
 
 def stop_wall(out_dir: str | Path) -> dict[str, Any]:
     """Stop serving an exported wall directory."""
-    key = str(Path(out_dir).expanduser().resolve())
+    if not (isinstance(out_dir, (str, os.PathLike))
+            and str(out_dir).strip()):
+        raise CamWallError("unserve needs an exported wall directory",
+                           kind="bad_demo")
+    key = str(Path(os.path.expanduser(os.fspath(out_dir))).resolve())
     server = _SERVERS.pop(key, None)
     if server is None:
-        return {"dir": key, "serving": False}
+        raise CamWallError("no server serves that directory",
+                           kind="not_serving")
     server.stop()
     return {"dir": key, "serving": False, "stopped": True}
 

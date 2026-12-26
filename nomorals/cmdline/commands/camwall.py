@@ -76,6 +76,10 @@ def _cmd_camwall(args: argparse.Namespace, context: Any) -> int:
             return 0
         if action == "list":
             result = camwall_sync(action="list")
+            if result.get("ok") is False:
+                print(f"list failed: {result.get('error')}",
+                      file=sys.stderr)
+                return 1
             if getattr(args, "json", False):
                 return _out(args, result)
             walls = result.get("walls", [])
@@ -90,6 +94,10 @@ def _cmd_camwall(args: argparse.Namespace, context: Any) -> int:
             return 0
         if action == "status":
             result = camwall_sync(action="status", node=wall)
+            if result.get("ok") is False:
+                print(f"status failed: {result.get('error')}",
+                      file=sys.stderr)
+                return 1
             if getattr(args, "json", False):
                 return _out(args, result)
             print(_wall_text(result))
@@ -149,7 +157,13 @@ def _cmd_camwall(args: argparse.Namespace, context: Any) -> int:
             print(f"wall {wall}: {result.get('rows')} per row")
             return 0
         if action == "add":
-            entry = json.loads(getattr(args, "camera_json", "{}"))
+            try:
+                entry = json.loads(
+                    getattr(args, "camera_json", "{}"))
+            except (TypeError, ValueError):
+                print("add needs a camera JSON object",
+                      file=sys.stderr)
+                return 2
             result = camwall_sync(
                 action="add", node=wall, params={"camera": entry})
             if not result.get("ok"):
@@ -209,10 +223,18 @@ def _cmd_camwall(args: argparse.Namespace, context: Any) -> int:
                       file=sys.stderr)
                 return 2
             result = camwall_sync(action="unserve", output=output)
+            if not result.get("ok"):
+                print(f"unserve failed: {result.get('error')}",
+                      file=sys.stderr)
+                return 1
             print(f"stopped serving {result.get('dir')}")
             return 0
         if action == "served":
             result = camwall_sync(action="served")
+            if result.get("ok") is False:
+                print(f"served failed: {result.get('error')}",
+                      file=sys.stderr)
+                return 1
             if getattr(args, "json", False):
                 return _out(args, result)
             servers = result.get("servers", [])

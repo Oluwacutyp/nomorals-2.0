@@ -18,9 +18,11 @@ Timeouts are per request, from the camera config.
 from __future__ import annotations
 
 import base64
+import math
 import urllib.error
 import urllib.request
 from typing import Any
+from urllib.parse import urlparse
 
 from ..caps import max_frame_bytes, max_mjpeg_read_bytes
 from .errors import CamWallError
@@ -55,7 +57,9 @@ def is_jpeg(data: bytes) -> bool:
     The EOI check searches the tail (some cameras append a
     trailing CRLF after the marker); the SOI check is exact.
     """
-    if len(data) < 4 or not data.startswith(_JPEG_SOI):
+    if not isinstance(data, (bytes, bytearray)):
+        return False
+    if len(data) < 4 or not bytes(data).startswith(_JPEG_SOI):
         return False
     tail = data[-16:]
     return _JPEG_EOI in tail
@@ -73,10 +77,42 @@ class _CamWallNoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str,
                          headers: Any, newurl: str) -> None:
         raise CamWallError(
-            f"camera redirected (HTTP {code}) to {newurl} — the wall "
-            f"never follows redirects; put the final URL in the "
-            f"cameras config",
+            f"camera redirected (HTTP {code}) — the wall never "
+            "follows redirects; put the final URL in the cameras "
+            "config",
             kind="bad_status")
+
+
+def _validate_fetch(url: Any, timeout_s: Any, username: Any,
+                    password: Any) -> None:
+    """Validation before any network touch; the URL and the
+    credentials are never echoed in a refusal."""
+    if not isinstance(url, str) or not url.strip() \
+            or any(ch.isspace() for ch in url):
+        raise CamWallError("camera URL must be an http(s) string",
+                           kind="bad_url")
+    try:
+        parts = urlparse(url)
+        _ = parts.port
+    except ValueError:
+        raise CamWallError("camera URL is not valid",
+                           kind="bad_url") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise CamWallError(
+            "camera URL is not an http(s) URL with a host",
+            kind="bad_url")
+    if isinstance(timeout_s, bool) \
+            or not isinstance(timeout_s, (int, float)) \
+            or not math.isfinite(timeout_s) or timeout_s <= 0:
+        raise CamWallError(
+            "camera timeout_s must be a positive number of "
+            "seconds (0 is refused, never a silent default)",
+            kind="bad_run")
+    if not isinstance(username, str) \
+            or not isinstance(password, str):
+        raise CamWallError(
+            "camera username/password must be strings",
+            kind="bad_config")
 
 
 def _auth_headers(username: str, password: str) -> dict[str, str]:
@@ -99,6 +135,7 @@ def fetch_snapshot(url: str, *, timeout_s: float = 10.0,
     ``fetch_timeout``, ``bad_status`` (non-200 or a redirect),
     ``frame_too_large``, ``bad_image`` (not a JPEG).
     """
+    _validate_fetch(url, timeout_s, username, password)
     request = urllib.request.Request(
         url, headers={"User-Agent": "Devon-camwall/1.0",
                       **_auth_headers(username, password)},
@@ -107,7 +144,7 @@ def fetch_snapshot(url: str, *, timeout_s: float = 10.0,
         with _opener().open(request, timeout=timeout_s) as raw:
             if raw.status != 200:
                 raise CamWallError(
-                    f"camera answered HTTP {raw.status} for {url}",
+                    f"camera answered HTTP {raw.status}",
                     kind="bad_status")
             _frame_cap = max_frame_bytes()
             data = (raw.read(_frame_cap + 1) if _frame_cap
@@ -116,24 +153,24 @@ def fetch_snapshot(url: str, *, timeout_s: float = 10.0,
         raise
     except urllib.error.HTTPError as exc:
         raise CamWallError(
-            f"camera answered HTTP {exc.code} for {url}",
+            f"camera answered HTTP {exc.code}",
             kind="bad_status") from exc
     except urllib.error.URLError as exc:
         reason = str(getattr(exc, "reason", exc))
         if "timed out" in reason.lower() or "timeout" in reason.lower():
             raise CamWallError(
-                f"camera {url} timed out: {reason}",
+                "camera timed out",
                 kind="fetch_timeout") from exc
         raise CamWallError(
-            f"camera {url} unreachable: {reason}",
+            "camera unreachable",
             kind="camera_unreachable") from exc
     except TimeoutError as exc:
         raise CamWallError(
-            f"camera {url} timed out",
+            "camera timed out",
             kind="fetch_timeout") from exc
     except OSError as exc:
         raise CamWallError(
-            f"camera {url} unreachable: {exc}",
+            "camera unreachable",
             kind="camera_unreachable") from exc
     if _frame_cap and len(data) > _frame_cap:
         raise CamWallError(
@@ -142,7 +179,7 @@ def fetch_snapshot(url: str, *, timeout_s: float = 10.0,
             kind="frame_too_large")
     if not is_jpeg(data):
         raise CamWallError(
-            f"camera {url} did not return a JPEG "
+            f"camera did not return a JPEG "
             f"({len(data)} bytes, no SOI/EOI markers)",
             kind="bad_image")
     return data
@@ -166,7 +203,10 @@ class MJPEGReader:
 
     def feed(self, data: bytes) -> list[bytes]:
         """Append stream bytes; return every complete frame found."""
-        self._buf += data
+        if not isinstance(data, (bytes, bytearray)):
+            raise CamWallError("MJPEG feed must be bytes",
+                               kind="bad_image")
+        self._buf += bytes(data)
         _mjpeg_cap = max_mjpeg_read_bytes()
         if _mjpeg_cap and len(self._buf) > _mjpeg_cap:
             del self._buf[:len(self._buf) - _mjpeg_cap]
@@ -198,6 +238,13 @@ def fetch_mjpeg_frame(url: str, *, timeout_s: float = 10.0,
     or the read budget runs out (``fetch_timeout``). Same refusal
     names as :func:`fetch_snapshot`.
     """
+    _validate_fetch(url, timeout_s, username, password)
+    if isinstance(max_read_bytes, bool) \
+            or not isinstance(max_read_bytes, int) \
+            or max_read_bytes < 1:
+        raise CamWallError(
+            "max_read_bytes must be an integer >= 1",
+            kind="bad_run")
     request = urllib.request.Request(
         url, headers={"User-Agent": "Devon-camwall/1.0",
                       **_auth_headers(username, password)},
@@ -207,7 +254,7 @@ def fetch_mjpeg_frame(url: str, *, timeout_s: float = 10.0,
         with _opener().open(request, timeout=timeout_s) as raw:
             if raw.status != 200:
                 raise CamWallError(
-                    f"camera answered HTTP {raw.status} for {url}",
+                    f"MJPEG stream answered HTTP {raw.status}",
                     kind="bad_status")
             read = 0
             while read < max_read_bytes:
@@ -215,7 +262,7 @@ def fetch_mjpeg_frame(url: str, *, timeout_s: float = 10.0,
                     chunk = raw.read(_CHUNK)
                 except TimeoutError as exc:
                     raise CamWallError(
-                        f"MJPEG stream {url} timed out",
+                        "MJPEG stream timed out",
                         kind="fetch_timeout") from exc
                 if not chunk:
                     break
@@ -227,26 +274,26 @@ def fetch_mjpeg_frame(url: str, *, timeout_s: float = 10.0,
         raise
     except urllib.error.HTTPError as exc:
         raise CamWallError(
-            f"camera answered HTTP {exc.code} for {url}",
+            f"camera answered HTTP {exc.code}",
             kind="bad_status") from exc
     except urllib.error.URLError as exc:
         reason = str(getattr(exc, "reason", exc))
         if "timed out" in reason.lower() or "timeout" in reason.lower():
             raise CamWallError(
-                f"MJPEG stream {url} timed out: {reason}",
+                "MJPEG stream timed out",
                 kind="fetch_timeout") from exc
         raise CamWallError(
-            f"MJPEG stream {url} unreachable: {reason}",
+            "MJPEG stream unreachable",
             kind="camera_unreachable") from exc
     except TimeoutError as exc:
         raise CamWallError(
-            f"MJPEG stream {url} timed out",
+            "MJPEG stream timed out",
             kind="fetch_timeout") from exc
     except OSError as exc:
         raise CamWallError(
-            f"MJPEG stream {url} unreachable: {exc}",
+            "MJPEG stream unreachable",
             kind="camera_unreachable") from exc
     raise CamWallError(
-        f"MJPEG stream {url} yielded no complete frame within "
+        f"MJPEG stream yielded no complete frame within "
         f"{max_read_bytes} bytes",
         kind="fetch_timeout")

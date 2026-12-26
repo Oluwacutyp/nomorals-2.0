@@ -557,6 +557,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/facemesh", "devon_facemesh"),
     ("GET", "/v1/devon/vtuber", "devon_vtuber"),
     ("POST", "/v1/devon/vtuber", "devon_vtuber"),
+    ("GET", "/v1/devon/camwall", "devon_camwall"),
+    ("POST", "/v1/devon/camwall", "devon_camwall"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -786,6 +788,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/facemesh": "Facemesh capture/landmarks/camera/drop + reads (JSON {action, query, name, path, max_frames, device, width, height, limit, offset}; capture/landmarks/camera/drop POST-only so a recording path never rides a query string, capture registers the take for facemcap, device 0 is the first camera, no recording/take 404, no face/damaged recording 403, mediapipe/model/camera unavailable 503, organ failure 502)",
     "GET /v1/devon/vtuber": "VTuber status/home/actions/characters/acts/beats/shows/shots reads paged (?action=characters&limit=2&offset=2 | ?action=beats&name=<act> | ?action=status&name=<show>; registry/catalogue reads create no show and attach nothing, no act/show 404, provenance the owner's own character/act files and the shared process registries)",
     "POST /v1/devon/vtuber": "VTuber load_character/load_act/perform/cue/live/live_detach/tick/stop/drop/drop_character/drop_act + reads (JSON {action, query, name, path, act, character, kind, value, duration_s, receiver, detach, limit, offset}; loads/perform/cue/live/tick/stop/drop POST-only so a character/act path and a cue line never ride a query string, perform validates act+character before creating a show, duration_s 0 refused and detach must be a real boolean, no file/act/character/show/receiver 404, damaged character/act or state conflict 403, no rig 503, organ failure 502)",
+    "GET /v1/devon/camwall": "Camwall status/home/actions/walls/cameras/served reads paged (?action=walls&limit=2&offset=2 | ?action=cameras&name=<wall> | ?action=status&name=<wall>; registry reads create no wall and fetch no frame, camera URLs shown with credentials stripped, no wall 404, provenance the owner's own cameras config and the shared process registries)",
+    "POST /v1/devon/camwall": "Camwall load/start/stop/drop/tick/pause/resume/focus/wall/server/rows/add/snapshot/export/serve/unserve + reads (JSON {action, query, name, camera, path, output, config, camera_entry, rows, server, host, port, title, overwrite, wait, limit, offset}; writes POST-only so a cameras config with camera passwords, a config/output path and a camera entry never ride a query string, rows 0 refused and port 0 picks a free port, wait/overwrite must be real booleans, a damaged config leaves the old wall running, no config/wall/camera/frame/export 404, damaged config/symlinked output or non-empty export 403, unwritable snapshot 503, camera fetch failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -8949,6 +8953,110 @@ class DevonEndpoints:
                             str(out.get("error")
                                 or "vtuber failed")[:400])
         return 200, "application/json", _json_bytes(out)
+
+    def h_devon_camwall(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 210: composed camwall query; GET reads only
+        # (status/home/actions/walls/cameras/served),
+        # load/start/stop/drop/tick/pause/resume/focus/wall/
+        # server/rows/add/snapshot/export/serve/unserve
+        # POST-only so a cameras config (camera passwords), a
+        # config/output path and a camera entry never ride a
+        # query string. Home = NM_HOME or ~/.nomorals; walls
+        # and servers are the shared process registries.
+        # Validation runs before any wall, camera, file or
+        # server is touched.
+        from types import SimpleNamespace
+        from nomorals.tools.camwall import (
+            camwall_is_write, camwall_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "name", "camera", "path",
+                   "output", "config", "camera_entry", "rows",
+                   "server", "host", "port", "title",
+                   "overwrite", "wait", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and camwall_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"camwall {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "name", "limit",
+                                         "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("rows", None), ("port", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("overwrite", "wait"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, bool):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be true or false")
+            fields[name_] = raw
+        for name_ in ("query", "name", "camera", "server",
+                      "host", "title"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = camwall_query(
+            action=action, path=src.get("path"),
+            output=src.get("output"), config=src.get("config"),
+            camera_entry=src.get("camera_entry"),
+            context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "camwall_failed"),
+                            str(out.get("error")
+                                or "camwall failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 193: composed hashcrack query; GET reads only
