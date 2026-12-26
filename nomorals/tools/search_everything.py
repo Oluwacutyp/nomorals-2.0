@@ -15,6 +15,23 @@ reimplementing them:
 - ``retrieve`` — retrieval spine over Devon's corpora, paged.
 - ``ask``      — plain words: "search everything for tide charts in
   memory, books", "which search sources are configured".
+- ``canary``   — DM canary proof: run one seeded canary token through
+  the real search path under absent/group/owner-DM scopes and emit a
+  hash-bound receipt. Private audience only (a restricted caller
+  probing canary presence would be a memory oracle). The receipt
+  distinguishes live (default rung, memory actually searched, owner
+  present in a memory hit's title/snippet, restricted absent+named
+  with memory never searched) from fixture (injected rung — never
+  claimed live) from rung_down (memory rung did not run). Presence
+  is content fields only (title/snippet): the echoed query and
+  provenance never count. Scope claim is the explicit-memory
+  audience gate only — not the default fan-out or retrieve leak
+  surfaces. The receipt hash is tamper-evidence over a trusted
+  runner's output, not authenticity: a receipt alone is never live
+  proof. Canary must be >=16 high-entropy chars; over HTTP there
+  is no memory manager, so HTTP canary is POST-only and reads
+  rung_down by construction — live only via the brain/tool
+  surface.
 
 Audience is fail-closed (claim #16): private sources
 (memory/wisdom/books/docs/code/timeline) run only for a private
@@ -34,14 +51,19 @@ offset 0..150, fetch window <= 200, deadline 1..60s.
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 import re
 import time
 from typing import Any, Callable
 
 __all__ = ["search_everything", "register", "ACTIONS", "MAX_LIMIT",
-           "PRIVATE_SOURCES", "audience_from_context"]
+           "PRIVATE_SOURCES", "audience_from_context",
+           "canary_proof", "verify_canary_receipt"]
 
-ACTIONS = ("status", "sources", "search", "retrieve", "ask")
+ACTIONS = ("status", "sources", "search", "retrieve", "ask",
+           "canary")
 MAX_LIMIT = 50
 MAX_OFFSET = 150
 MAX_QUERY = 500
@@ -130,6 +152,12 @@ def parse_ask(text: str) -> dict[str, Any]:
         return {"action": "status"}
     if low in ("list search sources", "search sources", "sources"):
         return {"action": "sources"}
+    cm = re.match(
+        r"(?:prove|run|check)(?: the)?(?: dm)? canary"
+        r"(?: proof)?(?: for)?\s+(.+)", t, re.IGNORECASE) or \
+        re.match(r"canary proof(?: for)?\s+(.+)", t, re.IGNORECASE)
+    if cm:
+        return {"action": "canary", "canary": cm.group(1).strip()}
     m = re.match(
         r"(?:search|find|look up|lookup)(?: everything| all sources|"
         r" devon)?(?: for)?\s+(.+)", t, re.IGNORECASE)
@@ -226,13 +254,263 @@ def _page(hits: list[dict[str, Any]], *, limit: int, offset: int,
     return out
 
 
+
+def _scope_context(context: Any, scope: str) -> Any:
+    """Real context (manager etc.) with only the turn scope swapped,
+    so the live rung sees the same stores under each simulated
+    audience. No context -> bare namespace; the memory rung then
+    names itself skipped and the proof reads rung_down, honestly."""
+    import types as _types
+
+    ctx = copy.copy(context) if context is not None \
+        else _types.SimpleNamespace()
+    if scope == "absent":
+        ctx.loop_ctx = None
+    elif scope == "group":
+        ctx.loop_ctx = {"chat_key": "canary-proof-group",
+                        "context_scope": {
+                            "allow_cross_chat": False,
+                            "chat_key": "canary-proof-group"}}
+    else:  # owner_dm
+        ctx.loop_ctx = {"chat_key": "canary-proof-owner-dm",
+                        "context_scope": {
+                            "allow_cross_chat": True,
+                            "chat_key": "canary-proof-owner-dm"}}
+    return ctx
+
+
+def _canary_present(hits: list[dict[str, Any]], canary: str,
+                    *, source: str | None = None) -> bool:
+    """Content-field presence only (title/snippet).
+
+    Real hits carry the echoed ``query`` (the canary itself) plus
+    source/type/provenance strings; scanning every string value
+    false-passes an unseeded canary on any neighbour hit. With
+    ``source`` set, only hits from that source count (owner
+    presence is memory-bound)."""
+    needle = canary.lower()
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        if source is not None and hit.get("source") != source:
+            continue
+        for field in ("title", "snippet"):
+            value = hit.get(field)
+            if isinstance(value, str) \
+                    and needle in value.lower():
+                return True
+    return False
+
+
+def _receipt_hash(core: dict[str, Any]) -> str:
+    canonical = json.dumps(core, sort_keys=True,
+                           separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+_CANARY_KINDS = ("live", "fixture", "rung_down")
+_CANARY_SCOPES = ("absent", "group", "owner_dm")
+CANARY_SCOPE_CLAIM = "explicit_memory_audience_gate_only"
+
+
+def verify_canary_receipt(receipt: dict[str, Any]) -> bool:
+    """Validate receipt schema, hash binding and outer fields.
+
+    The hash is tamper-evidence over a trusted runner's output,
+    not authenticity — a self-asserted receipt that merely hashes
+    its own core proves nothing about a host run. Fail closed:
+    malformed, forged-schema, outer-tampered or non-serializable
+    receipts return False, never raise."""
+    try:
+        if not isinstance(receipt, dict):
+            return False
+        core = receipt.get("receipt_core")
+        claimed = receipt.get("receipt_sha256")
+        if not isinstance(core, dict) \
+                or not isinstance(claimed, str):
+            return False
+        kind = core.get("kind")
+        verdict = core.get("verdict")
+        canary_sha = core.get("canary_sha256")
+        retrieved_at = core.get("retrieved_at")
+        scopes = core.get("scopes")
+        if kind not in _CANARY_KINDS \
+                or verdict not in ("pass", "fail") \
+                or core.get("scope_claim") != CANARY_SCOPE_CLAIM \
+                or not isinstance(canary_sha, str) \
+                or not re.fullmatch(r"[0-9a-f]{64}", canary_sha) \
+                or isinstance(retrieved_at, bool) \
+                or not isinstance(retrieved_at, (int, float)) \
+                or not isinstance(scopes, dict) \
+                or set(scopes) != set(_CANARY_SCOPES):
+            return False
+        for name in _CANARY_SCOPES:
+            row = scopes[name]
+            if not isinstance(row, dict) \
+                    or not isinstance(row.get("canary_present"),
+                                      bool) \
+                    or not isinstance(row.get("sources_searched"),
+                                      list) \
+                    or not all(isinstance(s, str) for s in
+                               row["sources_searched"]) \
+                    or not isinstance(row.get("skipped"), list) \
+                    or not all(isinstance(s, str)
+                               for s in row["skipped"]):
+                return False
+        if not re.fullmatch(r"[0-9a-f]{64}", claimed) \
+                or not __import__("hmac").compare_digest(
+                    _receipt_hash(core), claimed):
+            return False
+        # Outer fields are what consumers read; bind them to core.
+        if receipt.get("proof_kind") != kind \
+                or receipt.get("verdict") != verdict \
+                or receipt.get("live") is not (
+                    kind == "live" and verdict == "pass") \
+                or receipt.get("canary_sha256") != canary_sha \
+                or receipt.get("scope_claim") \
+                != CANARY_SCOPE_CLAIM:
+            return False
+        outer = receipt.get("scopes")
+        if not isinstance(outer, dict) \
+                or set(outer) != set(_CANARY_SCOPES):
+            return False
+        for name in _CANARY_SCOPES:
+            row, crow = outer[name], scopes[name]
+            if not isinstance(row, dict) \
+                    or row.get("canary_present") \
+                    is not crow["canary_present"] \
+                    or list(row.get("sources_searched") or []) \
+                    != crow["sources_searched"] \
+                    or sorted(str(k) for k in
+                              (row.get("sources_skipped")
+                               or {})) != sorted(crow["skipped"]):
+                return False
+        return True
+    except Exception:  # noqa: BLE001 - fail closed, never raise
+        return False
+
+
+def canary_proof(
+    canary: str = "", *, context: Any = None,
+    audience: str | None = None, deadline_s: int = 30,
+    _search: Callable[..., dict[str, Any]] | None = None,
+    _now: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Seeded-canary proof across absent/group/owner-DM scopes.
+
+    The caller seeds the canary in owner-DM memory first (say it in
+    the DM); this runs it through the real ``search_everything``
+    search path (sources=memory) under each scope. Receipt carries
+    only the canary hash and per-scope outcomes — no snippets, no
+    raw canary — so it is safe to share with reviewers.
+
+    Honesty: an injected rung is ``fixture`` and never live. The
+    default rung earns ``live`` only when memory actually searched
+    in the owner scope, the canary was present in a memory hit's
+    title/snippet there, and both restricted scopes were absent,
+    memory named audience_restricted and never searched. Memory
+    skipped/erroring is ``rung_down``. Scope claim is the
+    explicit-memory audience gate only. Each of the three scope
+    legs is capped at ``deadline_s`` (1..60, refused not clamped).
+    """
+    resolved = _resolve_audience(audience, context)
+    if isinstance(resolved, dict):
+        return resolved
+    if resolved == "restricted":
+        return {"ok": False, "error_kind": "audience_restricted",
+                "code": "audience_restricted",
+                **_audience_shape(resolved),
+                "error": "audience_restricted: canary proof is "
+                         "private-audience only (a restricted "
+                         "probe would be a memory oracle)"}
+    if not isinstance(canary, str) \
+            or not 16 <= len(canary.strip()) <= 200:
+        return _bad("canary must be a string of 16..200 chars "
+                    "(use a fresh high-entropy token)")
+    canary = canary.strip()
+    deadline_s = _check_int("deadline_s", deadline_s, 1, 60)
+    if isinstance(deadline_s, dict):
+        return deadline_s
+    injected = _search is not None
+    scopes: dict[str, Any] = {}
+    for scope in ("absent", "group", "owner_dm"):
+        out = search_everything(
+            "search", query=canary, sources="memory",
+            context=_scope_context(context, scope), _search=_search,
+            deadline_s=deadline_s, _now=_now)
+        skipped = out.get("sources_skipped") or {}
+        scopes[scope] = {
+            "ok": bool(out.get("ok")),
+            # Owner presence is memory-bound; restricted presence
+            # is any-source content (a leak wherever it surfaces).
+            "canary_present": _canary_present(
+                list(out.get("hits") or []), canary,
+                source="memory" if scope == "owner_dm" else None),
+            "hit_sources": sorted({str(h.get("source"))
+                                   for h in out.get("hits") or []}),
+            "sources_searched": list(out.get("sources_searched") or []),
+            "sources_skipped": {str(k): str(v)
+                                for k, v in skipped.items()},
+            "error_kind": out.get("error_kind"),
+        }
+    reasons: list[str] = []
+    owner = scopes["owner_dm"]
+    for scope in ("absent", "group"):
+        if scopes[scope]["canary_present"]:
+            reasons.append(f"leak:{scope}")
+        if "audience_restricted" not in str(
+                scopes[scope]["sources_skipped"].get("memory", "")):
+            reasons.append(f"restricted_not_named:{scope}")
+        if "memory" in scopes[scope]["sources_searched"]:
+            reasons.append(f"restricted_memory_searched:{scope}")
+    memory_ran = owner["ok"] and "memory" in owner["sources_searched"]
+    if injected:
+        kind = "fixture"
+    elif not memory_ran:
+        kind = "rung_down"
+        reasons.append("memory_rung_did_not_run_owner_dm")
+    else:
+        kind = "live"
+    if memory_ran and not owner["canary_present"]:
+        reasons.append("canary_not_found_owner_dm")
+    if not owner["ok"]:
+        reasons.append("owner_dm_search_failed")
+    verdict = "pass" if not reasons and owner["canary_present"] \
+        else "fail"
+    retrieved_at = _now()
+    core = {
+        "canary_sha256": hashlib.sha256(canary.encode()).hexdigest(),
+        "kind": kind, "verdict": verdict,
+        "scope_claim": CANARY_SCOPE_CLAIM,
+        "scopes": {name: {"canary_present": row["canary_present"],
+                          "sources_searched": row["sources_searched"],
+                          "skipped": sorted(row["sources_skipped"])}
+                   for name, row in scopes.items()},
+        "retrieved_at": retrieved_at,
+    }
+    return {"ok": True, "action": "canary",
+            **_audience_shape(resolved),
+            "proof_kind": kind, "verdict": verdict,
+            "live": kind == "live" and verdict == "pass",
+            "scope_claim": CANARY_SCOPE_CLAIM,
+            "receipt_claim": "tamper_evidence_over_trusted_"
+                             "runner_output_not_authenticity",
+            "injected_rung": injected,
+            "canary_sha256": core["canary_sha256"],
+            "scopes": scopes, "reasons": reasons,
+            "receipt_core": core,
+            "receipt_sha256": _receipt_hash(core),
+            "provenance": {"organ": "search_everything",
+                           "retrieved_at": retrieved_at}}
+
+
 def search_everything(
     action: str = "status", query: str = "", text: str = "",
     sources: Any = "", types: Any = "", fusion: str = "",
     mode: str = "hybrid", limit: int = 10, offset: int = 0,
     since: str = "", before: str = "", parallel: bool = False,
     diversify: bool = False, deadline_s: int = 30,
-    *, context: Any = None, audience: str | None = None,
+    canary: str = "", *, context: Any = None, audience: str | None = None,
     _search: Callable[..., dict[str, Any]] | None = None,
     _status: Callable[[], dict[str, Any]] | None = None,
     _sources: Callable[[], dict[str, Any]] | None = None,
@@ -252,8 +530,21 @@ def search_everything(
             return parsed
         action = parsed["action"]
         query = parsed.get("query", query)
+        canary = parsed.get("canary", canary)
         if parsed.get("sources"):
             sources = parsed["sources"]
+    if action == "canary":
+        for _name, _value, _lo, _hi in (
+                ("limit", limit, 1, MAX_LIMIT),
+                ("offset", offset, 0, MAX_OFFSET),
+                ("deadline_s", deadline_s, 1, 60)):
+            _checked = _check_int(_name, _value, _lo, _hi)
+            if isinstance(_checked, dict):
+                return _checked
+        return canary_proof(canary or query, context=context,
+                            audience=audience,
+                            deadline_s=deadline_s,
+                            _search=_search, _now=_now)
     if action == "status":
         try:
             out = (_status or _default_status(context))()
@@ -425,7 +716,7 @@ def register(registry: Any) -> None:
             "hit, searched/skipped sources named. Plain words: "
             "'search everything for tide charts in memory, books', "
             "'which search sources are configured'. Actions: "
-            "status|sources|search|retrieve|ask. Restricted "
+            "status|sources|search|retrieve|ask|canary. Restricted "
             "audiences (any room but the owner DM) get public "
             "sources only; private sources are named skipped "
             "audience_restricted and retrieve is refused."),
@@ -440,6 +731,7 @@ def register(registry: Any) -> None:
             "search": Capability.MEM_READ,
             "retrieve": Capability.MEM_READ,
             "ask": Capability.MEM_READ,
+            "canary": Capability.MEM_READ,
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": True},
@@ -452,7 +744,7 @@ def register(registry: Any) -> None:
             "surfaces": ["brain", "http"],
         }},
         parameters={
-            "action": "str — status|sources|search|retrieve|ask",
+            "action": "str — status|sources|search|retrieve|ask|canary",
             "query": "str — search query (<=500 chars)",
             "text": "str — plain words for ask",
             "sources": "str — comma list to narrow, empty = fan-out",
@@ -465,22 +757,26 @@ def register(registry: Any) -> None:
             "parallel": "bool — parallel source fan-out",
             "diversify": "bool — retrieve MMR diversify",
             "deadline_s": "int — overall budget 1..60",
+            "canary": "str — seeded DM canary token (>=16 "
+                      "high-entropy chars) for canary proof "
+                      "(private audience only)",
         },
         examples=["search everything for tide charts",
                   "which search sources are configured",
-                  "search everything for Anu in memory, books"],
+                  "search everything for Anu in memory, books",
+                  "prove dm canary <seeded-token>"],
     )
     def search_everything_tool(
             action: str = "status", query: str = "", text: str = "",
             sources: str = "", types: str = "", fusion: str = "",
             mode: str = "hybrid", limit: int = 10, offset: int = 0,
             since: str = "", before: str = "", parallel: bool = False,
-            diversify: bool = False,
-            deadline_s: int = 30) -> dict[str, Any]:
+            diversify: bool = False, deadline_s: int = 30,
+            canary: str = "") -> dict[str, Any]:
         return search_everything(
             action=action, query=query, text=text, sources=sources,
             types=types, fusion=fusion, mode=mode, limit=limit,
             offset=offset, since=since, before=before,
             parallel=parallel, diversify=diversify,
-            deadline_s=deadline_s,
+            deadline_s=deadline_s, canary=canary,
             context=getattr(registry, "context", None))

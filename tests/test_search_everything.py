@@ -5,8 +5,10 @@ from __future__ import annotations
 import types
 import unittest
 
+from nomorals.tools import search_everything as organ
 from nomorals.tools.search_everything import (
-    PRIVATE_SOURCES, parse_ask, register, search_everything)
+    PRIVATE_SOURCES, canary_proof, parse_ask, register,
+    search_everything, verify_canary_receipt)
 
 CANARY = "CANARY_DM_PRIVATE_47"
 OWNER_DM = types.SimpleNamespace(loop_ctx={
@@ -271,6 +273,289 @@ class SearchEverythingAudienceCanaryTests(unittest.TestCase):
             self.assertEqual(
                 _search_everything_http_audience(token, auth),
                 "restricted", (token, auth))
+
+
+class CanaryProofTests(unittest.TestCase):
+    """DM canary proof receipt: live vs fixture vs rung-down."""
+
+    def test_fixture_pass_never_claimed_live(self):
+        calls = []
+        out = search_everything(
+            "canary", canary=CANARY, context=OWNER_DM,
+            _search=canary_search(calls), _now=lambda: 42.0)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["proof_kind"], "fixture")
+        self.assertEqual(out["verdict"], "pass")
+        self.assertFalse(out["live"])
+        self.assertTrue(out["injected_rung"])
+        self.assertTrue(out["scopes"]["owner_dm"]["canary_present"])
+        for scope in ("absent", "group"):
+            self.assertFalse(out["scopes"][scope]["canary_present"])
+            self.assertIn(
+                "audience_restricted",
+                out["scopes"][scope]["sources_skipped"]["memory"])
+        # Receipt is shareable: hash only, no raw canary/snippet.
+        self.assertNotIn(CANARY, str(out))
+        self.assertTrue(verify_canary_receipt(out))
+
+    def test_restricted_caller_refused_oracle(self):
+        calls = []
+        for ctx in (GROUP, None):
+            out = search_everything(
+                "canary", canary=CANARY, context=ctx,
+                _search=canary_search(calls))
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["error_kind"],
+                             "audience_restricted")
+        self.assertEqual(calls, [])
+
+    def test_leak_in_restricted_scope_fails(self):
+        # Defense-in-depth branch: if a future search path ever
+        # returned the canary to a restricted scope, the receipt
+        # must fail named, never pass.
+        original = organ.search_everything
+
+        def leaky(action, query="", sources="", context=None,
+                  _search=None, deadline_s=30, _now=None):
+            scope = organ.audience_from_context(context)
+            hit = {"title": CANARY, "source": "web_ddgs"}
+            return {"ok": True, "hits": [hit],
+                    "sources_searched": ["memory"],
+                    "sources_skipped": (
+                        {"memory": "audience_restricted: x"}
+                        if scope == "restricted" else {})}
+        organ.search_everything = leaky
+        try:
+            out = canary_proof(CANARY, context=OWNER_DM,
+                               _search=canary_search([]))
+        finally:
+            organ.search_everything = original
+        self.assertEqual(out["verdict"], "fail")
+        self.assertIn("leak:absent", out["reasons"])
+        self.assertIn("leak:group", out["reasons"])
+        self.assertFalse(out["live"])
+
+    def test_owner_absent_fails_not_found(self):
+        def empty(**kw):
+            return {"hits": [], "sources_searched": ["memory"],
+                    "sources_skipped": {}, "timings": {},
+                    "elapsed": 0.01}
+        out = canary_proof(CANARY, context=OWNER_DM, _search=empty)
+        self.assertEqual(out["verdict"], "fail")
+        self.assertIn("canary_not_found_owner_dm", out["reasons"])
+        self.assertFalse(out["live"])
+
+    def test_default_rung_memory_skipped_is_rung_down(self):
+        original = organ._default_search
+        organ._default_search = lambda context: (lambda **kw: {
+            "hits": [], "sources_searched": [],
+            "sources_skipped": {"memory": "no manager context"},
+            "timings": {}, "elapsed": 0.01})
+        try:
+            out = canary_proof(CANARY, context=OWNER_DM)
+        finally:
+            organ._default_search = original
+        self.assertEqual(out["proof_kind"], "rung_down")
+        self.assertFalse(out["live"])
+        self.assertIn("memory_rung_did_not_run_owner_dm",
+                      out["reasons"])
+
+    def test_default_rung_path_can_earn_live(self):
+        # Simulates the host live rung: default search path (no
+        # injected _search), memory searched, canary in owner DM.
+        # Production live claim requires this on the real host.
+        original = organ._default_search
+        organ._default_search = lambda context: canary_search([])
+        try:
+            out = canary_proof(CANARY, context=OWNER_DM)
+        finally:
+            organ._default_search = original
+        self.assertEqual(out["proof_kind"], "live")
+        self.assertEqual(out["verdict"], "pass")
+        self.assertTrue(out["live"])
+        self.assertFalse(out["injected_rung"])
+        self.assertTrue(verify_canary_receipt(out))
+
+    def test_ask_canary_plain_words(self):
+        parsed = parse_ask(f"prove dm canary {CANARY}")
+        self.assertEqual(parsed["action"], "canary")
+        self.assertEqual(parsed["canary"], CANARY)
+        out = search_everything(
+            "ask", text=f"canary proof for {CANARY}",
+            context=OWNER_DM, _search=canary_search([]))
+        self.assertEqual(out["proof_kind"], "fixture")
+        self.assertEqual(out["verdict"], "pass")
+
+    def test_receipt_tamper_and_bad_canary(self):
+        out = canary_proof(CANARY, context=OWNER_DM,
+                           _search=canary_search([]))
+        tampered = dict(out)
+        tampered["receipt_core"] = dict(out["receipt_core"],
+                                        verdict="pass",
+                                        kind="live")
+        self.assertFalse(verify_canary_receipt(tampered))
+        for bad in ("", "short", "x" * 201):
+            refused = canary_proof(bad, context=OWNER_DM,
+                                   _search=canary_search([]))
+            self.assertFalse(refused["ok"], bad)
+            self.assertEqual(refused["error_kind"], "bad_input")
+
+    def test_canary_action_capability_mem_read(self):
+        from nomorals.core.policy import Capability
+        captured = {}
+
+        class FakeRegistry:
+            context = OWNER_DM
+
+            def register(self, name, **kw):
+                captured.update(kw)
+                return lambda fn: fn
+        register(FakeRegistry())
+        self.assertEqual(
+            captured["action_capabilities"]["canary"],
+            Capability.MEM_READ)
+        self.assertIn("canary", organ.ACTIONS)
+
+
+class CanaryBreakerRegressionTests(unittest.TestCase):
+    """Breaker F1-F6 regressions: false-live must stay dead."""
+
+    def _echo_search(self, **kw):
+        # Real SearchResult.to_dict() shape: query echoes canary.
+        return {"hits": [{"title": "neighbour",
+                          "snippet": "unrelated memory",
+                          "source": "memory", "type": "memory",
+                          "query": CANARY, "score": 0.9,
+                          "provenance": {"origin": "chat:owner-dm"}}],
+                "deduped": 0, "sources_searched": ["memory"],
+                "sources_skipped": {}, "timings": {},
+                "elapsed": 0.01}
+
+    def test_query_echo_never_earns_presence(self):
+        original = organ._default_search
+        organ._default_search = lambda context: self._echo_search
+        try:
+            out = canary_proof(CANARY, context=OWNER_DM)
+        finally:
+            organ._default_search = original
+        self.assertEqual(out["verdict"], "fail")
+        self.assertFalse(out["live"])
+        self.assertIn("canary_not_found_owner_dm", out["reasons"])
+        self.assertFalse(
+            out["scopes"]["owner_dm"]["canary_present"])
+
+    def test_owner_presence_memory_bound(self):
+        def web_only(**kw):
+            return {"hits": [{"title": "web", "snippet": CANARY,
+                              "source": "web_ddgs",
+                              "type": "web", "query": CANARY,
+                              "provenance": {}}],
+                    "deduped": 0,
+                    "sources_searched": ["memory", "web_ddgs"],
+                    "sources_skipped": {}, "timings": {},
+                    "elapsed": 0.01}
+        out = canary_proof(CANARY, context=OWNER_DM,
+                           _search=web_only)
+        self.assertEqual(out["verdict"], "fail")
+        self.assertIn("canary_not_found_owner_dm", out["reasons"])
+        self.assertFalse(out["live"])
+
+    def test_restricted_memory_searched_fails(self):
+        original = organ.search_everything
+
+        def searched(action, query="", sources="", context=None,
+                     _search=None, deadline_s=30, _now=None):
+            scope = organ.audience_from_context(context)
+            hit = {"title": "dm", "snippet": CANARY,
+                   "source": "memory"}
+            return {"ok": True,
+                    "hits": [hit] if scope == "private" else [],
+                    "sources_searched": ["memory"],
+                    "sources_skipped": (
+                        {"memory": "audience_restricted: x"}
+                        if scope == "restricted" else {})}
+        organ.search_everything = searched
+        try:
+            out = canary_proof(CANARY, context=OWNER_DM,
+                               _search=canary_search([]))
+        finally:
+            organ.search_everything = original
+        self.assertEqual(out["verdict"], "fail")
+        self.assertIn("restricted_memory_searched:absent",
+                      out["reasons"])
+        self.assertIn("restricted_memory_searched:group",
+                      out["reasons"])
+        self.assertFalse(out["live"])
+
+    def test_verify_schema_and_outer_binding(self):
+        import hashlib as _h
+        import json as _j
+
+        def hashed(core):
+            return _h.sha256(_j.dumps(
+                core, sort_keys=True,
+                separators=(",", ":")).encode()).hexdigest()
+        self.assertFalse(verify_canary_receipt(
+            {"receipt_core": {}, "receipt_sha256": hashed({})}))
+        forged_core = {
+            "canary_sha256": "a" * 64, "kind": "live",
+            "verdict": "pass",
+            "scope_claim": organ.CANARY_SCOPE_CLAIM,
+            "scopes": {s: {"canary_present": s == "owner_dm",
+                           "sources_searched": ["memory"],
+                           "skipped": []}
+                       for s in ("absent", "group", "owner_dm")},
+            "retrieved_at": 1.0}
+        # Self-hashed core with no outer binding proves nothing.
+        self.assertFalse(verify_canary_receipt(
+            {"receipt_core": forged_core,
+             "receipt_sha256": hashed(forged_core)}))
+        out = canary_proof(CANARY, context=OWNER_DM,
+                           _search=canary_search([]))
+        self.assertTrue(verify_canary_receipt(out))
+        for field, value in (("live", True), ("verdict", "fail"),
+                             ("proof_kind", "live"),
+                             ("canary_sha256", "b" * 64)):
+            tampered = dict(out, **{field: value})
+            self.assertFalse(verify_canary_receipt(tampered),
+                             field)
+        weird = dict(out)
+        weird["receipt_core"] = dict(out["receipt_core"],
+                                     retrieved_at=object())
+        self.assertFalse(verify_canary_receipt(weird))
+        self.assertFalse(verify_canary_receipt(None))
+        self.assertEqual(out["scope_claim"],
+                         "explicit_memory_audience_gate_only")
+
+    def test_canary_caps_and_min_length(self):
+        for kw in ({"limit": 9999}, {"offset": 999},
+                   {"deadline_s": 9999}, {"limit": True}):
+            out = search_everything(
+                "canary", canary=CANARY, context=OWNER_DM,
+                _search=canary_search([]), **kw)
+            self.assertFalse(out["ok"], kw)
+            self.assertEqual(out["error_kind"], "bad_input")
+        short = canary_proof("x" * 12, context=OWNER_DM,
+                             _search=canary_search([]))
+        self.assertFalse(short["ok"])
+        self.assertEqual(short["error_kind"], "bad_input")
+
+    def test_http_canary_post_only_helper(self):
+        from nomorals.api.devon_endpoints import (
+            _search_everything_canary_get_refusal)
+        self.assertIsNotNone(
+            _search_everything_canary_get_refusal(
+                "GET", {"action": "canary", "canary": CANARY}))
+        self.assertIsNotNone(
+            _search_everything_canary_get_refusal(
+                "GET", {"action": "ask",
+                        "text": f"prove dm canary {CANARY}"}))
+        self.assertIsNone(
+            _search_everything_canary_get_refusal(
+                "POST", {"action": "canary", "canary": CANARY}))
+        self.assertIsNone(
+            _search_everything_canary_get_refusal(
+                "GET", {"action": "search", "q": "tide"}))
 
 if __name__ == "__main__":
     unittest.main()
