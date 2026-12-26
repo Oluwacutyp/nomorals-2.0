@@ -3306,6 +3306,163 @@ class TeamOSTests(unittest.TestCase):
         self.assertIn("cooldown_seconds", endpoint)
 
 
+    def _watch_delivery_audit(self, path, delivered, **kw):
+        kw.setdefault("now", self.now + 7600)
+        return team_os(
+            action="delivery_ack_remediation_watch_"
+                   "delivery_audit",
+            watch_delivery=delivered, path=path, **kw)
+
+    def test_ack_watch_delivery_audit_fixture_named(self):
+        path, _envelope = self._dead_letter_board()
+        before = self._remediation_audit(path)
+        delivered = self._watch_delivery(
+            path, before,
+            delivery_sender={"file": lambda p: {
+                "accepted": True, "receipt_id": "fx-1"}})
+        self.assertTrue(delivered["ok"], delivered)
+        audit = self._watch_delivery_audit(path, delivered)
+        self.assertTrue(audit["ok"], audit)
+        kinds = [f["kind"] for f in audit["findings"]]
+        self.assertIn("fixture_handed_off_not_live", kinds)
+        self.assertNotIn("watch_delivery_hash_mismatch",
+                         kinds)
+        self.assertNotIn("fixture_as_live", kinds)
+        self.assertEqual(
+            audit["summary"]["severity_counts"]["critical"],
+            0, audit)
+        self.assertEqual(audit["verdict"],
+                         "watch_delivery_audit_ok")
+        self.assertFalse(audit["fixed_claimed"])
+        self.assertFalse(audit["external_send_performed"])
+        self.assertIn("ack != fixed", audit["proof_note"])
+        self.assertIn("cleared != fixed",
+                      audit["proof_note"])
+        for finding in audit["findings"]:
+            self.assertIn(
+                finding["kind"],
+                audit["finding_kinds_vocabulary"])
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_ack_remediation_watch_delivery_audit"))
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_ack_remediation_watch_delivery_"
+            "audit_watch"))
+
+    def test_ack_watch_delivery_audit_critical_claims(self):
+        path, _envelope = self._dead_letter_board()
+        before = self._remediation_audit(path)
+        delivered = self._watch_delivery(
+            path, before,
+            delivery_sender={"file": lambda p: {
+                "accepted": True, "receipt_id": "fx-1"}})
+        forged = json.loads(json.dumps(delivered))
+        forged["fixed_claimed"] = True
+        forged["verdict"] = "watch_delivery_none_sent"
+        forged["outcomes"][0]["outcome"] = \
+            "handed_off_live"
+        forged["payload"]["delivery_key"] = "raw-leak"
+        audit = self._watch_delivery_audit(path, forged)
+        self.assertTrue(audit["ok"], audit)
+        critical = {f["kind"] for f in audit["findings"]
+                    if f["severity"] == "critical"}
+        self.assertIn("fixed_claimed_mismatch", critical)
+        self.assertIn("fixture_as_live", critical)
+        self.assertIn("payload_raw_leak", critical)
+        self.assertIn("watch_delivery_hash_mismatch",
+                      critical)
+        self.assertIn("verdict_mismatch",
+                      [f["kind"] for f in audit["findings"]])
+        self.assertEqual(audit["verdict"],
+                         "watch_delivery_audit_alert")
+
+    def test_ack_watch_delivery_audit_watch_diff(self):
+        path, _envelope = self._dead_letter_board()
+        before = self._remediation_audit(path)
+        # No seam: sender_not_injected named in audit.
+        none_sent = self._watch_delivery(path, before)
+        first = self._watch_delivery_audit(path, none_sent)
+        self.assertIn(
+            "sender_not_injected_named",
+            [f["kind"] for f in first["findings"]])
+        delivered = self._watch_delivery(
+            path, before, now=self.now + 8000,
+            delivery_sender={"file": lambda p: {
+                "accepted": True, "receipt_id": "fx-2"}})
+        watch = team_os(
+            action="delivery_ack_remediation_watch_"
+                   "delivery_audit_watch",
+            audit=first, watch_delivery=delivered,
+            path=path, now=self.now + 8100)
+        self.assertTrue(watch["ok"], watch)
+        events = [e["event"] for e in watch["events"]]
+        self.assertIn("finding_cleared_named", events)
+        self.assertIn("handed_off_increased", events)
+        self.assertFalse(watch["fixed_claimed"])
+        self.assertIn("cleared != fixed",
+                      watch["proof_note"])
+        # Tampered previous audit refused.
+        forged = {**first,
+                  "verdict": "watch_delivery_audit_alert"}
+        bad = team_os(
+            action="delivery_ack_remediation_watch_"
+                   "delivery_audit_watch",
+            audit=forged, watch_delivery=delivered,
+            path=path, now=self.now + 8200)
+        self.assertFalse(bad["ok"], bad)
+        # Plain words route to the pure-read audit.
+        plain = team_os(
+            action="plain",
+            query="sync ack remediation watch delivery "
+                  "audit",
+            watch_delivery=delivered, path=path,
+            now=self.now + 8300)
+        self.assertTrue(plain["ok"], plain)
+        self.assertEqual(plain["verdict"],
+                         "watch_delivery_audit_ok")
+
+    def test_ack_watch_delivery_audit_secret_endpoint(self):
+        path, _envelope = self._dead_letter_board()
+        before = self._remediation_audit(path)
+        delivered = self._watch_delivery(
+            path, before,
+            delivery_sender={"file": lambda p: {
+                "accepted": True, "receipt_id": "fx-1"}})
+        secret = "sk-" + "x" * 40
+        leaky = {**delivered, "note": secret}
+        audit = self._watch_delivery_audit(path, leaky)
+        self.assertFalse(audit["ok"])
+        self.assertNotIn(secret, json.dumps(audit))
+        # Dead-lettered delivery audits as warning named.
+        # Changed watch (dead letter cleared by execution)
+        # so the failing seam dead-letters a new payload.
+        execution = self._execute(
+            path,
+            delivery_sender=lambda p: {
+                "accepted": True, "receipt_id": "fx"},
+            max_attempts=1,
+            delivery_sleeper=lambda s: None)
+        self.assertTrue(execution["ok"], execution)
+        dead = self._watch_delivery(
+            path, before, now=self.now + 9100,
+            cooldown_seconds=0, max_attempts=1,
+            delivery_sender={"file": lambda p: {
+                "accepted": False}})
+        self.assertEqual(dead["outcomes"][0]["outcome"],
+                         "dead_lettered", dead)
+        audit = self._watch_delivery_audit(
+            path, dead, now=self.now + 9200)
+        self.assertIn("dead_lettered_named",
+                      [f["kind"] for f in audit["findings"]])
+        self.assertEqual(audit["verdict"],
+                         "watch_delivery_audit_warning")
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "delivery_ack_remediation_watch_delivery_audit",
+            endpoint)
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 
