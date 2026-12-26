@@ -921,7 +921,8 @@ class Studio:
             tier=tier, model=model, margin=margin, feather=feather)
 
     def optimize(self, image_path: str, *, target: str = "whatsapp",
-                 max_bytes: int = 0, save_to: str | None = None,
+                 max_bytes: int | None = None,
+                 save_to: str | None = None,
                  timeout_s: float = 90.0) -> list[str]:
         """Codec-ladder optimisation → the best trial under the
         target's constraint, saved in the winning codec.
@@ -939,7 +940,8 @@ class Studio:
             doc, save_to=save_to, prompt=f"optimize for {target}")
 
     def optimize_document(self, image_path: str, *,
-                          target: str = "whatsapp", max_bytes: int = 0,
+                          target: str = "whatsapp",
+                          max_bytes: int | None = None,
                           timeout_s: float = 90.0):
         """An unrendered document holding the ladder's winning
         encoding as an ``optimize`` op (plus a ``resize`` op when
@@ -1173,8 +1175,11 @@ class Studio:
         the media-edit save path (metadata stripped, JPEG alpha
         flattened) or the AVIF rung (ffmpeg, since Pillow cannot
         write AVIF on this box)."""
-        out_dir = os.path.expanduser(
-            "~/.nomorals/imggen/output")
+        # NM_HOME-aware (explicit home > NM_HOME > ~/.nomorals
+        # via the shared seam), never a hardcoded ~/.nomorals.
+        from ...core.failure_store import home_dir as _home_dir
+
+        out_dir = str(_home_dir() / "imggen" / "output")
         os.makedirs(out_dir, exist_ok=True)
         paths = []
         for i, img in enumerate(images):

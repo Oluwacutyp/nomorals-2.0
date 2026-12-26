@@ -54,11 +54,14 @@ _log = get_logger(__name__)
 
 __all__ = [
     "TARGETS",
+    "CODECS",
     "CODEC_EXT",
+    "CODEC_FORMAT",
     "OptimizeTrial",
     "OptimizeReport",
     "optimize_status",
     "optimize_image",
+    "document_from_report",
     "optimize_document",
     "save_optimized",
     "encode_pixels",
@@ -134,6 +137,86 @@ TARGETS: dict[str, dict[str, Any]] = {
                   f"{SMALLEST_PSNR_FLOOR_DB:.0f} dB"),
     },
 }
+
+
+def _check_quality(quality: Any) -> int | None:
+    """Quality is None (lossless / codec default) or an int
+    1..100. 0, bools, floats and numeric strings are refused by
+    name — never laundered into a default by falsy-zero."""
+    if quality is None:
+        return None
+    if isinstance(quality, bool) or not isinstance(quality, int) \
+            or not 1 <= quality <= 100:
+        raise ImgGenError("quality must be an integer 1..100 "
+                          "or None for lossless")
+    return quality
+
+
+def _check_max_bytes(max_bytes: Any) -> int | None:
+    """Byte budget: None = the target's own budget, 0 = no cap
+    (unlimited, a real value), >0 = that many bytes. Bools,
+    floats and numeric strings are refused, never coerced."""
+    if max_bytes is None:
+        return None
+    if isinstance(max_bytes, bool) \
+            or not isinstance(max_bytes, int) or max_bytes < 0:
+        raise ImgGenError(
+            "max_bytes must be an integer >= 0 "
+            "(0 = no cap, omitted = the target's budget)")
+    return max_bytes
+
+
+def _check_timeout(timeout_s: Any) -> float:
+    if isinstance(timeout_s, bool) \
+            or not isinstance(timeout_s, (int, float)) \
+            or not math.isfinite(timeout_s) or timeout_s <= 0:
+        raise ImgGenError("timeout_s must be a positive number")
+    return float(timeout_s)
+
+
+def _check_psnr_floor(psnr_floor_db: Any) -> float:
+    """0 dB is a real floor (any trial passes), kept real."""
+    if isinstance(psnr_floor_db, bool) \
+            or not isinstance(psnr_floor_db, (int, float)) \
+            or not math.isfinite(psnr_floor_db) \
+            or psnr_floor_db < 0:
+        raise ImgGenError("psnr_floor_db must be a number >= 0")
+    return float(psnr_floor_db)
+
+
+def _check_codecs(codecs: Any) -> list[str] | None:
+    """Codec restriction: None = the whole ladder. A bare string
+    is refused (never char-split), an empty list is refused
+    (never silently widened to every codec), unknown names are
+    refused by listing what exists, duplicates collapse."""
+    if codecs is None:
+        return None
+    if isinstance(codecs, (str, bytes)) \
+            or not isinstance(codecs, (list, tuple)):
+        raise ImgGenError(
+            "codecs must be a list of codec names, "
+            f"one of {list(CODECS)}")
+    if not codecs:
+        raise ImgGenError(
+            "codecs is empty — name at least one codec or omit "
+            "it for the whole ladder")
+    wanted: list[str] = []
+    for codec in codecs:
+        if not isinstance(codec, str) \
+                or codec.strip().lower() not in CODECS:
+            raise ImgGenError(
+                f"unknown codec; want one of {list(CODECS)}")
+        name = codec.strip().lower()
+        if name not in wanted:
+            wanted.append(name)
+    return wanted
+
+
+def _check_path(value: Any, field: str) -> Path:
+    if not isinstance(value, (str, os.PathLike)) \
+            or not str(value).strip() or "\x00" in str(value):
+        raise ImgGenError(f"{field} must be a plain path")
+    return Path(os.path.expanduser(os.fspath(value)))
 
 
 @dataclass
@@ -244,8 +327,13 @@ def psnr_db(reference: Any, decoded: Any) -> float | None:
     """
     import numpy as np
 
-    ref = np.asarray(_flatten_white(reference), dtype=np.float64)
-    got = np.asarray(_flatten_white(decoded), dtype=np.float64)
+    try:
+        ref = np.asarray(_flatten_white(reference),
+                         dtype=np.float64)
+        got = np.asarray(_flatten_white(decoded), dtype=np.float64)
+    except Exception as exc:
+        raise ImgGenError(
+            f"PSNR needs two images: {exc}") from exc
     if ref.shape != got.shape:
         raise ImgGenError(
             f"PSNR shape mismatch: reference {ref.shape} vs "
@@ -264,6 +352,9 @@ def _decode(data: bytes, codec: str = "",
     PIL-only decode would mark every AVIF trial failed."""
     from PIL import Image
 
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise ImgGenError("cannot decode empty trial bytes")
+    data = bytes(data)
     if codec == "avif":
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg or workdir is None:
@@ -328,7 +419,8 @@ def _pillow_encode(img: Any, codec: str,
         # the bytes the Studio save path writes (save_image does not
         # optimise), or the ladder would report a size the saved
         # file never has.
-        work.save(buf, "JPEG", quality=quality or 90)
+        work.save(buf, "JPEG",
+                  quality=90 if quality is None else quality)
     elif codec == "webp":
         if quality is None:
             img.save(buf, "WEBP", lossless=True)
@@ -342,9 +434,11 @@ def _pillow_encode(img: Any, codec: str,
                 "AVIF output is not supported by this Pillow build "
                 "(pillow-avif-plugin not installed)")
         work = _flatten_white(img)
-        work.save(buf, "AVIF", quality=quality or 60)
+        work.save(buf, "AVIF",
+                  quality=60 if quality is None else quality)
     else:
-        raise ImgGenError(f"unknown codec {codec!r}")
+        raise ImgGenError(
+            f"unknown codec; want one of {list(CODECS)}")
     return buf.getvalue()
 
 
@@ -383,13 +477,15 @@ def _ffmpeg_encode(img: Any, codec: str, quality: int | None,
     work = _flatten_white(img) if codec == "avif" else img
     work.save(src_png, "PNG")
     if codec == "avif":
-        crf = int(round((100 - (quality or 60)) * 63 / 100))
+        q = 60 if quality is None else quality
+        crf = int(round((100 - q) * 63 / 100))
         cmd = [ffmpeg, "-y", "-v", "error", "-i", src_png,
                "-c:v", "libaom-av1", "-cpu-used", "6",
                "-crf", str(crf), out_name]
     elif codec == "webp":
         cmd = [ffmpeg, "-y", "-v", "error", "-i", src_png,
-               "-c:v", "libwebp", "-quality", str(quality or 80),
+               "-c:v", "libwebp", "-quality",
+               str(80 if quality is None else quality),
                out_name]
     else:
         raise ImgGenError(f"ffmpeg has no {codec} rung")
@@ -424,7 +520,8 @@ def _heif_encode(img: Any, codec: str, quality: int | None,
     src_png = os.path.join(workdir, "squoosh-in.png")
     out_name = os.path.join(workdir, "squoosh-out.avif")
     _flatten_white(img).save(src_png, "PNG")
-    cmd = [heif_enc, "-A", "-q", str(quality or 60),
+    cmd = [heif_enc, "-A", "-q",
+           str(60 if quality is None else quality),
            src_png, "-o", out_name]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
@@ -457,9 +554,14 @@ def encode_pixels(img: Any, codec: str, quality: int | None,
     Pillow cannot write WebP. Raises ImgGenError naming the rung
     that could not run.
     """
-    if codec not in CODECS:
+    if not isinstance(codec, str) or codec not in CODECS:
         raise ImgGenError(
-            f"unknown codec {codec!r}; want one of {list(CODECS)}")
+            f"unknown codec; want one of {list(CODECS)}")
+    quality = _check_quality(quality)
+    timeout_s = _check_timeout(timeout_s)
+    if workdir is not None and not isinstance(
+            workdir, (str, os.PathLike)):
+        raise ImgGenError("workdir must be a plain path")
     if codec in ("jpeg", "png"):
         return _pillow_encode(img, codec, quality), f"pillow-{codec}"
     if codec == "webp":
@@ -497,8 +599,18 @@ def encode_pixels(img: Any, codec: str, quality: int | None,
 def optimize_status() -> dict[str, Any]:
     """Which codec rungs this box can actually run — probed by a
     real tiny encode, never assumed from a version string."""
-    from PIL import Image
-
+    try:
+        from PIL import Image
+    except Exception as exc:  # noqa: BLE001 - named, not raised
+        reason = f"Pillow unavailable: {exc}"[:160]
+        rungs = {f"pillow-{c}": {"available": False,
+                                 "reason": reason}
+                 for c in CODECS}
+        return {"ok": True, "rungs": rungs, "available": [],
+                "unavailable": sorted(rungs),
+                "ssim": ("unavailable — scikit-image is not "
+                         "installed; quality is PSNR only, "
+                         "computed from decoded pixels")}
     probe = Image.new("RGB", (16, 16), (200, 40, 90))
     rungs: dict[str, dict[str, Any]] = {}
 
@@ -546,7 +658,8 @@ def _sniff_format(path: Path) -> str:
     ``load_image`` loses ``img.format`` (exif_transpose returns a
     new image), so the label comes from the file itself."""
     try:
-        head = path.read_bytes()[:16]
+        with path.open("rb") as fh:
+            head = fh.read(16)
     except OSError:
         return "unknown"
     if head[:8] == b"\x89PNG\r\n\x1a\n":
@@ -567,10 +680,14 @@ def _sniff_format(path: Path) -> str:
 # ── the ladder ───────────────────────────────────────────────────────
 
 def _target_spec(target: str) -> dict[str, Any]:
-    key = (target or "whatsapp").strip().lower()
+    if not isinstance(target, str) or not target.strip():
+        raise ImgGenError(
+            "unknown optimize target; "
+            f"want one of {sorted(TARGETS)}")
+    key = target.strip().lower()
     if key not in TARGETS:
         raise ImgGenError(
-            f"unknown optimize target {target!r}; "
+            "unknown optimize target; "
             f"want one of {sorted(TARGETS)}")
     return dict(TARGETS[key])
 
@@ -578,7 +695,7 @@ def _target_spec(target: str) -> dict[str, Any]:
 def _trial_plan(codecs: list[str] | None) -> list[tuple[str, int | None]]:
     """The bounded trial ladder: (codec, quality) pairs."""
     plan: list[tuple[str, int | None]] = []
-    wanted = codecs or list(CODECS)
+    wanted = _check_codecs(codecs) or list(CODECS)
     for codec in wanted:
         if codec == "jpeg":
             plan += [("jpeg", 90), ("jpeg", 80), ("jpeg", 70)]
@@ -675,7 +792,7 @@ def _pick(trials: list[OptimizeTrial], spec: dict[str, Any],
 
 def optimize_image(src: str | os.PathLike[str], *,
                    target: str = "whatsapp",
-                   max_bytes: int = 0,
+                   max_bytes: int | None = None,
                    codecs: list[str] | None = None,
                    out_dir: str | os.PathLike[str] | None = None,
                    timeout_s: float = FFMPEG_TIMEOUT_S,
@@ -686,7 +803,8 @@ def optimize_image(src: str | os.PathLike[str], *,
 
     ``target`` names the intent (whatsapp | telegram | web |
     archive | smallest); ``max_bytes`` overrides the target's byte
-    budget (0 = the target's own budget). ``codecs`` restricts the
+    budget (omitted = the target's own budget, 0 = no cap).
+    ``codecs`` restricts the
     ladder. ``out_dir`` writes the recommended trial to disk and
     re-stats it — the reported size is the file's real size. Every
     trial is measured on disk-equivalent bytes; a trial that fails
@@ -696,17 +814,29 @@ def optimize_image(src: str | os.PathLike[str], *,
 
     from ...media_edit.images import load_image
 
+    # Every argument validates before any file is touched.
     spec = _target_spec(target)
-    if max_bytes and max_bytes < 0:
-        raise ImgGenError("max_bytes must be >= 0")
-    budget = int(max_bytes) if max_bytes else int(spec["max_bytes"])
-    src_path = Path(src)
+    budget_override = _check_max_bytes(max_bytes)
+    wanted_codecs = _check_codecs(codecs)
+    timeout_s = _check_timeout(timeout_s)
+    psnr_floor_db = _check_psnr_floor(psnr_floor_db)
+    src_path = _check_path(src, "src")
+    out_path = (_check_path(out_dir, "out_dir")
+                if out_dir is not None else None)
+    budget = (int(spec["max_bytes"]) if budget_override is None
+              else budget_override)
+    if src_path.is_dir():
+        raise ImgGenError("that image path is a directory")
     if not src_path.exists():
-        raise ImgGenError(f"no such image: {src}")
+        raise ImgGenError("no such image")
     try:
         img = load_image(src_path)
     except Exception as exc:
-        raise ImgGenError(f"could not load image {src}: {exc}") from exc
+        # Scrub the path out of the loader's message: errors
+        # name the failure, never echo the owner's file path.
+        detail = str(exc).replace(str(src_path), "that image")
+        raise ImgGenError(
+            f"could not load that image: {detail}") from exc
     notes: list[str] = []
     if getattr(img, "n_frames", 1) > 1:
         notes.append("animated source — trials use the first frame only")
@@ -725,7 +855,8 @@ def optimize_image(src: str | os.PathLike[str], *,
         work = img.resize((max(1, int(width * scale)),
                            max(1, int(height * scale))), Image.LANCZOS)
         notes.append(f"resized to {work.size[0]}x{work.size[1]} "
-                     f"(long edge {edge}) for {target}")
+                     f"(long edge {edge}) for "
+                     f"{target.strip().lower()}")
         width, height = work.size
     if spec["max_dim_sum"] and width + height > spec["max_dim_sum"]:
         total = int(spec["max_dim_sum"])
@@ -733,11 +864,12 @@ def optimize_image(src: str | os.PathLike[str], *,
         work = work.resize((max(1, int(width * scale)),
                             max(1, int(height * scale))), Image.LANCZOS)
         notes.append(f"resized to {work.size[0]}x{work.size[1]} "
-                     f"(width+height {total}) for {target}")
+                     f"(width+height {total}) for "
+                     f"{target.strip().lower()}")
         width, height = work.size
     reference = _flatten_white(work)
 
-    plan = _trial_plan(codecs)
+    plan = _trial_plan(wanted_codecs)
     if not plan:
         raise ImgGenError("no codecs requested — nothing to trial")
     trials: list[OptimizeTrial] = []
@@ -748,7 +880,8 @@ def optimize_image(src: str | os.PathLike[str], *,
                                           dir=str(src_path.parent))
     except OSError as exc:
         raise ImgGenError(
-            f"cannot create a workdir beside {src}: {exc}") from exc
+            "cannot create a workdir beside that image: "
+            f"{exc}") from exc
     try:
         for codec, quality in plan:
             label = ("lossless" if quality is None
@@ -798,21 +931,32 @@ def optimize_image(src: str | os.PathLike[str], *,
         source=str(src_path), source_bytes=src_path.stat().st_size,
         source_format=_sniff_format(src_path),
         width=img.size[0], height=img.size[1],
-        target=(target or "whatsapp").strip().lower(),
+        target=target.strip().lower(),
         target_note=spec["basis"], trials=trials,
         recommended=recommended, closest=closest,
         rungs_available=sorted(rungs_available),
         rungs_unavailable=sorted(set(rungs_unavailable)),
         notes=notes)
-    if out_dir is not None and recommended is not None:
+    if out_path is not None and recommended is not None:
         best = trials[recommended]
-        out = Path(out_dir)
-        out.mkdir(parents=True, exist_ok=True)
-        dest = out / f"optimized-{src_path.stem}{CODEC_EXT[best.codec]}"
+        if out_path.is_symlink():
+            raise ImgGenError(
+                "that output folder is a symlink — refusing to "
+                "write through it")
+        try:
+            out_path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ImgGenError(
+                "that output folder cannot be created: "
+                f"{exc.strerror or exc}") from exc
+        dest = out_path / \
+            f"optimized-{src_path.stem}{CODEC_EXT[best.codec]}"
         n = 1
-        while dest.exists():
-            dest = out / (f"optimized-{src_path.stem}-{n}"
-                          f"{CODEC_EXT[best.codec]}")
+        # lexists, not exists: a broken symlink at the dest must
+        # not be followed into whatever it points at.
+        while os.path.lexists(dest):
+            dest = out_path / (f"optimized-{src_path.stem}-{n}"
+                               f"{CODEC_EXT[best.codec]}")
             n += 1
         dest.write_bytes(best._data or b"")
         actual = dest.stat().st_size
@@ -826,7 +970,7 @@ def optimize_image(src: str | os.PathLike[str], *,
 
 
 def document_from_report(report: OptimizeReport, *,
-                         max_bytes: int = 0) -> Any:
+                         max_bytes: int | None = None) -> Any:
     """The Studio document for an already-run ladder report: a
     ``resize`` op when the target resized, then the winning
     encoding as an ``optimize`` op, with the full trial table in
@@ -838,6 +982,9 @@ def document_from_report(report: OptimizeReport, *,
     """
     from .document import ImageDocument
 
+    if not isinstance(report, OptimizeReport):
+        raise ImgGenError("document_from_report needs a report")
+    budget = _check_max_bytes(max_bytes)
     if report.recommended is None:
         near = (report.trials[report.closest]
                 if report.closest is not None else None)
@@ -858,7 +1005,8 @@ def document_from_report(report: OptimizeReport, *,
         # instead of saving the full-size source in the new codec.
         doc.resize(best.width, best.height, mode="exact")
     doc.optimize(codec=best.codec, quality=best.quality,
-                 target=report.target, max_bytes=int(max_bytes or 0),
+                 target=report.target,
+                 max_bytes=0 if budget is None else budget,
                  size_bytes=best.size_bytes, psnr_db=best.psnr_db,
                  trials=len([t for t in report.trials
                              if t.status == "ok"]))
@@ -868,7 +1016,7 @@ def document_from_report(report: OptimizeReport, *,
 
 def optimize_document(image_path: str | os.PathLike[str], *,
                       target: str = "whatsapp",
-                      max_bytes: int = 0,
+                      max_bytes: int | None = None,
                       codecs: list[str] | None = None,
                       timeout_s: float = FFMPEG_TIMEOUT_S,
                       ) -> Any:
@@ -896,7 +1044,19 @@ def save_optimized(img: Any, path: str | os.PathLike[str], *,
     heif-enc rung (Pillow cannot write AVIF on this box)."""
     from ...media_edit.images import save_image
 
-    out = Path(path)
+    if not isinstance(codec, str) or codec not in CODECS:
+        raise ImgGenError(
+            f"unknown codec; want one of {list(CODECS)}")
+    quality = _check_quality(quality)
+    timeout_s = _check_timeout(timeout_s)
+    out = _check_path(path, "path")
+    if out.is_dir():
+        raise ImgGenError("that output path is a directory")
+    if out.is_symlink():
+        raise ImgGenError(
+            "that output path is a symlink — refusing to write "
+            "through it")
+    out.parent.mkdir(parents=True, exist_ok=True)
     if codec == "avif":
         tmp = tempfile.TemporaryDirectory(prefix=".squoosh-",
                                           dir=str(out.parent))
@@ -906,7 +1066,6 @@ def save_optimized(img: Any, path: str | os.PathLike[str], *,
                 workdir=tmp.name)
         finally:
             tmp.cleanup()
-        out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(data)
         return out
     save_image(img, out, fmt=CODEC_FORMAT[codec],

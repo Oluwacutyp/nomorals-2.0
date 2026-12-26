@@ -551,6 +551,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/soundscape", "devon_soundscape"),
     ("GET", "/v1/devon/photo-editor", "devon_photo_editor"),
     ("POST", "/v1/devon/photo-editor", "devon_photo_editor"),
+    ("GET", "/v1/devon/optimize", "devon_optimize"),
+    ("POST", "/v1/devon/optimize", "devon_optimize"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -774,6 +776,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/soundscape": "Soundscape parse/render/save/tune/calibrate/tone/delete + reads (JSON {action, query, name, generator, band, sliders, duration_s, timer_min, animate, db, freq, limit, offset}; parse/render/save/tune/calibrate/tone/delete POST-only so natural words and slider maps never ride a query string, render synthesises a stereo WAV and stores the receipt, unknown name/mix 404, damaged mix/symlinked store or output/duration cap 403, corrupt/unwritable store 503, organ failure 502)",
     "GET /v1/devon/photo-editor": "Photo editor status/home/actions/ops/documents/document/layers/info/history/latest reads paged (?action=documents&limit=2&offset=2 | ?action=layers&doc_id=<id> | ?action=ops; store reads create nothing and render nothing, damaged documents named in the listing, no photo/latest/layer 404, ambiguous prefix 400, corrupt store 503, provenance the owner's own PSD files)",
     "POST /v1/devon/photo-editor": "Photo editor open/edit/layer/undo/redo/save/render/page/delete + reads (JSON {action, query, doc_id, path, op, params, out, layer, visible, opacity, title, limit, offset}; open/edit/layer/undo/redo/save/render/page/delete POST-only so PSD paths and edit params never ride a query string, edits checkpoint so undo/redo survive reload, no photo/PSD/layer 404, damaged PSD/symlinked store or folder 403, corrupt/unwritable store 503, organ failure 502)",
+    "GET /v1/devon/optimize": "Optimize status/home/actions/targets/target/codecs/codec/rungs/outputs/latest reads paged (?action=targets&limit=2&offset=2 | ?action=target&target=whatsapp | ?action=codec&codec=webp; catalogue reads touch nothing, output reads create nothing, symlinked outputs named damaged, no optimised photo/latest 404, provenance the owner's own photos and the codec ladder's measured trials)",
+    "POST /v1/devon/optimize": "Optimize measure/optimize + reads (JSON {action, query, target, codec, path, out, max_bytes, codecs, psnr_floor_db, limit, offset}; measure/optimize POST-only so photo paths never ride a query string, max_bytes omitted = target budget and 0 = no cap, optimised file plus Studio document written under generations, no photo 404, damaged photo/no trial fits/symlinked or source-overwriting output 403, unwritable output/no encoder 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -8622,6 +8626,119 @@ class DevonEndpoints:
                                 or "photo_editor_failed"),
                             str(out.get("error")
                                 or "photo editor failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_optimize(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 207: composed optimize query; GET reads only
+        # (status/home/actions/targets/target/codecs/codec/
+        # rungs/outputs/latest), measure/optimize POST-only so
+        # photo paths never ride a query string. Home = NM_HOME
+        # or ~/.nomorals, the same generations folder chat and
+        # the brain tool write. Validation runs before any file
+        # is touched.
+        from types import SimpleNamespace
+        from nomorals.tools.optimize import (
+            optimize_is_write, optimize_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "target", "codec", "path",
+                   "out", "max_bytes", "codecs", "psnr_floor_db",
+                   "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and optimize_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"optimize {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "target", "codec",
+                                         "limit", "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+        for name_ in ("query", "target", "codec"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        raw_max = src.get("max_bytes")
+        if raw_max is None or raw_max == "":
+            fields["max_bytes"] = None
+        elif isinstance(raw_max, bool) or isinstance(
+                raw_max, float):
+            raise HttpError(400, "bad_input",
+                            "max_bytes must be an integer")
+        else:
+            try:
+                fields["max_bytes"] = int(raw_max)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    "max_bytes must be an integer") from None
+            if isinstance(raw_max, str) and str(
+                    fields["max_bytes"]) != raw_max.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                "max_bytes must be an integer")
+        raw_psnr = src.get("psnr_floor_db")
+        if raw_psnr is None or raw_psnr == "":
+            fields["psnr_floor_db"] = None
+        elif isinstance(raw_psnr, bool):
+            raise HttpError(400, "bad_input",
+                            "psnr_floor_db must be a number")
+        else:
+            try:
+                fields["psnr_floor_db"] = float(raw_psnr)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    "psnr_floor_db must be a number") from None
+        home = os.path.expanduser(
+            os.environ.get("NM_HOME") or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = optimize_query(
+            action=action, path=src.get("path"),
+            out=src.get("out"), codecs=src.get("codecs"),
+            context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "optimize_failed"),
+                            str(out.get("error")
+                                or "optimize failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
