@@ -8,7 +8,7 @@ import json
 import unittest
 
 from nomorals.tools.parity_probes import (
-    classify_url, download_plan, parity_probes)
+    _public_host, classify_url, download_plan, parity_probes)
 
 
 def fetcher_for(payload, status=200, headers=None):
@@ -39,10 +39,39 @@ class QualityTests(unittest.TestCase):
         self.assertFalse(out["ok"])
 
     def test_country_and_crypto(self):
-        out = parity_probes("country", "Nigeria", fetcher=fetcher_for(
-            [{"name": {"common": "Nigeria"}, "cca2": "NG",
-              "capital": ["Abuja"]}]))
-        self.assertEqual(out["data"]["matches"][0]["cca2"], "NG")
+        def fetch(url, timeout):
+            if "indicator/SP.POP.TOTL" in url:
+                payload = [{"page": 1}, [
+                    {"date": "2026", "value": None},
+                    {"date": "2025", "value": 237527782}]]
+            else:
+                payload = [{"page": 1}, [
+                    {"id": "NGA", "iso2Code": "NG", "name": "Nigeria",
+                     "region": {"id": "SSF",
+                                "value": "Sub-Saharan Africa "},
+                     "adminregion": {"value": "SSA "},
+                     "incomeLevel": {"value": "Lower middle income"},
+                     "capitalCity": "Abuja", "latitude": "9.05804",
+                     "longitude": "7.48906"},
+                    {"id": "SSF", "iso2Code": "ZG",
+                     "name": "Sub-Saharan Africa",
+                     "region": {"id": "NA", "value": "Aggregates"}}]]
+            return 200, {}, json.dumps(payload).encode()
+
+        out = parity_probes("country", "Nigeria", fetcher=fetch)
+        match = out["data"]["matches"][0]
+        self.assertEqual(out["rung"], "worldbank.org")
+        self.assertEqual(match["cca2"], "NG")
+        self.assertEqual(match["cca3"], "NGA")
+        self.assertEqual(match["capital"], ["Abuja"])
+        self.assertEqual(match["population"], 237527782)
+        self.assertEqual(match["population_year"], "2025")
+        self.assertIsNone(match["languages"])
+        out = parity_probes("country", "NG", fetcher=fetch)
+        self.assertEqual(len(out["data"]["matches"]), 1)
+        self.assertEqual(out["data"]["matches"][0]["name"], "Nigeria")
+        out = parity_probes("country", "Sub-Saharan", fetcher=fetch)
+        self.assertEqual(out["error_kind"], "not_found")
         out = parity_probes("crypto", "btc/usd", fetcher=fetcher_for(
             {"data": {"amount": "100", "currency": "USD"}}))
         self.assertEqual(out["data"]["pair"], "BTC-USD")
@@ -162,12 +191,14 @@ class LiveProofRegressionTests(unittest.TestCase):
     """Shapes captured live 2026-12-26 (see live-proof report)."""
 
     def test_country_deprecated_shape_named_not_crash(self):
+        # The old restcountries envelope must never crash the rung;
+        # on the World Bank rung it is an unexpected shape, named.
         out = parity_probes("country", "Nigeria", fetcher=fetcher_for(
             {"success": False, "data": None, "errors": [
                 {"message": "This API version has been deprecated."}]}))
         self.assertFalse(out["ok"])
         self.assertEqual(out["error_kind"], "rung_down")
-        self.assertIn("deprecated", out["error"])
+        self.assertIn("worldbank.org", out["error"])
 
     def test_dictionary_404_is_not_found(self):
         out = parity_probes("dictionary", "zzqxnonexist",
@@ -189,3 +220,48 @@ class LiveProofRegressionTests(unittest.TestCase):
         out = parity_probes("subdomains", "example.com",
                             fetcher=fetcher_for({"error": "x"}))
         self.assertEqual(out["error_kind"], "rung_down")
+
+
+class DohGuardTests(unittest.TestCase):
+    """Fake-IP egress: 198.18/15 only with DoH-verified global."""
+
+    def test_global_local_needs_no_doh(self):
+        def doh(host, timeout):
+            raise AssertionError("DoH must not be called")
+
+        self.assertIsNone(_public_host(
+            "example.com", resolver=lambda h: ["93.184.216.34"],
+            doh=doh))
+
+    def test_fake_ip_with_public_doh_passes(self):
+        self.assertIsNone(_public_host(
+            "example.com", resolver=lambda h: ["198.18.192.219"],
+            doh=lambda h, t: ["93.184.216.34",
+                              "2606:2800:21f:cb07::1"]))
+
+    def test_fake_ip_with_private_doh_refused(self):
+        problem = _public_host(
+            "evil.example.com", resolver=lambda h: ["198.18.0.7"],
+            doh=lambda h, t: ["10.0.0.5"])
+        self.assertIn("DoH", problem)
+        self.assertIn("non-public", problem)
+
+    def test_fake_ip_with_doh_failure_refused(self):
+        def doh(host, timeout):
+            raise ValueError("DoH lookup failed: URLError")
+
+        problem = _public_host(
+            "example.com", resolver=lambda h: ["198.19.0.7"], doh=doh)
+        self.assertIn("verification failed", problem)
+
+    def test_private_local_never_rescued_by_doh(self):
+        problem = _public_host(
+            "internal.example.com",
+            resolver=lambda h: ["192.168.1.10"],
+            doh=lambda h, t: ["93.184.216.34"])
+        self.assertIn("non-public", problem)
+
+    def test_literal_fake_and_loopback_refused(self):
+        self.assertIn("non-public", _public_host("198.18.192.219"))
+        self.assertIn("non-public", _public_host("127.0.0.1"))
+        self.assertIn("local", _public_host("localhost"))

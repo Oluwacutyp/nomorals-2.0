@@ -24,7 +24,8 @@ three families, plain words:
 
 Network safety: only http/https, host must resolve to public
 addresses (private/loopback/link-local/reserved refused, checked
-per redirect hop), response bodies capped, timeouts capped.
+per redirect hop; fake-IP egress 198.18/15 only with DoH-verified
+global A/AAAA answers, never trusted by itself), response bodies capped, timeouts capped.
 """
 
 from __future__ import annotations
@@ -110,22 +111,133 @@ def _timeout(value: Any) -> float:
         return 6.0
 
 
-def _public_host(host: str) -> str | None:
-    """Resolve and refuse non-public addresses (SSRF guard)."""
+#: Some egress proxies answer every public hostname with a fake IP
+#: from benchmarking space and route by hostname/SNI. That range is
+#: never public by itself: it may be used only when a trusted DoH
+#: resolver independently proves every A/AAAA answer is global.
+_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+_DOH_URL = "https://dns.google/resolve"
+_HOST_RE = re.compile(
+    r"(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
+
+
+def _doh_addresses(host: str, timeout: float) -> list[Any]:
+    """A+AAAA answers from dns.google over HTTPS (TLS-verified,
+    redirects refused, body capped). Raises ValueError on any
+    malformed, error-status, or empty answer — fail closed."""
+    addresses: list[Any] = []
+    for qtype, rtype in (("A", 1), ("AAAA", 28)):
+        url = (_DOH_URL + "?name=" + urllib.parse.quote(host)
+               + "&type=" + qtype)
+        request = urllib.request.Request(
+            url, headers={"User-Agent": _UA,
+                          "Accept": "application/dns-json"})
+
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args: Any, **kw: Any) -> None:
+                return None
+
+        opener = urllib.request.build_opener(_NoRedirect)
+        try:
+            with opener.open(request,
+                             timeout=max(0.5, min(3.0, timeout))) as resp:
+                if resp.status != 200:
+                    raise ValueError(f"DoH HTTP {resp.status}")
+                payload = json.loads(resp.read(65_536).decode(
+                    "utf-8", "replace"))
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(
+                f"DoH lookup failed: {type(exc).__name__}") from exc
+        if not isinstance(payload, dict) or payload.get("Status") != 0:
+            raise ValueError("DoH answer status is not NOERROR")
+        question = payload.get("Question")
+        if (not isinstance(question, list) or len(question) != 1
+                or not isinstance(question[0], dict)
+                or str(question[0].get("name", "")).rstrip(".").lower()
+                != host or question[0].get("type") != rtype):
+            raise ValueError("DoH answer question mismatch")
+        answers = payload.get("Answer") or []
+        if not isinstance(answers, list) or len(answers) > 64:
+            raise ValueError("DoH answer shape invalid")
+        for answer in answers:
+            if not isinstance(answer, dict):
+                raise ValueError("DoH answer shape invalid")
+            if answer.get("type") == rtype:
+                try:
+                    addresses.append(
+                        ipaddress.ip_address(str(answer.get("data"))))
+                except ValueError as exc:
+                    raise ValueError(
+                        "DoH answer address invalid") from exc
+            elif answer.get("type") != 5:  # CNAME chain: A/AAAA decides
+                raise ValueError("DoH answer type unexpected")
+    if not addresses:
+        raise ValueError("DoH returned no A/AAAA addresses")
+    return addresses
+
+
+def _public_host(host: str, timeout: float = 3.0,
+                 resolver: Any = None, doh: Any = None) -> str | None:
+    """SSRF guard. Normally every locally resolved address must be
+    global. Sole exception: a fake-IP egress proxy answers from
+    198.18.0.0/15; then (and only then) trusted DoH must prove
+    every public A/AAAA answer global. Any other non-public local
+    address, a literal non-public IP, or a failed/private DoH
+    answer refuses — the guard is never relaxed to the fake range.
+    ``resolver``/``doh`` are test seams returning IP strings."""
+    host = str(host or "").strip().lower().rstrip(".")
     if not host or len(host) > 253:
         return "host missing or too long"
-    if host in ("localhost",) or host.endswith(".local"):
+    if host == "localhost" or host.endswith((".local", ".localhost")):
         return "local hosts are refused"
     try:
-        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
-    except OSError as exc:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        return (None if literal.is_global else
+                f"host resolves to non-public address {literal}")
+    if not _HOST_RE.fullmatch(host):
+        return "host is not a valid public hostname"
+    try:
+        if resolver is not None:
+            raw = list(resolver(host))
+        else:
+            infos = socket.getaddrinfo(
+                host, None, proto=socket.IPPROTO_TCP)
+            raw = [info[4][0] for info in infos]
+        local = [ipaddress.ip_address(str(addr)) for addr in raw]
+    except (OSError, ValueError) as exc:
         return f"dns resolution failed: {exc}"
-    if not infos:
+    if not local:
         return "dns resolution returned no addresses"
-    for info in infos:
-        addr = ipaddress.ip_address(info[4][0])
+    fake = False
+    for addr in local:
+        if addr.is_global:
+            continue
+        if isinstance(addr, ipaddress.IPv4Address) and addr in _FAKE_IP_NET:
+            fake = True
+            continue
+        return f"host resolves to non-public address {addr}"
+    if not fake:
+        return None
+    try:
+        verified = [ipaddress.ip_address(str(addr)) for addr in
+                    (doh(host, timeout) if doh is not None
+                     else _doh_addresses(host, timeout))]
+    except Exception as exc:
+        return ("host resolves via fake-IP egress and DoH public "
+                f"verification failed: {exc}")
+    if not verified:
+        return ("host resolves via fake-IP egress and DoH returned "
+                "no public addresses")
+    for addr in verified:
         if not addr.is_global:
-            return f"host resolves to non-public address {addr}"
+            return ("host resolves via fake-IP egress but DoH "
+                    f"answer is non-public address {addr}")
     return None
 
 
@@ -144,7 +256,7 @@ def _fetch(url: str, timeout: float,
             raise ValueError("only http/https URLs with a host")
         if parsed.username or parsed.password:
             raise ValueError("URLs with credentials are refused")
-        problem = _public_host(parsed.hostname)
+        problem = _public_host(parsed.hostname, timeout)
         if problem:
             raise ValueError(problem)
         request = urllib.request.Request(
@@ -265,40 +377,103 @@ def _dictionary(query: str, timeout: float,
 
 def _country(query: str, timeout: float,
              fetcher: Fetcher | None) -> dict[str, Any]:
+    """Country rung: World Bank API v2 (keyless), replacing the
+    deprecated restcountries v3.1. Name/code search over the
+    country list with aggregates excluded; population from the
+    SP.POP.TOTL indicator (latest non-null year named). Fields
+    the rung does not carry are named unavailable, never filled."""
     name = query.strip()
     if not name or len(name) > 80:
         return _err("bad_input", "country name or code required")
     data, problem = _get_json(
-        "https://restcountries.com/v3.1/name/"
-        + urllib.parse.quote(name)
-        + "?fields=name,cca2,cca3,capital,region,subregion,population,"
-          "languages,currencies,timezones,flags",
-        timeout, fetcher)
+        "https://api.worldbank.org/v2/country/all"
+        "?format=json&per_page=300", timeout, fetcher)
     if problem:
-        return _err("rung_down", f"restcountries.com: {problem}")
-    if not isinstance(data, list):
+        return _err("rung_down", f"worldbank.org: {problem}")
+    if (not isinstance(data, list) or len(data) != 2
+            or not isinstance(data[1], list)):
         detail = ""
-        if isinstance(data, dict):
-            errors = data.get("errors") or []
-            if errors and isinstance(errors[0], dict):
-                detail = f": {errors[0].get('message', '')}"[:200]
+        if (isinstance(data, list) and data
+                and isinstance(data[0], dict)
+                and isinstance(data[0].get("message"), list)
+                and data[0]["message"]
+                and isinstance(data[0]["message"][0], dict)):
+            detail = ": " + str(
+                data[0]["message"][0].get("value", ""))[:200]
         return _err("rung_down",
-                    "restcountries.com: unexpected response "
-                    f"shape (API may be deprecated){detail}")
-    rows = [{"name": (r.get("name") or {}).get("common"),
-             "official": (r.get("name") or {}).get("official"),
-             "cca2": r.get("cca2"), "cca3": r.get("cca3"),
-             "capital": r.get("capital"), "region": r.get("region"),
-             "subregion": r.get("subregion"),
-             "population": r.get("population"),
-             "languages": r.get("languages"),
-             "currencies": r.get("currencies"),
-             "timezones": r.get("timezones")}
-            for r in data[:5] if isinstance(r, dict)]
-    if not rows:
+                    "worldbank.org: unexpected response shape" + detail)
+    needle = name.casefold()
+    scored = []
+    for record in data[1]:
+        if not isinstance(record, dict):
+            continue
+        region = record.get("region") or {}
+        if region.get("id") == "NA":  # aggregate, not a country
+            continue
+        cca2 = str(record.get("iso2Code") or "")
+        cca3 = str(record.get("id") or "")
+        common = str(record.get("name") or "")
+        if needle in (cca2.casefold(), cca3.casefold(),
+                      common.casefold()):
+            score = 0
+        elif common.casefold().startswith(needle):
+            score = 1
+        elif needle in common.casefold():
+            score = 2
+        else:
+            continue
+        scored.append((score, common.casefold(), record))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    if scored and scored[0][0] == 0:
+        scored = [item for item in scored if item[0] == 0]
+    if not scored:
         return _err("not_found", f"no country matching {name!r}")
-    return _row("restcountries.com", {"matches": rows})
-
+    rows = []
+    for _score, _key, record in scored[:5]:
+        region = record.get("region") or {}
+        admin = record.get("adminregion") or {}
+        income = record.get("incomeLevel") or {}
+        capital = str(record.get("capitalCity") or "").strip()
+        population = None
+        population_year = None
+        code = str(record.get("iso2Code") or record.get("id") or "")
+        if code:
+            pop, pop_problem = _get_json(
+                "https://api.worldbank.org/v2/country/"
+                + urllib.parse.quote(code)
+                + "/indicator/SP.POP.TOTL?format=json&per_page=10",
+                timeout, fetcher)
+            if (not pop_problem and isinstance(pop, list)
+                    and len(pop) == 2 and isinstance(pop[1], list)):
+                for entry in pop[1]:
+                    if (isinstance(entry, dict)
+                            and isinstance(entry.get("value"), int)
+                            and not isinstance(entry.get("value"), bool)):
+                        population = entry["value"]
+                        population_year = entry.get("date")
+                        break
+        rows.append({
+            "name": record.get("name"),
+            "official": None,
+            "cca2": record.get("iso2Code"),
+            "cca3": record.get("id"),
+            "capital": [capital] if capital else [],
+            "region": str(region.get("value") or "").strip() or None,
+            "subregion": str(admin.get("value") or "").strip() or None,
+            "population": population,
+            "population_year": population_year,
+            "income_level": (str(income.get("value") or "").strip()
+                             or None),
+            "latitude": record.get("latitude"),
+            "longitude": record.get("longitude"),
+            "languages": None, "currencies": None, "timezones": None,
+        })
+    return _row(
+        "worldbank.org", {"matches": rows},
+        claim="World Bank country list (aggregates excluded) + "
+              "SP.POP.TOTL latest non-null population; official "
+              "name, languages, currencies and timezones are not "
+              "carried by this rung and are null, never invented")
 
 def _crypto(query: str, timeout: float,
             fetcher: Fetcher | None) -> dict[str, Any]:
@@ -448,7 +623,7 @@ def _ssl(query: str, timeout: float,
         return _err("bad_input", "hostname required")
     if fetcher is not None:
         return _err("bad_input", "ssl probe needs a live socket")
-    problem = _public_host(host)
+    problem = _public_host(host, timeout)
     if problem:
         return _err("refused", problem)
     started = time.monotonic()
