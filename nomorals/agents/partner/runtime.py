@@ -18305,6 +18305,9 @@ class PartnerRuntime(
                     "arena_floor_lockdown",
                     "arena_floor_patrol",
                     "arena_floor_ngx",
+                    "arena_floor_build",
+                    "arena_floor_paytax",
+                    "arena_floor_lands",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",

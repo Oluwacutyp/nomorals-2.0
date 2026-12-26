@@ -45,7 +45,8 @@ from pathlib import Path
 from typing import Any
 
 __all__ = ["Floor", "parse_floor_text", "FLOOR_COMMANDS",
-           "SHOP", "COUNTRIES", "ASSETS", "UNITS", "ARSENAL"]
+           "SHOP", "COUNTRIES", "ASSETS", "UNITS", "ARSENAL",
+           "STRUCTURES", "DISTRICTS"]
 
 ASSETS: dict[str, dict[str, Any]] = {
     "BTC": {"name": "Bitcoin", "market": "crypto", "icon": "₿"},
@@ -134,6 +135,38 @@ COUNTRIES: dict[str, dict[str, Any]] = {
     "japan": {"name": "Japan", "plot": 380000},
 }
 
+DISTRICTS: dict[str, tuple[str, ...]] = {
+    "nigeria": ("VI", "IK", "LE", "AB", "PH"),
+    "ghana": ("AC", "KU", "TA"), "southafrica": ("CT", "JB", "DB"),
+    "kenya": ("NB", "MB", "KS"), "egypt": ("CA", "AL", "GZ"),
+    "morocco": ("CB", "RB", "MA"), "uae": ("DX", "AD", "SH"),
+    "monaco": ("MC", "MV", "FN"), "usa": ("NY", "LA", "TX"),
+    "uk": ("LD", "MN", "ED"), "canada": ("TO", "VN", "MT"),
+    "japan": ("TK", "OS", "KY"),
+}
+# Structures: cost coins, rent multiplier on the plot's base
+# daily rent (2% of plot price/day). Bungalow matches the
+# Septorch screenshot (161k, 1.5x); the rest scale Devon-side.
+STRUCTURES: dict[str, dict[str, Any]] = {
+    "kiosk": {"name": "Market Kiosk", "icon": "🏪",
+              "price": 40000, "mult": 1.2},
+    "bungalow": {"name": "Cozy Bungalow", "icon": "🏠",
+                 "price": 161000, "mult": 1.5},
+    "duplex": {"name": "Luxury Duplex", "icon": "🏡",
+               "price": 350000, "mult": 2.2},
+    "apartment": {"name": "Apartment Block", "icon": "🏢",
+                  "price": 900000, "mult": 3.5},
+    "gemmine": {"name": "Gem Mining Company", "icon": "💎",
+                "price": 2_000_000, "mult": 5.0},
+}
+_STRUCT_ALIASES = {"gem": "gemmine", "mine-company": "gemmine",
+                   "mining": "gemmine", "house": "bungalow"}
+_CITIZEN_TAX = 0.10        # of gross rent -> council pool
+_PROPERTY_TAX = 0.075      # of gross rent, accrued liability
+_TAX_GRACE_DAYS = 7        # then 2%/day penalty, cap 50%
+_MONOPOLY_SET = 3          # plots in one district
+_MONOPOLY_MULT = 1.8
+
 FLOOR_COMMANDS = (
     "crypto", "forex", "stocks", "buycrypto", "sellcrypto",
     "trade", "portfolio", "shop", "buy", "buyland", "land",
@@ -141,7 +174,8 @@ FLOOR_COMMANDS = (
     "support", "tickets", "wallet", "deposit", "withdraw",
     "safe", "rob", "shoot", "fish", "mine", "grant",
     "military", "hire", "armoury", "clash", "bankheist",
-    "bail", "lockdown", "patrol", "ngx",
+    "bail", "lockdown", "patrol", "ngx", "build",
+    "paytax", "lands",
 )
 
 # Recruitment balanced to Devon economy (gun 15k, vest 12k,
@@ -319,6 +353,24 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
                  low) and low.split()[0] in (
             "military", "army", "show", "open", "check"):
         return "military", []
+    m = re.search(r"\bbuild\s+(?:a\s+|an\s+)?(\w+)"
+                  r"(?:\s+on)?\s+([A-Za-z]{2}-\d+|all|\d+)?", raw)
+    if m and (_STRUCT_ALIASES.get(m.group(1).lower(),
+                                  m.group(1).lower())
+              in STRUCTURES):
+        struct = _STRUCT_ALIASES.get(m.group(1).lower(),
+                                     m.group(1).lower())
+        target = (m.group(2).upper() if m.group(2)
+                  and "-" in m.group(2) else m.group(2))
+        return "build", [struct] + ([target] if target else [])
+    if re.search(r"\bpay\s+(my\s+)?(property\s+)?tax\b", low):
+        return "paytax", ["all"]
+    if re.search(r"\b(show|view|open|check)\b.*\b(lands|plots|"
+                 r"properties)\b", low) or low in (
+            "my lands", "my plots"):
+        return "lands", []
+    if re.search(r"\bcollect\s+(rent|proceeds)\b", low):
+        return "rent", []
     if low.startswith("support "):
         return "support", raw.split()[1:]
     if re.search(r"\b(show|open|check)\b.*\b(shop|market|"
@@ -396,11 +448,14 @@ class Floor:
                     data.setdefault("receipts", {})
                     data.setdefault("demand", {})
                     data.setdefault("lockdown", {})
+                    data.setdefault("council_pool", 0)
+                    data.setdefault("plot_seq", {})
                     return data
             except (OSError, ValueError):
                 pass
         return {"players": {}, "tickets": [], "receipts": {},
-                "demand": {}, "lockdown": {}}
+                "demand": {}, "lockdown": {},
+                "council_pool": 0, "plot_seq": {}}
 
     def _save(self, tenant: str, state: dict[str, Any]) -> None:
         path = self._path(tenant)
@@ -425,7 +480,8 @@ class Floor:
                       "lost": 0},
             "cooldowns": {}, "watchlist_until": 0.0,
             "deposit_blacklist_until": 0.0, "busts": 0,
-            "frozen": False,
+            "frozen": False, "plots": [],
+            "property_tax_due": 0, "tax_due_since": 0.0,
         })
         for key, default in (
                 ("forces", {}), ("arsenal", {}),
@@ -434,7 +490,9 @@ class Floor:
                            "lost": 0}),
                 ("cooldowns", {}), ("watchlist_until", 0.0),
                 ("deposit_blacklist_until", 0.0), ("busts", 0),
-                ("frozen", False)):
+                ("frozen", False), ("plots", []),
+                ("property_tax_due", 0),
+                ("tax_due_since", 0.0)):
             player.setdefault(key, default)
         return player
 
@@ -505,7 +563,8 @@ class Floor:
                     "heal", "treatment", "discharge", "wallet",
                     "support", "tickets", "shop", "crypto",
                     "forex", "stocks", "portfolio", "military",
-                    "bail", "lockdown", "patrol", "ngx"):
+                    "bail", "lockdown", "patrol", "ngx", "lands",
+                    "paytax"):
                 return self._no(
                     command,
                     "🏥 You are in the ICU — games, trading, "
@@ -885,7 +944,54 @@ class Floor:
             {"item": item, "price": price,
              "wallet": player["wallet"]})
 
-    # ── land / rent ──────────────────────────────────────────
+    # ── land / build / rent / tax ────────────────────────────
+    def _mint_plot(self, state, player, country, now):
+        districts = DISTRICTS[country]
+        owned_here = sum(1 for pl in player["plots"]
+                         if pl["country"] == country)
+        district = districts[(owned_here // _MONOPOLY_SET)
+                             % len(districts)]
+        seq = int(state["plot_seq"].get(district) or 0) + 1
+        state["plot_seq"][district] = seq
+        plot = {"id": f"{district}-{seq}", "country": country,
+                "district": district, "structure": None,
+                "bought": now}
+        player["plots"].append(plot)
+        return plot
+
+    def _ensure_plots(self, state, player, now):
+        """Legacy land counts become real plot records."""
+        total = sum(player["land"].values())
+        if len(player["plots"]) >= total:
+            return
+        have = {}
+        for pl in player["plots"]:
+            have[pl["country"]] = have.get(pl["country"], 0) + 1
+        for country, count in list(player["land"].items()):
+            for _ in range(int(count) - have.get(country, 0)):
+                self._mint_plot(state, player, country, now)
+
+    @staticmethod
+    def _plot_daily(player):
+        """(gross/day, monopoly_sets) with transparent terms."""
+        by_district = {}
+        for pl in player["plots"]:
+            by_district[pl["district"]] = \
+                by_district.get(pl["district"], 0) + 1
+        monopoly = {d for d, n in by_district.items()
+                    if n >= _MONOPOLY_SET}
+        gross = 0.0
+        for pl in player["plots"]:
+            base = COUNTRIES[pl["country"]]["plot"] * 0.02
+            struct = STRUCTURES.get(pl.get("structure") or "")
+            mult = struct["mult"] if struct else 1.0
+            if pl["district"] in monopoly:
+                mult *= _MONOPOLY_MULT
+            gross += base * mult
+        gross += sum(SHOP[e["kind"]]["rent_day"]
+                     for e in player["estates"])
+        return gross, len(monopoly)
+
     def _cmd_buyland(self, state, player, member, args, *, role,
                      now):
         if not args:
@@ -897,15 +1003,16 @@ class Floor:
             return self._no(
                 "buyland", "countries: "
                 + ", ".join(COUNTRIES))
-        plot = COUNTRIES[country]["plot"]
+        self._ensure_plots(state, player, now)
+        plot_price = COUNTRIES[country]["plot"]
         if len(args) > 1 and args[1].lower() == "all":
-            plots = player["wallet"] // plot
+            plots = player["wallet"] // plot_price
         else:
             plots = _amount(args[1]) if len(args) > 1 else 1
         if not plots or plots <= 0:
             return self._no("buyland",
                             "not enough wallet for one plot")
-        cost = plots * plot
+        cost = plots * plot_price
         if cost > player["wallet"]:
             return self._no("buyland",
                             f"{plots} plots = ₦{cost:,}, wallet "
@@ -913,41 +1020,223 @@ class Floor:
         player["wallet"] -= cost
         player["land"][country] = \
             int(player["land"].get(country) or 0) + plots
+        minted = [self._mint_plot(state, player, country, now)
+                  for _ in range(plots)]
+        if not player["rent_last"]:
+            player["rent_last"] = now
+        ids = [pl["id"] for pl in minted]
         return self._ok(
             "buyland",
             f"🌍 Bought {plots} plot(s) in "
-            f"{COUNTRIES[country]['name']} ₦{cost:,} · total "
-            f"{sum(player['land'].values())} plots",
+            f"{COUNTRIES[country]['name']} ₦{cost:,} · "
+            + ", ".join(ids[:8])
+            + (f" +{len(ids) - 8} more" if len(ids) > 8 else "")
+            + f" · total {sum(player['land'].values())} plots",
             {"country": country, "plots": plots, "cost": cost,
-             "land": dict(player["land"])})
+             "plot_ids": ids, "land": dict(player["land"])})
 
     def _cmd_land(self, state, player, member, args, *, role,
                   now):
-        rows = [{"id": f"floor:land:{c}",
-                 "label": f"🌍 {m['name']} ₦{m['plot']:,}/plot"}
-                for c, m in COUNTRIES.items()]
-        owned = ", ".join(
-            f"{COUNTRIES[c]['name']} {n}"
-            for c, n in player["land"].items()) or "none yet"
-        return self._ok("land", f"🌍 Land: {owned}",
-                        {"land": dict(player["land"])},
-                        menu=_menu("Buy Land", rows))
+        return self._cmd_lands(state, player, member, args,
+                               role=role, now=now)
+
+    def _cmd_lands(self, state, player, member, args, *, role,
+                   now):
+        self._ensure_plots(state, player, now)
+        daily, monopoly = self._plot_daily(player)
+        lines = [f"🌍 Your lands: {len(player['plots'])} plot(s) "
+                 f"· rent ₦{int(daily):,}/day gross"
+                 + (f" · {monopoly} Monopoly set(s) 1.8x"
+                    if monopoly else "")]
+        for pl in player["plots"][:20]:
+            struct = STRUCTURES.get(pl.get("structure") or "")
+            lines.append(
+                f"📍 {pl['id']} · "
+                f"{COUNTRIES[pl['country']]['name']}"
+                + (f" · {struct['icon']} {struct['name']} "
+                   f"{struct['mult']}x" if struct
+                   else " · empty"))
+        if len(player["plots"]) > 20:
+            lines.append(f"… +{len(player['plots']) - 20} more")
+        if player["property_tax_due"]:
+            lines.append(
+                f"🏛️ Property tax due "
+                f"₦{player['property_tax_due']:,} (.paytax)")
+        rows = [
+            {"id": "floor:build:bungalow",
+             "label": "🏠 Build Bungalow",
+             "blurb": "₦161,000 · 1.5x rent"},
+            {"id": "floor:build:gemmine",
+             "label": "💎 Build Gem Mining Company",
+             "blurb": "bulk on empty plots"},
+            {"id": "floor:rent", "label": "💰 Collect Rent",
+             "blurb": "gross − citizen tax = net"},
+            {"id": "floor:paytax", "label": "🏛️ Pay Property Tax",
+             "blurb": f"due ₦{player['property_tax_due']:,}"},
+        ] + [{"id": f"floor:land:{c}",
+              "label": f"🌍 {m['name']} ₦{m['plot']:,}/plot"}
+             for c, m in COUNTRIES.items()]
+        return self._ok(
+            "lands", "\n".join(lines),
+            {"land": dict(player["land"]),
+             "plots": [dict(pl) for pl in player["plots"]],
+             "daily_gross": int(daily),
+             "monopoly_sets": monopoly,
+             "property_tax_due": player["property_tax_due"]},
+            menu=_menu("View Lands", rows))
+
+    def _cmd_build(self, state, player, member, args, *, role,
+                   now):
+        self._ensure_plots(state, player, now)
+        raw = (args[0].lower() if args else "")
+        struct_key = _STRUCT_ALIASES.get(raw, raw)
+        if struct_key not in STRUCTURES:
+            return self._no(
+                "build", ".build " + "|".join(STRUCTURES)
+                + " <plot-id|all|qty>")
+        struct = STRUCTURES[struct_key]
+        target = args[1] if len(args) > 1 else "all"
+        empty = [pl for pl in player["plots"]
+                 if not pl.get("structure")]
+        if "-" in target:
+            chosen = [pl for pl in player["plots"]
+                      if pl["id"] == target.upper()]
+            if not chosen:
+                return self._no("build",
+                                f"plot {target.upper()} not yours")
+            if chosen[0].get("structure"):
+                return self._no(
+                    "build", f"{target.upper()} already has "
+                    f"{chosen[0]['structure']}")
+        elif target.lower() == "all":
+            chosen = empty
+        else:
+            qty = _amount(target)
+            if not qty or qty <= 0:
+                return self._no("build",
+                                "qty, all, or a plot id")
+            chosen = empty[:qty]
+        if not chosen:
+            return self._no("build", "no empty plots — .buyland")
+        # bulk: build as many as bank vault + wallet covers,
+        # named honestly when funds run out mid-bulk
+        affordable = (player["bank"] + player["wallet"]) \
+            // struct["price"]
+        if affordable <= 0:
+            return self._no(
+                "build", f"{struct['name']} ₦{struct['price']:,}, "
+                f"bank+wallet ₦{player['bank'] + player['wallet']:,}")
+        chosen = chosen[:affordable]
+        cost = struct["price"] * len(chosen)
+        paid_bank = min(player["bank"], cost)
+        paid_wallet = cost - paid_bank
+        player["bank"] -= paid_bank
+        player["wallet"] -= paid_wallet
+        for pl in chosen:
+            pl["structure"] = struct_key
+        ids = [pl["id"] for pl in chosen]
+        return self._ok(
+            "build",
+            f"🏗️ {'BULK ' if len(chosen) > 1 else ''}"
+            f"CONSTRUCTION COMPLETE! {struct['icon']} "
+            f"{struct['name']} on {', '.join(ids[:8])}"
+            + (f" +{len(ids) - 8} more" if len(ids) > 8 else "")
+            + f" · cost ₦{cost:,} (Bank Vault ₦{paid_bank:,}"
+            + (f" + Wallet ₦{paid_wallet:,}" if paid_wallet
+               else "")
+            + f") · rent multiplier {struct['mult']}x",
+            {"structure": struct_key, "built": len(chosen),
+             "plot_ids": ids, "cost": cost,
+             "paid_bank": paid_bank, "paid_wallet": paid_wallet,
+             "rent_multiplier": struct["mult"]})
 
     def _cmd_rent(self, state, player, member, args, *, role,
                   now):
-        if not player["estates"]:
-            return self._no("rent", "no estates — .buy penthouse")
-        days = max(0.0, (now - (player["rent_last"] or now))
-                   / 86400)
-        daily = sum(SHOP[e["kind"]]["rent_day"]
-                    for e in player["estates"])
-        collected = int(daily * days)
-        player["wallet"] += collected
-        player["rent_last"] = now
+        self._ensure_plots(state, player, now)
+        if not player["plots"] and not player["estates"]:
+            return self._no("rent", "no land/estates — "
+                            ".buyland nigeria 3 or .buy penthouse")
+        if not player["rent_last"]:
+            player["rent_last"] = now
+        days = int(max(0.0, now - player["rent_last"]) // 86400)
+        daily, monopoly = self._plot_daily(player)
+        if days <= 0:
+            return self._ok(
+                "rent",
+                "💰 Rent already collected today — next daily "
+                f"proceeds ₦{int(daily):,} gross tomorrow.",
+                {"collected": 0, "gross": 0, "citizen_tax": 0,
+                 "net": 0, "daily": int(daily), "days": 0,
+                 "monopoly_sets": monopoly,
+                 "wallet": player["wallet"],
+                 "property_tax_due": player["property_tax_due"],
+                 "council_pool": state["council_pool"]})
+        gross = int(daily * days)
+        citizen_tax = round(gross * _CITIZEN_TAX)
+        net = gross - citizen_tax
+        accrued = round(gross * _PROPERTY_TAX)
+        player["wallet"] += net
+        state["council_pool"] += citizen_tax
+        if accrued:
+            if not player["property_tax_due"]:
+                player["tax_due_since"] = now
+            player["property_tax_due"] += accrued
+        player["rent_last"] += days * 86400
         return self._ok(
-            "rent", f"🏙️ Rent collected ₦{collected:,} "
-            f"({daily:,}/day) · wallet ₦{player['wallet']:,}",
-            {"collected": collected, "daily": daily,
+            "rent",
+            f"💰🏙️ DAILY RENT & BUSINESS PROCEEDS COLLECTED!\n"
+            f"🏘️ Property rent ({len(player['plots'])} plots"
+            + (f", {monopoly} Monopoly 1.8x" if monopoly else "")
+            + f", {days} day(s)): +₦{gross:,} gross\n"
+            f"🧾 Citizen Tax (10% → Council Pool): "
+            f"-₦{citizen_tax:,}\n"
+            f"💵 Total credited to wallet: +₦{net:,} "
+            f"(gross − tax = net)\n"
+            f"🏛️ Property tax accrued: +₦{accrued:,} · due "
+            f"₦{player['property_tax_due']:,} (.paytax, "
+            f"{_TAX_GRACE_DAYS}-day grace then penalties)",
+            {"collected": net, "gross": gross,
+             "citizen_tax": citizen_tax, "net": net,
+             "daily": int(daily), "days": days,
+             "monopoly_sets": monopoly,
+             "plots": len(player["plots"]),
+             "property_tax_accrued": accrued,
+             "property_tax_due": player["property_tax_due"],
+             "council_pool": state["council_pool"],
+             "wallet": player["wallet"]})
+
+    def _cmd_paytax(self, state, player, member, args, *, role,
+                    now):
+        due = int(player["property_tax_due"])
+        if due <= 0:
+            return self._no("paytax",
+                            "no property tax due — clean slate")
+        overdue_days = max(
+            0.0, (now - (player["tax_due_since"] or now)) / 86400
+            - _TAX_GRACE_DAYS)
+        penalty = int(due * min(0.50, 0.02 * int(overdue_days)))
+        total = due + penalty
+        if total > player["wallet"] + player["bank"]:
+            return self._no(
+                "paytax", f"tax ₦{due:,} + penalty ₦{penalty:,}"
+                f" = ₦{total:,}, bank+wallet "
+                f"₦{player['wallet'] + player['bank']:,}")
+        paid_wallet = min(player["wallet"], total)
+        paid_bank = total - paid_wallet
+        player["wallet"] -= paid_wallet
+        player["bank"] -= paid_bank
+        state["council_pool"] += total
+        player["property_tax_due"] = 0
+        player["tax_due_since"] = 0.0
+        return self._ok(
+            "paytax",
+            f"🏛️ Property tax paid: principal ₦{due:,}"
+            + (f" + late penalty ₦{penalty:,}" if penalty else "")
+            + f" = ₦{total:,} → Council Pool · due ₦0",
+            {"principal": due, "penalty": penalty, "paid": total,
+             "paid_wallet": paid_wallet, "paid_bank": paid_bank,
+             "property_tax_due": 0,
+             "council_pool": state["council_pool"],
              "wallet": player["wallet"]})
 
     # ── nuke / bunker / ICU ──────────────────────────────────
@@ -1575,6 +1864,7 @@ class Floor:
             forfeited["land_plots"] = sum(player["land"].values())
             forfeited["estates"] = len(player["estates"])
             player["land"] = {}
+            player["plots"] = []
             player["estates"] = []
         player["frozen"] = not repeat
         player["watchlist_until"] = now + 7 * 86400
