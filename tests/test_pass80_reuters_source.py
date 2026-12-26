@@ -29,7 +29,10 @@ from unittest import mock
 from urllib.parse import urlparse
 
 from nomorals.agents.news import (
-    DEFAULT_FEEDS, NewsAgent, feeds_for, parse_feed,
+    DEFAULT_FEEDS,
+    NewsAgent,
+    feeds_for,
+    parse_feed,
 )
 from nomorals.core.trust import domain_tier
 from nomorals.storage.db import Database

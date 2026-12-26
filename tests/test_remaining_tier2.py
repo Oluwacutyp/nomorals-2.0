@@ -12,17 +12,28 @@ import time
 import pytest
 
 from nomorals.planning.graph_missions import (
-    PlanGraph, plan_authoring, compiled, execute_graph,
-)
-from nomorals.vision.critique_bridge import (
-    compare_images, critique_from_vision, describe_screen,
+    PlanGraph,
+    compiled,
+    execute_graph,
+    plan_authoring,
 )
 from nomorals.property.cross_listing import (
-    Listing, PropertyPassportStore, cross_listing_score, group_listings,
+    Listing,
+    PropertyPassportStore,
+    cross_listing_score,
+    group_listings,
+)
+from nomorals.ta.evidence import (
+    EvidenceStore,
+    decay_score,
+    is_stale,
+    monitor,
 )
 from nomorals.travel import visa as visa_mod
-from nomorals.ta.evidence import (
-    EvidenceStore, decay_score, is_stale, monitor,
+from nomorals.vision.critique_bridge import (
+    compare_images,
+    critique_from_vision,
+    describe_screen,
 )
 
 

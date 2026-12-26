@@ -24,7 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from nomorals.agents.coding import CodingAgent, _DIFF_REVIEW_FOCUS
+from nomorals.agents.coding import _DIFF_REVIEW_FOCUS, CodingAgent
 from nomorals.core.tasks import Task
 from nomorals.tools import agents as agents_mod
 from nomorals.tools.agents import CODING_TOOLS
@@ -212,7 +212,6 @@ class EmbeddingRecallTests(unittest.TestCase):
         self.agent._recall_path = self.tmp / "index.json"
 
     def test_renamed_variable_variant_recalls_fix(self):
-        from nomorals.agents.skills import SkillLibrary
 
         now = 1.0
         self.ctx.db.execute(

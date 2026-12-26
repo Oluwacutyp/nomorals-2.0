@@ -33,15 +33,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from nomorals.community.parties import (  # noqa: E402
-    PartyManager, PartyStore, _party_manager, control_party,
+    PartyManager,
+    PartyStore,
+    _party_manager,
+    control_party,
     party_buttons,
 )
-from nomorals.music import radio as radio_mod  # noqa: E402
 from nomorals.music import themes as themes_mod  # noqa: E402
 from nomorals.music.radio import RadioStation  # noqa: E402
 from nomorals.music.track import Track  # noqa: E402
 from nomorals.social.chat.base import ChatKind  # noqa: E402
-
 
 # -- fake catalogue + search ----------------------------------------------
 
@@ -567,12 +568,10 @@ def _gshop_rig(tmp_path, *, gate=True):
     from pathlib import Path
     from types import SimpleNamespace
 
-    from nomorals.agents.partner.runtime_expression import (
-        RuntimeExpressionMixin)
+    from nomorals.agents.partner.runtime_expression import RuntimeExpressionMixin
     from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
     from nomorals.social.chat.expression import ExpressionLibrary
-    from nomorals.social.chat.group_surface import (
-        GroupStore, GroupSurface)
+    from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 
     sent_media = []
 

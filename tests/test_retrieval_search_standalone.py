@@ -1,13 +1,10 @@
 """Queue #8 retrieval+search standalone: spine fixes, status honesty,
 brain tools, CLI/chat surfaces, caps knobs."""
-import os
 from types import SimpleNamespace
 
 import pytest
 
-from nomorals.retrieval.spine import (
-    RetrievalSpine, adapt_corpus, adapt_library, mmr_rerank, Hit)
-
+from nomorals.retrieval.spine import Hit, RetrievalSpine, adapt_corpus, adapt_library, mmr_rerank
 
 DOCS = [
     {"id": "cats", "text": "cats sleep sixteen hours and groom themselves",
@@ -96,7 +93,7 @@ def test_embedder_shapes():
 def test_search_status_honest(monkeypatch):
     for name in ("NM_TAVILY_API_KEY", "TAVILY_API_KEY", "NM_SEARXNG_URL"):
         monkeypatch.delenv(name, raising=False)
-    from nomorals.search.status import search_status, render_search_status
+    from nomorals.search.status import render_search_status, search_status
 
     status = search_status()
     tavily = next(r for r in status["web_backends"]
@@ -115,8 +112,8 @@ def test_search_status_honest(monkeypatch):
 
 
 def test_federated_fusion_env_and_validation(monkeypatch):
-    from nomorals.search.federated import federated_search
     from nomorals.search.errors import SearchError
+    from nomorals.search.federated import federated_search
 
     monkeypatch.setenv("NM_SEARCH_FUSION", "bogus")
     with pytest.raises(SearchError):

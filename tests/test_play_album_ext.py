@@ -21,8 +21,6 @@ import random
 import wave
 from pathlib import Path
 
-import pytest
-
 from nomorals.media.play_album import (
     Album,
     AlbumMemory,

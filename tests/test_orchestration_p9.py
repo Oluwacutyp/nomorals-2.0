@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.agents.base import Agent, AgentResult
+from nomorals.agents.base import Agent
 from nomorals.agents.blackboard import Blackboard
 from nomorals.agents.checkpoints import CheckpointStore
 from nomorals.agents.debate import (
@@ -40,7 +40,6 @@ from nomorals.agents.orchestrator import (
 from nomorals.agents.runtime import HybridExecutor
 from nomorals.agents.supervisor import RestartPolicy, Supervisor
 from nomorals.agents.swarm import SwarmAgent, SwarmResult
-
 
 # ── fakes ────────────────────────────────────────────────────────────────
 

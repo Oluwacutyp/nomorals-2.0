@@ -1,14 +1,20 @@
 """Phase 7: Research/OSINT god-tier upgrade tests."""
 
 import sys
+
 sys.path.insert(0, '.')
 
-from nomorals.research.pipeline import _reasoning_pass, _MAX_REFINEMENTS
-from nomorals.research.grounded import extract_claims, Source
+from nomorals.research.grounded import Source, extract_claims
+from nomorals.research.pipeline import _MAX_REFINEMENTS, _reasoning_pass
 from nomorals.search.osint import (
-    OSINT_SPECS, PhoneIntelAdapter, GitHubReconAdapter,
-    WaybackAdapter, GravatarAdapter, LeakCheckAdapter,
-    _looks_like_phone, _confidence,
+    OSINT_SPECS,
+    GitHubReconAdapter,
+    GravatarAdapter,
+    LeakCheckAdapter,
+    PhoneIntelAdapter,
+    WaybackAdapter,
+    _confidence,
+    _looks_like_phone,
 )
 
 

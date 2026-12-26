@@ -22,7 +22,7 @@ import unicodedata
 import unittest
 
 from nomorals.games.players import PlayerStore
-from nomorals.social.chat.base import ChatMessage, ChatRef, ChatKind
+from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
 from nomorals.storage.db import Database
 
 
@@ -329,6 +329,7 @@ class ProfileLineDisplayNameTests(unittest.TestCase):
 
     def test_live_name_preferred(self):
         from types import SimpleNamespace
+
         from nomorals.agents.partner.runtime_games import RuntimeGamesMixin
         prof = SimpleNamespace(
             name="chfjdhx", key="telegram:5478650254",
@@ -341,6 +342,7 @@ class ProfileLineDisplayNameTests(unittest.TestCase):
 
     def test_falls_back_to_db_name(self):
         from types import SimpleNamespace
+
         from nomorals.agents.partner.runtime_games import RuntimeGamesMixin
         prof = SimpleNamespace(
             name="chfjdhx", key="telegram:5478650254",
@@ -356,9 +358,10 @@ class LeaderboardNameOverrideTests(unittest.TestCase):
 
     def _make_board_with(self, entries):
         """entries: list of (key, name, games_played, points)."""
-        from nomorals.games.players import PlayerStore, Leaderboard
-        import tempfile
         import os
+        import tempfile
+
+        from nomorals.games.players import Leaderboard, PlayerStore
         from nomorals.storage import Database
         tmp = tempfile.mkdtemp()
         db = Database(os.path.join(tmp, "t.db"))

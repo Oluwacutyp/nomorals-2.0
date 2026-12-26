@@ -353,8 +353,12 @@ class CollisionResolutionTest(unittest.TestCase):
 
     def test_new_commands_registered(self) -> None:
         from nomorals.social.chat.control import (
-            COMMAND_DETAILS, CONTROL_COMMANDS, LIST_GROUPS, LIST_ONELINERS,
-            parse_control)
+            COMMAND_DETAILS,
+            CONTROL_COMMANDS,
+            LIST_GROUPS,
+            LIST_ONELINERS,
+            parse_control,
+        )
         grouped = {c for _, cs in LIST_GROUPS for c in cs}
         for kind, usage in (("charagent", "/charagent"),
                             ("cookielab", "/cookielab")):

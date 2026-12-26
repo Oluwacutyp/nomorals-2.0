@@ -19,11 +19,8 @@ Two defects banked from directed Pass 3 (the immune-sampler spam):
 
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.agents.scheduler import Scheduler
 from nomorals.storage.db import Database
-
 
 # ── harness ──────────────────────────────────────────────────────────
 
@@ -203,11 +200,11 @@ def test_ensure_functions_register_the_legacy_classification():
     from nomorals.agency.wiring import ensure_agency_shift_job
     from nomorals.agents.modes import ensure_agent_modes_tick_job
     from nomorals.agents.scheduler import ensure_persona_jobs
+    from nomorals.agents.watchers import ensure_sweeper_job
+    from nomorals.autonomy.presence import ensure_heartbeat_job
     from nomorals.immune.wiring import ensure_immune_sampler_job
     from nomorals.memory.cadence import ensure_consolidation_job
     from nomorals.workspace.rooms import ensure_rooms_tick_job
-    from nomorals.agents.watchers import ensure_sweeper_job
-    from nomorals.autonomy.presence import ensure_heartbeat_job
 
     ctx = _ctx()
     sched = Scheduler(ctx)

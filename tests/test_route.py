@@ -6,18 +6,16 @@ solver backends stay honest (greedy always, ortools if installed, gpu
 picks the best available and says so).
 """
 
-import pytest
 
 from nomorals.planning.route import (
-    Stop,
     CostModel,
     GeoIndex,
-    RouteSolver,
     RoutePlanner,
+    RouteSolver,
+    Stop,
+    cell_for,
     control_route,
     format_route,
-    cell_for,
-    h3_available,
     haversine_km,
 )
 

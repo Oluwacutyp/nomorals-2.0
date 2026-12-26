@@ -16,7 +16,11 @@ from types import SimpleNamespace
 from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.social.chat.base import ChatKind, ChatRef
 from nomorals.social.chat.control import (
-    GAME_COMMANDS, PUBLIC_COMMANDS, PUBLIC_GAME_COMMANDS, caller_may_run)
+    GAME_COMMANDS,
+    PUBLIC_COMMANDS,
+    PUBLIC_GAME_COMMANDS,
+    caller_may_run,
+)
 from nomorals.storage.db import Database
 
 # Real ChatRefs, not bare namespaces: production messages always carry

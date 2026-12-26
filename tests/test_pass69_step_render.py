@@ -40,7 +40,6 @@ from nomorals.agents.coding import (
     render_step_account,
 )
 
-
 # ── fabricated step / verify shapes (mirrors passes #60/#68) ─────────
 
 def _verify_ok(tests=("tests/test_a.py::test_a",)):

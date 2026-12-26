@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import io
 import sqlite3
-import types
 import unittest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
@@ -28,9 +27,8 @@ from nomorals.agents.orchestrator import (
     PlanStep,
     Reevaluation,
 )
-from nomorals.core.tasks import Task, TaskKind, TaskState
+from nomorals.core.tasks import Task, TaskKind
 from nomorals.storage import router_telemetry as rt
-
 
 # ── fakes ──────────────────────────────────────────────────────────────────
 
@@ -267,8 +265,7 @@ class TestReevaluation(unittest.TestCase):
                        "nomorals.agents.runtime",
                        "nomorals.missions.runner"):
             importlib.import_module(dotted)
-        from nomorals.agents.orchestrator import (  # noqa: F401
-            MasterOrchestrator, Reevaluation)
+        from nomorals.agents.orchestrator import MasterOrchestrator, Reevaluation  # noqa: F401
 
 
 # ── 2. one primary path per request ────────────────────────────────────────

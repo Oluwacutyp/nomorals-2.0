@@ -15,7 +15,6 @@ stays silent by design.
 import ast
 import os
 import platform
-import sys
 
 import pytest
 

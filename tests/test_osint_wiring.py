@@ -1,14 +1,16 @@
 """Tests for OSINT/temp-mail/security wiring (offline-safe)."""
 
-import io
-import tempfile
 import os
+import tempfile
 
 
 def test_shape_routing():
     from nomorals.search.osint import (
-        _looks_like_username, _looks_like_email,
-        _looks_like_domain, _looks_like_ip)
+        _looks_like_domain,
+        _looks_like_email,
+        _looks_like_ip,
+        _looks_like_username,
+    )
     assert _looks_like_username("@testuser123") == "testuser123"
     assert _looks_like_username("hello world") is None
     assert _looks_like_email("a@b.com") == "a@b.com"
@@ -26,7 +28,7 @@ def test_osint_specs_registered():
 
 
 def test_temp_mail_providers_registered():
-    from nomorals.accounts.temp_mail import PROVIDERS, CASCADE_PROVIDERS
+    from nomorals.accounts.temp_mail import CASCADE_PROVIDERS, PROVIDERS
     assert "mailtm" in PROVIDERS
     assert "1secmail" in PROVIDERS
     assert "guerrillamail" in PROVIDERS
@@ -48,8 +50,9 @@ def test_temp_mail_cascade_skips_unconfigured_own_domain():
     # owndomain's probe() is False when NM_TEMPMAIL_DOMAIN is unset,
     # so the cascade skips it silently and the first usable provider
     # is mail.tm — the order above costs nothing unconfigured.
-    import nomorals.accounts.temp_mail as tm
     from unittest import mock
+
+    import nomorals.accounts.temp_mail as tm
 
     seen: list[str] = []
 
@@ -84,7 +87,8 @@ def test_mail_message_code_extraction():
 
 def test_exif_strip_roundtrip():
     from PIL import Image
-    from nomorals.security.exif import strip_exif_to_bytes, exif_summary
+
+    from nomorals.security.exif import exif_summary, strip_exif_to_bytes
     img = Image.new("RGB", (64, 64), color="blue")
     exif = img.getexif()
     exif[271] = "TestCamera"

@@ -194,8 +194,7 @@ def test_seed_rule_outranks_learned_and_is_never_overwritten(tmp_path):
 
 
 def test_learning_refuses_candidates_and_unknown_sources(tmp_path):
-    from nomorals.media.source_registry import (
-        Licence, SourceDescriptor, TrustTier)
+    from nomorals.media.source_registry import Licence, SourceDescriptor, TrustTier
 
     reg = _seeded()
     assert reg.note_candidate("https://cand.example.org/x",
@@ -217,8 +216,7 @@ def test_learning_refuses_candidates_and_unknown_sources(tmp_path):
 
 
 def test_rule_degrades_and_clears_on_health_thresholds(tmp_path):
-    from nomorals.media.source_registry import (
-        DISABLE_AFTER, STAND_DOWN_AFTER)
+    from nomorals.media.source_registry import DISABLE_AFTER, STAND_DOWN_AFTER
 
     reg = _seeded()
     desc = _promoted(reg)

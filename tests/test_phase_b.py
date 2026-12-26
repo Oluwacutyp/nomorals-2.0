@@ -20,10 +20,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from nomorals.agents.coding import (
-    CodingAgent, _DIFF_REVIEW_FOCUS, _parse_edits_block)
-from nomorals.tools import pytest_runner
+from nomorals.agents.coding import _DIFF_REVIEW_FOCUS, CodingAgent, _parse_edits_block
 from nomorals.tools import lint as lint_mod
+from nomorals.tools import pytest_runner
 
 REPO = Path(__file__).resolve().parent.parent
 

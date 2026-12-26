@@ -33,7 +33,6 @@ from nomorals.core.tasks import TaskKind
 from nomorals.llm.base import LLMProvider, LLMResponse
 from nomorals.llm.router import LLMRouter
 
-
 # ── fakes ──────────────────────────────────────────────────────────────────
 
 class FakeSettings:

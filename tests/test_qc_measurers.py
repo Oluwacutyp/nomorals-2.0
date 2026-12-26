@@ -18,13 +18,19 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.media.edit_engine import (  # noqa: E402
-    Clip, Document, DocTrack,
+    Clip,
+    DocTrack,
+    Document,
 )
 from nomorals.media.edit_engine.audio import loudness_measure  # noqa: E402
 from nomorals.media.edit_engine.audio_ops import LoudnessSpec  # noqa: E402
 from nomorals.media.edit_engine.qc import (  # noqa: E402
-    CONTACT_SHEET_PASSES, MEASURER_RUNGS, build_contact_sheet,
-    measure_render, probe_render, qc_render,
+    CONTACT_SHEET_PASSES,
+    MEASURER_RUNGS,
+    build_contact_sheet,
+    measure_render,
+    probe_render,
+    qc_render,
 )
 from nomorals.media.edit_engine.render import RenderReport  # noqa: E402
 from nomorals.media_edit.videos import run_ffmpeg  # noqa: E402

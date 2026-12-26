@@ -20,7 +20,6 @@ import sys
 from nomorals.focus.sessions import format_duration as real_format_duration
 from nomorals.reviews import review as rv
 
-
 # ── 100: _run_summarizer ─────────────────────────────────────────────
 
 def test_summarizer_not_connected():

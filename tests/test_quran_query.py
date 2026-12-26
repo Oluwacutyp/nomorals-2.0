@@ -1,7 +1,9 @@
 """Wave-93 quran parity: quran_query paging/status/honest errors.
 Fixture fetch only — no network."""
 import unittest
+
 from nomorals.tools.quran import format_quran_query, quran_query
+
 
 def _ayah(surah, ayah, name="Al-Baqara"):
     return {"number": ayah, "text": f"text {surah}:{ayah}",

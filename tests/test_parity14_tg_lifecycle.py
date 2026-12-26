@@ -55,7 +55,6 @@ import time
 import types as _types
 from datetime import UTC, datetime
 from pathlib import Path
-from tests.frozen_clock import MIDDAY_TS
 from types import SimpleNamespace
 
 import pytest
@@ -66,6 +65,7 @@ from nomorals.social.chat.base import (
     ChatRef,
     MediaRef,
 )
+from tests.frozen_clock import MIDDAY_TS
 
 ROOT = Path(__file__).resolve().parents[1]
 TG_OWNER = "4242424242"        # the owner's Telegram id (fixture)

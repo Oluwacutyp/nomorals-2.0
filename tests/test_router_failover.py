@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import unittest
 
+from nomorals.core.errors import ModelError
 from nomorals.llm.base import Message
-from nomorals.core.errors import ModelError, ProviderUnavailable
 from nomorals.llm.providers.mock import MockProvider
 from nomorals.llm.router import LLMRouter, ProviderHealth
 

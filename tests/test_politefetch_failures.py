@@ -16,8 +16,8 @@ from unittest import mock
 
 import pytest
 
-from nomorals.media.source_registry import PoliteFetch
 from nomorals.media import source_registry as sr_mod
+from nomorals.media.source_registry import PoliteFetch
 from nomorals.media.source_registry_failures import (
     clear_failures,
     failure_count,

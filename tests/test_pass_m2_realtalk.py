@@ -51,7 +51,6 @@ from nomorals.agents.teachings import TeachingsLedger
 from nomorals.core.ids import new_id
 from nomorals.storage.db import Database
 
-
 # ── fixtures (F6/M1 patterns) ────────────────────────────────────────
 
 class _SendResult:

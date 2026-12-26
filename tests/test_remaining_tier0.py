@@ -27,7 +27,6 @@ from nomorals.tier0_rollback import (
 )
 from nomorals.workspace.vcpu import VcpuStatus
 
-
 # ── runtime → VCPU farm ──────────────────────────────────────────────────────
 
 def test_adapter_uses_farm_and_respects_termux_envelope():

@@ -25,10 +25,8 @@ from nomorals.research.citations import (
     Conflict,
     corroboration_map,
     find_conflicts,
-    sentence_supported,
 )
 from nomorals.research.grounded import (
-    GroundedAnswer,
     GroundedSession,
     Source,
     _answer_confidence,
@@ -36,7 +34,6 @@ from nomorals.research.grounded import (
 )
 from nomorals.research.grounded_store import GroundedSessionStore
 from nomorals.storage.db import Database
-
 
 # ── fakes ────────────────────────────────────────────────────────────────
 

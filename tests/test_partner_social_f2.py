@@ -24,7 +24,6 @@ from __future__ import annotations
 import random
 import time
 import unittest
-from types import SimpleNamespace
 from typing import Any
 
 from nomorals.llm.base import LLMResponse

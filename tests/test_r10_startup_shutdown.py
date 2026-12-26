@@ -296,7 +296,6 @@ class ContextCloseTests(unittest.TestCase):
         self.assertEqual(executor.shutdown.call_count, 1)
 
     def test_close_falls_back_for_kwarg_less_executors(self) -> None:
-        from unittest.mock import MagicMock
 
         class Plain:
             def __init__(self):

@@ -3,8 +3,10 @@ import json
 
 from nomorals.recruitment.store import RecruitmentStore
 from nomorals.tools.recruitment import (
-    RECRUITMENT_QUERY_ACTIONS, format_recruitment_query,
-    recruitment_query)
+    RECRUITMENT_QUERY_ACTIONS,
+    format_recruitment_query,
+    recruitment_query,
+)
 
 
 def _store(tmp_path):

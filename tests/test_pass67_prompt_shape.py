@@ -56,8 +56,6 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tests.test_search_and_model import _FakeRouter
-
 import nomorals.agents.reasoning as reasoning_module
 from nomorals.agents.brief import BriefAgent
 from nomorals.agents.context import build_context
@@ -68,7 +66,7 @@ from nomorals.agents.reasoning import ReasoningAgent
 from nomorals.agents.researcher import ResearchAgent
 from nomorals.agents.structuring import PromptArchitect
 from nomorals.core.config import load_settings
-
+from tests.test_search_and_model import _FakeRouter
 
 # ── shared fixtures ──────────────────────────────────────────────────
 

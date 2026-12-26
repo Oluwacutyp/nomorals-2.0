@@ -318,7 +318,7 @@ class BriefingStatusTests(unittest.TestCase):
 
 class WatcherSendHonestyTests(unittest.TestCase):
     def test_send_audit_not_fake_sent_when_undelivered(self):
-        from nomorals.agents.watchers import WatcherStore, AlertEngine, Watcher
+        from nomorals.agents.watchers import AlertEngine, Watcher, WatcherStore
         ctx, _ = make_ctx(self)  # no gateway -> pending
         store = WatcherStore(ctx.db)
         w = Watcher(id="w1", name="btc", kind="price", severity="important",
@@ -332,7 +332,7 @@ class WatcherSendHonestyTests(unittest.TestCase):
         self.assertEqual(log[0]["status"], "pending")
 
     def test_send_audit_sent_when_delivered(self):
-        from nomorals.agents.watchers import WatcherStore, AlertEngine, Watcher
+        from nomorals.agents.watchers import AlertEngine, Watcher, WatcherStore
         gw = FakeGateway()
         ctx, _ = make_ctx(self, gateway=gw)
         store = WatcherStore(ctx.db)
@@ -345,7 +345,7 @@ class WatcherSendHonestyTests(unittest.TestCase):
         self.assertEqual(log[0]["status"], "sent")
 
     def test_watcher_disabled_by_toggle(self):
-        from nomorals.agents.watchers import WatcherStore, AlertEngine, Watcher
+        from nomorals.agents.watchers import AlertEngine, Watcher, WatcherStore
         gw = FakeGateway()
         ctx, _ = make_ctx(self, partner=make_partner(proactive_watchers=False),
                           gateway=gw)

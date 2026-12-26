@@ -29,8 +29,7 @@ from nomorals.social.chat.control import (
     menu_sections,
     menu_session_render,
 )
-from nomorals.social.chat.design import surface_name
-from nomorals.social.chat.design import surface_number
+from nomorals.social.chat.design import surface_name, surface_number
 from nomorals.social.chat.typography import DIVIDER, STAMP_TEXT_STYLED
 from nomorals.storage.db import Database
 

@@ -15,7 +15,6 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from nomorals.core.cassette import GenericCassetteStore, canonical_key
 from nomorals.core.egress import (

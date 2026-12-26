@@ -35,7 +35,6 @@ from nomorals.partner.mood import MoodEngine
 from nomorals.partner.persona import default_persona
 from nomorals.partner.relationship import Relationship
 
-
 # ── 77: identity-pack import guard ───────────────────────────────────────────
 
 def test_77_life_anchors_import_failure_omits_block() -> None:

@@ -20,7 +20,6 @@ import pytest
 
 from nomorals.partner.style import strip_assistant_framing
 
-
 # ── Issue 1: presence guard ─────────────────────────────────────────────
 
 # Every assistant-style reply from the owner's screenshot (gf chat).
@@ -264,7 +263,6 @@ def test_tts_sends_voice_note_not_file(monkeypatch, tmp_path) -> None:
     import os
     from unittest import mock
 
-    from nomorals.tools import audio as audio_mod
 
     wav = tmp_path / "tts-1.wav"
     wav.write_bytes(b"fake wav")

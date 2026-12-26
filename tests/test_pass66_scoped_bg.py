@@ -65,7 +65,7 @@ from nomorals.agents.role_specs import (
 )
 from nomorals.agents.roles import MissionCodingAgent
 from nomorals.core.policy import Capability
-from nomorals.core.result import Err, Ok
+from nomorals.core.result import Err
 from nomorals.storage.db import Database
 from nomorals.tools.agents import (
     CODING_CAPABILITIES,
@@ -73,7 +73,6 @@ from nomorals.tools.agents import (
     CodingRoleAgent,
     RoleScopedRegistry,
 )
-
 
 # ── fakes (pass #61/#65 shapes) ──────────────────────────────────────
 

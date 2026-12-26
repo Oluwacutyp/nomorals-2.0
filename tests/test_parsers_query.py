@@ -10,9 +10,15 @@ import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.core.errors import ParseError
-from nomorals.tools.parsers import (detect_kind, format_parsers_query,
-                                    parse, parse_pdf, parsers_is_write,
-                                    parsers_query, register)
+from nomorals.tools.parsers import (
+    detect_kind,
+    format_parsers_query,
+    parse,
+    parse_pdf,
+    parsers_is_write,
+    parsers_query,
+    register,
+)
 
 
 def _workspace(tmp_path):
@@ -344,7 +350,7 @@ def test_endpoint_reads_and_brain_parity(tmp_path, monkeypatch):
         svc.h_devon_parsers(req({"action": "parse",
                                  "path": "bad.docx"}))
     assert exc.value.status == 502
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/parsers", "devon_parsers") in ROUTES
     assert ("POST", "/v1/devon/parsers", "devon_parsers") in ROUTES
     assert "GET /v1/devon/parsers" in ROUTE_DOCS

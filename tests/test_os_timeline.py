@@ -200,7 +200,8 @@ class TimelineCliTests(unittest.TestCase):
     def _run(self, *argv: str) -> str:
         import io
         from contextlib import redirect_stdout
-        from nomorals.cli import _parser, _cmd_timeline
+
+        from nomorals.cli import _cmd_timeline, _parser
         args = _parser().parse_args(["timeline", *argv])
         buf = io.StringIO()
         with redirect_stdout(buf):

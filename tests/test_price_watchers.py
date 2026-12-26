@@ -1,13 +1,14 @@
 """Tests for build-map #71: flight price watchers. All offline (mock Duffel)."""
-import tempfile
 
 import pytest
 
 from nomorals.travel.watchers import (
-    PriceWatcher,
+    PRICE_WATCH_ACTION,
     PriceAlert,
-    parse_watch_request, format_alert,
-    PRICE_WATCH_ACTION, check_all,
+    PriceWatcher,
+    check_all,
+    format_alert,
+    parse_watch_request,
 )
 
 
@@ -219,6 +220,7 @@ def test_parse_watch_request_no_route():
 
 def _runtime(tmp_path):
     from unittest.mock import MagicMock
+
     import nomorals.travel.watchers as tw
     from nomorals.agents.partner import runtime_memory as rm
     obj = MagicMock()

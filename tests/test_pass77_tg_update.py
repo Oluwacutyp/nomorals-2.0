@@ -292,16 +292,14 @@ class TestCatalogGate(unittest.TestCase):
     KINDS = ("update", "pull", "deploy", "restart")
 
     def test_not_in_public_catalog(self):
-        from nomorals.social.chat.control import (
-            PUBLIC_COMMANDS, public_menu_text)
+        from nomorals.social.chat.control import PUBLIC_COMMANDS, public_menu_text
 
         for kind in self.KINDS:
             self.assertNotIn(kind, PUBLIC_COMMANDS)
             self.assertNotIn(f"/{kind}", public_menu_text())
 
     def test_listed_on_personal_botfather_menu(self):
-        from nomorals.social.chat.personal_commands import (
-            personal_botfather_commands)
+        from nomorals.social.chat.personal_commands import personal_botfather_commands
 
         names = {name for name, _desc in personal_botfather_commands()}
         for kind in self.KINDS:

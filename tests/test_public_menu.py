@@ -18,8 +18,7 @@ import unittest
 from types import SimpleNamespace
 
 from nomorals.agents.partner_runtime import PartnerRuntime
-from nomorals.social.chat.control import (
-    PUBLIC_COMMANDS, PUBLIC_GAME_COMMANDS, public_menu_text)
+from nomorals.social.chat.control import PUBLIC_COMMANDS, PUBLIC_GAME_COMMANDS, public_menu_text
 from nomorals.social.chat.tgbot_buttons import public_menu_keyboard
 from nomorals.storage.db import Database
 

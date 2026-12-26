@@ -16,8 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.tools import proxylab
-from nomorals.tools import proxylab_failures
+from nomorals.tools import proxylab, proxylab_failures
 from nomorals.tools.proxylab import (
     DomainAffinityManager,
     Proxy,

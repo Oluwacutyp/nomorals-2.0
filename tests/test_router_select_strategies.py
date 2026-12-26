@@ -1,18 +1,11 @@
 """TaskRouter strategy chain: gates, objectives, complexity, reliability. Offline."""
 from __future__ import annotations
 
-import pytest
-
 from nomorals.agents.router_select import (
     CapabilityGate,
-    ComplexityBias,
-    CostObjective,
     ModelProfile,
-    QualityObjective,
     ReliabilityPenalty,
     ScoreStrategy,
-    SpeedObjective,
-    TaskAffinity,
     TaskRouter,
     default_strategies,
 )

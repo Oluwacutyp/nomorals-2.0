@@ -11,7 +11,7 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 
-from nomorals.core.config import Settings, _ENV_MAP, load_settings
+from nomorals.core.config import _ENV_MAP, Settings, load_settings
 from nomorals.core.policy import Capability, CapabilitySet
 from nomorals.social.chat.control import (
     COMMAND_DETAILS,
