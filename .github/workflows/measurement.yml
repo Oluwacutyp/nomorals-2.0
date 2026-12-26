@@ -25,6 +25,11 @@ on:
       - .github/workflows/measurement.yml
       - .github/workflows/ci.yml
       - tests/test_ci_concurrency.py
+      - nomorals/tools/gate_attribution.py
+      - tests/test_gate_attribution.py
+      - docs/gate-debt.json
+      - .github/workflows/gate-attribution.yml
+      - .github/workflows/shared-gate-attribution.yml
       - .github/workflows/shared-measurement.yml
   pull_request:
     branches: [main]
@@ -48,6 +53,11 @@ on:
       - .github/workflows/measurement.yml
       - .github/workflows/ci.yml
       - tests/test_ci_concurrency.py
+      - nomorals/tools/gate_attribution.py
+      - tests/test_gate_attribution.py
+      - docs/gate-debt.json
+      - .github/workflows/gate-attribution.yml
+      - .github/workflows/shared-gate-attribution.yml
       - .github/workflows/shared-measurement.yml
 
 permissions:
