@@ -255,3 +255,28 @@ report POST-only and re-derives envelopes from the watch
 receipt and policy. Fixture is never live, ack/watch is
 never fixed, receipt-only, no external send claimed.
 Counts delta-derived (+14 tests), CI-unproven.
+
+## Delivery audit + audit-watch over PR792 receipts (stacked on #792)
+
+Gallery delivery audit+audit-watch+verify (stacked on #792): delivery audit + audit-watch + verify over PR792 summary-only delivery outputs/receipts on world_render closing delivery -> delivery-audit -> audit-watch, sent vs plan-only recounted, present-or-null totals never zero-filled, envelope dedupe/cooldown delivery keys re-derived mismatch critical, duplicate delivery keys counted, plan-only-with-sender-hash flagged, summary-only/plan-only/delivery-claim mismatches and forged dirty-advisory gate flagged (dirty advisory never a gate), forged deployed/published/external/fixed claims critical, sealed zero thresholds, deployed/published/external_send_claimed/fixed_claimed always false, hash recount, closed findings/events, secret/path refusal by code only never echoed, caps refuse named never clamp, audit/audit-watch/verify GET pure-read payloads POST-only, delivery POST-only GET 405, fixture!=live ack/watch!=fixed, receipt-only no external send claimed, unkeyed sha256 consistency not authenticity; census unchanged 1188/83, counts delta-derived (+14 tests) CI-unproven, ceilings never raised. Duplicate gallery chain: PR159 duplicate vs PR162 canonical, team call preserved, PR159/PR162 untouched, do not close/reconcile.
+
+The audit layer recounts sent vs plan-only outcomes from
+PR792 summary-only delivery reports, re-derives envelope
+dedupe/cooldown delivery keys, counts duplicate keys, and
+keeps present-or-null totals null when envelopes, outcomes
+or receipts are absent (never zero-filled; dead-letter
+delta unknown when either side is null). Summary-only,
+plan-only and delivery-claim mismatches are flagged, a
+forged dirty-advisory gate is critical (a dirty snapshot
+is advisory only and never gates), and forged deployed,
+published, external-send or fixed claims are critical;
+every audit/watch/verify output carries deployed=false,
+published=false, external_send_claimed=false and
+fixed_claimed=false. Audit-watch is receipt-only with
+sealed thresholds (zero thresholds valid, sealed by spec
+hash), closed events, and verify re-derives. Audit,
+audit-watch and verify are GET pure-read with payloads
+POST-only; delivery stays POST-only GET 405. Fixture is
+never live, ack/watch is never fixed, receipt-only, no
+external send claimed. Counts delta-derived (+14 tests),
+CI-unproven, ceilings never raised.
