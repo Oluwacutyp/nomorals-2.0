@@ -193,7 +193,10 @@ class FSRS:
                now: float | None = None) -> FSRSCardState:
         """Apply one review. Mutates and returns ``state``."""
         now = time.time() if now is None else now
-        g = max(1, min(4, int(grade)))
+        if isinstance(grade, bool) or not isinstance(grade, int) \
+                or not 1 <= grade <= 4:
+            raise ValueError("grade must be a whole number 1-4")
+        g = grade
         w = self.w
         if state.reps == 0:
             state.difficulty = self.initial_difficulty(g)

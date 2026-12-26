@@ -938,7 +938,8 @@ def waec_grade(pct: float) -> str:
     below the next threshold (74.5 is B2, not the old gap-fallthrough
     F9); out-of-range clamps; NaN is F9 (no evidence of attainment)."""
     import math as _math
-    if pct is None or not _math.isfinite(pct):
+    if pct is None or isinstance(pct, bool) or not isinstance(
+            pct, (int, float)) or not _math.isfinite(pct):
         return "F9"
     pct = max(0.0, min(100.0, float(pct)))
     for grade, lo, _hi in WAEC_GRADES:
