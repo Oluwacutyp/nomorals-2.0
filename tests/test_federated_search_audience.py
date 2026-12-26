@@ -9,7 +9,8 @@ private stores and ignored ``context_scope``.
 These tests pin: private sources excluded + named skipped for
 restricted audiences (never probed/searched), owner DM unchanged,
 handler audience truth (owner+DM only), and the tool's
-MEM_READ capability + scope enforcement. Offline fakes only.
+MEM_READ capability + scope enforcement, plus the ``retrieve``
+sibling (books/wisdom corpora, same scope rule). Offline fakes only.
 """
 from __future__ import annotations
 
@@ -276,4 +277,86 @@ def test_tool_owner_dm_scope_private():
                           "allow_cross_chat": True}})
     out, seen, _ = _run_tool(context, sources="memory")
     assert seen["audience"] == "private"
+    assert "restricted" not in out
+
+
+# ── retrieve sibling leg ─────────────────────────────────────────
+
+def _retrieve_tool(context):
+    from nomorals.tools.federated_search import register
+    reg = _FakeRegistry(context)
+    register(reg)
+    return reg.tools["retrieve"]
+
+
+def _run_retrieve(context):
+    fn, capability = _retrieve_tool(context)
+    built = {"books": 0, "wisdom": 0}
+
+    def fake_library(ctx):
+        built["books"] += 1
+        return object()
+
+    def fake_corpus(ctx):
+        built["wisdom"] += 1
+        return object()
+
+    hit = SimpleNamespace(to_dict=lambda: {"text": CANARY})
+
+    class FakeSpine:
+        def search(self, query, corpora, **kw):
+            return [hit]
+
+    with patch("nomorals.books.library.Library", fake_library), \
+            patch("nomorals.wisdom.corpus.CanonCorpus", fake_corpus), \
+            patch("nomorals.retrieval.spine.RetrievalSpine",
+                  FakeSpine), \
+            patch("nomorals.retrieval.spine.adapt_library",
+                  lambda lib: lib), \
+            patch("nomorals.retrieval.spine.adapt_corpus",
+                  lambda cor: cor):
+        out = fn("steering")
+    return out, built, capability
+
+
+def test_retrieve_capability_is_mem_read():
+    _, capability = _retrieve_tool(SimpleNamespace(loop_ctx={}))
+    assert capability == Capability.MEM_READ
+
+
+def test_retrieve_restricted_scope_refused_corpora_untouched():
+    context = SimpleNamespace(loop_ctx={
+        "context_scope": {"chat_key": "telegram:-100",
+                          "restricted": True,
+                          "allow_cross_chat": False}})
+    out, built, _ = _run_retrieve(context)
+    assert out["ok"] is False
+    assert out["code"] == "audience_restricted"
+    assert out["restricted"] is True
+    assert out["hits"] == []
+    assert CANARY not in str(out)
+    # Refused before construction: neither corpus probed.
+    assert built == {"books": 0, "wisdom": 0}
+    assert any("audience_restricted" in n for n in out["notes"])
+
+
+def test_retrieve_absent_and_malformed_scope_refused():
+    for context in (SimpleNamespace(),
+                    SimpleNamespace(loop_ctx={}),
+                    SimpleNamespace(loop_ctx={"context_scope": "dm"}),
+                    SimpleNamespace(loop_ctx="not-a-dict")):
+        out, built, _ = _run_retrieve(context)
+        assert out["ok"] is False
+        assert out["code"] == "audience_restricted"
+        assert built == {"books": 0, "wisdom": 0}
+
+
+def test_retrieve_owner_dm_scope_private_unchanged():
+    context = SimpleNamespace(loop_ctx={
+        "context_scope": {"chat_key": "telegram:42",
+                          "restricted": False,
+                          "allow_cross_chat": True}})
+    out, built, _ = _run_retrieve(context)
+    assert built == {"books": 1, "wisdom": 1}
+    assert out["hits"] == [{"text": CANARY}]
     assert "restricted" not in out
