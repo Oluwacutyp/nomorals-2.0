@@ -1748,6 +1748,11 @@ class DepartmentHub:
             self.guilds = self._standalone_guilds(ov)
             self.seasonal = self._standalone_seasonal(ov)
         self.empire = self._standalone_empire(ov)
+        # Wave 282: bind Treasury Card readers onto the arena
+        # so the core wallet command aggregates departments
+        # whenever the hub exists in this process.
+        arena.treasury_readers_factory = \
+            lambda now=None: self.treasury_readers(now=now)
         # Dice table composes the one casino (house, limits,
         # RNG epoch, receipts) whichever path built it.
         self.dice = ov.get("dice") or DiceTable(self.casino)
@@ -2645,6 +2650,30 @@ class DepartmentHub:
                             + ") — the action itself stands; "
                               "retrying the command heals it.")
         return out
+
+    # ── Treasury Card aggregation (wave 282) ───────────────────
+    def treasury_readers(self, *, now=None):
+        """Department readers for the Treasury Card net-worth
+        aggregation: land plots, vault safe/offshore, empire
+        till/safe/garage/tax-due.  Each read is tenant+member
+        bound by its own department; failures are named
+        unavailable by the aggregator, never zeroed."""
+        return {
+            "land": lambda t, m: self.land.myplots(t, m, now=now),
+            "vaults": lambda t, m: self.vaults.balances(
+                t, m, now=now),
+            "empire": lambda t, m: self.empire.treasury_read(t, m),
+        }
+
+    def treasury_card(self, tenant, member, *, now=None,
+                      display_name=""):
+        """Aggregated living-economy Treasury Card packet:
+        core wallet/bank/markets/property plus land, vaults
+        and empire, one honest net worth, deep doors in the
+        text.  Read-only."""
+        return self.arena.treasury_packet(
+            tenant, member, now=now, display_name=display_name,
+            readers=self.treasury_readers(now=now))
 
     # ── dispatch ───────────────────────────────────────────────
     def dispatch(self, command, tenant, member, args=None, *,

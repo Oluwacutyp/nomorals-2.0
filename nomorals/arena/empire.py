@@ -410,6 +410,33 @@ class EmpireWorld:
                 "tax_due": m["tax_due"], "pass": m["pass"],
                 "rank": m["rank"], "xp": m["xp"]}
 
+    def treasury_read(self, tenant: str, member: str
+                      ) -> dict[str, Any]:
+        """Wave-282 Treasury Card read: pending till, safe,
+        tax due, diamonds and luxury-garage value/upkeep
+        estimate (disclosed estimate, never a hidden charge).
+        Read-only; unknown vehicle = named corrupt error."""
+        out = dict(self.balance(tenant, member))
+        t = self._tenant(tenant)
+        m = self._member(t, member)
+        vehicle = str(m.get("vehicle") or "")
+        if vehicle and vehicle not in VEHICLES:
+            raise EmpireError(
+                f"empire garage corrupt: unknown vehicle "
+                f"{vehicle!r}; kept, read refused")
+        spec = VEHICLES.get(vehicle) or {}
+        level = int(m.get("vehicle_level") or 0)
+        value = int(spec.get("price") or 0) * (1 + level)
+        out.update({
+            "garage_value": value,
+            "garage_upkeep_per_day": int(value * 0.001),
+            "garage_detail": (
+                f"{spec.get('label')} lvl {level} · upkeep est "
+                f"{int(value * 0.001):,}/day" if vehicle
+                else "no vehicle yet — say empire garage"),
+            "vehicle": vehicle, "vehicle_level": level})
+        return out
+
     # -- work / tax / transport / garage / promotion / quest ------
     def work(self, tenant: str, member: str, *, name: str = "",
              op_id: str = "", now: float | None = None,
