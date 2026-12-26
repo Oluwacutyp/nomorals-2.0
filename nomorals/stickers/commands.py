@@ -66,7 +66,9 @@ def parse_command(text: str, config: StickerConfig | None = None) -> CommandResu
     """Parse one command line.  ``ok=False, intent=None`` for unknown
     commands and validation failures; reply text is user-facing."""
     config = config or StickerConfig()
-    m = _PREFIX_RE.match((text or "").strip())
+    if not isinstance(text, str):
+        return CommandResult(False, None, "sticker command must be text")
+    m = _PREFIX_RE.match(text.strip())
     if not m:
         return CommandResult(False, None, "")
     word, rest = m.group(1).lower(), m.group(2).strip()

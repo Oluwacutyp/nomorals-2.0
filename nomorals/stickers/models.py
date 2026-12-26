@@ -35,7 +35,7 @@ class QuotaExceededError(StickerError):
         self.current = current
         self.attempted = attempted
         super().__init__(
-            f"collection {scope!r} quota exceeded: {limit_kind} "
+            f"collection quota exceeded: {limit_kind} "
             f"current={current} attempted={attempted} limit={limit}; "
             "nothing was evicted or saved")
 
@@ -100,14 +100,27 @@ class Principal:
     kind: PrincipalKind
     id: str
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, PrincipalKind):
+            raise StickerError("principal kind must be a PrincipalKind")
+        if not isinstance(self.id, str) or not self.id.strip() \
+                or len(self.id) > 256 or any(
+                    c in self.id for c in "\x00/\\ \t\r\n"):
+            raise StickerError("principal id is not valid")
+
     @property
     def scope(self) -> str:
         return f"{self.kind.value}:{self.id}"
 
     @classmethod
     def parse(cls, scope: str) -> "Principal":
+        if not isinstance(scope, str) or ":" not in scope:
+            raise StickerError("principal scope is not valid")
         kind, _, ident = scope.partition(":")
-        return cls(PrincipalKind(kind), ident)
+        try:
+            return cls(PrincipalKind(kind), ident)
+        except ValueError:
+            raise StickerError("principal scope is not valid") from None
 
 
 @dataclass(frozen=True)
@@ -117,6 +130,15 @@ class Actor:
     id: str  # normalized user JID/LID
     role: Role = Role.MEMBER
     is_system_owner: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip() \
+                or len(self.id) > 256:
+            raise StickerError("actor id is not valid")
+        if not isinstance(self.role, Role):
+            raise StickerError("actor role must be a Role")
+        if not isinstance(self.is_system_owner, bool):
+            raise StickerError("is_system_owner must be a boolean")
 
 
 @dataclass
@@ -142,12 +164,23 @@ class StickerConfig:
     max_step_attempts: int = 4
 
     def __post_init__(self) -> None:
-        if self.max_sequence < 1:
-            raise ValueError("max_sequence must be >= 1")
+        for name in ("max_sequence", "max_items_per_collection",
+                     "max_bytes_per_collection", "max_blob_bytes",
+                     "max_step_attempts"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) \
+                    or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        for name in ("min_send_interval_s", "backoff_base_s",
+                     "backoff_max_s"):
+            value = getattr(self, name)
+            if isinstance(value, bool) \
+                    or not isinstance(value, (int, float)) \
+                    or value != value or value in (float("inf"),) \
+                    or value < 0:
+                raise ValueError(f"{name} must be a finite number >= 0")
         if self.on_cap_exceed not in ("reject", "clamp"):
             raise ValueError("on_cap_exceed must be 'reject' or 'clamp'")
-        if self.max_items_per_collection < 1 or self.max_bytes_per_collection < 1:
-            raise ValueError("collection quotas must be positive")
 
 
 @dataclass(frozen=True)
@@ -189,16 +222,28 @@ class SourceAnnotation:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any] | None) -> "SourceAnnotation":
-        if not d:
+        if d is None:
             return cls()
+        if not isinstance(d, dict):
+            raise StickerError("source annotation is damaged")
+        if not isinstance(d.get("from_me", False), bool):
+            raise StickerError("source annotation is damaged")
+        for name in ("remote_jid", "message_id", "participant",
+                     "channel_jid", "channel_name"):
+            if d.get(name) is not None and not isinstance(d.get(name), str):
+                raise StickerError("source annotation is damaged")
+        try:
+            surface = SurfaceKind(d.get("surface", "unknown"))
+        except ValueError:
+            raise StickerError("source annotation is damaged") from None
         return cls(
-            surface=SurfaceKind(d.get("surface", "unknown")),
+            surface=surface,
             remote_jid=d.get("remote_jid"),
             message_id=d.get("message_id"),
             participant=d.get("participant"),
             channel_jid=d.get("channel_jid"),
             channel_name=d.get("channel_name"),
-            from_me=bool(d.get("from_me", False)),
+            from_me=d.get("from_me", False),
         )
 
 
@@ -237,7 +282,12 @@ def new_id(prefix: str) -> str:
 
 
 def default_home() -> Path:
-    """NM_HOME-style home dir (env override, else ~/.nomorals)."""
+    """NM_HOME-style home dir (env override, else ~/.nomorals).
+
+    A blank NM_HOME/NOMORALS_HOME seam never means the cwd."""
     import os
 
-    return Path(os.environ.get("NM_HOME") or Path.home() / ".nomorals")
+    raw = ((os.environ.get("NM_HOME") or "").strip()
+           or (os.environ.get("NOMORALS_HOME") or "").strip()
+           or "~/.nomorals")
+    return Path(raw).expanduser()

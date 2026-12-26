@@ -107,10 +107,20 @@ class StickerDepartment:
         target = parse_target(target_value, identity=self.identity,
                               channel_codes=self.channel_codes,
                               context=context)
+        if isinstance(count, bool) or not isinstance(count, int) \
+                or count < 1:
+            raise StickerError("sequence count must be >= 1")
+        if emojis is not None and (isinstance(emojis, (str, bytes))
+                or any(not isinstance(e, str) or not e.strip()
+                       for e in emojis)):
+            raise StickerError("emojis must be a list of non-empty strings")
+        for label, value in (("pack", pack), ("name", name)):
+            if value is not None and not isinstance(value, str):
+                raise StickerError(f"{label} must be a string")
         if not target.resolved:
             raise StickerError(
-                f"channel code {target.channel_code!r} is not mapped to a "
-                "newsletter JID; cannot react without guessing")
+                "channel code is not mapped to a newsletter JID; "
+                "cannot react without guessing")
         tenant = principal or self.principal_for(
             target.surface, target.remote_jid, actor)
         if emojis:
@@ -122,9 +132,8 @@ class StickerDepartment:
                 stickers = [self.store.find(tenant, name)]
             if not stickers:
                 raise StickerError(
-                    f"no stickers in {tenant.scope}"
-                    + (f" pack {pack!r}" if pack else "")
-                    + "; save one first (setsticker)")
+                    "no stickers in this collection; save one first "
+                    "(setsticker)")
             selection = [{"kind": "sticker", "sticker_id": s.id}
                          for s in stickers]
 
@@ -169,6 +178,13 @@ class StickerDepartment:
                        ) -> dict[str, Any]:
         """Parse + execute one command.  Returns {ok, reply, ...};
         only declared actions can execute."""
+        if quoted_media is not None and not isinstance(
+                quoted_media, (bytes, bytearray)):
+            return {"ok": False, "intent": None,
+                    "reply": "⛔ quoted media must be bytes"}
+        if quoted_key is not None and not isinstance(quoted_key, Mapping):
+            return {"ok": False, "intent": None,
+                    "reply": "⛔ quoted key must be an object"}
         parsed = parse_command(text, self.config)
         if not parsed.ok or parsed.intent is None:
             return {"ok": False, "reply": parsed.reply, "intent": None}

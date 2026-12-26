@@ -20,10 +20,13 @@ ASSOCIATION_TYPE_STICKER_REACTION = 11
 def build_sticker_reaction_payload(target: Target, sticker: Sticker,
                                    data: bytes) -> dict[str, Any]:
     """Envelope for reacting to ``target`` with a saved sticker."""
+    if not isinstance(data, (bytes, bytearray)):
+        raise StickerError("sticker data must be bytes")
+    data = bytes(data)
     if not target.resolved:
         raise StickerError(
-            f"target unresolved (channel code {target.channel_code!r} has "
-            "no known newsletter JID); refusing to guess a destination")
+            "target unresolved (channel code has no known newsletter "
+            "JID); refusing to guess a destination")
     if not target.message_id:
         raise StickerError("sticker reaction needs a parent message id")
     digest = hashlib.sha256(data).digest()
@@ -59,11 +62,10 @@ def build_sticker_reaction_payload(target: Target, sticker: Sticker,
 def build_emoji_reaction_payload(target: Target, emoji: str) -> dict[str, Any]:
     """Classic emoji reaction payload for the same target shape."""
     if not target.resolved:
-        raise StickerError(
-            f"target unresolved (channel code {target.channel_code!r})")
+        raise StickerError("target unresolved (channel code unmapped)")
     if not target.message_id:
         raise StickerError("emoji reaction needs a parent message id")
-    if not emoji:
+    if not isinstance(emoji, str) or not emoji.strip():
         raise StickerError("emoji reaction needs an emoji")
     return {
         "remoteJid": target.remote_jid,

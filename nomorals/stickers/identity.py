@@ -36,9 +36,9 @@ def normalize_jid(value: str | None) -> str | None:
     """Canonical JID: strip device suffix, lowercase domain, map the
     legacy ``c.us`` domain to ``s.whatsapp.net``.  Bare phone numbers
     become user JIDs.  Returns None for unparseable input."""
-    if not value:
+    if not isinstance(value, str) or not value.strip():
         return None
-    text = str(value).strip()
+    text = value.strip()
     m = _JID_RE.match(text)
     if m:
         user, _device, domain = m.groups()
@@ -78,6 +78,8 @@ class IdentityMap:
     """
 
     def __init__(self, pairs: Mapping[str, str] | None = None) -> None:
+        if pairs is not None and not isinstance(pairs, Mapping):
+            raise StickerError("identity pairs must be a mapping")
         self._lid_to_pn: dict[str, str] = {}
         for lid, pn in (pairs or {}).items():
             self.learn(lid, pn)
@@ -127,6 +129,10 @@ def resolve_sender(key: Mapping[str, Any], *, self_ids: Any = (),
     context flags (verifiedBizName / isBusiness), since business
     numbers share the user JID domain.
     """
+    if not isinstance(key, Mapping):
+        raise StickerError("message key must be an object")
+    if context is not None and not isinstance(context, Mapping):
+        raise StickerError("message context must be an object")
     identity = identity or IdentityMap()
     identity.learn_from_key(key)
     ctx = context or {}
@@ -134,11 +140,16 @@ def resolve_sender(key: Mapping[str, Any], *, self_ids: Any = (),
     participant = identity.canonical(key.get("participant"))
     surface = surface_of_jid(remote)
     if surface is SurfaceKind.DM and (
-            ctx.get("isBusiness") or ctx.get("verifiedBizName")
-            or key.get("isBusiness")):
+            ctx.get("isBusiness") is True
+            or (isinstance(ctx.get("verifiedBizName"), str)
+                and ctx["verifiedBizName"].strip())
+            or key.get("isBusiness") is True):
         surface = SurfaceKind.BUSINESS
+    if isinstance(self_ids, (str, bytes)):
+        self_ids = (self_ids,)
     self_set = {identity.canonical(s) for s in self_ids if s}
-    flag = bool(key.get("fromMe"))
+    self_set.discard(None)
+    flag = key.get("fromMe") is True
     author = participant or remote
     if flag and participant and self_set and participant not in self_set:
         # Inconsistent key: flag says us, participant says someone else.
@@ -150,15 +161,19 @@ def resolve_sender(key: Mapping[str, Any], *, self_ids: Any = (),
     sender = (next(iter(self_set), author) if from_me and self_set else author)
     if surface in (SurfaceKind.DM, SurfaceKind.BUSINESS) and not from_me:
         sender = remote
+    msg_id = key.get("id") if isinstance(key.get("id"), str) else None
+    channel_name = next(
+        (ctx[k] for k in ("channelName", "newsletterName")
+         if isinstance(ctx.get(k), str) and ctx[k].strip()), None)
     annotation = SourceAnnotation(
         surface=surface, remote_jid=remote,
-        message_id=key.get("id"), participant=participant,
+        message_id=msg_id, participant=participant,
         channel_jid=remote if surface is SurfaceKind.CHANNEL else None,
-        channel_name=ctx.get("channelName") or ctx.get("newsletterName"),
+        channel_name=channel_name,
         from_me=from_me)
     return ResolvedSender(surface=surface, remote_jid=remote,
                           sender_jid=sender, from_me=from_me,
-                          is_self=from_me, message_id=key.get("id"),
+                          is_self=from_me, message_id=msg_id,
                           annotation=annotation)
 
 
@@ -221,19 +236,22 @@ def parse_target(value: Any, *, identity: IdentityMap | None = None,
         key = value.get("key") if isinstance(value.get("key"), Mapping) else value
         resolved = resolve_sender(key, identity=identity, context=context)
         if not resolved.remote_jid:
-            raise StickerError(f"quoted message key has no remoteJid: {dict(key)!r}")
+            raise StickerError("quoted message key has no remoteJid")
         return Target(surface=resolved.surface, remote_jid=resolved.remote_jid,
                       message_id=resolved.message_id,
                       participant=normalize_jid(key.get("participant")),
                       from_me=resolved.from_me, raw=json.dumps(dict(key)),
                       annotation=resolved.annotation)
-    text = str(value).strip()
+    if not isinstance(value, str) or not value.strip():
+        raise StickerError("unparseable target")
+    text = value.strip()
     if text.startswith("{"):
         try:
             return parse_target(json.loads(text), identity=identity,
                                 channel_codes=channel_codes, context=context)
-        except (json.JSONDecodeError, StickerError) as exc:
-            raise StickerError(f"unparseable quoted message key: {exc}") from exc
+        except (json.JSONDecodeError, StickerError):
+            raise StickerError(
+                "unparseable quoted message key") from None
     m = _CHANNEL_URL_RE.match(text)
     if m:
         code, msg_id = m.groups()
@@ -241,12 +259,14 @@ def parse_target(value: Any, *, identity: IdentityMap | None = None,
         annotation = SourceAnnotation(
             surface=SurfaceKind.CHANNEL, remote_jid=jid,
             message_id=msg_id, channel_jid=jid,
-            channel_name=(context or {}).get("channelName"))
+            channel_name=(context or {}).get("channelName")
+            if isinstance((context or {}).get("channelName"), str)
+            else None)
         return Target(surface=SurfaceKind.CHANNEL, remote_jid=jid,
                       message_id=msg_id, channel_code=code, raw=text,
                       annotation=annotation)
     if urlparse(text).scheme in ("http", "https"):
-        raise StickerError(f"unsupported target URL: {text!r}")
+        raise StickerError("unsupported target URL")
     for sep in ("#", "/"):
         if sep in text:
             jid_part, _, msg_id = text.partition(sep)
@@ -266,4 +286,4 @@ def parse_target(value: Any, *, identity: IdentityMap | None = None,
                       annotation=SourceAnnotation(
                           surface=surface, remote_jid=jid,
                           channel_jid=jid if surface is SurfaceKind.CHANNEL else None))
-    raise StickerError(f"unparseable target: {text!r}")
+    raise StickerError("unparseable target")

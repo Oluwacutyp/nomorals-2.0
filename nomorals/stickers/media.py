@@ -67,13 +67,19 @@ def _lottie_obj(obj: object) -> MediaMeta | None:
     if not {"v", "fr", "ip", "op", "layers"} <= obj.keys():
         return None
     try:
+        if any(isinstance(obj[k], bool) for k in ("fr", "ip", "op")):
+            return None
         fr, ip, op = float(obj["fr"]), float(obj["ip"]), float(obj["op"])
+        if fr <= 0 or op < ip:
+            return None
     except (TypeError, ValueError):
         return None
     frames = int(op - ip)
     return _meta("lottie", animated=frames > 1,
-                 width=obj.get("w") if isinstance(obj.get("w"), int) else None,
-                 height=obj.get("h") if isinstance(obj.get("h"), int) else None,
+                 width=obj.get("w") if isinstance(obj.get("w"), int)
+                 and not isinstance(obj.get("w"), bool) else None,
+                 height=obj.get("h") if isinstance(obj.get("h"), int)
+                 and not isinstance(obj.get("h"), bool) else None,
                  frame_rate=fr, frame_count=frames,
                  duration_s=(frames / fr if fr else None))
 
@@ -81,6 +87,9 @@ def _lottie_obj(obj: object) -> MediaMeta | None:
 def sniff(data: bytes) -> MediaMeta:
     """Best-effort metadata; unknown bytes are stored as ``unknown``
     rather than rejected -- the department stores what users save."""
+    if not isinstance(data, (bytes, bytearray)):
+        raise TypeError("sniff needs bytes")
+    data = bytes(data)
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return _webp(data)
     if data.startswith(b"\x89PNG\r\n\x1a\n"):

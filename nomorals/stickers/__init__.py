@@ -23,6 +23,8 @@ from .models import (Actor, CapExceededError, MediaMeta,
                      QuotaExceededError, Role, SourceAnnotation, Sticker,
                      StickerConfig, StickerError, SurfaceKind,
                      TargetBusyError, TransportError)
+from .query import (STICKERS_QUERY_ACTIONS, format_stickers_query,
+                    stickers_is_write, stickers_query)
 from .payload import (ASSOCIATION_TYPE_STICKER_REACTION,
                       build_emoji_reaction_payload,
                       build_sticker_reaction_payload)
@@ -40,9 +42,11 @@ __all__ = [
     "QuotaExceededError", "ResolvedSender", "Role", "SequenceEngine",
     "SequenceResult", "SourceAnnotation", "Sticker", "StickerConfig",
     "StickerDepartment", "StickerError", "StickerStore",
-    "StickerTransport", "SurfaceKind", "SystemClock", "Target",
+    "STICKERS_QUERY_ACTIONS", "StickerTransport", "SurfaceKind",
+    "SystemClock", "Target",
     "TargetBusyError", "TransportError", "build_emoji_reaction_payload",
     "build_sticker_reaction_payload", "cycling_plan", "is_lid",
     "normalize_jid", "parse_command", "parse_target", "resolve_sender",
-    "sniff", "surface_of_jid",
+    "format_stickers_query", "sniff", "stickers_is_write",
+    "stickers_query", "surface_of_jid",
 ]

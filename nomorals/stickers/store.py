@@ -56,16 +56,24 @@ DEFAULT_PACK = "default"
 
 
 def normalize_pack(name: str | None) -> str:
+    if name is not None and not isinstance(name, str):
+        raise StickerError("pack name must be a string")
     pack = (name or DEFAULT_PACK).strip().lower().replace(" ", "-")
-    if not pack or len(pack) > 64:
-        raise StickerError(f"invalid pack name: {name!r}")
+    if not pack or len(pack) > 64 or any(
+            c in pack for c in "\x00/\\") or ".." in pack:
+        raise StickerError("invalid pack name")
     return pack
 
 
 def normalize_tags(tags: Iterable[str] | None) -> tuple[str, ...]:
+    if tags is not None and (isinstance(tags, (str, bytes))
+            or not isinstance(tags, Iterable)):
+        raise StickerError("tags must be a list of strings")
     out: list[str] = []
     for tag in tags or ():
-        clean = str(tag).strip().lower().lstrip("#")
+        if not isinstance(tag, str):
+            raise StickerError("tags must be a list of strings")
+        clean = tag.strip().lower().lstrip("#")
         if clean and clean not in out:
             out.append(clean)
     return tuple(out[:32])
@@ -89,6 +97,11 @@ class AuditLog:
 
     def entries(self, *, event: str | None = None,
                 limit: int = 200) -> list[dict[str, Any]]:
+        if event is not None and not isinstance(event, str):
+            raise StickerError("audit event must be a string")
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1:
+            raise StickerError("audit limit must be a positive integer")
         with self._lock:
             if event:
                 rows = self._conn.execute(
@@ -123,12 +136,15 @@ class StickerStore:
 
     # -- blobs ------------------------------------------------------
     def blob_path(self, sha256: str) -> Path:
+        if not isinstance(sha256, str) or len(sha256) != 64 or any(
+                c not in "0123456789abcdef" for c in sha256):
+            raise StickerError("blob reference is not valid")
         return self.blob_dir / sha256[:2] / sha256
 
     def read_blob(self, sha256: str) -> bytes:
         path = self.blob_path(sha256)
         if not path.exists():
-            raise NotFoundError(f"blob {sha256} missing from store")
+            raise NotFoundError("blob missing from store")
         return path.read_bytes()
 
     def _write_blob(self, sha256: str, data: bytes) -> None:
@@ -153,7 +169,7 @@ class StickerStore:
             if actor.id == principal.id:
                 return
             raise PermissionDeniedError(
-                f"{actor.id} may not {action} in {principal.scope}")
+                f"actor may not {action} in this collection")
         # group / channel tenant
         if action in ("save", "list", "react"):
             return  # any member of the surface
@@ -161,14 +177,18 @@ class StickerStore:
                                    or (saved_by and actor.id == saved_by)):
             return
         raise PermissionDeniedError(
-            f"{actor.id} (role={actor.role.value}) may not {action} "
-            f"in {principal.scope}")
+            f"actor may not {action} in this collection")
 
     # -- CRUD ---------------------------------------------------------
     def save(self, principal: Principal, actor: Actor, data: bytes, *,
              name: str = "", pack: str | None = None,
              tags: Iterable[str] | None = None,
              source: SourceAnnotation | None = None) -> Sticker:
+        if not isinstance(data, (bytes, bytearray)):
+            raise StickerError("sticker data must be bytes")
+        data = bytes(data)
+        if not isinstance(name, str):
+            raise StickerError("sticker name must be a string")
         if not data:
             raise StickerError("cannot save an empty sticker")
         if len(data) > self.config.max_blob_bytes:
@@ -236,25 +256,48 @@ class StickerStore:
                 f"SELECT {self._COLS} FROM stickers WHERE scope=? AND id=?",
                 (principal.scope, sticker_id)).fetchone()
         if row is None:
-            raise NotFoundError(f"sticker {sticker_id} not in {principal.scope}")
+            raise NotFoundError("sticker not found in this collection")
         return self._row_to_sticker(row)
 
     def find(self, principal: Principal, ref: str) -> Sticker:
-        """Resolve by id, exact name, or sha256 prefix within scope."""
+        """Resolve by id, exact name, or sha256 prefix within scope.
+
+        An exact id wins; a name/prefix matching several stickers is
+        named ambiguous, never silently the first. LIKE wildcards in
+        the ref are literal, not a match-everything pattern."""
+        if not isinstance(ref, str) or not ref.strip() or len(ref) > 128:
+            raise StickerError("sticker ref is not valid")
+        ref = ref.strip()
+        escaped = (ref.lower().replace("\\", "\\\\")
+                   .replace("%", "\\%").replace("_", "\\_"))
         with self._lock:
-            row = self._conn.execute(
+            rows = self._conn.execute(
                 f"SELECT {self._COLS} FROM stickers WHERE scope=? AND"
-                " (id=? OR name=? OR sha256 LIKE ?) ORDER BY created_at"
-                " LIMIT 1",
-                (principal.scope, ref, ref, ref.lower() + "%")).fetchone()
-        if row is None:
-            raise NotFoundError(f"no sticker {ref!r} in {principal.scope}")
-        return self._row_to_sticker(row)
+                " (id=? OR name=? OR sha256 LIKE ? ESCAPE '\\')"
+                " ORDER BY created_at",
+                (principal.scope, ref, ref, escaped + "%")).fetchall()
+        if not rows:
+            raise NotFoundError("sticker not found in this collection")
+        exact = [r for r in rows if r[0] == ref]
+        if exact:
+            return self._row_to_sticker(exact[0])
+        if len(rows) > 1:
+            raise StickerError(
+                "sticker ref is ambiguous; use the sticker id")
+        return self._row_to_sticker(rows[0])
 
     def list(self, principal: Principal, actor: Actor, *,
              pack: str | None = None, query: str | None = None,
              tag: str | None = None, animated: bool | None = None,
              limit: int = 200) -> list[Sticker]:
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1:
+            raise StickerError("limit must be a positive integer")
+        if animated is not None and not isinstance(animated, bool):
+            raise StickerError("animated must be a boolean")
+        for label, value in (("query", query), ("tag", tag)):
+            if value is not None and not isinstance(value, str):
+                raise StickerError(f"{label} must be a string")
         self._authorize(principal, actor, "list")
         sql = f"SELECT {self._COLS} FROM stickers WHERE scope=?"
         params: list[Any] = [principal.scope]

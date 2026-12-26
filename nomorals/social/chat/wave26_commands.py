@@ -231,8 +231,11 @@ class Wave26Services:
                  stickers: Any = None, themes: Any = None,
                  audiosticker: Any = None, birthdays: Any = None,
                  richmsg: Any = None) -> None:
-        self.home = Path(home) if home is not None else Path(
-            os.environ.get("NM_HOME") or Path.home() / ".nomorals")
+        self.home = Path(home).expanduser() if home is not None \
+            and str(home).strip() else Path(
+            (os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip()
+            or "~/.nomorals").expanduser()
         self.live = live
         self._stickers = stickers
         self._themes = themes
@@ -316,8 +319,11 @@ _SERVICES_LOCK = threading.Lock()
 def default_services(home: str | Path | None = None) -> Wave26Services:
     """Process-wide services per home (departments hold sqlite
     stores; one instance per home, built on first use)."""
-    key = str(Path(home).expanduser()) if home is not None else str(
-        Path(os.environ.get("NM_HOME") or Path.home() / ".nomorals"))
+    key = str(Path(home).expanduser()) if home is not None \
+        and str(home).strip() else str(Path(
+            (os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip()
+            or "~/.nomorals").expanduser())
     with _SERVICES_LOCK:
         svc = _SERVICES.get(key)
         if svc is None:
@@ -386,7 +392,14 @@ def _dispatch_stickers(kind: str, tail: str, ctx: CommandContext,
     from ...stickers.models import Actor
 
     text = f"/{kind} {tail}".strip()
-    parsed = parse_command(text, services.stickers.config)
+    # Parse before building the department: an unknown/garbage sticker
+    # command creates no store on disk.
+    if services._stickers is not None:
+        config = services.stickers.config
+    else:
+        from ...stickers.models import StickerConfig
+        config = StickerConfig()
+    parsed = parse_command(text, config)
     if not parsed.ok or parsed.intent is None:
         action = DECLARED_ACTIONS[kind][0]
         pending = None

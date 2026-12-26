@@ -105,10 +105,16 @@ def cycling_plan(selection: Sequence[Any], count: int, *,
                  ) -> list[Any]:
     """Round-robin selection for ``count`` steps.  With a seed, cycles
     are shuffled bags (each item once per bag, deterministic)."""
-    if not selection:
+    if isinstance(selection, (str, bytes)) or not selection:
         raise StickerError("sequence selection is empty")
-    if count < 1:
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
         raise StickerError("sequence count must be >= 1")
+    if isinstance(start_offset, bool) \
+            or not isinstance(start_offset, int):
+        raise StickerError("start_offset must be an integer")
+    if shuffle_seed is not None and (isinstance(shuffle_seed, bool)
+            or not isinstance(shuffle_seed, int)):
+        raise StickerError("shuffle_seed must be an integer")
     items = list(selection)
     if shuffle_seed is None:
         offset = start_offset % len(items)
@@ -165,7 +171,8 @@ class SequenceEngine:
     def check_cap(self, count: int) -> tuple[int, bool]:
         """(effective_count, capped).  Raises in reject mode.  Called by
         the engine on every path and by the command parser up front."""
-        if count < 1:
+        if isinstance(count, bool) or not isinstance(count, int) \
+                or count < 1:
             raise StickerError("sequence count must be >= 1")
         if count <= self.config.max_sequence:
             return count, False
@@ -178,6 +185,13 @@ class SequenceEngine:
                idempotency_key: str | None = None,
                shuffle_seed: int | None = None) -> SequenceResult:
         """Persist plan + steps durably before any send happens."""
+        if isinstance(selection, (str, bytes)) or not selection:
+            raise StickerError("sequence selection is empty")
+        if idempotency_key is not None and (
+                not isinstance(idempotency_key, str)
+                or not idempotency_key.strip()
+                or len(idempotency_key) > 128):
+            raise StickerError("idempotency_key is not valid")
         effective, capped = self.check_cap(count)
         plan = cycling_plan(selection, effective, shuffle_seed=shuffle_seed)
         with self._lock:
@@ -224,7 +238,7 @@ class SequenceEngine:
             "SELECT id,status,total,capped FROM sequences WHERE id=?",
             (seq_id,)).fetchone()
         if row is None:
-            raise NotFoundError(f"sequence {seq_id} not found")
+            raise NotFoundError("sequence not found")
         return row
 
     def result(self, seq_id: str) -> SequenceResult:
@@ -271,7 +285,7 @@ class SequenceEngine:
         lock = self._target_lock(target.lock_key)
         if not lock.acquire(blocking=False):
             raise TargetBusyError(
-                f"a sequence is already running for {target.lock_key}")
+                "a sequence is already running for that target")
         try:
             return self._run_locked(seq_id, target, sender, actor=actor)
         finally:
