@@ -5111,10 +5111,11 @@ class TestLayering(unittest.TestCase):
         feature/level), queue (empty) and sync (an empty drain
         applies nothing and reports ok), and an unknown action fails
         honestly; the registry seam still attaches the tool. The
-        tool's only production static importer is the L5 partner
-        runtime's hardware-mesh surface — so 5 <= 5 <= 5 satisfies
-        the pin rule — and the registry loads it dynamically by
-        dotted name.
+        tool's production static importers are the L5 partner
+        runtime's hardware-mesh surface and the L7 Devon endpoints
+        surface (the Wave-144 /v1/devon/offline leg) — so
+        5 <= 5 <= 7 satisfies the pin rule — and the registry loads
+        it dynamically by dotted name.
         """
         self.assertEqual(
             layer_of_dotted("nomorals.tools.offline"), 5)
@@ -5190,13 +5191,18 @@ class TestLayering(unittest.TestCase):
                 via_registry = registry.tools["offline"](
                     action="matrix")
                 self.assertTrue(via_registry["ok"])
-        # The tool's only production static importer is the L5
-        # partner runtime's hardware-mesh surface (/offline chat) —
-        # so 5 <= 5 <= 5 satisfies the pin rule. The `nm offline`
-        # CLI imports the host directly, never the tool.
+        # The tool's production static importers are the L5 partner
+        # runtime's hardware-mesh surface (/offline chat) and the
+        # L7 Devon endpoints surface (Wave-144 /v1/devon/offline
+        # leg, lazy import in devon_endpoints) — so 5 <= 5 <= 7
+        # satisfies the pin rule, the shows/travel shape. The
+        # `nm offline` CLI imports the host directly, never the tool.
         importers = _static_importers("nomorals.tools.offline")
         self.assertEqual(sorted(importers), [
-            "nomorals.agents.partner.runtime_hardware_mesh"])
+            "nomorals.agents.partner.runtime_hardware_mesh",
+            "nomorals.api.devon_endpoints"])
+        self.assertEqual(
+            layer_of_dotted("nomorals.api.devon_endpoints"), 7)
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
         self.assertIn('"offline",  # offline queue / sync / capability matrix',
