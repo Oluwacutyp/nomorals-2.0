@@ -1,4 +1,4 @@
-"""Deployment probe endpoints: sparks / buttons / start-bot.
+"""Deployment probe endpoints: sparks / buttons / start-bot / media.
 
 Wave 31.  Wave 30 shipped the live-proof probes
 (``scripts/probe_live_proof.py`` + ``git history``)
@@ -46,13 +46,24 @@ never phone numbers, whatever the runner returns):
   without a successful ``await_start`` in this process is 409,
   and a second phase that never saw a ``/start`` is non-200, so
   ``pending_delivered=0`` alone can never mint the proof.
+* ``POST /probe/media`` — body ``{"probe": "media-legs"}``
+  (optional ``idempotency_key``).  Runs the generation /
+  download / TTS / STT legs via the injected runner
+  (:mod:`nomorals.api.media_probe`) and acks per-leg
+  ``verdict`` (ok/failed/unknown), measured ``bytes`` and
+  ``sha256``.  Overall ``ok`` requires every leg ok with
+  measured bytes + hash; any unknown leg acks
+  ``verdict=inconclusive, ok=false`` — an unwired backend
+  can never ride a green media claim.
 
 Auth: never public.  The owner bearer works, and each probe also
 accepts a dedicated bearer from deployment env — the same env
 names the probe script reads (``LIVE_PROOF_SPARKS_BEARER``,
-``LIVE_PROOF_BUTTONS_BEARER``, ``LIVE_PROOF_START_BOT_BEARER``) —
+``LIVE_PROOF_BUTTONS_BEARER``, ``LIVE_PROOF_START_BOT_BEARER``,
+``LIVE_PROOF_MEDIA_BEARER``) —
 installed at registration as a scoped principal
-(``probe-sparks`` / ``probe-buttons`` / ``probe-start-bot``)
+(``probe-sparks`` / ``probe-buttons`` / ``probe-start-bot`` /
+``probe-media``)
 holding only the capabilities that probe needs.  A probe bearer
 opens only its own endpoint (handler checks the principal name,
 not just the capability), so the script never needs the owner
@@ -95,7 +106,7 @@ Runner seams (fake transports in tests, real runtime in the
 deployment; resolved per request so async adapter pairing can
 attach after the API starts): explicit kwargs to
 :func:`register_probe_routes`, else ``sparks_probe`` /
-``buttons_probe`` / ``start_bot_probe`` (or the
+``buttons_probe`` / ``start_bot_probe`` / ``media_probe`` (or the
 ``deployment_*_probe`` spellings) on the context or its
 ``partner_runtime`` / ``runtime``.  Runner contracts::
 
@@ -117,6 +128,10 @@ attach after the API starts): explicit kwargs to
         bypass_observed_deployment_wide="unknown",
         start_received, deep_link_valid, pending_delivered,
         menu_dispatched, unresolved_sends
+    media_runner(timeout_s)
+        legs: {generation|download|tts|stt:
+               {verdict: ok|failed|unknown, bytes, sha256
+                [, error_code]}}
 
 Counts must be real ints (bools/floats/strings are malformed,
 never coerced into a claim) and flags real bools; extra runner
@@ -199,6 +214,15 @@ PROBE_SPECS: dict[str, dict[str, Any]] = {
         "runner_attrs": ("start_bot_probe",
                          "deployment_start_bot_probe",
                          "sparks_start_bot_probe", "probe_start_bot"),
+    },
+    "media": {
+        "path": "/probe/media",
+        "probe": "media-legs",
+        "bearer_env": "LIVE_PROOF_MEDIA_BEARER",
+        "principal": "probe-media",
+        "capabilities": (Capability.MEDIA, Capability.NET_DOWNLOAD),
+        "runner_attrs": ("media_probe", "deployment_media_probe",
+                         "probe_media"),
     },
 }
 
@@ -692,6 +716,67 @@ def _start_bot_ack(result: Any, phase: str,
     return ack
 
 
+_MEDIA_LEGS = ("generation", "download", "tts", "stt")
+_MEDIA_VERDICTS = ("ok", "failed", "unknown")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_:]{0,63}$")
+
+
+def _media_ack(result: Any, latency_ms: float) -> dict[str, Any]:
+    """Strict media ack: exactly the four legs, each verdict
+    ok/failed/unknown with measured bytes + sha256.  An ok leg
+    without measured bytes and a real hash is malformed, never
+    laundered; any unknown leg makes the whole probe
+    inconclusive (ok=false), so an unwired generation /
+    download / TTS / STT backend can never mint green."""
+    legs_raw = _field(result, "legs")
+    if not isinstance(legs_raw, Mapping) \
+            or set(legs_raw) != set(_MEDIA_LEGS):
+        raise _Malformed("legs")
+    legs: dict[str, Any] = {}
+    for name in _MEDIA_LEGS:
+        raw = legs_raw[name]
+        verdict = _field(raw, "verdict")
+        if verdict not in _MEDIA_VERDICTS:
+            raise _Malformed(f"legs.{name}.verdict")
+        byte_count = _req_int(raw, "bytes")
+        digest = _field(raw, "sha256")
+        if not isinstance(digest, str) \
+                or (digest and not _SHA256_RE.match(digest)):
+            raise _Malformed(f"legs.{name}.sha256")
+        if verdict == "ok" and (byte_count < 1 or not digest):
+            raise _Malformed(f"legs.{name}.bytes")
+        leg: dict[str, Any] = {"verdict": verdict,
+                               "bytes": byte_count,
+                               "sha256": digest}
+        error_code = _field(raw, "error_code")
+        if error_code:
+            if not isinstance(error_code, str) \
+                    or not _ERROR_CODE_RE.match(error_code):
+                raise _Malformed(f"legs.{name}.error_code")
+            leg["error_code"] = error_code
+        legs[name] = leg
+    verdicts = [legs[name]["verdict"] for name in _MEDIA_LEGS]
+    ok = all(v == "ok" for v in verdicts)
+    verdict = ("ok" if ok else
+               "inconclusive" if "unknown" in verdicts else "failed")
+    ack: dict[str, Any] = {
+        "ok": ok,
+        "verdict": verdict,
+        "probe": "media-legs",
+        "schema": SCHEMA,
+        "legs": legs,
+        "deduped": False,
+        "latency_ms": round(latency_ms, 1),
+    }
+    if not ok:
+        first_bad = next(name for name in _MEDIA_LEGS
+                         if legs[name]["verdict"] != "ok")
+        ack["error_code"] = (
+            f"media_leg_{legs[first_bad]['verdict']}:{first_bad}")
+    return ack
+
+
 def _failure_ack(probe: str, error_code: str,
                  detail: str) -> dict[str, Any]:
     return {"ok": False, "verdict": "failed",
@@ -768,9 +853,10 @@ def register_probe_routes(
         sparks_runner: Callable[..., Any] | None = None,
         buttons_runner: Callable[..., Any] | None = None,
         start_bot_runner: Callable[..., Any] | None = None,
+        media_runner: Callable[..., Any] | None = None,
         env: Mapping[str, str] | None = None,
         state: ProbeState | None = None) -> Any:
-    """Register ``POST /probe/sparks|buttons|start-bot``.
+    """Register ``POST /probe/sparks|buttons|start-bot|media``.
 
     Authenticated by the server's normal bearer resolution (never
     ``public=True``) plus the dedicated per-probe bearer envs and
@@ -790,7 +876,8 @@ def register_probe_routes(
         explicit = server._probe_explicit
         for key, runner in (("sparks", sparks_runner),
                             ("buttons", buttons_runner),
-                            ("start-bot", start_bot_runner)):
+                            ("start-bot", start_bot_runner),
+                            ("media", media_runner)):
             if runner is not None:
                 explicit[key] = runner
         server._probe_env = environ
@@ -806,7 +893,7 @@ def register_probe_routes(
     server.probe_state = probe_state
     bearer_configured = _install_bearer_principals(server, environ)
     explicit = {"sparks": sparks_runner, "buttons": buttons_runner,
-                "start-bot": start_bot_runner}
+                "start-bot": start_bot_runner, "media": media_runner}
     server._probe_explicit = explicit
     server._probe_registered = True
     server._probe_env = environ
@@ -1180,5 +1267,43 @@ def register_probe_routes(
             server.probe_state.start_stage = "complete"
             server.probe_state.start_second_ack = dict(ack)
             return status, ack
+
+    @server.route(
+        "POST", "/probe/media",
+        description="Media legs deployment probe (owner or "
+                    "LIVE_PROOF_MEDIA_BEARER): runs generation / "
+                    "download / TTS / STT via the injected runner "
+                    "and acks per-leg verdict + measured bytes + "
+                    "sha256; any unknown leg is inconclusive, "
+                    "never ok. 503 when no runner is wired.")
+    def probe_media(body: dict[str, Any],
+                    query: dict[str, str]) -> Any:
+        denied = _authorize("media")
+        if denied is not None:
+            return denied
+        data, error, timeout_s = _parse(
+            "media", body,
+            {"probe", "timeout_s", "idempotency_key"})
+        if error is not None:
+            return error
+        key = data.get("idempotency_key", "")
+        if not isinstance(key, str) or (key and not _TOKEN_RE.match(key)):
+            return 400, _failure_ack(
+                "media", "invalid_probe_request",
+                "idempotency_key must be a short token; "
+                "nothing was sent")
+        runner = _runner("media")
+        if runner is None:
+            return _unwired("media")
+        verdict, extra = _claim_or_reply("media", key, "run")
+        if verdict == "deduped":
+            status, cached = extra
+            replay = dict(cached)
+            replay["deduped"] = True
+            return status, replay
+        if verdict != "run":
+            return extra
+        return _execute(
+            "media", key, "run", runner, (timeout_s,), _media_ack)
 
     return server
